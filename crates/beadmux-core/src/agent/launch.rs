@@ -99,14 +99,14 @@ use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
 use crate::agent::models::is_valid_model;
 use crate::agent::plugin;
 use crate::agent::prompt::{
-    BeadBrief, ReviewTarget, clean_line, project_prompt, render_branch_review_prompt,
+    BeadBrief, ChecksBrief, ReviewTarget, clean_line, project_prompt, render_branch_review_prompt,
     render_prompt, render_review_prompt, with_paths_note, with_promotion_note,
 };
 use crate::agent::root_lock::RootLock;
 use crate::agent::sandbox::{BdServer, SandboxRules};
 use crate::config::{
-    AgentConfig, BRANCH_REVIEW_SYSTEM_PROMPT, DEFAULT_EPIC_PROMPT, RESULT_NOTE,
-    REVIEW_SYSTEM_PROMPT,
+    AgentConfig, BRANCH_REVIEW_SYSTEM_PROMPT, CHECKS_PROMPT, CHECKS_SYSTEM_PROMPT,
+    DEFAULT_EPIC_PROMPT, RESULT_NOTE, REVIEW_SYSTEM_PROMPT,
 };
 use crate::error::{CoreError, Result};
 use crate::expected::Permitted;
@@ -124,6 +124,9 @@ pub const BEADS_ACTOR_ENV: &str = "BEADS_ACTOR";
 pub const HOOK_TIMEOUT_SECS: u64 = 10;
 /// The hidden subcommand of `bdm` that starts a sandboxed agent.
 pub const AGENT_EXEC_COMMAND: &str = "agent-exec";
+/// The hidden subcommand of `bdm` that runs the checks of a validation
+/// session.
+pub const RUN_CHECKS_COMMAND: &str = "run-checks";
 
 /// Start a new agent session, or resume an old one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -273,6 +276,17 @@ pub struct LaunchPlan {
     pub agent_session_id: Option<String>,
 }
 
+impl<'a> LaunchRequest<'a> {
+    /// The path of `bdm` where the agent runs: inside the wrapper, else on
+    /// the host.
+    fn agent_bdm(&self) -> &'a Path {
+        match self.wrapper_bdm {
+            Some(bdm) if !self.wrapper.is_empty() => bdm,
+            _ => self.bdm_exe,
+        }
+    }
+}
+
 impl LaunchPlan {
     /// Builds the plan. This function does no I/O.
     pub fn build(req: &LaunchRequest<'_>) -> Result<Self> {
@@ -332,6 +346,9 @@ impl LaunchPlan {
                 let branch = clean_line(&review.branch);
                 expand_placeholders(BRANCH_REVIEW_SYSTEM_PROMPT, &[("branch", &branch)])
             }
+            Some(ReviewTarget::Checks(brief)) => {
+                expand_placeholders(CHECKS_SYSTEM_PROMPT, &[("run", &brief.run)])
+            }
             None => expand_placeholders(&req.config.system_prompt, &vars)
                 .trim()
                 .to_string(),
@@ -357,6 +374,9 @@ impl LaunchPlan {
             (LaunchMode::Start, Some(ReviewTarget::Branch(review))) => Some(
                 render_branch_review_prompt(&req.config.branch_review_prompt, req.bead_id, review),
             ),
+            (LaunchMode::Start, Some(ReviewTarget::Checks(brief))) => {
+                Some(checks_prompt(brief, req.agent_bdm())?)
+            }
             (LaunchMode::Start, None) if !project => {
                 let template = prompt_template(req.def, req.config, req.bead);
                 let branch = match req.branch.filter(|branch| !branch.is_empty()) {
@@ -376,8 +396,11 @@ impl LaunchPlan {
             (LaunchMode::Start, None) => req.project_prompt.map(project_prompt),
             (LaunchMode::Resume, _) => None,
         };
+        // The result of a validation session is the file of the checks, not
+        // a text of the model.
+        let checks = matches!(req.review, Some(ReviewTarget::Checks(_)));
         let prompt = match prompt {
-            Some(prompt) if req.owner.is_some() => {
+            Some(prompt) if req.owner.is_some() && !checks => {
                 let file = req.paths.session_result_file(req.session_name);
                 Some(with_result_note(&prompt, &file)?)
             }
@@ -464,6 +487,7 @@ impl LaunchPlan {
                 _ if !bead_id.is_empty() => bead_id.clone(),
                 Some(ReviewTarget::PullRequest(review)) => format!("pr{}", review.number),
                 Some(ReviewTarget::Branch(_)) => "review".to_owned(),
+                Some(ReviewTarget::Checks(_)) => "checks".to_owned(),
                 None => bead_id.clone(),
             };
             let actor = expand_placeholders(
@@ -479,7 +503,7 @@ impl LaunchPlan {
 
         let wrapped = !project && !req.wrapper.is_empty();
         let bdm_exe = if wrapped {
-            let bdm = req.wrapper_bdm.unwrap_or(req.bdm_exe);
+            let bdm = req.agent_bdm();
             check_wrapper_bdm(bdm, req.project_root, sandbox.map(|(_, rules)| rules))?;
             bdm
         } else {
@@ -544,6 +568,42 @@ impl LaunchPlan {
             prompt,
             system_prompt,
             agent_session_id: agent_session_id.map(str::to_owned),
+        })
+    }
+
+    /// The sandbox that this plan forces on each shell command of the agent:
+    /// `Seatbelt` or `bubblewrap`. `Err` gives the reason when the plan
+    /// forces none.
+    ///
+    /// The function reads the arguments and the settings that the agent
+    /// really gets, not the setting `agent.sandbox`. It knows the two
+    /// sandboxes that `bdm` can judge: the settings of Claude Code and a
+    /// permission profile of Codex. A `[sandbox]` table of another form gives
+    /// an error, because `bdm` cannot tell what it does.
+    pub fn enforced_sandbox(&self) -> std::result::Result<&'static str, String> {
+        let exec = self
+            .exec
+            .as_ref()
+            .ok_or("the session does not start in a sandbox")?;
+        // The prompt comes after `--`.
+        let args: Vec<&str> = exec
+            .argv
+            .iter()
+            .map(String::as_str)
+            .take_while(|arg| *arg != "--")
+            .collect();
+        if let Some(arg) = args.iter().find(|arg| leaves_sandbox(arg)) {
+            return Err(format!("the argument {arg} turns the sandbox off"));
+        }
+        let settings_path = utf8(&self.settings_path).map_err(|err| err.to_string())?;
+        let has_settings = args.contains(&settings_path);
+        if !(has_settings && claude_sandbox(&self.settings) || codex_sandbox(&args)) {
+            return Err("its definition has no sandbox that bdm can verify".to_owned());
+        }
+        Ok(if cfg!(target_os = "macos") {
+            "Seatbelt"
+        } else {
+            "bubblewrap"
         })
     }
 
@@ -632,6 +692,127 @@ pub fn check_sandbox<'a>(def: &'a AgentDef, config: &AgentConfig) -> Result<&'a 
         }),
         None => Ok(sandbox),
     }
+}
+
+/// Checks before a start that the agent can run the checks of a deliver run:
+/// its launch plan must force a sandbox ([`LaunchPlan::enforced_sandbox`]).
+/// `sandbox` is the setting `agent.sandbox`. The start examines its real
+/// plan again.
+pub fn check_validation(def: &AgentDef, config: &AgentConfig, sandbox: bool) -> Result<()> {
+    let refused = |reason: String| CoreError::ValidationSandbox {
+        agent: def.id.clone(),
+        reason,
+    };
+    if !sandbox {
+        let reason = "the sandbox is off (agent.sandbox = false or --no-sandbox)";
+        return Err(refused(reason.to_owned()));
+    }
+    match check_sandbox(def, config) {
+        Ok(_) => {}
+        Err(CoreError::NoSandbox { .. }) => {
+            return Err(refused("its definition has no sandbox".to_owned()));
+        }
+        Err(CoreError::SandboxRefused { key, value }) => {
+            let reason = format!("{key} = {value:?} turns off or widens its sandbox");
+            return Err(refused(reason));
+        }
+        Err(err) => return Err(err),
+    }
+    let brief = ChecksBrief {
+        run: String::new(),
+        head_oid: String::new(),
+        checks: Vec::new(),
+    };
+    let root = Path::new("/");
+    let plan = LaunchPlan::build(&LaunchRequest {
+        def,
+        config,
+        paths: &Paths::new(root, root),
+        bead_id: "",
+        bead: &BeadBrief::default(),
+        session_name: "bdm-checks",
+        agent_session_id: Some("checks"),
+        project_root: root,
+        workspace: root,
+        bdm_exe: root,
+        mode: LaunchMode::Start,
+        sandbox: Some(&SandboxRules::default()),
+        root_lock: None,
+        review: Some(ReviewTarget::Checks(&brief)),
+        wrapper: &[],
+        wrapper_bdm: None,
+        no_prompt: false,
+        project_prompt: None,
+        branch: None,
+        model: None,
+        effort: None,
+        owner: None,
+        promotion: None,
+        permitted: None,
+    })?;
+    plan.enforced_sandbox().map(|_| ()).map_err(refused)
+}
+
+/// True for an argument that turns the sandbox of Claude Code or of Codex
+/// off. The definition of the operator can miss it in `refused_args`.
+fn leaves_sandbox(arg: &str) -> bool {
+    const FLAGS: [&str; 6] = [
+        "--dangerously-skip-permissions",
+        "--allow-dangerously-skip-permissions",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--yolo",
+        "--sandbox",
+        "-s",
+    ];
+    let (flag, value) = arg.split_once('=').unwrap_or((arg, arg));
+    FLAGS.contains(&flag)
+        || flag == "sandbox_mode"
+        || ["bypassPermissions", "danger-full-access"].contains(&value.trim_matches('"'))
+}
+
+/// True for settings of Claude Code that run each command in its sandbox,
+/// without a way out.
+fn claude_sandbox(settings: &Value) -> bool {
+    let sandbox = &settings["sandbox"];
+    let excluded = sandbox["excludedCommands"].as_array();
+    sandbox["enabled"] == true
+        && sandbox["failIfUnavailable"] == true
+        && sandbox["allowUnsandboxedCommands"] == false
+        && excluded.is_none_or(Vec::is_empty)
+}
+
+/// True for arguments of Codex that select a permission profile with a
+/// read-only file system, without a question to leave it.
+fn codex_sandbox(args: &[&str]) -> bool {
+    let value = |key: &str| -> Option<toml::Value> {
+        let texts = args.windows(2).filter(|pair| pair[0] == "-c");
+        let found = texts.map(|pair| pair[1]).rfind(|text| {
+            let name = text.split_once('=').map(|(name, _)| name.trim());
+            name == Some(key)
+        })?;
+        toml::from_str::<toml::Table>(found).ok()?.remove(key)
+    };
+    let Some(name) = value("default_permissions") else {
+        return false;
+    };
+    let profiles = value("permissions");
+    let profile = profiles
+        .as_ref()
+        .zip(name.as_str())
+        .and_then(|(profiles, name)| profiles.get(name));
+    let Some(profile) = profile else {
+        return false;
+    };
+    let root = profile
+        .get("filesystem")
+        .and_then(|files| files.get(":root"));
+    let asks = args
+        .windows(2)
+        .filter(|pair| pair[0] == "--ask-for-approval")
+        .all(|pair| pair[1] == "never");
+    root.and_then(toml::Value::as_str) == Some("read")
+        && asks
+        && args.contains(&"--ask-for-approval")
 }
 
 /// Checks that the sandbox of the agent can reach the Dolt server of a
@@ -795,6 +976,18 @@ pub fn prompt_template<'a>(
         .as_deref()
         .or(def.epic_prompt.as_deref())
         .unwrap_or(DEFAULT_EPIC_PROMPT)
+}
+
+/// The first prompt of a validation session. `bdm` is the path of `bdm`
+/// where the agent runs.
+fn checks_prompt(brief: &ChecksBrief, bdm: &Path) -> Result<String> {
+    let command = format!("{} {RUN_CHECKS_COMMAND}", shell_quote(utf8(bdm)?));
+    let vars = [
+        ("run", brief.run.as_str()),
+        ("commit", brief.head_oid.as_str()),
+        ("command", command.as_str()),
+    ];
+    Ok(expand_placeholders(CHECKS_PROMPT, &vars))
 }
 
 /// `prompt` with the result note of a helper session at its end, after an
@@ -3635,5 +3828,144 @@ mod tests {
                 .unwrap()
                 .contains("--locked-root")
         );
+    }
+
+    /// The plan of a validation session of `def` with a sandbox.
+    fn checks_plan(def: &AgentDef, config: &AgentConfig, wrapper: &[String]) -> LaunchPlan {
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::default();
+        let checks = ChecksBrief {
+            run: "run-0000000b".to_owned(),
+            head_oid: "c".repeat(40),
+            checks: Vec::new(),
+        };
+        let rules = rules();
+        let mut req = request(def, config, &paths, &brief, LaunchMode::Start);
+        req.bead_id = "";
+        req.session_name = "bdm-checks-run-0000000b";
+        req.review = Some(ReviewTarget::Checks(&checks));
+        req.sandbox = Some(&rules);
+        req.owner = Some("bdm-root-repo");
+        req.wrapper = wrapper;
+        req.wrapper_bdm = Some(Path::new("/vm/it's/bdm"));
+        LaunchPlan::build(&req).unwrap()
+    }
+
+    #[test]
+    fn a_validation_session_gets_the_command_that_runs_the_checks() {
+        let config = AgentConfig::default();
+        let plan = checks_plan(&claude(), &config, &[]);
+        let prompt = plan.prompt.clone().unwrap();
+        assert!(
+            prompt.contains("\n   /usr/local/bin/bdm run-checks\n"),
+            "{prompt}"
+        );
+        assert!(prompt.contains(&"c".repeat(40)) && prompt.contains("run-0000000b"));
+        // The result is the file of the checks, not a text of the model.
+        assert!(!prompt.contains("result.md"), "{prompt}");
+        assert!(
+            plan.argv
+                .iter()
+                .any(|arg| arg.starts_with("You run the checks"))
+        );
+        // Inside a wrapper, `bdm` has another path.
+        let plan = checks_plan(&claude(), &config, &["vm".to_owned()]);
+        let prompt = plan.prompt.unwrap();
+        assert!(
+            prompt.contains("\n   '/vm/it'\\''s/bdm' run-checks\n"),
+            "{prompt}"
+        );
+    }
+
+    #[test]
+    fn only_a_plan_that_forces_a_sandbox_can_run_checks() {
+        let config = AgentConfig::default();
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        for def in [&claude(), &codex] {
+            let plan = checks_plan(def, &config, &[]);
+            assert!(plan.enforced_sandbox().is_ok(), "{}", def.id);
+            // A plan without `bdm agent-exec` has no sandbox.
+            let mut off = plan.clone();
+            off.exec = None;
+            assert!(off.enforced_sandbox().is_err());
+            // An argument that turns the sandbox off, also from a wrapper.
+            for arg in [
+                "--dangerously-skip-permissions",
+                "--yolo",
+                "--sandbox=danger-full-access",
+                "sandbox_mode=\"danger-full-access\"",
+                "bypassPermissions",
+            ] {
+                let mut wide = plan.clone();
+                wide.exec.as_mut().unwrap().argv.insert(1, arg.to_owned());
+                assert!(wide.enforced_sandbox().is_err(), "{arg}");
+            }
+        }
+        let plan = checks_plan(&claude(), &config, &[]);
+        for (key, value) in [
+            ("enabled", json!(false)),
+            ("failIfUnavailable", json!(false)),
+            ("allowUnsandboxedCommands", json!(true)),
+            ("excludedCommands", json!(["cargo *"])),
+        ] {
+            let mut wide = plan.clone();
+            wide.settings["sandbox"][key] = value;
+            assert!(wide.enforced_sandbox().is_err(), "{key}");
+        }
+        // The agent does not get the settings file.
+        let mut other = plan.clone();
+        other.settings_path = PathBuf::from("/other.json");
+        assert!(other.enforced_sandbox().is_err());
+
+        let plan = checks_plan(&codex, &config, &[]);
+        for (old, new) in [
+            ("default_permissions=", "other="),
+            ("permissions=", "other="),
+            ("never", "on-request"),
+        ] {
+            let mut wide = plan.clone();
+            for arg in &mut wide.exec.as_mut().unwrap().argv {
+                if arg.starts_with(old) {
+                    *arg = arg.replacen(old, new, 1);
+                }
+            }
+            assert!(wide.enforced_sandbox().is_err(), "{old}");
+        }
+    }
+
+    #[test]
+    fn a_validation_needs_an_agent_with_an_enforced_sandbox() {
+        let config = AgentConfig::default();
+        let claude = claude();
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
+        let reason = |def: &AgentDef, config: &AgentConfig, sandbox: bool| match check_validation(
+            def, config, sandbox,
+        ) {
+            Ok(()) => None,
+            Err(CoreError::ValidationSandbox { agent, reason }) => {
+                assert_eq!(agent, def.id);
+                Some(reason)
+            }
+            Err(_) => panic!("the error is not ValidationSandbox"),
+        };
+        for def in [&claude, &codex] {
+            assert_eq!(reason(def, &config, true), None);
+            let off = reason(def, &config, false).unwrap();
+            assert!(off.contains("the sandbox is off"));
+        }
+        let none = reason(&opencode, &config, true).unwrap();
+        assert!(none.contains("no sandbox"));
+        let wide = AgentConfig {
+            args: vec!["--dangerously-skip-permissions".to_owned()],
+            ..AgentConfig::default()
+        };
+        assert!(reason(&claude, &wide, true).is_some());
+        // A definition whose sandbox table has no known form.
+        let mut custom = claude.clone();
+        custom.id = "custom".to_owned();
+        custom.command = "custom".to_owned();
+        custom.sandbox = opencode.sandbox.clone();
+        assert!(reason(&custom, &config, true).is_some());
     }
 }

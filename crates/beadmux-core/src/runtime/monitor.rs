@@ -768,6 +768,7 @@ mod tests {
             exit_code: None,
             review: None,
             branch_review: None,
+            validation: None,
             worktree: None,
             wrapper: Some(Vec::new()),
             sandbox: None,

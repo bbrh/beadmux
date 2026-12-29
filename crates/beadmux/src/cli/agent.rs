@@ -441,6 +441,7 @@ pub(super) fn place(view: &SessionView) -> String {
         (Some(review), _) => format!("on the pull request #{}", review.number),
         (None, Some(review)) => format!("on the branch {}", review.branch),
         (None, None) if session.is_project() => "in the project root".to_owned(),
+        (None, None) if session.is_validation() => "with the checks of a deliver run".to_owned(),
         (None, None) => format!("on bead {}", session.bead_id),
     }
 }
@@ -807,6 +808,7 @@ mod tests {
                 exit_code: None,
                 review: None,
                 branch_review: None,
+                validation: None,
                 worktree: None,
                 wrapper: Some(Vec::new()),
                 sandbox: None,

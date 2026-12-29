@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use beadmux_beads::{BeadId, BeadStatus};
 use chrono::{DateTime, Utc};
 
+use super::checks::ValidationHost;
 use super::record::{
     Finding, FindingState, ProposalRecord, ProposalStore, ReviewEvidence, ReviewState, Severity,
 };
@@ -88,7 +89,7 @@ pub struct SessionResult {
 }
 
 /// What the steps of a deliver run need from the machine.
-pub trait DeliverHost: WorkerHost {
+pub trait DeliverHost: WorkerHost + ValidationHost {
     /// Starts a review session on `request.branch` in a new detached
     /// worktree. `Err` gives the reason: the start failed, the branch is
     /// not at `request.commit`, or the agent exited at once.
@@ -471,7 +472,7 @@ impl<H: DeliverHost> Steps<'_, H> {
     }
 
     /// Refuses a session that did the work.
-    async fn check_independent(&self, run: &RunRecord, session: &str) -> Result<()> {
+    pub(super) async fn check_independent(&self, run: &RunRecord, session: &str) -> Result<()> {
         let source = self.source(run).await?;
         if participants(&with_source(run, source.as_ref())).contains(session) {
             return Err(DelegateError::NotIndependent(session.to_owned()));
@@ -537,11 +538,21 @@ fn with_source<'a>(run: &'a RunRecord, source: Option<&'a RunRecord>) -> Vec<&'a
     source.into_iter().chain([run]).collect()
 }
 
-fn head_of(proposal: &ProposalRecord) -> Result<&str> {
+/// The present head of `proposal`.
+pub(super) fn head_of(proposal: &ProposalRecord) -> Result<&str> {
     let head = proposal.head.as_deref();
     head.ok_or_else(|| DelegateError::NoHead {
         id: proposal.run.clone(),
     })
+}
+
+/// The last [`FINDING_LIMIT`] bytes of `text`, from the start of a character.
+pub(super) fn tail(text: &str) -> &str {
+    let mut start = text.len().saturating_sub(FINDING_LIMIT);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
 }
 
 /// `text` without hidden characters. An empty text gives the error `empty`.

@@ -49,6 +49,8 @@ struct JsonRow<'a> {
     /// The branch of a branch review session (`bdm review --branch`), else
     /// `null`.
     review_branch: Option<&'a str>,
+    /// The deliver run of a validation session, else `null`.
+    checks_run: Option<&'a str>,
     session: &'a str,
     /// The owner of a helper session, else `null`.
     owner: Option<&'a str>,
@@ -109,6 +111,7 @@ impl<'a> JsonRow<'a> {
                 .branch_review
                 .as_ref()
                 .map(|review| review.branch.as_str()),
+            checks_run: session.validation.as_ref().map(|v| v.run.as_str()),
             session: &session.name,
             owner: session.owner.as_deref(),
             project_files: session
@@ -189,14 +192,18 @@ fn paths_cell(view: &SessionView) -> String {
 }
 
 /// The BEAD cell of a session: the bead id, [`PROJECT_CELL`], `#7` for the
-/// review of a pull request, or `review <branch>` for a branch review. A
+/// review of a pull request, `review <branch>` for a branch review, or
+/// `checks <run>` for the validation session of a deliver run. A
 /// review with a bead gets the bead id first.
 fn bead_cell(session: &AgentSession) -> String {
     let review = match (&session.review, &session.branch_review) {
         (Some(review), _) => format!("#{}", review.number),
         (None, Some(review)) => format!("review {}", review.branch),
         (None, None) if session.is_project() => return PROJECT_CELL.to_owned(),
-        (None, None) => return session.bead_id.clone(),
+        (None, None) => match &session.validation {
+            Some(validation) => format!("checks {}", validation.run),
+            None => return session.bead_id.clone(),
+        },
     };
     if session.bead_id.is_empty() {
         review
@@ -326,6 +333,7 @@ mod tests {
                 exit_code: None,
                 review: None,
                 branch_review: None,
+                validation: None,
                 worktree: None,
                 wrapper: Some(Vec::new()),
                 sandbox: None,
@@ -492,6 +500,21 @@ x.1        bdm-x_1        Running  4m
         assert_eq!(value[0]["bead_id"], serde_json::Value::Null);
         assert_eq!(value[0]["session"], "bdm-root-repo");
         assert_eq!(value[1]["bead_id"], "x.1");
+    }
+
+    #[test]
+    fn a_validation_session_names_its_run() {
+        let mut checks = view("", AgentStatus::Running, TimeDelta::minutes(3));
+        checks.session.name = "bdm-checks-run-1".to_owned();
+        checks.session.validation = Some(beadmux_core::Validation {
+            run: "run-1".to_owned(),
+            head_oid: "c".repeat(40),
+            sandbox: "bubblewrap".to_owned(),
+        });
+        assert_eq!(bead_cell(&checks.session), "checks run-1");
+        let row = serde_json::to_value(JsonRow::of(&checks, now())).unwrap();
+        assert_eq!(row["checks_run"], "run-1");
+        assert_eq!(row["bead_id"], serde_json::Value::Null);
     }
 
     #[test]

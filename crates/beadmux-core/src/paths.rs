@@ -20,6 +20,12 @@ pub const PROJECT_CONFIG_FILE: &str = ".bdm.toml";
 /// The name of the result file in the result directory of a session
 /// ([`Paths::session_result_dir`]).
 pub const RESULT_FILE_NAME: &str = "result.md";
+/// The name of the check list in the result directory of a validation
+/// session. `bdm` writes it at the start, and the session reads it.
+pub const CHECK_REQUEST_FILE_NAME: &str = "checks-request.json";
+/// The name of the file with the check results in the result directory of a
+/// validation session. `bdm run-checks` writes it in the sandbox.
+pub const CHECK_REPORT_FILE_NAME: &str = "checks.json";
 
 /// The configuration directory and the data directory of `bdm`.
 #[derive(Debug, Clone, PartialEq, Eq)]

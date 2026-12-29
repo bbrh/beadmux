@@ -78,7 +78,10 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             (None, Some(review)) => {
                 format!("review of {} at {}", review.branch, short(&review.head_oid))
             }
-            (None, None) => worktree.branch.clone(),
+            (None, None) => match &session.validation {
+                Some(checks) => format!("checks of {} at {}", checks.run, short(&checks.head_oid)),
+                None => worktree.branch.clone(),
+            },
         };
         spans.push(Span::styled(place, theme::accent()));
         spans.push(sep());

@@ -10,6 +10,7 @@ use std::fmt;
 use super::record::{
     CheckEvidence, CheckResult, FindingState, HoldKind, ProposalRecord, ReviewEvidence, ReviewState,
 };
+use crate::config::CheckConfig;
 use crate::delegate::run::RunRecord;
 
 /// The inputs of [`verdict`].
@@ -24,9 +25,9 @@ pub struct VerdictInput<'a> {
     /// The present commit of the session branch of each bead, by bead id. A
     /// branch that does not exist has no entry.
     pub branch_heads: &'a BTreeMap<String, String>,
-    /// The names of the required checks in the present configuration of the
-    /// operator.
-    pub required_checks: &'a [String],
+    /// The checks in the present configuration of the operator, also the
+    /// optional checks.
+    pub checks: &'a [CheckConfig],
     /// The ids of the decision records that have an answer. Each other
     /// decision of the proposal is open.
     pub answered_decisions: &'a BTreeSet<String>,
@@ -145,6 +146,12 @@ pub enum NotReadyReason {
         /// The commit of the result.
         commit: String,
     },
+    /// The present head has only results of another command of a required
+    /// check: the operator changed the command.
+    CheckCommandChanged {
+        /// The name of the check.
+        name: String,
+    },
     /// A required check failed at the present head.
     CheckFailed {
         /// The name of the check.
@@ -185,6 +192,7 @@ impl NotReadyReason {
             Self::NoRequiredCheck => "no_required_check",
             Self::CheckMissing { .. } => "check_missing",
             Self::CheckStale { .. } => "check_stale",
+            Self::CheckCommandChanged { .. } => "check_command_changed",
             Self::CheckFailed { .. } => "check_failed",
             Self::CheckCouldNotRun { .. } => "check_could_not_run",
             Self::DecisionOpen { .. } => "decision_open",
@@ -242,6 +250,10 @@ impl fmt::Display for NotReadyReason {
                 f,
                 "the result of the required check {name} is stale: it is for the commit {commit}"
             ),
+            Self::CheckCommandChanged { name } => write!(
+                f,
+                "the required check {name} has no result of its present command"
+            ),
             Self::CheckFailed { name, reason } => {
                 write!(f, "the required check {name} failed: {reason}")
             }
@@ -291,15 +303,11 @@ pub fn verdict(input: &VerdictInput<'_>) -> Verdict {
             FindingState::Fixed { .. } | FindingState::Dismissed { .. } => {}
         }
     }
-    if input.required_checks.is_empty() {
+    let required = || input.checks.iter().filter(|check| check.required);
+    if required().next().is_none() {
         reasons.push(NotReadyReason::NoRequiredCheck);
     }
-    reasons.extend(
-        input
-            .required_checks
-            .iter()
-            .filter_map(|name| check_reason(proposal, name)),
-    );
+    reasons.extend(required().filter_map(|check| check_reason(proposal, check)));
     let disputes = proposal
         .findings
         .iter()
@@ -402,25 +410,31 @@ fn review_reason(input: &VerdictInput<'_>) -> Option<NotReadyReason> {
     }
 }
 
-fn check_reason(proposal: &ProposalRecord, name: &str) -> Option<NotReadyReason> {
+/// Why the required check `required` prevents ready. Only a result of its
+/// present command counts.
+fn check_reason(proposal: &ProposalRecord, required: &CheckConfig) -> Option<NotReadyReason> {
     let results: Vec<&CheckEvidence> = proposal
         .checks
         .iter()
-        .filter(|check| check.name == name)
+        .filter(|check| check.name == required.name)
         .collect();
-    let name = name.to_owned();
+    let name = required.name.clone();
     let Some(last) = results.last() else {
         return Some(NotReadyReason::CheckMissing { name });
     };
-    let current = results
+    let mut current = results
         .iter()
         .rev()
-        .find(|check| proposal.is_head(&check.commit));
-    let Some(check) = current else {
+        .filter(|check| proposal.is_head(&check.commit))
+        .peekable();
+    if current.peek().is_none() {
         return Some(NotReadyReason::CheckStale {
             name,
             commit: last.commit.clone(),
         });
+    }
+    let Some(check) = current.find(|check| check.command == required.command) else {
+        return Some(NotReadyReason::CheckCommandChanged { name });
     };
     match &check.result {
         CheckResult::Passed => None,
@@ -464,7 +478,7 @@ mod tests {
         run: RunRecord,
         source: RunRecord,
         branch_heads: BTreeMap<String, String>,
-        required_checks: Vec<String>,
+        checks: Vec<CheckConfig>,
         answered_decisions: BTreeSet<String>,
     }
 
@@ -535,6 +549,17 @@ mod tests {
         }
     }
 
+    /// A check of the configuration with the command of [`check`].
+    fn configured(name: &str, required: bool) -> CheckConfig {
+        CheckConfig {
+            name: name.to_owned(),
+            command: vec![name.to_owned()],
+            required,
+            timeout_secs: 60,
+            project: None,
+        }
+    }
+
     fn finding(id: u32, commit: char, state: FindingState) -> Finding {
         Finding {
             id,
@@ -582,6 +607,7 @@ mod tests {
                 beads: vec![bead("x.1", '1'), bead("x.2", '2')],
                 reviews: vec![review("bdm-review", 'c', ReviewState::Completed)],
                 findings: Vec::new(),
+                validations: Vec::new(),
                 checks: vec![check("test", 'c', CheckResult::Passed)],
                 holds: Vec::new(),
                 decisions: vec!["d-1".to_owned()],
@@ -595,7 +621,7 @@ mod tests {
             branch_heads: [("x.1", '1'), ("x.2", '2')]
                 .map(|(id, commit)| (id.to_owned(), oid(commit)))
                 .into(),
-            required_checks: vec!["test".to_owned()],
+            checks: vec![configured("test", true)],
             answered_decisions: BTreeSet::from(["d-1".to_owned()]),
         }
     }
@@ -607,7 +633,7 @@ mod tests {
                 run: &self.run,
                 source: &self.source,
                 branch_heads: &self.branch_heads,
-                required_checks: &self.required_checks,
+                checks: &self.checks,
                 answered_decisions: &self.answered_decisions,
             })
         }
@@ -624,12 +650,16 @@ mod tests {
 
     #[test]
     fn facts_that_do_not_prevent_ready() {
-        let table: [(&str, Change); 6] = [
+        let table: [(&str, Change); 7] = [
+            ("an optional check has no result", |w| {
+                w.checks.push(configured("lint", false));
+            }),
             ("an optional check failed", |w| {
                 let result = CheckResult::Failed {
                     reason: "exit code 1".to_owned(),
                 };
                 w.proposal.checks.push(check("lint", 'c', result));
+                w.checks.push(configured("lint", false));
             }),
             ("a later run of a check passed", |w| {
                 let result = CheckResult::Failed {
@@ -824,12 +854,22 @@ mod tests {
             ),
             (
                 "no required check",
-                |w| w.required_checks.clear(),
+                |w| w.checks.clear(),
                 &["no_required_check"],
             ),
             (
+                "only an optional check",
+                |w| w.checks[0].required = false,
+                &["no_required_check"],
+            ),
+            (
+                "a check with another command than its result",
+                |w| w.checks[0].command.push("--all".to_owned()),
+                &["check_command_changed"],
+            ),
+            (
                 "a required check without a result",
-                |w| w.required_checks.push("lint".to_owned()),
+                |w| w.checks.push(configured("lint", true)),
                 &["check_missing"],
             ),
             (
@@ -902,7 +942,7 @@ mod tests {
         world.proposal.checks[0].result = CheckResult::Failed {
             reason: "exit code 1".to_owned(),
         };
-        world.required_checks.push("lint".to_owned());
+        world.checks.push(configured("lint", true));
         world.answered_decisions.clear();
         let texts: Vec<String> = world
             .verdict()

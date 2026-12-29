@@ -1624,6 +1624,19 @@ async fn pinned_status(pinned: &[OsString], tree: &Path) -> Result<String> {
     run_git(tree, &status, STATE_TIMEOUT).await
 }
 
+/// The head commit of the worktree at `path`, also with a detached `HEAD`,
+/// and the number of tracked files with a change that is not committed.
+pub async fn tree_state(project_root: &Path, path: &Path) -> Result<(String, u32)> {
+    let admin_dirs = admin_dirs(project_root).await?;
+    let pinned = pinned_args(&admin_dirs, path).await?;
+    let text = pinned_status(&pinned, path).await?;
+    let status = GitStatus::parse(&text, &[]);
+    let head = status
+        .oid
+        .ok_or_else(|| unusable(path, "it has no head commit"))?;
+    Ok((head, status.changed))
+}
+
 /// The mount point files at `points` now, as `git status` writes them in
 /// the worktree with the top directory `top`: relative to `top`. A mount
 /// point file is an empty regular file that the sandbox of an agent makes
@@ -3872,5 +3885,34 @@ prunable gitdir file points to non-existent location
             let rules = rules.unwrap_or_else(|err| panic!("{session:?}: {err}"));
             assert_eq!(rules.deny_write, before, "{session:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_tree_state_sees_a_changed_file_and_another_head_of_a_detached_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        let head = stdout(&root, &["rev-parse", "HEAD"]).await;
+        let review = BranchReview {
+            branch: "bdm-deliver/run-1".to_owned(),
+            base: String::new(),
+            head_oid: head.clone(),
+        };
+        let prepared = prepare_branch_review(&root, default_dir(), "bdm-checks-run-1", &review);
+        let path = prepared.await.unwrap().worktree.path;
+        assert_eq!(tree_state(&root, &path).await.unwrap(), (head.clone(), 0));
+        // A build makes files that git does not track.
+        std::fs::write(path.join("built"), "x").unwrap();
+        assert_eq!(tree_state(&root, &path).await.unwrap(), (head.clone(), 0));
+        std::fs::write(path.join("README.md"), "changed\n").unwrap();
+        assert_eq!(tree_state(&root, &path).await.unwrap(), (head.clone(), 1));
+        run(&path, &["commit", "-q", "-a", "-m", "other"]);
+        let (other, changed) = tree_state(&root, &path).await.unwrap();
+        assert_ne!(other, head);
+        assert_eq!(changed, 0);
+        // A `.git` file of the agent does not lead git to another place.
+        std::fs::write(path.join(".git"), "gitdir: /nonexistent\n").unwrap();
+        assert_eq!(tree_state(&root, &path).await.unwrap(), (other, 0));
+        let missing = tree_state(&root, &root.join("missing")).await;
+        assert!(matches!(missing, Err(CoreError::WorktreeState { .. })));
     }
 }

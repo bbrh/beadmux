@@ -358,6 +358,7 @@ mod tests {
                     head_oid: "abc".to_owned(),
                 }),
                 branch_review: None,
+                validation: None,
                 worktree: branch.map(|branch| Worktree {
                     path: format!("/repo/.bdm/worktrees/{name}").into(),
                     branch: branch.to_owned(),

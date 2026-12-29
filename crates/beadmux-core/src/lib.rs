@@ -47,14 +47,14 @@ pub use agent::hook::{
 };
 pub use agent::launch::{EffortChoice, LaunchMode, LaunchPlan, LaunchRequest, ModelChoice};
 pub use agent::models::{ModelEntry, ModelFormat};
-pub use agent::prompt::{BeadBrief, BeadContent, ReviewBrief, ReviewTarget};
+pub use agent::prompt::{BeadBrief, BeadContent, ChecksBrief, ReviewBrief, ReviewTarget};
 pub use agent::root_lock::{LockProgram, LockState};
 pub use agent::status::{
     Observation, PaneSample, PaneStatus, StatusTracker, detect_pane_status, strip_ansi,
 };
 pub use config::{
-    AgentConfig, BeadsBackend, Config, ConfigOverrides, ConfigWarning, ConfigWarningKind,
-    DelegateConfig,
+    AgentConfig, BeadsBackend, CheckConfig, Config, ConfigOverrides, ConfigWarning,
+    ConfigWarningKind, DelegateConfig,
 };
 pub use error::{CoreError, Result};
 pub use hidden::strip_hidden;
@@ -63,9 +63,9 @@ pub use paths::Paths;
 pub use project_git::ProjectGit;
 pub use root_changes::{RootChanges, RootHead, RootStart};
 pub use session::model::{
-    AgentSession, AgentStatus, BranchReview, Review, TmuxState, Worktree, is_valid_session_name,
-    project_dir_name, session_name_for_bead, session_name_for_branch_review,
-    session_name_for_project, session_name_for_review,
+    AgentSession, AgentStatus, BranchReview, Review, TmuxState, Validation, Worktree,
+    is_valid_session_name, project_dir_name, session_name_for_bead, session_name_for_branch_review,
+    session_name_for_project, session_name_for_review, session_name_for_validation,
 };
 pub use session::reconcile::{LiveRow, ReconcileKind, Reconciled, ReconciledSession, reconcile};
 pub use session::store::SessionStore;

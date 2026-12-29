@@ -92,14 +92,19 @@ use crate::agent::def::WRITE_FILE_ENTRIES_PLACEHOLDER;
 use crate::agent::hook::delete_hook_record;
 use crate::agent::launch::{
     EffortChoice, LaunchMode, LaunchPlan, LaunchRequest, ModelChoice, check_bd_server,
-    check_sandbox, start_effort, start_model,
+    check_sandbox, check_validation, start_effort, start_model,
 };
-use crate::agent::prompt::{BeadBrief, ReviewBrief, ReviewTarget, check_prompt, check_send_prompt};
+use crate::agent::prompt::{
+    BeadBrief, ChecksBrief, ReviewBrief, ReviewTarget, check_prompt, check_send_prompt,
+};
 use crate::agent::root_lock::{
     LockInput, LockProgram, LockState, RootLock, check_operator, root_is_writable,
 };
-use crate::agent::sandbox::{BdServer, SandboxInput, SandboxRules, home_dir, socket_paths};
+use crate::agent::sandbox::{
+    BdServer, SandboxInput, SandboxRules, home_dir, program_read_paths, socket_paths,
+};
 use crate::agent::title::custom_name;
+use crate::delegate::deliver::{CheckRequest, proposal_branch};
 use crate::error::{CoreError, io_err};
 use crate::expected::{self, PathState, Permitted, SessionPaths};
 use crate::fsutil::blocking;
@@ -110,13 +115,13 @@ use crate::promoter::{self, BeadFacts, Evaluator, Place, Release, Report, Work};
 use crate::pull_request::{PullRequestError, SystemRunner};
 use crate::root_changes::{self, RootChanges, RootStart};
 use crate::root_pull::RootPullFiles;
-use crate::session::model::{BranchReview, Review};
+use crate::session::model::{BranchReview, Review, Validation};
 use crate::terminal::{self, TerminalView, WindowMode};
 use crate::{
     AgentRegistry, AgentSession, AgentStatus, Config, Paths, ProjectGit, Result, RootState,
     SessionStore, StatusTracker, Worktree, WorktreeState, is_valid_session_name, project_git,
     session_name_for_bead, session_name_for_branch_review, session_name_for_project,
-    session_name_for_review, tmux_conf, worktree,
+    session_name_for_review, session_name_for_validation, tmux_conf, worktree,
 };
 
 /// The user option that holds the agent session id. A second `bdm` process
@@ -338,22 +343,30 @@ fn branch_review_key(branch: &str) -> String {
     format!("#{branch}")
 }
 
+/// The key of a validation session in the name locks and in the name test:
+/// `#checks/<run id>`. The rules of [`review_key`] apply.
+fn validation_key(run: &str) -> String {
+    format!("#checks/{run}")
+}
+
 /// The key of a new session in the name locks: the review key of a review
 /// session, else the bead id.
 fn target_key(bead_id: &str, review: Option<ReviewTarget<'_>>) -> String {
     match review {
         Some(ReviewTarget::PullRequest(review)) => review_key(review.number),
         Some(ReviewTarget::Branch(review)) => branch_review_key(&review.branch),
+        Some(ReviewTarget::Checks(brief)) => validation_key(&brief.run),
         None => bead_id.to_owned(),
     }
 }
 
 /// The key of the session `session` in the name locks ([`target_key`]).
 fn name_key(session: &AgentSession) -> String {
-    match (&session.review, &session.branch_review) {
-        (Some(review), _) => review_key(review.number),
-        (None, Some(review)) => branch_review_key(&review.branch),
-        (None, None) => session.bead_id.clone(),
+    match (&session.review, &session.branch_review, &session.validation) {
+        (Some(review), _, _) => review_key(review.number),
+        (None, Some(review), _) => branch_review_key(&review.branch),
+        (None, None, Some(validation)) => validation_key(&validation.run),
+        (None, None, None) => session.bead_id.clone(),
     }
 }
 
@@ -438,7 +451,8 @@ struct Target<'a> {
     /// The bead id. Empty for a project session and for a review without a
     /// bead.
     bead_id: &'a str,
-    /// The pull request or the branch of a review session.
+    /// The pull request or the branch of a review session, or the checks of a
+    /// validation session.
     review: Option<ReviewTarget<'a>>,
     /// The branch that the operator chose ([`StartOptions::branch`]).
     branch: Option<&'a str>,
@@ -1082,6 +1096,47 @@ impl Runtime {
             .await
     }
 
+    /// Starts a validation session (ARCHITECTURE 8.21): an agent that runs
+    /// the checks of `brief` in its sandbox, in a new detached worktree at
+    /// the commit `brief.head_oid`. `bdm` writes the list of the checks to
+    /// the result directory of the session, and runs none of them itself.
+    ///
+    /// An agent whose launch plan forces no sandbox gives
+    /// [`CoreError::ValidationSandbox`], also with `agent.sandbox = false`,
+    /// before the start takes a name or a worktree.
+    pub async fn start_validation(
+        &self,
+        brief: &ChecksBrief,
+        options: StartOptions,
+    ) -> Result<Started> {
+        let config = &self.inner.config;
+        let agent = options.agent.as_deref().unwrap_or(&config.agent.default);
+        let def = self.inner.agents.require(agent)?;
+        check_validation(def, &config.agent_config(agent), config.agent.sandbox)?;
+        let base = session_name_for_validation(&brief.run);
+        let target = Target {
+            bead_id: "",
+            review: Some(ReviewTarget::Checks(brief)),
+            branch: None,
+        };
+        let bead = BeadBrief::default();
+        self.start(target, &bead, base, WorktreeMode::Required, &options)
+            .await
+    }
+
+    /// The head commit and the number of changed tracked files of the
+    /// worktree of the session `name` now ([`worktree::tree_state`]).
+    pub async fn worktree_head(&self, name: &str) -> Result<(String, u32)> {
+        let view = self
+            .view(name)
+            .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
+        let tree = view
+            .session
+            .worktree
+            .ok_or_else(|| CoreError::NoWorktree(name.to_owned()))?;
+        worktree::tree_state(&self.inner.options.project_root, &tree.path).await
+    }
+
     /// Starts an agent session. An empty bead id without a review gives a
     /// project session. `base` is the first session name to try.
     ///
@@ -1202,6 +1257,16 @@ impl Runtime {
                 Some(ReviewTarget::Branch(review)) => {
                     self.prepare_branch_review(&name, review).await
                 }
+                Some(ReviewTarget::Checks(brief)) => {
+                    // The same detached worktree as for a review of the
+                    // proposal branch.
+                    let proposal = BranchReview {
+                        branch: proposal_branch(&brief.run),
+                        base: String::new(),
+                        head_oid: brief.head_oid.clone(),
+                    };
+                    self.prepare_branch_review(&name, &proposal).await
+                }
                 None => {
                     self.prepare_worktree(&name, bead_id, branch, promotion.as_mut())
                         .await
@@ -1250,11 +1315,18 @@ impl Runtime {
         };
         self.clear_dead_session(&state, &name).await?;
 
-        let helper = owner.is_some();
+        let checks = match review {
+            Some(ReviewTarget::Checks(brief)) => Some(brief),
+            _ => None,
+        };
+        let access = Access {
+            result: owner.is_some() || checks.is_some(),
+            bdm: checks.is_some(),
+        };
         let rules = if sandboxed {
             let (tree, git) = (worktree.as_ref(), git_dirs.as_ref());
             Some(
-                self.sandbox_rules(def, &name, &workdir, tree, git, helper)
+                self.sandbox_rules(def, &name, &workdir, tree, git, access)
                     .await?,
             )
         } else {
@@ -1293,8 +1365,17 @@ impl Runtime {
             promotion: promotion.as_ref(),
             permitted: self.permitted(paths.as_ref()),
         })?;
+        let validation = match checks {
+            Some(brief) => Some(Validation {
+                run: brief.run.clone(),
+                head_oid: brief.head_oid.clone(),
+                sandbox: validation_sandbox(&agent, &plan)?,
+            }),
+            None => None,
+        };
+        let request = checks.map(|brief| CheckRequest::new(brief, &workdir));
         let plan = self
-            .write_launch_files(plan, &name, LaunchMode::Start, helper)
+            .write_launch_files(plan, &name, LaunchMode::Start, access.result, request)
             .await?;
 
         let record = AgentSession {
@@ -1319,6 +1400,7 @@ impl Runtime {
                 Some(ReviewTarget::Branch(review)) => Some(review.clone()),
                 _ => None,
             },
+            validation,
             worktree,
             wrapper: Some(wrapper),
             sandbox: Some(rules.is_some()),
@@ -1563,7 +1645,10 @@ impl Runtime {
             record.agent_session_id = Some(id);
         }
         let agent_config = inner.config.agent_config(&record.agent);
-        let helper = record.owner.is_some();
+        let access = Access {
+            result: record.owner.is_some() || record.is_validation(),
+            bdm: record.is_validation(),
+        };
         let rules = if self.sandboxed(&record) {
             let git = match sandbox_git {
                 Some(git) => git,
@@ -1575,7 +1660,7 @@ impl Runtime {
             let tree = record.worktree.as_ref();
             let workdir = &record.workdir;
             Some(
-                self.sandbox_rules(def, name, workdir, tree, git.as_ref(), helper)
+                self.sandbox_rules(def, name, workdir, tree, git.as_ref(), access)
                     .await?,
             )
         } else {
@@ -1595,10 +1680,16 @@ impl Runtime {
             head_oid: review.head_oid.clone(),
             ..ReviewBrief::default()
         });
-        let review = match (&pull_request, &record.branch_review) {
-            (Some(review), _) => Some(ReviewTarget::PullRequest(review)),
-            (None, Some(review)) => Some(ReviewTarget::Branch(review)),
-            (None, None) => None,
+        let checks = record.validation.as_ref().map(|validation| ChecksBrief {
+            run: validation.run.clone(),
+            head_oid: validation.head_oid.clone(),
+            checks: Vec::new(),
+        });
+        let review = match (&pull_request, &record.branch_review, &checks) {
+            (Some(review), _, _) => Some(ReviewTarget::PullRequest(review)),
+            (None, Some(review), _) => Some(ReviewTarget::Branch(review)),
+            (None, None, Some(brief)) => Some(ReviewTarget::Checks(brief)),
+            (None, None, None) => None,
         };
         let plan = LaunchPlan::build(&LaunchRequest {
             def,
@@ -1626,9 +1717,12 @@ impl Runtime {
             promotion: record.promotion.as_ref(),
             permitted: self.permitted(record.paths.as_ref()),
         })?;
+        if record.is_validation() {
+            validation_sandbox(&record.agent, &plan)?;
+        }
         self.clear_dead_session(&state, name).await?;
         let plan = self
-            .write_launch_files(plan, name, LaunchMode::Resume, helper)
+            .write_launch_files(plan, name, LaunchMode::Resume, access.result, None)
             .await?;
 
         record.resumed_at = Some(Utc::now());
@@ -2125,7 +2219,11 @@ impl Runtime {
         let mut sessions: Vec<SessionView> = self
             .current()
             .iter()
-            .filter(|view| view.session.bead_id == bead_id && !view.session.is_review())
+            .filter(|view| {
+                view.session.bead_id == bead_id
+                    && !view.session.is_review()
+                    && !view.session.is_validation()
+            })
             .cloned()
             .collect();
         sessions
@@ -2249,7 +2347,10 @@ impl Runtime {
             .current()
             .iter()
             .find(|view| {
-                view.is_live() && view.session.bead_id == bead_id && !view.session.is_review()
+                view.is_live()
+                    && view.session.bead_id == bead_id
+                    && !view.session.is_review()
+                    && !view.session.is_validation()
             })
             .map(|view| view.session.name.clone());
         let name = match live {
@@ -2511,8 +2612,9 @@ impl Runtime {
     /// The sandbox rules of the session `name` in `workdir`.
     /// A worktree session gets the directories of the branch refs and the
     /// reflogs that the sandbox opens ([`make_branch_dirs`]). A helper
-    /// session (`helper`, a session with an owner) can also write its result
-    /// directory ([`Paths::session_result_dir`]).
+    /// session (a session with an owner) can also write its result
+    /// directory ([`Paths::session_result_dir`]). A validation session can
+    /// also read `bdm`, which runs the checks.
     async fn sandbox_rules(
         &self,
         def: &crate::AgentDef,
@@ -2520,13 +2622,13 @@ impl Runtime {
         workdir: &Path,
         tree: Option<&Worktree>,
         git: Option<&worktree::GitDirs>,
-        helper: bool,
+        access: Access,
     ) -> Result<SandboxRules> {
         let inner = &self.inner;
         let branch = tree
             .filter(|tree| tree.chosen)
             .map(|tree| tree.branch.as_str());
-        let result_dir = helper.then(|| inner.paths.session_result_dir(name));
+        let result_dir = access.result.then(|| inner.paths.session_result_dir(name));
         if let (Some(_), Some(git)) = (tree, git) {
             let (common, branch) = (git.common.clone(), branch.map(str::to_owned));
             blocking(move || make_branch_dirs(&common, branch.as_deref())).await?;
@@ -2554,8 +2656,15 @@ impl Runtime {
         let command = command.unwrap_or_else(|| def.command.clone());
         let bd_path = inner.config.beads.bd_path.clone();
         let (sandbox, home) = (def.sandbox.clone(), inner.home.clone());
+        let host_bdm = inner.options.bdm_exe.clone();
+        let wrapper_bdm = inner.config.agent.wrapper_bdm.clone();
         blocking(move || {
             let search = std::env::var_os("PATH");
+            if let Some(home) = home.as_deref().filter(|_| access.bdm) {
+                let mut paths = program_read_paths(&path_text(&host_bdm)?, None, home);
+                paths.extend(wrapper_bdm);
+                rules.allow_program(&paths)?;
+            }
             rules.add_host_rules(
                 sandbox.as_ref(),
                 &bd_path,
@@ -2585,13 +2694,15 @@ impl Runtime {
     /// Writes the hook settings of a launch plan and deletes the old hook
     /// record of the session, on a blocking thread. A sandboxed session also
     /// gets its Dolt root: bubblewrap cannot bind a path that does not exist.
-    /// The result directory follows [`prepare_result_dir`].
+    /// The result directory follows [`prepare_result_dir`]. `request` goes
+    /// into it for a validation session.
     async fn write_launch_files(
         &self,
         plan: LaunchPlan,
         name: &str,
         mode: LaunchMode,
         helper: bool,
+        request: Option<CheckRequest>,
     ) -> Result<LaunchPlan> {
         let (paths, name) = (self.inner.paths.clone(), name.to_owned());
         blocking(move || {
@@ -2600,7 +2711,11 @@ impl Runtime {
                 let dir = paths.session_dolt_dir(&name);
                 std::fs::create_dir_all(&dir).map_err(io_err("create", dir.clone()))?;
             }
-            prepare_result_dir(&paths.session_result_dir(&name), mode, helper)?;
+            let result_dir = paths.session_result_dir(&name);
+            prepare_result_dir(&result_dir, mode, helper)?;
+            if let Some(request) = request {
+                request.write(&result_dir)?;
+            }
             delete_hook_record(&paths, &name)?;
             Ok(plan)
         })
@@ -2718,6 +2833,27 @@ struct Held {
     name: Option<locks::NameLock>,
     /// The worktree that a review start made.
     review_tree: Option<PathBuf>,
+}
+
+/// The extra access of the sandbox of a session.
+#[derive(Debug, Clone, Copy)]
+struct Access {
+    /// The session can write its result directory.
+    result: bool,
+    /// The session can read the `bdm` program.
+    bdm: bool,
+}
+
+/// The sandbox of the plan of a validation session. A plan without one stops
+/// the start ([`LaunchPlan::enforced_sandbox`]).
+fn validation_sandbox(agent: &str, plan: &LaunchPlan) -> Result<String> {
+    let sandbox = plan.enforced_sandbox();
+    sandbox
+        .map(str::to_owned)
+        .map_err(|reason| CoreError::ValidationSandbox {
+            agent: agent.to_owned(),
+            reason,
+        })
 }
 
 /// The paths that [`Runtime::open_with_tmux`] reads from the file system.
@@ -2845,6 +2981,7 @@ mod tests {
             exit_code: None,
             review: None,
             branch_review: None,
+            validation: None,
             worktree: None,
             wrapper,
             sandbox: None,

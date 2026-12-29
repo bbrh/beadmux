@@ -14,7 +14,10 @@ use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, bd_actor};
-use beadmux_core::delegate::deliver::{DeliverHost, ReviewRequest, ReviewSession, SessionResult};
+use beadmux_core::delegate::deliver::{
+    DeliverHost, ReviewRequest, ReviewSession, SessionResult, TreeState, ValidationHost,
+    ValidationRequest, ValidationSession,
+};
 use beadmux_core::delegate::{
     ApplyPlan, ApplyReport, DelegateError, Launched, MAX_SCOPE_BEADS, NewRun, Prerequisite,
     ResultState, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunStatus, RunStore,
@@ -23,6 +26,7 @@ use beadmux_core::delegate::{
     pause, prepare_start_point, preview, read_proposal, resume, scope_beads, scope_text,
     write_brief,
 };
+use beadmux_core::paths::CHECK_REPORT_FILE_NAME;
 use beadmux_core::promote::{PromoteConfig, StartValues};
 use beadmux_core::runtime::{Runtime, StartOptions};
 use beadmux_core::worktree::review_base;
@@ -33,7 +37,7 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
-use crate::cli::result::{ResultError, read_result, read_result_file};
+use crate::cli::result::{ResultError, read_result, read_result_file, read_untrusted_file};
 use crate::context::{AgentCli, AppContext, check_agent_start};
 use crate::promotion::read_for_session;
 
@@ -1131,6 +1135,75 @@ impl DeliverHost for RuntimeHost<'_> {
     }
 }
 
+/// Starts and reads the validation sessions of a deliver run. No function
+/// runs a command of a check: only `bdm run-checks` in the sandbox of the
+/// session does.
+impl ValidationHost for RuntimeHost<'_> {
+    async fn start_validation(
+        &self,
+        request: ValidationRequest<'_>,
+    ) -> Result<ValidationSession, String> {
+        let runtime = self.runtime.ok_or("the agent runtime is not available")?;
+        let owner = self.owner.clone();
+        let mut options = worker_options(request.agent, self.size, owner, StartValues::default());
+        // The session always gets its own detached worktree.
+        options.worktree = None;
+        let started = runtime
+            .start_validation(request.brief, options)
+            .await
+            .map_err(|error| error.to_string())?;
+        let name = started.view.session.name;
+        if let Some(status) = exited_at_once(runtime, &name).await {
+            return Err(format!("the agent in {name} exited at once: {status}"));
+        }
+        let found = self.validation_session(&name).await;
+        found.ok_or_else(|| format!("bdm does not find the session {name} after its start"))
+    }
+
+    async fn validation_session(&self, session: &str) -> Option<ValidationSession> {
+        let runtime = self.runtime?;
+        self.refresh(runtime).await;
+        let record = runtime.find_session(session)?.session;
+        if record.name != session {
+            return None;
+        }
+        let validation = record.validation?;
+        let sandboxed = record.sandbox == Some(true);
+        Some(ValidationSession {
+            session: record.name,
+            agent: record.agent,
+            run: validation.run,
+            commit: validation.head_oid,
+            sandbox: sandboxed.then_some(validation.sandbox),
+        })
+    }
+
+    async fn check_report(&self, session: &str) -> Result<Option<String>, String> {
+        let dir = self.paths.session_result_dir(session);
+        tokio::task::spawn_blocking(move || check_report(&dir))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    async fn validation_tree(&self, session: &str) -> Result<TreeState, String> {
+        let runtime = self.runtime.ok_or("the agent runtime is not available")?;
+        let state = runtime.worktree_head(session).await;
+        let (head, changed) = state.map_err(|error| error.to_string())?;
+        Ok(TreeState { head, changed })
+    }
+}
+
+/// The results file of a validation session in its result directory `dir`.
+/// `None`: no file. A link, another file type and a file that is too large
+/// give an error.
+fn check_report(dir: &Path) -> Result<Option<String>, String> {
+    match read_untrusted_file(dir, CHECK_REPORT_FILE_NAME) {
+        Ok((text, _)) => Ok(Some(text)),
+        Err(ResultError::Missing(_)) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// Stops a worker session that this process started a moment before.
 async fn stop(runtime: &Runtime, name: &str) {
     if let Err(error) = runtime.stop_agent(name).await {
@@ -1363,6 +1436,33 @@ mod tests {
 
     fn run(mode: RunMode, session: Option<&str>) -> RunRecord {
         fixtures::run_record(mode, "x", session)
+    }
+
+    #[test]
+    fn the_results_file_of_the_checks_must_be_a_regular_file() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("result");
+        assert_eq!(check_report(&dir), Ok(None));
+        std::fs::create_dir(&dir).unwrap();
+        assert_eq!(check_report(&dir), Ok(None));
+        let file = dir.join(CHECK_REPORT_FILE_NAME);
+        std::fs::write(&file, "{}").unwrap();
+        assert_eq!(check_report(&dir), Ok(Some("{}".to_owned())));
+        std::fs::remove_file(&file).unwrap();
+        let other = base.path().join("other.json");
+        std::fs::write(&other, "{}").unwrap();
+        std::os::unix::fs::symlink(&other, &file).unwrap();
+        assert!(check_report(&dir).unwrap_err().contains("symbolic link"));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::hard_link(&other, &file).unwrap();
+        assert!(check_report(&dir).unwrap_err().contains("hard links"));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(
+            check_report(&dir)
+                .unwrap_err()
+                .contains("not a regular file")
+        );
     }
 
     fn fixture() -> Vec<Bead> {

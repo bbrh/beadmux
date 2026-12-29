@@ -2441,6 +2441,7 @@ fn session_record(
             head_oid: "abc".to_owned(),
         }),
         branch_review: None,
+        validation: None,
         worktree: Some(Worktree {
             path: PathBuf::from("/repo/.bdm/worktrees").join(name),
             branch: branch.to_owned(),

@@ -8,10 +8,12 @@
 //!
 //! - [`integrate`](mod@integrate): the combined revision on the proposal branch.
 //! - [`review`]: the reviews of the proposal and their findings.
+//! - [`checks`]: the checks of the proposal in a sandboxed validation session.
 //! - [`fix`]: the fixes of the workers.
 //! - [`record`]: the proposal record and its store.
 //! - [`verdict`]: the ready verdict. No I/O.
 
+pub mod checks;
 pub mod fix;
 pub mod integrate;
 pub mod record;
@@ -21,13 +23,17 @@ pub mod verdict;
 use crate::delegate::run::{RunMode, RunRecord, RunState};
 use crate::delegate::{DelegateError, Result};
 
+pub use checks::{
+    CheckEntry, CheckExit, CheckReport, CheckRequest, TreeState, ValidationHost, ValidationOutcome,
+    ValidationReport, ValidationRequest, ValidationSession,
+};
 pub use fix::{FixReport, FixRequest};
 pub use integrate::{Integration, IntegrationInput, IntegrationReport, integrate, prepare};
 pub use record::{
     BaseRevision, BeadFix, CheckEvidence, CheckResult, Finding, FindingState, Hold, HoldKind,
     NewProposal, PROPOSAL_VERSION, PendingMove, ProposalBead, ProposalRecord, ProposalStore,
     Publication, PublishAuthority, PullRequestRef, ReviewEvidence, ReviewState, Severity,
-    proposal_branch,
+    ValidationRun, proposal_branch,
 };
 pub use review::{
     DeliverHost, FINDING_LIMIT, FindingChange, NewFinding, ReviewOutcome, ReviewReport,

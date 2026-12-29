@@ -68,6 +68,10 @@ pub struct AgentSession {
     /// review session of a pull request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_review: Option<BranchReview>,
+    /// The proposal that a validation session checks (ARCHITECTURE 8.21).
+    /// `None` for other sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation: Option<Validation>,
     /// The git worktree of the session, when the session has its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
@@ -168,6 +172,19 @@ pub struct BranchReview {
     pub head_oid: String,
 }
 
+/// The commit of a validation session: a session that runs the checks of
+/// the proposal of a deliver run in its sandbox (ARCHITECTURE 8.21).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Validation {
+    /// The id of the deliver run.
+    pub run: String,
+    /// The full commit id that the worktree of the session got.
+    pub head_oid: String,
+    /// The sandbox of the launch plan of the session
+    /// ([`crate::LaunchPlan::enforced_sandbox`]).
+    pub sandbox: String,
+}
+
 /// A git worktree that `bdm` made for one agent session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Worktree {
@@ -186,9 +203,15 @@ pub struct Worktree {
 
 impl AgentSession {
     /// Returns true for a project session: an agent session without a bead
-    /// that is not a review session.
+    /// that is not a review session and not a validation session.
     pub fn is_project(&self) -> bool {
-        self.bead_id.is_empty() && !self.is_review()
+        self.bead_id.is_empty() && !self.is_review() && !self.is_validation()
+    }
+
+    /// Returns true for a validation session: it runs the checks of a
+    /// deliver run. It is not a worker, a reviewer or a coordinator.
+    pub fn is_validation(&self) -> bool {
+        self.validation.is_some()
     }
 
     /// Returns true for a review session: the review of a pull request or
@@ -355,6 +378,13 @@ pub fn session_name_for_review(project_root: &Path, number: u64) -> String {
 /// valid session name ([`is_valid_session_name`]).
 pub fn session_name_for_branch_review(branch: &str) -> String {
     beadmux_tmux::session_name_for(&format!("review-{}", branch.replace('/', "-")))
+}
+
+/// Returns the tmux session name for the checks of the deliver run `run`:
+/// `bdm-checks-` and the run id. The rules of [`session_name_for_bead`]
+/// apply.
+pub fn session_name_for_validation(run: &str) -> String {
+    beadmux_tmux::session_name_for(&format!("checks-{run}"))
 }
 
 /// The start of the directory name of the project root, for a session name
@@ -758,5 +788,34 @@ mod tests {
         let session: AgentSession = serde_json::from_str(json).unwrap();
         assert_eq!(session.name, "bdm-x_1");
         assert!(!serde_json::to_string(&session).unwrap().contains("\"vm\""));
+    }
+
+    #[test]
+    fn a_validation_session_is_not_a_review_and_not_a_project_session() {
+        let json = r#"{
+            "name": "bdm-checks-run-0000000b", "bead_id": "", "agent": "claude",
+            "workdir": "/tree", "agent_session_id": null,
+            "created_at": "2026-12-04T10:00:00Z"
+        }"#;
+        let mut session: AgentSession = serde_json::from_str(json).unwrap();
+        assert!(!session.is_validation());
+        assert!(
+            !serde_json::to_string(&session)
+                .unwrap()
+                .contains("validation")
+        );
+        session.validation = Some(Validation {
+            run: "run-0000000b".to_owned(),
+            head_oid: "c".repeat(40),
+            sandbox: "bubblewrap".to_owned(),
+        });
+        assert!(session.is_validation());
+        assert!(!session.is_project() && !session.is_review());
+        assert_eq!(session_name_for_validation("run-0000000b"), session.name);
+        let text = serde_json::to_string(&session).unwrap();
+        assert_eq!(
+            serde_json::from_str::<AgentSession>(&text).unwrap(),
+            session
+        );
     }
 }

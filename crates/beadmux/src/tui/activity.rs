@@ -240,6 +240,8 @@ fn item_line(item: &Item<'_>, glyph: char, width: u16, week: bool) -> Line<'stat
                 format!("#{}", review.number)
             } else if let Some(review) = &s.branch_review {
                 format!("review {}", review.branch)
+            } else if let Some(validation) = &s.validation {
+                format!("checks {}", validation.run)
             } else if s.is_project() {
                 s.name.clone()
             } else {

@@ -46,6 +46,14 @@ enabled = true          # false: no delegated run starts in this project (bdm de
 max_workers = 2         # the limit of workers of a delegated run at the same time (1 to 8); a .bdm.toml can only make it lower
 max_attempts = 2        # the limit of starts and retries of one bead in a delegated run (1 to 5); a .bdm.toml can only make it lower
 
+# The default has no check. Only the global file sets checks.
+# [[delegate.checks]]
+# name = "test"                    # ASCII letters, digits, "-", "_" and "."
+# command = ["cargo", "test"]      # the program and its arguments; no shell reads them
+# required = true                  # false: the result shows, but it does not prevent ready
+# timeout_secs = 1800              # the time limit in seconds (1 to 14400)
+# project = "/home/me/src/app"     # the absolute path of the project root; without it, the check is for all projects
+
 [promote]
 always_permitted = ["Cargo.lock"]  # the paths that each agent can change also when its bead has expected paths; the default is an empty list
 on_finish = false       # true: the TUI runs `bdm promote` when an agent stops; a .bdm.toml can set false, but not true
@@ -201,6 +209,44 @@ higher: use the options `--max-workers` and `--max-attempts` of
 lower. `bdm` ignores `delegate.enabled = true` and a higher limit in
 `.bdm.toml`, with a warning. To keep a project manual at all times, set
 `delegate.enabled = false`.
+
+Each `[[delegate.checks]]` is one quality gate for the combined change of a
+deliver run:
+
+```toml
+[[delegate.checks]]
+name = "test"
+command = ["cargo", "test", "--workspace"]
+project = "/home/me/src/app"
+
+[[delegate.checks]]
+name = "audit"
+command = ["cargo", "audit"]
+required = false
+timeout_secs = 300
+```
+
+- The combined change is ready only when each required check passed on its
+  exact commit. Without a required check, it is never ready. A result does
+  not count any more after you change the `command` of the check.
+- The checks run code that agents wrote. Thus `bdm` never runs them itself:
+  an agent session with its own worktree runs them in its sandbox. `bdm`
+  refuses to start this session when the sandbox is off (`agent.sandbox =
+  false`), or when the agent has no sandbox that `bdm` can verify, for
+  example OpenCode. The results are a report of that session, not a proof.
+- The sandbox also applies to the commands. A check that needs the network
+  or a path outside the sandbox can fail or show as `could_not_run`.
+- `command` is a list. For a pipe or a variable, put a script in the list,
+  for example `["sh", "-c", "make lint | tee lint.log"]`. A program with a
+  relative path, such as `./check.sh`, comes from the worktree.
+- A check must not change a file that git tracks. Then its result does not
+  count, and the later checks do not run.
+- Only the global file sets the checks: `bdm` ignores `delegate.checks` in
+  `.bdm.toml`, with a warning, because an agent can change that file. The
+  global file is for all projects, so use `project` for a check of one
+  project. The path is the main checkout, not a worktree.
+- Two checks for the same project cannot have the same name. At most 32
+  checks are possible.
 
 The `[[promote.stages]]` settings give the stages for the field `Promote to`
 of a bead. Put the first stage first. This example has two stages:

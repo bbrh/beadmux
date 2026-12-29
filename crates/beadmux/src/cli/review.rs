@@ -290,6 +290,7 @@ mod tests {
                 exit_code: None,
                 review: None,
                 branch_review: None,
+                validation: None,
                 worktree: Some(Worktree {
                     path: "/repo/.bdm/worktrees/bdm-fix".into(),
                     branch: branch.to_owned(),

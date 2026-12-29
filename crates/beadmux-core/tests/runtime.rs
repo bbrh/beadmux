@@ -356,6 +356,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         exit_code: None,
         review: None,
         branch_review: None,
+        validation: None,
         worktree: None,
         wrapper: Some(Vec::new()),
         sandbox: None,
@@ -4544,4 +4545,62 @@ async fn a_branch_review_is_no_session_of_its_bead_and_no_project_session() {
     assert_eq!(removed.branch, BranchOutcome::Kept);
     assert!(!tree.path.exists());
     assert!(git(&env.root, &["branch", "--list", "bug/parser"]).contains("bug/parser"));
+}
+
+#[tokio::test]
+async fn a_validation_session_has_its_own_worktree_the_check_list_and_a_sandbox() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let head = git(&env.root, &["rev-parse", "HEAD"]).trim().to_owned();
+    let check = beadmux_core::CheckConfig {
+        name: "test".to_owned(),
+        command: vec!["touch".to_owned(), "made".to_owned()],
+        required: true,
+        timeout_secs: 60,
+        project: None,
+    };
+    let brief = beadmux_core::ChecksBrief {
+        run: "run-0000000b".to_owned(),
+        head_oid: head.clone(),
+        checks: vec![check],
+    };
+    // With the sandbox off, the start makes no session and no worktree.
+    let mut off = env.config();
+    off.agent.sandbox = false;
+    let runtime = env.open_with(off, Duration::from_secs(1)).await;
+    let refused = runtime
+        .start_validation(&brief, options(None, false))
+        .await
+        .expect_err("a validation without a sandbox");
+    assert!(
+        matches!(refused, CoreError::ValidationSandbox { .. }),
+        "{refused:?}"
+    );
+    assert!(runtime.sessions().borrow().is_empty());
+    assert!(!env.root.join(".bdm/worktrees").exists());
+
+    let mut on = env.config();
+    on.agent.sandbox = true;
+    let runtime = open_sandboxed(&env, on).await;
+    let view = runtime
+        .start_validation(&brief, options(None, false))
+        .await
+        .expect("validation start")
+        .view;
+    let session = &view.session;
+    assert_eq!(session.name, "bdm-checks-run-0000000b");
+    assert!(session.is_validation() && !session.is_project() && !session.is_review());
+    assert_eq!(session.sandbox, Some(true));
+    let tree = session.worktree.clone().expect("worktree");
+    assert_eq!(tree.branch, "");
+    assert_eq!(git(&tree.path, &["rev-parse", "HEAD"]).trim(), head);
+    let state = runtime.worktree_head(&session.name).await.expect("state");
+    assert_eq!(state, (head, 0));
+    let dir = env.paths.session_result_dir(&session.name);
+    let request = beadmux_core::delegate::deliver::CheckRequest::read(&dir)
+        .expect("read")
+        .expect("request");
+    assert_eq!(request.checks, brief.checks);
+    assert_eq!(request.worktree, tree.path);
+    assert!(!tree.path.join("made").exists());
 }
