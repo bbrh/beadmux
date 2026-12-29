@@ -54,6 +54,8 @@ use crate::cli::result::{ResultError, read_result, read_result_file, read_untrus
 use crate::context::{AgentCli, AppContext, check_agent_start, workspace_bd};
 use crate::promotion::read_for_session;
 
+pub mod recovery;
+
 /// The wait after a start before the check for an agent that exited at once.
 const START_CHECK_DELAY: Duration = Duration::from_millis(500);
 
@@ -540,13 +542,8 @@ pub fn check_start(facts: &StartFacts<'_>, request: &StartRequest) -> Result<Sta
     let default_agent = &facts.config.agent.default;
     let coordinator = checked_agent(&request.coordinator, facts.known_agent)?;
     let worker = checked_agent(&request.worker, facts.known_agent)?;
-    let worker_id = worker.agent.as_deref().unwrap_or(default_agent);
-    if mode == RunMode::Implement && facts.config.agent_config(worker_id).actor.is_some() {
-        return Err(format!(
-            "the setting agents.{worker_id}.actor gives a worker another bd actor than the claimant \
-             of the run, and bd then refuses the close of the bead. Remove the setting, or use \
-             another agent for the workers"
-        ));
+    if mode == RunMode::Implement {
+        check_worker_actor(facts.config, &worker)?;
     }
     let goal = match request.goal.as_deref().map(str::trim) {
         Some(goal) if !goal.is_empty() => check_goal(goal).map_err(|error| error.to_string())?,
@@ -578,13 +575,7 @@ fn check_permitted(
     caller: &StepCaller,
     open: Option<&RunRecord>,
 ) -> Result<(), String> {
-    if !config.delegate.enabled {
-        return Err(
-            "delegated runs are off for this project (delegate.enabled = false). \
-             The manual workflow does not change"
-                .to_owned(),
-        );
-    }
+    check_enabled(config)?;
     let operator = caller.check_operator(START_RUN);
     operator.map_err(|error| error.to_string())?;
     match open {
@@ -610,6 +601,31 @@ fn deliver_scope(deliver: &DeliverFacts) -> Result<RunScope, String> {
         ));
     }
     Ok(RunScope { epic: None, beads })
+}
+
+/// Refuses a start when the delegated runs are off.
+fn check_enabled(config: &Config) -> Result<(), String> {
+    if config.delegate.enabled {
+        return Ok(());
+    }
+    Err(
+        "delegated runs are off for this project (delegate.enabled = false). \
+         The manual workflow does not change"
+            .to_owned(),
+    )
+}
+
+/// Refuses an agent choice of the workers with a `bd` actor of its own.
+fn check_worker_actor(config: &Config, worker: &RunAgent) -> Result<(), String> {
+    let id = worker.agent.as_deref().unwrap_or(&config.agent.default);
+    if config.agent_config(id).actor.is_none() {
+        return Ok(());
+    }
+    Err(format!(
+        "the setting agents.{id}.actor gives a worker another bd actor than the claimant \
+         of the run, and bd then refuses the close of the bead. Remove the setting, or use \
+         another agent for the workers"
+    ))
 }
 
 /// The scope of `request` after the checks against the beads of `bd`.
@@ -1018,40 +1034,71 @@ impl<'a> Delegation<'a> {
             deliver: deliver.as_ref(),
         };
         let plan = check_start(&facts, request).map_err(anyhow::Error::msg)?;
+        let worker = (plan.new.mode == RunMode::Implement).then_some(&plan.new.worker);
+        self.check_agents(runtime, Some(&plan.new.coordinator), worker)
+            .await?;
+        if let Some(deliver) = &deliver {
+            self.check_reviewer(runtime, &plan.new.worker, !deliver.checks.is_empty())
+                .await?;
+        }
+        Ok(plan)
+    }
+
+    /// Checks that the agent CLIs of the sessions that start can run.
+    async fn check_agents(
+        &self,
+        runtime: &Runtime,
+        coordinator: Option<&RunAgent>,
+        worker: Option<&RunAgent>,
+    ) -> anyhow::Result<()> {
         let default_agent = &self.config.agent.default;
         let cli = |agent: &RunAgent| {
             let id = agent.agent.as_deref().unwrap_or(default_agent);
             AgentCli::of(self.config, runtime.agents(), id)
                 .ok_or_else(|| format!("no agent definition has the id {id}"))
         };
-        cli(&plan.new.coordinator)
-            .map_err(anyhow::Error::msg)?
-            .check_start()
-            .await
-            .map_err(anyhow::Error::msg)
-            .context("the coordinator cannot start")?;
-        if plan.new.mode == RunMode::Implement {
-            let options = worker_options(&plan.new.worker, (0, 0), None, StartValues::default());
-            check_agent_start(runtime, cli(&plan.new.worker), &options)
+        if let Some(coordinator) = coordinator {
+            cli(coordinator)
+                .map_err(anyhow::Error::msg)?
+                .check_start()
+                .await
+                .map_err(anyhow::Error::msg)
+                .context("the coordinator cannot start")?;
+        }
+        if let Some(worker) = worker {
+            let options = worker_options(worker, (0, 0), None, StartValues::default());
+            check_agent_start(runtime, cli(worker), &options)
                 .await
                 .map_err(anyhow::Error::msg)
                 .context("a worker cannot start")?;
         }
-        if plan.new.mode == RunMode::Deliver {
-            let agent = &plan.new.worker;
-            let checked = cli(agent).map_err(anyhow::Error::msg)?.check_start().await;
-            checked
-                .map_err(anyhow::Error::msg)
-                .context("a reviewer cannot start")?;
-            let id = agent.agent.as_deref().unwrap_or(default_agent);
-            let has_checks = deliver.is_some_and(|deliver| !deliver.checks.is_empty());
-            if let Some(def) = runtime.agents().get(id).filter(|_| has_checks) {
-                let sandbox = self.config.agent.sandbox;
-                check_validation(def, &self.config.agent_config(id), sandbox)
-                    .context("the checks cannot run with the agent of the reviews")?;
-            }
+        Ok(())
+    }
+
+    /// Checks that the agent of the review sessions, and of the validation
+    /// sessions when the project `has_checks`, can run.
+    async fn check_reviewer(
+        &self,
+        runtime: &Runtime,
+        agent: &RunAgent,
+        has_checks: bool,
+    ) -> anyhow::Result<()> {
+        let id = agent.agent.as_deref();
+        let id = id.unwrap_or(&self.config.agent.default);
+        let def = runtime.agents().get(id);
+        let checked = AgentCli::of(self.config, runtime.agents(), id)
+            .with_context(|| format!("no agent definition has the id {id}"))?
+            .check_start()
+            .await;
+        checked
+            .map_err(anyhow::Error::msg)
+            .context("a reviewer cannot start")?;
+        if let Some(def) = def.filter(|_| has_checks) {
+            let sandbox = self.config.agent.sandbox;
+            check_validation(def, &self.config.agent_config(id), sandbox)
+                .context("the checks cannot run with the agent of the reviews")?;
         }
-        Ok(plan)
+        Ok(())
     }
 
     /// The facts for the start of the deliver run of `request`. It writes
@@ -2345,11 +2392,14 @@ pub mod fixtures {
         PublishAuthority, PublishRemote, ReviewEvidence, ReviewState, proposal_branch,
     };
     use beadmux_core::delegate::{
-        BeadEntry, BeadState, Held, HoldReason, RUN_VERSION, RunAgent, RunLimits, RunMode,
-        RunRecord, RunScope, RunState, RunStatus, Selection, Start, WorkerOutcome, WorkerStatus,
+        Action, Attempt, AttemptKind, AttemptPhase, BeadEntry, BeadReport, BeadState, BranchFact,
+        CoordinatorFinding, CoordinatorReport, Finding, GitFacts, Held, HoldReason,
+        PendingQuestion, QuestionState, RUN_VERSION, Reconciliation, Relation, RunAgent, RunLimits,
+        RunMode, RunRecord, RunScope, RunState, RunStatus, SeenSession, Selection, SessionIdentity,
+        Start, TreeFact, WorkerOutcome, WorkerStatus, summarize,
     };
     use beadmux_core::{AgentStatus, Config};
-    use chrono::{DateTime, TimeZone, Utc};
+    use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 
     use super::{
         DeliverFacts, DeliverOptions, DeliverSource, StartFacts, StartPlan, StartRequest,
@@ -2407,6 +2457,141 @@ pub mod fixtures {
             workers: Vec::new(),
             selection: Selection::default(),
             deliver: None,
+        }
+    }
+
+    /// An implement run after a reboot. The coordinator is gone. The bead
+    /// `.1` is verified, a worker lives on `.2`, the worker of `.3` is gone
+    /// and its worktree has changes, another session has the name of the
+    /// worker of `.4`, and the operator took `.5` over. The run has one
+    /// open question. The last visit was 10 minutes after the start.
+    pub fn reconciliation() -> Reconciliation {
+        let mut run = run_record(RunMode::Implement, "bdtest-hkd", None);
+        let at = |minute: i64| now() + TimeDelta::minutes(minute);
+        let identity = |name: &str, minute: i64| SessionIdentity {
+            name: name.to_owned(),
+            started_at: Some(at(minute)),
+            resume_id: None,
+        };
+        run.set_coordinator(identity("bdm-root-demo", 0));
+        run.last_visit = Some(at(10));
+        let seen = |name: &str, minute: i64, status: AgentStatus, in_tmux: bool| SeenSession {
+            identity: identity(name, minute),
+            bead: String::new(),
+            owner: None,
+            status,
+            in_tmux,
+            ended_at: None,
+            worktree: None,
+            is_review: false,
+        };
+        let exited = AgentStatus::Exited { code: None };
+        let mut reports = Vec::new();
+        let mut add = |n: i64, title: &str, state, finding, worker, git, actions| {
+            let id = format!("bdtest-hkd.{n}");
+            let session = format!("bdm-bdtest-hkd_{n}");
+            let mut entry = BeadEntry::new(state, at(n));
+            entry.attempts = 1;
+            entry.session = Some(session.clone());
+            entry.sessions = vec![session.clone()];
+            entry.worktree = Some(PathBuf::from(format!("/repo/.bdm/worktrees/{session}")));
+            entry.branch = Some(format!("bead/{id}"));
+            entry.commit = (state == BeadState::Verified).then(|| "0123abc".to_owned());
+            // The worker of the bead `.n` started 5n minutes after the run.
+            entry.history = vec![Attempt {
+                session: Some(identity(&session, 5 * n)),
+                ..Attempt::new(1, AttemptKind::Start, AttemptPhase::Launched, at(5 * n))
+            }];
+            run.beads.insert(id.clone(), entry);
+            let worker: Option<(AgentStatus, bool)> = worker;
+            reports.push(BeadReport {
+                bead: id,
+                title: title.to_owned(),
+                state,
+                finding,
+                worker: worker.map(|(status, in_tmux)| seen(&session, 5 * n, status, in_tmux)),
+                git,
+                actions,
+            });
+        };
+        add(
+            1,
+            "Login form",
+            BeadState::Verified,
+            Finding::Verified,
+            None,
+            None,
+            vec![],
+        );
+        add(
+            2,
+            "Session store",
+            BeadState::Running,
+            Finding::Working,
+            Some((AgentStatus::Running, true)),
+            None,
+            vec![Action::Attach, Action::Takeover],
+        );
+        add(
+            3,
+            "Logout button",
+            BeadState::Running,
+            Finding::WorkerGone { has_work: true },
+            Some((exited, false)),
+            Some(GitFacts {
+                worktree: TreeFact::Present {
+                    uncommitted: 2,
+                    on_branch: true,
+                },
+                branch: BranchFact::Head {
+                    commit: "4567def".to_owned(),
+                    base: Relation::Has { ahead: 1 },
+                    result: Relation::NotAsked,
+                },
+            }),
+            vec![Action::Restart, Action::Takeover],
+        );
+        add(
+            4,
+            "Password reset",
+            BeadState::Running,
+            Finding::ReusedName {
+                session: "bdm-bdtest-hkd_4".to_owned(),
+            },
+            None,
+            None,
+            vec![Action::Inspect, Action::Takeover],
+        );
+        add(
+            5,
+            "Session expiry",
+            BeadState::Manual,
+            Finding::Manual,
+            None,
+            None,
+            vec![],
+        );
+        let read_at = at(60);
+        let coordinator = seen("bdm-root-demo", 0, exited, false);
+        let mut summary = summarize(&run, &reports, Some(&coordinator), Some(&[]), None, read_at);
+        summary.questions = Some(vec![PendingQuestion {
+            record: "bdtest-q1".to_owned(),
+            bead: Some("bdtest-hkd.2".to_owned()),
+            title: "Which format?".to_owned(),
+            asked_at: at(20),
+            state: QuestionState::Open,
+        }]);
+        Reconciliation {
+            run,
+            read_at,
+            step_active: false,
+            coordinator: CoordinatorReport {
+                finding: CoordinatorFinding::Gone,
+                session: Some(coordinator),
+                actions: vec![Action::ReplaceCoordinator, Action::Handoff],
+            },
+            beads: reports,
+            summary,
         }
     }
 

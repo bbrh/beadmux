@@ -1511,9 +1511,13 @@ fn changes(
             BeadState::Running | BeadState::Verified | BeadState::Failed => {}
         }
         if let Some(bead) = id.and_then(|id| by_id.get(id)) {
-            add(bead.closed_at, id, ChangeKind::BeadClosed);
+            // A change before the start of the run is not a change of the run.
+            let of_run = |at: &DateTime<Utc>| *at >= run.created_at;
+            let closed_at = bead.closed_at.filter(of_run);
+            add(closed_at, id, ChangeKind::BeadClosed);
             if bead.closed_at != Some(bead.updated_at) {
-                add(Some(bead.updated_at), id, ChangeKind::BeadUpdated);
+                let updated_at = Some(bead.updated_at).filter(of_run);
+                add(updated_at, id, ChangeKind::BeadUpdated);
             }
         }
     }

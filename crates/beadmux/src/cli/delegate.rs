@@ -1,7 +1,9 @@
 //! `bdm delegate`: the opt-in delegated runs (ARCHITECTURE 8.21).
 //!
 //! The operator starts and controls a run: `plan`, `implement`, `status`,
-//! `pause`, `resume`, `takeover`, `handoff`, `proposal` and `apply`. The
+//! `pause`, `resume`, `takeover`, `handoff`, `proposal` and `apply`. After a
+//! crash or a reboot, `recover` shows what is left, and the operator goes on
+//! with `replace-coordinator`, `restart`, `adopt` and `settle`. The
 //! coordinator session of the run does its steps: `propose`, `dispatch`,
 //! `verify`, `retry`, `escalate` and `handoff`. The operator starts a deliver
 //! run with `deliver` and refuses its proposal with `reject`. Its coordinator
@@ -38,6 +40,7 @@ use super::agent::{PaneSize, PromptRule, caller, read_prompt};
 use super::result::write_result;
 use super::send;
 use crate::context::AppContext;
+use crate::delegate::recovery::{RecoveryRequest, recovery_json, recovery_text};
 use crate::delegate::{
     Delegation, FixChoice, PublishChoice, REJECT_QUESTION, RuntimeHost, StartRequest, held_json,
     reject_text, status_json, takeover_text,
@@ -317,8 +320,64 @@ pub enum DelegateCommand {
     /// Pause the run: it starts no session and sends no retry and no fix.
     /// The sessions that run continue.
     Pause,
-    /// Continue the paused run.
+    /// Continue the paused run. It starts no session. After a crash or a
+    /// reboot, `recover` shows what is gone and how to continue.
     Resume,
+    /// Show what is left of the run after a crash, a reboot or a pause:
+    /// completed work, active workers, blockers, unresolved checks, pending
+    /// questions, the changes since your last visit, and the commands that
+    /// are possible. It starts nothing. Without an id: the run that is not
+    /// ended.
+    Recover {
+        /// The run id, for example run-0123abcd.
+        run: Option<String>,
+        /// Print one JSON object. It does not count as a visit.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start a new coordinator for the run when its coordinator is gone. The
+    /// earlier coordinator can then do no step of the run.
+    ReplaceCoordinator {
+        /// The pane size of the coordinator, COLUMNSxROWS. The default is
+        /// the terminal size.
+        #[arg(long, value_name = "COLSxROWS")]
+        size: Option<PaneSize>,
+        /// Start the coordinator without a question.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Start a worker again on a bead whose worker is gone, in the same
+    /// worktree and on the same branch. All changes stay. This counts one
+    /// attempt. For an idle worker, use `retry`.
+    Restart {
+        /// The bead id.
+        bead: String,
+        /// The pane size of the worker, COLUMNSxROWS. The default is the
+        /// terminal size.
+        #[arg(long, value_name = "COLSxROWS")]
+        size: Option<PaneSize>,
+        /// Start the worker without a question.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Record the session of an interrupted start as the worker of its bead.
+    /// It starts and stops no session.
+    Adopt {
+        /// The bead id.
+        bead: String,
+        /// Record the worker without a question.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Give a bead with an interrupted step, or with a claim and no worker,
+    /// a clear state in the run. It starts nothing and sends no prompt.
+    Settle {
+        /// The bead id.
+        bead: String,
+        /// Settle the step without a question.
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Take a bead of the run over. The run does not touch it again. Its
     /// session, its worktree and its claim stay. In a deliver run, the
     /// proposal is not ready until you give the bead back with `verify`.
@@ -385,7 +444,8 @@ pub enum DelegateCommand {
         note_file: Option<PathBuf>,
     },
     /// Coordinator: send the idle worker of a bead a follow-up prompt. Each
-    /// retry counts one attempt.
+    /// retry counts one attempt. When the worker is gone, the operator uses
+    /// `restart`.
     Retry {
         /// The bead id.
         bead: String,
@@ -550,6 +610,19 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             let run = delegation.resume().await?;
             println!("The delegated run {} is active again.", run.id);
             Ok(ExitCode::SUCCESS)
+        }
+        DelegateCommand::Recover { run, json } => recovery(&delegation, run.as_deref(), json).await,
+        DelegateCommand::ReplaceCoordinator { size, yes } => {
+            recover(&delegation, RecoveryRequest::ReplaceCoordinator, size, yes).await
+        }
+        DelegateCommand::Restart { bead, size, yes } => {
+            recover(&delegation, RecoveryRequest::Restart(bead), size, yes).await
+        }
+        DelegateCommand::Adopt { bead, yes } => {
+            recover(&delegation, RecoveryRequest::Adopt(bead), None, yes).await
+        }
+        DelegateCommand::Settle { bead, yes } => {
+            recover(&delegation, RecoveryRequest::Settle(bead), None, yes).await
         }
         DelegateCommand::Takeover { bead } => {
             let run = delegation.takeover(&bead).await?;
@@ -1203,6 +1276,58 @@ async fn status(
     Ok(ExitCode::SUCCESS)
 }
 
+/// `bdm delegate recover`. The text counts as a visit of the operator after
+/// the print. The JSON does not: a program reads it.
+async fn recovery(
+    delegation: &Delegation<'_>,
+    run: Option<&str>,
+    json: bool,
+) -> anyhow::Result<ExitCode> {
+    let Some(found) = delegation.recovery(run).await? else {
+        if json {
+            println!("null");
+        } else {
+            println!(
+                "This project has no delegated run that is not ended, so there is nothing to \
+                 recover.\n\
+                 `bdm delegate status` shows the newest run."
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    };
+    if json {
+        let value = serde_json::to_string(&recovery_json(&found))?;
+        println!("{}", escape_json(&value));
+        return Ok(ExitCode::SUCCESS);
+    }
+    print_untrusted(&recovery_text(&found))?;
+    delegation
+        .record_visit(&found)
+        .await
+        .context("cannot record your visit, so the next summary shows these changes again")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A recovery action: shows what it does, asks, and does it with the finding
+/// that the operator saw.
+async fn recover(
+    delegation: &Delegation<'_>,
+    request: RecoveryRequest,
+    size: Option<PaneSize>,
+    yes: bool,
+) -> anyhow::Result<ExitCode> {
+    let plan = delegation.plan_recovery(request).await?;
+    print_untrusted(&plan.summary)?;
+    if !yes && !confirm(plan.question).await? {
+        println!("Nothing changed.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let size = size.unwrap_or_else(PaneSize::of_terminal);
+    let done = delegation.recover(&plan, (size.cols, size.rows)).await?;
+    print_untrusted(&done)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 /// `bdm delegate proposal`.
 async fn proposal(delegation: &Delegation<'_>, path: bool) -> anyhow::Result<ExitCode> {
     let (store, run) = delegation.open_run().await?;
@@ -1632,6 +1757,36 @@ mod tests {
             parse(&["apply"]).unwrap(),
             DelegateCommand::Apply { yes: false }
         ));
+        match parse(&["recover", "run-0123abcd", "--json"]).unwrap() {
+            DelegateCommand::Recover { run, json } => {
+                assert_eq!(run.as_deref(), Some("run-0123abcd"));
+                assert!(json);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            parse(&["replace-coordinator", "--size", "100x30"]).unwrap(),
+            DelegateCommand::ReplaceCoordinator {
+                size: Some(_),
+                yes: false
+            }
+        ));
+        assert!(matches!(
+            parse(&["restart", "x.1", "-y"]).unwrap(),
+            DelegateCommand::Restart { bead, size: None, yes: true } if bead == "x.1"
+        ));
+        assert!(matches!(
+            parse(&["adopt", "x.1"]).unwrap(),
+            DelegateCommand::Adopt { bead, yes: false } if bead == "x.1"
+        ));
+        assert!(matches!(
+            parse(&["settle", "x.1", "--yes"]).unwrap(),
+            DelegateCommand::Settle { bead, yes: true } if bead == "x.1"
+        ));
+        usage_error(&["restart"]);
+        usage_error(&["settle"]);
+        usage_error(&["adopt"]);
+        usage_error(&["replace-coordinator", "x.1"]);
         usage_error(&["takeover"]);
         usage_error(&["pause", "run-0123abcd"]);
         usage_error(&["nope"]);

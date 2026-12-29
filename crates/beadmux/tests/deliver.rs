@@ -1321,6 +1321,44 @@ fn an_escalated_bead_makes_no_remote_call_at_the_publish() {
     fx.assert_no_remote_call();
 }
 
+/// bdd-qqlz has the recovery of a deliver run. The operator control works.
+#[test]
+fn no_command_recovers_a_deliver_run_and_the_operator_control_works() {
+    let fx = Fixture::prepared(TWO_FILES, false);
+    fx.make_ready();
+    let id = fx.run_id();
+    let run = || fx.runs().load(&id).expect("run record");
+    let before = (run(), fx.proposal(), fx.status());
+    for args in [
+        &["recover"] as &[&str],
+        &["recover", "--json"],
+        &["recover", &id],
+        &["replace-coordinator", "--yes"],
+        &["restart", "t-e.1", "--yes"],
+        &["adopt", "t-e.1", "--yes"],
+        &["settle", "t-e.1", "--yes"],
+    ] {
+        let output = fx.bdm(&[&["delegate"], args].concat());
+        assert_refused(&output, "bdm cannot recover a deliver run for now");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+    assert_eq!((run(), fx.proposal(), fx.status()), before);
+
+    let paused = fx.bdm_ok(&["delegate", "pause"]);
+    assert!(paused.contains("sends no fix"), "{paused}");
+    assert_eq!(fx.status()["state"], "paused");
+    fx.bdm_ok(&["delegate", "resume"]);
+    assert_eq!(fx.status()["state"], "active");
+    fx.bdm_ok(&["delegate", "takeover", "t-e.1"]);
+    assert_eq!(fx.reasons(), ["bead_manual"]);
+    let ended = fx.bdm_from(COORDINATOR, &["delegate", "handoff"]);
+    assert!(stdout_of(&ended, &["delegate", "handoff"]).contains(&id));
+    let ended = run();
+    assert_eq!(ended.state, RunState::HandedOff);
+    assert_eq!(ended.beads["t-e.1"].state, BeadState::Manual);
+    assert_eq!((ended.last_visit, ended.replaced), (None, Vec::new()));
+}
+
 #[test]
 fn only_the_operator_gives_a_bead_back_after_a_takeover() {
     let fx = Fixture::prepared(TWO_FILES, true);
