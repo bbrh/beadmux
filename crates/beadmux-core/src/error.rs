@@ -438,11 +438,12 @@ pub enum CoreError {
         status: AgentStatus,
     },
     /// The caller of a command is a helper session: a session with an owner
-    /// (ARCHITECTURE 8.20). A helper session cannot start or control agent
-    /// sessions, so the command does nothing.
+    /// (ARCHITECTURE 8.20). The command does nothing. The text names each
+    /// command that runs `Runtime::check_caller`.
     #[error(
         "the agent session {caller} is a helper session of {owner}. \
-         A helper session cannot start or control agent sessions"
+         A helper session cannot run these bdm commands: start, review, send, stop, resume, \
+         remove, pull-root, set (with a change)"
     )]
     HelperCaller {
         /// The session name of the caller, from `BDM_SESSION`.

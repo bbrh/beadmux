@@ -600,8 +600,9 @@ For files that each task can change, for example `Cargo.lock`, use the setting
   The agent of the owner waits for a helper session with
   `bdm wait <session>`, and sends a follow-up prompt to an idle helper
   session with `bdm send <session> --file <file>` (see
-  [Commands](#commands)). A helper session cannot send prompts. See
-  ARCHITECTURE 8.20.
+  [Commands](#commands)). A helper session cannot run `bdm start`,
+  `bdm review`, `bdm send`, `bdm stop`, `bdm resume`, `bdm remove`,
+  `bdm pull-root`, or `bdm set` with a change. See ARCHITECTURE 8.20.
 - The result of a helper session. The first prompt of a helper session
   ends with a note: when the work is complete, the agent writes its full
   result to its result file `<data>/sessions/<name>/result/result.md` with

@@ -603,7 +603,7 @@ async fn stop_keeps_the_record_and_resume_starts_it_again() {
 
     std::fs::remove_file(env.argv_file("bdm-t_1")).expect("remove argv");
     let resumed = runtime
-        .resume_agent("bdm-t_1", (90, 20))
+        .resume_agent("bdm-t_1", (90, 20), None)
         .await
         .expect("resume");
     assert!(resumed.is_live());
@@ -624,7 +624,7 @@ async fn stop_keeps_the_record_and_resume_starts_it_again() {
     assert!(stored[0].resumed_at.is_some());
     assert_eq!(stored[0].ended_at, None);
     assert!(matches!(
-        runtime.resume_agent("bdm-t_1", (80, 24)).await,
+        runtime.resume_agent("bdm-t_1", (80, 24), None).await,
         Err(CoreError::SessionLive { .. })
     ));
 }
@@ -682,7 +682,7 @@ async fn a_custom_name_stays_after_a_stop_a_resume_and_a_new_runtime() {
 
     runtime.stop_agent("bdm-t_1").await.expect("stop");
     runtime
-        .resume_agent("bdm-t_1", (80, 24))
+        .resume_agent("bdm-t_1", (80, 24), None)
         .await
         .expect("resume");
     // A new runtime is a new start of bdm.
@@ -1275,7 +1275,7 @@ async fn a_codex_start_has_no_session_id_and_resumes_the_last_session() {
     runtime.stop_agent("bdm-t_1").await.expect("stop");
     std::fs::remove_file(env.argv_file("bdm-t_1")).expect("remove argv");
     runtime
-        .resume_agent("bdm-t_1", (80, 24))
+        .resume_agent("bdm-t_1", (80, 24), None)
         .await
         .expect("resume");
     let argv = env.wait_argv("bdm-t_1").await;
@@ -1318,7 +1318,7 @@ async fn an_opencode_resume_finds_the_session_id_and_opens_that_session() {
     runtime.stop_agent("bdm-t_1").await.expect("stop");
     std::fs::remove_file(env.argv_file("bdm-t_1")).expect("remove argv");
     let resumed = runtime
-        .resume_agent("bdm-t_1", (80, 24))
+        .resume_agent("bdm-t_1", (80, 24), None)
         .await
         .expect("resume");
     assert_eq!(
@@ -1406,7 +1406,7 @@ async fn an_opencode_resume_without_a_session_fails_and_keeps_the_last_output() 
     })
     .await;
 
-    match runtime.resume_agent("bdm-t_1", (80, 24)).await {
+    match runtime.resume_agent("bdm-t_1", (80, 24), None).await {
         Err(CoreError::SessionIdNotFound {
             name,
             agent,
@@ -1451,7 +1451,7 @@ async fn a_failed_session_list_gives_its_error() {
         matches!(s, AgentStatus::Exited { .. })
     })
     .await;
-    match runtime.resume_agent("bdm-t_1", (80, 24)).await {
+    match runtime.resume_agent("bdm-t_1", (80, 24), None).await {
         Err(CoreError::SessionIdNotFound { reason, .. }) => {
             assert!(
                 reason.ends_with("session list --format json: Error: no database"),
@@ -1617,7 +1617,10 @@ async fn a_resume_gives_the_model_of_the_start_again() {
 
         runtime.stop_agent(name).await.expect("stop");
         std::fs::remove_file(env.argv_file(name)).expect("remove argv");
-        let resumed = runtime.resume_agent(name, (80, 24)).await.expect("resume");
+        let resumed = runtime
+            .resume_agent(name, (80, 24), None)
+            .await
+            .expect("resume");
         assert_eq!(resumed.session.model.as_deref(), expected);
         let argv = env.wait_argv(name).await;
         assert_eq!(arg_after(&argv, "--model"), expected, "{argv:?}");
@@ -1657,7 +1660,10 @@ async fn a_resume_gives_the_effort_of_the_start_again() {
 
         runtime.stop_agent(name).await.expect("stop");
         std::fs::remove_file(env.argv_file(name)).expect("remove argv");
-        let resumed = runtime.resume_agent(name, (80, 24)).await.expect("resume");
+        let resumed = runtime
+            .resume_agent(name, (80, 24), None)
+            .await
+            .expect("resume");
         assert_eq!(resumed.session.effort.as_deref(), expected);
         let argv = env.wait_argv(name).await;
         assert_eq!(arg_after(&argv, "--effort"), expected, "{argv:?}");
@@ -1803,7 +1809,10 @@ async fn an_unlock_holds_for_one_run_of_a_project_session() {
     // An ordinary resume locks the session again.
     runtime.stop_agent(&name).await.expect("stop");
     std::fs::remove_file(env.argv_file(&name)).expect("remove argv");
-    let locked = runtime.resume_agent(&name, (80, 24)).await.expect("resume");
+    let locked = runtime
+        .resume_agent(&name, (80, 24), None)
+        .await
+        .expect("resume");
     assert_eq!(locked.session.root_lock, Some(LockState::Locked));
     assert!(has_lock_note(&env.wait_argv(&name).await));
 }
@@ -1934,7 +1943,10 @@ async fn a_project_session_runs_in_the_project_root_without_a_bead() {
     // A resume keeps the permission checks and the system prompt too.
     runtime.stop_agent(name).await.expect("stop");
     std::fs::remove_file(env.argv_file(name)).expect("remove argv");
-    runtime.resume_agent(name, (80, 24)).await.expect("resume");
+    runtime
+        .resume_agent(name, (80, 24), None)
+        .await
+        .expect("resume");
     let argv = env.wait_argv(name).await;
     assert_eq!(arg_after(&argv, "--resume"), Some(uuid.as_str()));
     assert_eq!(arg_after(&argv, "--permission-mode"), Some("default"));
@@ -2046,7 +2058,10 @@ async fn a_project_session_gets_the_prompt_of_the_caller() {
     // A resume gives no prompt, but the system prompt again.
     runtime.stop_agent(&name).await.expect("stop");
     std::fs::remove_file(env.argv_file(&name)).expect("remove argv");
-    runtime.resume_agent(&name, (80, 24)).await.expect("resume");
+    runtime
+        .resume_agent(&name, (80, 24), None)
+        .await
+        .expect("resume");
     let argv = env.wait_argv(&name).await;
     assert_eq!(arg_after(&argv, "--resume"), Some(uuid.as_str()));
     assert_eq!(
@@ -2158,7 +2173,7 @@ async fn a_project_session_as_the_caller_owns_the_new_session() {
         .await
         .expect("stop the helper");
     let resumed = runtime
-        .resume_agent(&helper.name, (80, 24))
+        .resume_agent(&helper.name, (80, 24), None)
         .await
         .expect("resume the helper");
     assert!(resumed.session.resumed_at.is_some());
@@ -2236,6 +2251,12 @@ async fn a_helper_session_as_the_caller_starts_nothing() {
             "{result:?}"
         );
     }
+
+    let resumed = runtime.resume_agent(&owner, (80, 24), Some(&helper)).await;
+    assert!(
+        matches!(&resumed, Err(CoreError::HelperCaller { .. })),
+        "{resumed:?}"
+    );
 
     // No tmux session, no record, no worktree and no launch files exist
     // after the refused starts.
@@ -2508,7 +2529,7 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     let moved = env.root.join("moved-tree");
     std::fs::rename(&second_tree.path, &moved).expect("move the worktree");
     let err = runtime
-        .resume_agent("bdm-t_1-2", (80, 24))
+        .resume_agent("bdm-t_1-2", (80, 24), None)
         .await
         .expect_err("resume without the directory");
     assert!(
@@ -2517,7 +2538,7 @@ async fn start_with_a_worktree_runs_the_agent_in_a_new_branch() {
     );
     std::fs::rename(&moved, &second_tree.path).expect("move back");
     runtime
-        .resume_agent("bdm-t_1-2", (80, 24))
+        .resume_agent("bdm-t_1-2", (80, 24), None)
         .await
         .expect("resume in the worktree");
     let branches = git(&env.root, &["branch", "--list", "bead/*"]);
@@ -3062,7 +3083,7 @@ async fn a_project_session_shows_the_changes_of_the_project_root_since_its_start
     // An exited session has no changes, and a resume is a new start.
     runtime.stop_agent(&first).await.expect("stop");
     assert_eq!(changes(&runtime, &first), None);
-    let resumed = runtime.resume_agent(&first, (80, 24)).await;
+    let resumed = runtime.resume_agent(&first, (80, 24), None).await;
     assert!(resumed.expect("resume").session.root_start.is_some());
     runtime.refresh_worktrees().await;
     assert_eq!(changes(&runtime, &first), None);
@@ -3171,7 +3192,7 @@ async fn the_default_setting_outside_git_starts_in_the_project_root_with_a_warni
     // A resume stays in the directory of the record.
     runtime.stop_agent("bdm-t_1").await.expect("stop");
     let resumed = runtime
-        .resume_agent("bdm-t_1", (80, 24))
+        .resume_agent("bdm-t_1", (80, 24), None)
         .await
         .expect("resume");
     assert_eq!(resumed.session.workdir, env.root);
@@ -3789,7 +3810,7 @@ async fn a_sandboxed_worktree_session_runs_through_agent_exec_with_narrow_write_
     std::fs::remove_file(&plan_path).expect("remove plan");
     std::fs::remove_file(env.argv_file("bdm-t_1")).expect("remove argv");
     let resumed = runtime
-        .resume_agent("bdm-t_1", (80, 24))
+        .resume_agent("bdm-t_1", (80, 24), None)
         .await
         .expect("resume");
     assert_eq!(resumed.session.sandbox, Some(true));
@@ -3804,7 +3825,7 @@ async fn a_sandboxed_worktree_session_runs_through_agent_exec_with_narrow_write_
     config.agent.sandbox = false;
     let open = open_sandboxed(&env, config).await;
     let resumed = open
-        .resume_agent("bdm-t_1", (80, 24))
+        .resume_agent("bdm-t_1", (80, 24), None)
         .await
         .expect("resume without the sandbox");
     // The view comes from the store: the record keeps the sandbox of the
@@ -3932,7 +3953,7 @@ async fn a_sandboxed_session_does_not_count_the_mount_point_files_of_its_sandbox
     config.agent.sandbox = false;
     let open = open_sandboxed(&env, config).await;
     let resumed = open
-        .resume_agent("bdm-t_1", (80, 24))
+        .resume_agent("bdm-t_1", (80, 24), None)
         .await
         .expect("resume without the sandbox");
     assert_eq!(resumed.session.sandbox, Some(false));
@@ -4429,7 +4450,10 @@ async fn a_branch_review_is_no_session_of_its_bead_and_no_project_session() {
 
     // A resume keeps the branch review.
     runtime.stop_agent(&name).await.expect("stop");
-    let resumed = runtime.resume_agent(&name, (80, 24)).await.expect("resume");
+    let resumed = runtime
+        .resume_agent(&name, (80, 24), None)
+        .await
+        .expect("resume");
     assert_eq!(resumed.session.branch_review.as_ref(), Some(&review));
     assert_eq!(resumed.session.workdir, tree.path);
 

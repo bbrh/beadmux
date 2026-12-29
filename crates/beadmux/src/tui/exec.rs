@@ -507,7 +507,7 @@ impl Executor {
             }
             Cmd::ResumeAgent { name, size } => {
                 self.spawn_agent_job(move |rt, tx| async move {
-                    let msg = match rt.resume_agent(&name, size).await {
+                    let msg = match rt.resume_agent(&name, size, None).await {
                         Ok(view) => Msg::AgentStarted {
                             view: Box::new(view),
                             warnings: Vec::new(),

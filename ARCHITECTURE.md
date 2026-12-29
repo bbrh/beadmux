@@ -4276,13 +4276,22 @@ the last monitor tick:
   tmux session, no record and no worktree. `bdm start` also runs the check
   before it claims the bead, `bdm review <number>` before it runs `gh`, and
   `bdm review --branch` before it runs git.
-- The other commands of a caller use the same function.
+- These commands run the check: `bdm start`, `bdm review`, `bdm send`,
+  `bdm stop`, `bdm resume`, `bdm remove`, `bdm pull-root` (8.29), and
+  `bdm set` with a change (8.25). For a helper session as the caller, each
+  of them fails with `CoreError::HelperCaller` and changes nothing. The
+  error text names the same commands.
+- `Runtime::resume_agent` gets the caller and runs the check, because a
+  resume starts an agent. `bdm stop` and `bdm remove` run it before they
+  look for the target. `bdm resume --unlock` refuses each agent session as
+  the caller, with a different error (8.29).
 - A helper session in the project root is a project session with an owner.
   Its start does not need `allow_more` (`--another`): the owner is a live
   project session, so the test for a live project session (8.12) would
   always refuse.
 - The TUI does not read `BDM_SESSION`. `P`, `t`, `w` and `S` start sessions
-  without an owner, because the operator starts them.
+  without an owner, because the operator starts them. `x`, `r` and `D` run no
+  check.
 - The TUI shows the row of a helper session in the project root below the
   row of its owner, and the Agent view shows `helper of <owner>` (9.7). A
   branch review session with an owner (`bdm review --branch`, 8.17) is a
