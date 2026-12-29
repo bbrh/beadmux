@@ -402,7 +402,7 @@ fn set_holds(record: &mut ProposalRecord, mut holds: Vec<Hold>) {
 
 /// The commit of the base branch when it is not the commit of the record. A
 /// base branch that does not exist now keeps the last value.
-async fn moved_base(root: &Path, base: &BaseRevision) -> Result<Option<String>> {
+pub(super) async fn moved_base(root: &Path, base: &BaseRevision) -> Result<Option<String>> {
     match base_head(root, &base.branch).await {
         Ok(head) => Ok((head.commit != base.commit).then_some(head.commit)),
         Err(CoreError::MissingBaseBranch(_)) => Ok(base.moved_to.clone()),

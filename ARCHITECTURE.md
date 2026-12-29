@@ -4873,6 +4873,45 @@ evidence (`CheckEvidence`) names the commit, the session and the sandbox,
 and its text says who reported it. The verdict counts only a result of the
 present head and of the present command of the check.
 
+**The summary and the publishing of a deliver run** (`deliver/summary.rs`,
+`deliver/publish.rs`). `Publisher::summary` writes `summary.md` in the run
+directory. It makes no remote call. The same text goes to the pull request, so
+it has no output of a check and no path of this computer. `deliver/public.rs`
+cleans each text from `bd` and from an agent: it removes the hidden
+characters, escapes Markdown, and puts a space in a mention, a reference such
+as `#1` and a web address. Thus the text notifies nobody and closes no issue.
+
+The operator authorizes the publishing one time, at the start of the run
+(`authorize`, `PublishAuthority` in `deliver.json`): the remote name, its push
+URL and the target branch. The authorization also covers later commits of the
+proposal. `Publisher::publish` holds the step lock of the run:
+
+1. The run is active, the authorization exists, the proposal is ready, and
+   `git remote get-url --push --all` gives exactly the authorized URL. Before
+   this, `bdm` makes no remote call, also no read. The URL must be the address
+   of a GitHub repository, without a login. Each `gh` call names this
+   repository.
+2. `gh pr list` for the proposal branch, in all states. A closed or merged pull
+   request gives the hold `pull_request_closed`, and `bdm` opens no second one.
+   A later publish removes the hold when the pull request is open again. An
+   open pull request to another target is refused.
+3. `git ls-remote` of the authorized URL. A remote branch with a commit that is
+   not in the proposal is refused.
+4. The hook rule of a promotion (8.27): with an active `pre-push` or
+   `reference-transaction` hook, `bdm` stops. The message has the command for a
+   push by the operator. After that push, `bdm` continues without a push.
+5. `bdm` reads the facts and computes the verdict again. Then it pushes the
+   exact commit to the proposal branch at the authorized URL, without force.
+6. `gh api` changes the title and the text of the open pull request, or `gh pr
+   create` opens one.
+7. Each bead gets the comment `PR: <url>` one time (8.15). A failed comment is
+   a warning, and the next publish tries it again.
+
+`Publication` has the steps that are done and the error of the last try. A
+retry also reads the remote branch and the pull requests, so a process that
+stops before a write of the record gives no second pull request. `bdm` never
+pushes the target branch and never merges the pull request.
+
 **The Delegate window.** `O` calls `App::open_delegate`. With
 `delegate.enabled = false`, the key shows a message and opens no window.
 Else the window opens and the executor reads the run (`DelegateCmd::Open`).
@@ -7820,7 +7859,7 @@ not change the panel.
 | `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2), and the last sort mode of the tree and the value of `beads.sort` at the write (7.4). | `bdm`. |
 | `<data>/projects/<hash>/journal.json` | The last events journal record that `BeadsSync` got in one workspace. The journal follow of the next start begins after it (7.3). | `bdm`. |
 | `<data>/projects/<hash>/pull/` | The request for a pull of the project root (8.29): `request.json`, `answer.json`, and the lock files `request.lock` and `tui.lock`. | `bdm pull-root`, `bdm`. |
-| `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, and the lock files `run.lock` and `step.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
+| `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, the proposal record `deliver.json` and the summary `summary.md` of a deliver run, and the lock files `run.lock` and `step.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
 | `<data>/sessions/<name>/plugin/` | The Claude Code plugin `bdm` of a project session, with the skill `harvest` (8.12). Each start and each resume writes the files again. | `bdm`. |
 | `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed or a wrapped session (8.18): the argv, the variables and the names that pass (8.13). | `bdm`. |

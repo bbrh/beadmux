@@ -37,6 +37,8 @@ use beadmux_beads::BeadsError;
 use crate::error::CoreError;
 use crate::pull_request::PullRequestError;
 
+use deliver::NotReadyReason;
+
 pub use dispatch::{
     Checks, DispatchReport, Launched, NotStarted, RetryReport, RunStatus, Started, Steps,
     VerifyReport, WorkerHost, WorkerRequest, WorkerStatus, handoff, pause, resume,
@@ -292,7 +294,102 @@ pub enum DelegateError {
     /// A fix is not usable.
     #[error("{0}")]
     InvalidFix(String),
-    /// A git command of a deliver run failed.
+    /// The deliver run names no source run.
+    #[error("the delegated run {id} names no source run")]
+    NoSourceRun {
+        /// The run id.
+        id: String,
+    },
+    /// The operator gave no permission to publish.
+    #[error(
+        "the operator did not authorize the delegated run {id} to publish, so its proposal stays \
+         local. Only the start of a run can give this permission"
+    )]
+    NotAuthorized {
+        /// The run id.
+        id: String,
+    },
+    /// The remote or the target branch is not usable for a pull request.
+    #[error("bdm cannot publish to the remote {remote}: {reason}")]
+    PublishTarget {
+        /// The name of the remote.
+        remote: String,
+        /// The cause.
+        reason: String,
+    },
+    /// The remote does not have the URL of the authorization any more.
+    #[error(
+        "git pushes to {found} for the remote {remote}, but the operator authorized {expected}. \
+         bdm pushed nothing"
+    )]
+    RemoteChanged {
+        /// The name of the remote.
+        remote: String,
+        /// The authorized URL.
+        expected: String,
+        /// The present URLs.
+        found: String,
+    },
+    /// Only a ready proposal goes to the remote.
+    #[error(
+        "the proposal is not ready, so bdm does not publish it:{}",
+        reason_lines(reasons)
+    )]
+    ProposalNotReady {
+        /// All reasons.
+        reasons: Vec<NotReadyReason>,
+    },
+    /// The push would run hooks on the host.
+    #[error(
+        "git would run hooks on this computer: {}. bdm runs no code of the repository outside a \
+         sandbox and pushed nothing. To accept the hooks, push the commit yourself with `git \
+         push {remote} {commit}:refs/heads/{branch}`, then publish again",
+        hooks.join(", ")
+    )]
+    PublishHooks {
+        /// The hooks.
+        hooks: Vec<String>,
+        /// The name of the remote.
+        remote: String,
+        /// The commit of the proposal.
+        commit: String,
+        /// The proposal branch.
+        branch: String,
+    },
+    /// The remote proposal branch has work that the proposal does not have.
+    #[error(
+        "the remote branch {branch} is at the commit {found}, which is not in the proposal. bdm \
+         does not overwrite it. Examine the remote branch"
+    )]
+    RemoteBranchMoved {
+        /// The proposal branch.
+        branch: String,
+        /// The commit of the remote branch.
+        found: String,
+    },
+    /// The open pull request goes to another branch than the authorized one.
+    #[error(
+        "the pull request {url} goes to the branch {found}, but the operator authorized {target}. \
+         bdm did not change it"
+    )]
+    PullRequestTarget {
+        /// The web address.
+        url: String,
+        /// The target branch of the pull request.
+        found: String,
+        /// The authorized target branch.
+        target: String,
+    },
+    /// GitHub does not list the pull request of the record.
+    #[error(
+        "GitHub does not list the pull request {url} of the proposal. bdm does not open a second \
+         one"
+    )]
+    PullRequestGone {
+        /// The web address in the record.
+        url: String,
+    },
+    /// A git command or a `gh` command of a deliver run failed.
     #[error(transparent)]
     Git(#[from] PullRequestError),
     /// The step needs an active run, and the operator paused the run.
@@ -417,6 +514,15 @@ fn problem_lines(problems: &[String]) -> String {
     problems
         .iter()
         .map(|problem| format!("\n- {problem}"))
+        .collect()
+}
+
+/// The reasons against a proposal, each on a line of its own. A reason can
+/// have text of an agent.
+fn reason_lines(reasons: &[NotReadyReason]) -> String {
+    reasons
+        .iter()
+        .map(|reason| format!("\n- {}", text::printable(&reason.to_string())))
         .collect()
 }
 

@@ -25,7 +25,7 @@ const NAMES: [&str; 6] = [
 ];
 /// The hooks that a push runs: git also writes the remote branch
 /// `refs/remotes/origin/<branch>`.
-pub(super) const PUSH_HOOKS: [&str; 2] = ["pre-push", "reference-transaction"];
+pub(crate) const PUSH_HOOKS: [&str; 2] = ["pre-push", "reference-transaction"];
 /// The hook that the update of a local branch runs.
 pub(super) const REF_HOOKS: [&str; 1] = ["reference-transaction"];
 
@@ -502,14 +502,80 @@ impl<R: Runner> Repo<'_, R> {
         Ok(parents)
     }
 
-    /// Pushes the commit to the branch on `origin`, and nothing else.
-    pub async fn push(&self, commit: &str, branch: &str) -> Result<()> {
+    /// The URLs that a push to the remote `name` uses, with the settings
+    /// `pushurl`, `insteadOf` and `pushInsteadOf`. `None`: the repository
+    /// has no such remote. It makes no remote call.
+    pub async fn push_urls(&self, name: &str) -> Result<Option<Vec<String>>> {
+        let names = self.text(&["remote"]).await?;
+        if name.starts_with('-') || !names.lines().any(|line| line == name) {
+            return Ok(None);
+        }
+        let args = ["remote", "get-url", "--push", "--all", name];
+        let text = self.text(&args).await?;
+        Ok(Some(text.lines().map(str::to_owned).collect()))
+    }
+
+    /// True when git uses the URL `url` in a command line as it is. A
+    /// remote with this name, or a setting `insteadOf` or `pushInsteadOf`
+    /// that matches, gives another address.
+    pub async fn is_final_url(&self, url: &str) -> Result<bool> {
+        let args = [
+            "config",
+            "-z",
+            "--get-regexp",
+            r"^(remote\..*|url\..*\.(push)?insteadof)$",
+        ];
+        let text = self.answer(&args).await?.unwrap_or_default();
+        let named = format!("remote.{url}.");
+        Ok(!text.split('\0').any(|entry| {
+            // The name of a setting is in lowercase, the part in the middle
+            // is as in the file.
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+            let same = key.starts_with(&format!("url.{value}."));
+            key.starts_with(&named)
+                || (key.starts_with("url.") && !value.is_empty() && url.starts_with(value) && !same)
+        }))
+    }
+
+    /// The commit of the branch at the address `url`. It writes no ref and
+    /// gets no commit.
+    pub async fn remote_head(&self, url: &str, branch: &str) -> Result<Option<String>> {
+        let name = format!("refs/heads/{branch}");
+        let text = self.text(&["ls-remote", "--refs", url, &name]).await?;
+        let mut found = parse_refs(&text).filter(|(_, name)| *name == branch);
+        Ok(found.next().map(|(oid, _)| oid.to_owned()))
+    }
+
+    /// The first line of the message of each of `commits`, by commit id.
+    pub async fn subjects_of(&self, commits: &[String]) -> Result<BTreeMap<String, String>> {
+        if commits.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let mut args = vec![
+            "log",
+            "--no-walk=unsorted",
+            "--no-show-signature",
+            "-z",
+            "--format=%H %s",
+        ];
+        args.extend(commits.iter().map(String::as_str));
+        args.push("--");
+        let text = self.text(&args).await?;
+        let lines = text.split('\0').filter_map(|line| line.split_once(' '));
+        Ok(lines
+            .map(|(commit, subject)| (commit.to_owned(), subject.to_owned()))
+            .collect())
+    }
+
+    /// Pushes the commit to the branch on `remote`, a name or a URL, and
+    /// nothing else. It never forces: git refuses a branch with other work.
+    pub async fn push(&self, remote: &str, commit: &str, branch: &str) -> Result<()> {
         let refspec = format!("{commit}:refs/heads/{branch}");
         let args = [
             "push",
             "--no-follow-tags",
             "--recurse-submodules=no",
-            REMOTE,
+            remote,
             &refspec,
         ];
         let call = Call {

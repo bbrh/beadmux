@@ -31,7 +31,7 @@ use crate::promote::{SessionPromotion, Via};
 use crate::pull_request::{self, PullRequest, PullRequestError, Runner};
 use crate::runtime::{SessionView, locks};
 use crate::session::model::AgentStatus;
-use crate::worktree::WorktreeState;
+use crate::worktree::{REMOTE, WorktreeState};
 use evaluator::Subject;
 pub use evaluator::{Doubt, Evaluator, EvaluatorConfig};
 use host::{CommitChecks, PullState};
@@ -796,7 +796,7 @@ async fn check<R: Runner>(
         if open.is_some() {
             ready.keep_pull(place).await?;
         }
-        repo.push(commit, source).await?;
+        repo.push(REMOTE, commit, source).await?;
         return waits(Wait::Checks);
     }
     if checks == Some(CommitChecks::Pending) {
@@ -941,7 +941,7 @@ async fn move_work<R: Runner>(
     let text = pull_request::body(&pr.bead_id, &pr.description, subjects.lines());
     ready.keep_pull(place).await?;
     Ok(Outcome::PullRequest(
-        pull_request::create(runner, &pr, text).await?,
+        pull_request::create(runner, &pr, None, text).await?,
     ))
 }
 

@@ -12,12 +12,19 @@
 //! - [`fix`]: the fixes of the workers.
 //! - [`record`]: the proposal record and its store.
 //! - [`verdict`]: the ready verdict. No I/O.
+//! - [`facts`]: the present facts for the verdict.
+//! - [`summary`]: the text for the operator and for the pull request.
+//! - [`publish`]: the push of the proposal branch and its pull request.
 
 pub mod checks;
+pub mod facts;
 pub mod fix;
 pub mod integrate;
+mod public;
+pub mod publish;
 pub mod record;
 pub mod review;
+pub mod summary;
 pub mod verdict;
 
 use crate::delegate::run::{RunMode, RunRecord, RunState};
@@ -27,8 +34,10 @@ pub use checks::{
     CheckEntry, CheckExit, CheckReport, CheckRequest, TreeState, ValidationHost, ValidationOutcome,
     ValidationReport, ValidationRequest, ValidationSession,
 };
+pub use facts::{ProposalDecision, ProposalFacts};
 pub use fix::{FixReport, FixRequest};
 pub use integrate::{Integration, IntegrationInput, IntegrationReport, integrate, prepare};
+pub use publish::{PublishInput, PublishReport, Published, Publisher, SummaryReport, authorize};
 pub use record::{
     BaseRevision, BeadFix, CheckEvidence, CheckResult, Finding, FindingState, Hold, HoldKind,
     NewProposal, PROPOSAL_VERSION, PendingMove, ProposalBead, ProposalRecord, ProposalStore,
@@ -39,6 +48,7 @@ pub use review::{
     DeliverHost, FINDING_LIMIT, FindingChange, NewFinding, ReviewOutcome, ReviewReport,
     ReviewRequest, ReviewSession, SessionResult,
 };
+pub use summary::{SUMMARY_FILE, Summary};
 pub use verdict::{NotReadyReason, Verdict, VerdictInput, participants, verdict};
 
 /// The step needs a deliver run that is not ended.

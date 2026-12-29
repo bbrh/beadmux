@@ -410,6 +410,19 @@ fn review_reason(input: &VerdictInput<'_>) -> Option<NotReadyReason> {
     }
 }
 
+/// The last result of `check` at the present head with its present command.
+/// This result decides.
+pub(super) fn current_check<'a>(
+    proposal: &'a ProposalRecord,
+    check: &CheckConfig,
+) -> Option<&'a CheckEvidence> {
+    proposal.checks.iter().rev().find(|found| {
+        found.name == check.name
+            && found.command == check.command
+            && proposal.is_head(&found.commit)
+    })
+}
+
 /// Why the required check `required` prevents ready. Only a result of its
 /// present command counts.
 fn check_reason(proposal: &ProposalRecord, required: &CheckConfig) -> Option<NotReadyReason> {
@@ -422,18 +435,13 @@ fn check_reason(proposal: &ProposalRecord, required: &CheckConfig) -> Option<Not
     let Some(last) = results.last() else {
         return Some(NotReadyReason::CheckMissing { name });
     };
-    let mut current = results
-        .iter()
-        .rev()
-        .filter(|check| proposal.is_head(&check.commit))
-        .peekable();
-    if current.peek().is_none() {
+    if !results.iter().any(|check| proposal.is_head(&check.commit)) {
         return Some(NotReadyReason::CheckStale {
             name,
             commit: last.commit.clone(),
         });
     }
-    let Some(check) = current.find(|check| check.command == required.command) else {
+    let Some(check) = current_check(proposal, required) else {
         return Some(NotReadyReason::CheckCommandChanged { name });
     };
     match &check.result {
