@@ -5047,7 +5047,9 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
 
 - `Steps::verify` with `Checks::Passed` needs `ReadyForCheck`. Else the
   result is `DelegateError::NotReady`, and nothing changes. Thus the
-  coordinator cannot report a success that the facts do not show.
+  coordinator cannot report a success that the facts do not show. The result
+  file must also be newer than the last start or prompt. An older result, or
+  a result without a time, gives `NotReady`.
 - `Checks::Passed` has the commit that the coordinator examined
   (`bdm delegate verify --commit`). The head commit of the session branch
   must be this commit. Else the result is `DelegateError::CommitChanged`,
@@ -5057,12 +5059,17 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
 - Then the entry gets the state `verified` and the head commit of the
   branch.
 - `Checks::Failed` gives the state `failed`. A bead that the worker closed
-  gets the status `in_progress` again.
+  gets the status `in_progress` again. The bead of another person does not
+  change in `bd`.
+- A start or a restart that stopped before its end has no result, and its
+  worker possibly lives. `verify` refuses the bead, also with
+  `Checks::Failed`, until the operator adopts the worker or settles the step.
 - `Steps::retry` counts one attempt and sends a follow-up prompt to the
   idle worker (`WorkerHost::send`). A prompt that fails does not count, and
   its attempt stays in `history` with the phase `failed`. At `max_attempts`, the
   worker gets no prompt and the bead becomes `escalated`
-  (`RetryReport::Escalated`). A paused run and an ended run give an error.
+  (`RetryReport::Escalated`). A paused run and an ended run give an error. A
+  bead that another person has gives `DelegateError::Refused`.
 - `Steps::escalate` gives a bead to the operator with a note. A verified bead
   and a manual bead give `DelegateError::WrongState`. The
   escalation uses the foreground: the coordinator tells the operator in
@@ -5104,7 +5111,7 @@ The first rule that applies gives the finding:
 | No worktree | `missing_worktree` |
 | The branch is missing or not checked out, or does not have the base commit or the commit of the last check | `branch_changed` |
 | After a failed check: commits after the commit of the check, or edits | `manual_edit` |
-| After a failed check: no change | `check_failed`, or `worker_gone` |
+| After a failed check: no change, or a worker that is gone and a check without a commit | `check_failed`, or `worker_gone` |
 | A complete result and edits | `manual_edit` |
 | A result that is older than the last attempt | `stale_result`, or `worker_gone` |
 | The result is not complete | `incomplete` with the outcome of the worker, or `worker_gone` |
@@ -5113,6 +5120,10 @@ The first rule that applies gives the finding:
 - A worker is gone when its tmux session does not exist, for example after a
   reboot. `worker_gone` tells if the worktree has edits or the branch has
   commits after the base commit. A complete result stays `complete`.
+- A check of a worker without a session record has no commit. The bead can
+  start again, but the finding does not tell who made the last commits.
+- `bd` can round its times up to a full second. Thus a change in `bd` in the
+  first second after a verify does not give `verified_changed`.
 - The base commit is the base of the launch. The base of a retry is the head
   at the prompt, and a worker can replace its own commits.
 - The worker of an interrupted launch is certain only when it is the one
@@ -5190,6 +5201,8 @@ each action give `DelegateError::DeliverRecovery` for it before a change. Only
 - `settle` keeps the claim, the worktree and the branch of an interrupted
   restart. It gives an interrupted prompt the phase `prompted` and keeps the
   time of the intent, so an older result does not count.
+- `settle` keeps the state, the note and the claim of an escalated bead. It
+  only ends the interrupted step.
 
 A session that lives and that is possibly a worker or a coordinator always
 stops an action. The operator examines it, stops it or takes the bead over. One
@@ -5443,7 +5456,11 @@ beads client: independent, overlapping, dependent and claimed beads, the
 limit of workers, pause and handoff. Three tests stop a step after its
 external action, as a crash does. The tests of `recover.rs` use a git
 repository with a worktree that has commits and edits, and compare it before
-and after each action. `crates/beadmux/tests/delegate.rs`
+and after each action. The tests of `faults.rs` are complete sequences: a
+step stops before or after the claim, the launch, the prompt, the read of the
+result, the change of a status or the release of a claim, and the operator
+recovers the run. `Test::check` has the rules that hold after each step. The
+two files share the machine, `bd` and the repository of `fixture.rs`. `crates/beadmux/tests/delegate.rs`
 runs the binary with a fake `bd`, a fake agent and a private tmux server. The
 tests of the state after a reboot use a fake `tmux` without a server.
 The tests of the Delegate window give keys and messages to `update` and
