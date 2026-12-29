@@ -20,7 +20,9 @@ Codex.
     directory `<data>/sessions/<name>/result`. The agent writes its result
     file `result.md` there with a shell command. The other files of the
     session directory, for example the settings file with the sandbox
-    settings, stay out of reach.
+    settings, stay out of reach. A session that runs the checks of a
+    [deliver run](delegation.md#the-checks) writes its check results there.
+    `bdm` starts such a session only with a sandbox.
   - The git objects, the branches `bead/*` and the administrative directory
     of the worktree. A branch that you chose in the start window or with
     `bdm start --branch`, for example `bug/abc-123`, adds the branches in

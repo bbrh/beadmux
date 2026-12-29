@@ -43,6 +43,9 @@ started with a `bdm` command. Its record keeps its owner (8.20).
 
 **Owner**: The project session that started a helper session (8.20).
 
+**Validation session**: A sandboxed helper session that runs the checks of a
+deliver run in its own worktree (8.21). It does no work of a bead.
+
 **Worktree**: A linked git worktree that `bdm` makes for one agent session,
 with its own branch `bead/<id>`. The agent works in it, so its changes do not
 mix with the project root or with other agents.
@@ -186,7 +189,7 @@ beadmux/
 │   │       ├── diff.rs         # the diff of a pull request or a session branch, and the diff filter (8.19)
 │   │       ├── activity.rs     # the periods, groups and day counts of the Activity panel (9.15)
 │   │       ├── decisions/      # the decision records: format (record.rs), operations (service.rs), the `bd` calls (backend.rs), a fake for tests (memory.rs) (8.22)
-│   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report (8.21)
+│   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report, and the deliver run in deliver/ (8.21)
 │   │       ├── deployments.rs  # the deployment model: Deployment, DeploymentState, Environment (8.24)
 │   │       ├── vercel.rs       # the Vercel source of the deployments: the link file, the private directory and `vercel list` (8.24)
 │   │       ├── notify.rs       # desktop notifications: the notification program and the OSC 9 sequence (8.11)
@@ -336,6 +339,7 @@ pub struct AgentSession {
     pub exit_code: Option<i32>,
     pub review: Option<Review>,          // The pull request for review. Other sessions use None.
     pub branch_review: Option<BranchReview>, // The branch for review. Other sessions use None.
+    pub validation: Option<Validation>,  // The deliver run and the commit of a validation session (8.21). Other sessions use None.
     pub worktree: Option<Worktree>,      // The Git worktree of the session, if applicable.
     pub wrapper: Option<Vec<String>>,    // the wrapper of the start (8.18); None: not known
     pub sandbox: Option<bool>,           // the sandbox of the start or the last resume (8.13); None: not known
@@ -2686,6 +2690,7 @@ worktree and `bd` need. `worktree::git_dirs` gets the git directories with
 | In a worktree | `<common>/objects`, `<common>/refs/heads/bead`, `<common>/logs/refs/heads/bead`, `<common>/packed-refs.lock`, the administrative directory `<common>/worktrees/<dir>`; for a chosen branch (8.9), the directory of its ref, for example `<common>/refs/heads/bug` and `<common>/logs/refs/heads/bug` for `bug/abc-123` | `commondir`, `gitdir`, `config.worktree` and `modules` of the administrative directory, and the `.git` file of the worktree |
 | In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>`; the worktree directory of all sessions; `.claude` and `.mcp.json` of the project root and the git top level |
 | A helper session (8.20) | The result directory `<data>/sessions/<name>/result`, after the Dolt root | - |
+| A validation session (8.21) | The result directory, as a helper session. It can also read the `bdm` program, because it runs `bdm run-checks` | - |
 
 `agent.sandbox_write` comes after these paths. A helper session can write
 only the result directory of its session directory
@@ -4324,7 +4329,9 @@ the last monitor tick:
   cannot use these commands.
 
 **Output.** `bdm ls --json` and `bdm start --json` have the field `owner`:
-the session name of the owner, or `null`. When a session has an owner, the
+the session name of the owner, or `null`. The field `checks_run` has the run
+id of a validation session (8.21), else `null`, and the table shows
+`checks <run>` for it. When a session has an owner, the
 `bdm ls` table has the column OWNER after SESSION. `-` marks a session
 without an owner.
 
@@ -4482,7 +4489,8 @@ question that a helper session wrote as text, or to ask for more work.
 ### 8.21 Delegated runs
 
 A delegated run is an opt-in run in which a project agent plans work or
-supervises the implementation for the operator. The manual workflow is the
+supervises the implementation for the operator, or makes one reviewed
+proposal from the finished beads. The manual workflow is the
 default and does not change. [docs/delegation.md](docs/delegation.md) is
 the description for the operator.
 
@@ -4498,11 +4506,19 @@ the description for the operator.
 - Run limits: `max_workers` and `max_attempts` of one run (`RunLimits`).
 - Claimant: the one `bd` actor that claims the beads of a run
   (`bd_actor`).
+- Source run: the ended implement run whose verified beads a deliver run
+  takes (`RunRecord::source_run`).
+- Proposal: the combined change of a deliver run, on the local branch
+  `bdm-deliver/<run id>`. Its head is the present commit of the branch. The
+  proposal of a plan run (`proposal.toml`) is a different thing.
+- Verdict: `ready`, or `not ready` with all reasons (`Verdict`).
+- Validation session: the sandboxed agent session that runs the checks of a
+  deliver run (`AgentSession::validation`).
 
 **Rules that keep the manual workflow.**
 
-- A run starts only from `bdm delegate plan`, `bdm delegate implement` or
-  the start form of the Delegate window (`O`). No other key, command,
+- A run starts only from `bdm delegate plan`, `bdm delegate implement`,
+  `bdm delegate deliver` or the start form of the Delegate window (`O`). No other key, command,
   prompt or default value changes.
 - The manual starts do not read the run record: `bdm start` and
   `bdm review` without `BDM_SESSION`, and the keys `t`, `Enter`, `w`, `P`
@@ -4527,18 +4543,32 @@ the description for the operator.
 | `text.rs` | The text of a proposal without hidden characters: `clean_line`, `clean_block`, `printable`. |
 | `prompt.rs` | The text for the coordinator: `first_prompt`, `brief`, `write_brief`, `default_goal`, `check_goal`. |
 | `handoff.rs` | The report of a run: `report`. |
+| `deliver/record.rs` | The proposal record: `ProposalRecord` and `ProposalStore`. |
+| `deliver/verdict.rs` | The verdict: `verdict`, `Verdict`, `NotReadyReason`. No I/O. |
+| `deliver/facts.rs` | The facts for the verdict: the records, the branch heads and the decisions. |
+| `deliver/integrate.rs` | The scope of a proposal (`prepare`) and the integration (`integrate`). |
+| `deliver/review.rs` | The reviews and the findings. |
+| `deliver/fix.rs` | The fixes, the verify after a fix and the verify of a taken-over bead. |
+| `deliver/checks.rs` | The validation sessions and their results. |
+| `deliver/status.rs` | The state of a proposal as text, with the next steps. |
+| `deliver/summary.rs`, `deliver/public.rs` | The summary, and the rules for text that can become public. |
+| `deliver/publish.rs`, `deliver/publish/host.rs` | The authorization and the publishing, and the calls of `gh`. |
+| `deliver/mod.rs` | The errors of a deliver run, and `reject`. |
 
 The binary has these parts:
 
 - `crates/beadmux/src/delegate.rs`: the operations that the CLI and the
   TUI share. `check_start` checks a start request. `Delegation` has
   `plan_start`, `start`, `status`, `pause`, `resume`, `takeover`,
-  `handoff`, `proposal`, `proposal_to_accept` and `accept`, and the caller
-  checks `require_operator` and `require_coordinator`. `RuntimeHost`
+  `handoff`, `proposal`, `proposal_to_accept` and `accept`, one method for
+  each step of a deliver run (for example `integrate`, `fix` and `publish`),
+  and the caller checks `require_operator` and `require_coordinator`. `RuntimeHost`
   implements `WorkerHost` with the runtime. `guard_start` and `guard_send`
   are the guards of the manual commands.
 - `crates/beadmux/src/cli/delegate.rs`: the command group `bdm delegate`
   (`DelegateCommand`, `run`).
+- `crates/beadmux/src/cli/run_checks.rs`: the hidden command
+  `bdm run-checks` of a validation session.
 - `crates/beadmux/src/tui/app/delegate.rs`, `tui/view/delegate.rs` and
   `tui/exec/delegate.rs`: the Delegate window (`DelegateWindow`,
   `DelegateForm`, `RunView`), its drawing, and its commands
@@ -4557,7 +4587,9 @@ The binary has these parts:
 | `run.json` | The run record. |
 | `brief.md` | The instructions that the coordinator reads (`BRIEF_FILE`). |
 | `proposal.toml` | The proposal of a plan run (`PROPOSAL_FILE`). |
-| `run.lock`, `step.lock` | Lock files. |
+| `deliver.json` | The proposal record of a deliver run (`ProposalRecord`). |
+| `summary.md` | The summary of a deliver run (`SUMMARY_FILE`). |
+| `run.lock`, `step.lock`, `deliver.lock` | Lock files. |
 
 - The record is in the data directory of `bdm`, not in the project. Thus
   a checkout cannot change the scope or the limits of a run.
@@ -4573,12 +4605,13 @@ The fields of `RunRecord`:
 | Field | Content |
 | --- | --- |
 | `version`, `id` | The version of the format (`RUN_VERSION`) and the run id. |
-| `mode` | `plan` or `implement`. |
+| `mode` | `plan`, `implement` or `deliver`. |
+| `source_run` | The id of the source run. Only a deliver run has it. |
 | `state` | `active`, `paused` or `handed_off`. |
 | `goal` | The goal of the operator. |
 | `scope` | The approved scope: `epic` and `beads`. |
 | `limits` | `max_workers` and `max_attempts`. |
-| `coordinator`, `worker` | The agent choice of each: an agent id, a model and an effort level. |
+| `coordinator`, `worker` | The agent choice of each: an agent id, a model and an effort level. In a deliver run, `worker` is the choice for the reviews and the checks. |
 | `coordinator_session` | The session name of the coordinator. |
 | `claimant` | The `bd` actor that claims the beads. |
 | `project_root` | The project root at the start. |
@@ -4620,14 +4653,16 @@ it stays below the prompt limit of a project session (8.12). `start` writes
 `coordinator_session` before it checks that the agent runs. When the
 coordinator does not start, `start` ends the run with a note.
 
+The start of a deliver run is described in "The deliver run" below.
+
 **The callers.** `caller_kind` gives the caller from `BDM_SESSION` and the
 run: `Caller::Operator`, `Caller::Coordinator` or `Caller::Agent`. A name
 that is not an agent session of the workspace is the operator, as in 8.20.
 
 | Commands | Check |
 | --- | --- |
-| `plan`, `implement`, `pause`, `resume`, `takeover`, `apply` | `require_operator`: only the operator. |
-| `propose`, `dispatch`, `verify`, `retry`, `escalate`, `handoff` | `require_coordinator`: the coordinator of the run, or the operator. |
+| `plan`, `implement`, `deliver`, `pause`, `resume`, `takeover`, `apply`, `reject`, and `verify` of a bead in the state `manual` | `require_operator`: only the operator. |
+| `propose`, `dispatch`, `verify`, `retry`, `escalate`, `handoff`, `integrate`, `review`, `findings`, `fix`, `check`, `summary`, `publish` | `require_coordinator`: the coordinator of the run, or the operator. |
 | `status`, `proposal` | No check. The commands only read. |
 
 As in 8.20, these checks are a guard, not a security barrier: a program
@@ -4641,12 +4676,16 @@ coordinator of a run that is not ended:
 | --- | --- | --- | --- |
 | A plan run | Refused. | Refused. | Refused. |
 | An implement run | Refused: a worker starts only with `bdm delegate dispatch`. | Refused: a worker runs only in its own worktree. | Allowed. |
+| A deliver run | Refused. | Refused. | Refused: a review starts only with `bdm delegate review`. |
 
 While the record of a run has no `coordinator_session`, `guard` refuses
 each agent caller, because the caller can be the coordinator. `bdm send`
 calls `guard_send`: `send_guard` refuses a prompt of the coordinator for a
 worker of its run (`RunRecord::bead_of_session`). The prompt must go
-through `bdm delegate retry`, so each prompt counts one attempt.
+through `bdm delegate retry`, so each prompt counts one attempt. In a
+deliver run, the guard refuses a prompt for a worker of the source run (the
+command is `bdm delegate fix`), for a review session and for a validation
+session.
 
 **The plan run.**
 
@@ -4785,6 +4824,7 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
 | `Unknown` | `status_unknown` |
 | Exited with a code that is not 0 | `exited_with_error` |
 | No result file, an empty file, or an entry that is not a regular file | `missing_result`, `empty_result`, `unsafe_result` |
+| Deliver run: the result file is older than the fix | `old_result` |
 | The bead is not closed | `bead_not_closed` |
 | The git state is not known | `unknown_worktree` |
 | Changes that are not committed | `uncommitted` |
@@ -4811,8 +4851,8 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
   (`RetryReport::Escalated`). A paused run and an ended run give an error.
 - `Steps::escalate` gives a bead to the operator with a note. The
   escalation uses the foreground: the coordinator tells the operator in
-  its terminal, and the status shows the bead and the note. A decision
-  inbox is not part of this section.
+  its terminal, and the status shows the bead and the note. The questions of
+  a deliver run are decision records (8.22).
 
 **The operator control.**
 
@@ -4826,17 +4866,106 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
   `apply` and `dispatch` print text from `bd` or from an agent. They
   remove each escape sequence from it (`print_untrusted`).
 - `pause` and `resume` change the state between `active` and `paused`. A
-  paused run starts no worker and sends no retry. The workers continue.
+  paused run starts no session, sends no retry and no fix, and does not
+  integrate or publish. The sessions continue.
 - `Steps::takeover` gives a bead the state `manual`. The run does not
-  touch it again. The session, the worktree and the claim stay.
+  touch it again. The session, the worktree and the claim stay. In a deliver
+  run, only the operator gives the bead back (see "The fixes").
 - `handoff` gives the state `handed_off`. It stops no session, removes no
-  worktree and releases no claim. `bdm` makes no push, no pull request
-  and no merge in a run.
+  worktree and releases no claim. The handoff itself makes no push, no pull
+  request and no merge.
+- `reject` ends a deliver run with the state `handed_off` and a note. The
+  branches, the worktrees, the sessions and the records stay, and an open
+  pull request stays open.
 
 **The settings.** The section `[delegate]` has `enabled`, `max_workers`
 (1 to 8) and `max_attempts` (1 to 5) (`DelegateConfig`, 11). A project
 file can only restrict a run (`restrict_delegate`). Only the global file
 sets the checks `[[delegate.checks]]` (`CheckConfig`).
+
+**The deliver run** (`deliver/`). A deliver run makes one proposal from the
+verified beads of an ended implement run. It is a separate run, so the
+operator approves its scope and its publishing authority at its own start.
+[docs/delegation.md](docs/delegation.md#the-deliver-run) has the workflow,
+the start options, each hold, each verdict reason and the way out of each one.
+
+- **The start.** `Delegation::plan_start` calls `prepare`, which fixes the
+  verified commit of each bead and the base commit. It refuses a bead that
+  needs another bead of the source run, when that bead is not in the scope and
+  its commit is not in the base. With checks in the configuration, the agent of
+  the reviews must have an enforced sandbox. The start text shows the commits
+  and the publishing. Before the answer of the operator, `bdm` writes nothing
+  and makes no remote call.
+- **The proposal record.** `deliver.json` (`ProposalRecord`) has the base, the
+  branch, the head, the beads with their verified and integrated commits, the
+  reviews, the findings, the validation runs, the check results, the holds, the
+  decisions, the authorization and the state of the publishing. `ProposalStore`
+  writes it as `RunStore` writes `run.json`, with `deliver.lock`. The field
+  `pending` has the new head of an integration that a stopped process did not
+  complete, so the next step completes it.
+- **The verdict.** `verdict` is a function without I/O. Its inputs are the two
+  run records, the proposal record, the present branch heads, the present
+  `[[delegate.checks]]` and the answered decisions. The record has no verdict,
+  so no agent can set it. All evidence has a full commit id, and only the
+  evidence of the present head counts: a new commit makes a review and a check
+  result stale. A finding of an older review blocks until it is `fixed` or
+  `dismissed`. A bead in the state `failed`, `escalated` or `manual` also
+  blocks. The decisions are the records with this run id (8.22) and the
+  decisions of the disputed findings.
+
+**The integration** (`integrate`).
+
+- The blockers come first, then the priority and the id give the order. `bdm`
+  merges in the object database of git (`git merge-tree`, `git commit-tree`)
+  with the code of 8.27. Thus it needs no worktree, and no hook, merge driver or
+  filter runs. A fast-forward makes no merge commit.
+- `bdm` examines all beads first: the branch is at the verified commit, a bead
+  of the scope made each commit, and each file is in the expected paths (8.26).
+  A commit that also is on a branch below `bead/` without a session record gives
+  `unknown_commit`, because `bdm` cannot prove its owner.
+- Only `bdm-deliver/<run id>` moves, with its old commit as a condition, and in
+  one step for all beads. One hold stops all beads, and the branch stays at its
+  last good commit. The next integration examines all beads again and replaces
+  the holds. Only the publishing removes `pull_request_closed`.
+- A proposal branch that is not at the recorded head, or that a worktree has
+  checked out, is an error. `bdm` does not overwrite it.
+- A base branch that moved is a risk in the summary, not a hold.
+
+**The reviews and the findings** (`deliver/review.rs`).
+
+- `Steps::start_review` starts a branch review session (8.17) of the head, with
+  the base commit of the proposal as its base. The coordinator is its owner.
+  `Steps::record_review` counts a review session that the run did not start. It
+  must be of the present head, and have the same base commit or be of the pull
+  request of the proposal.
+- A worker or a coordinator of the two runs is not an independent reviewer
+  (`check_independent`).
+- `Steps::complete_review` reads the session status and the result file. The
+  text of the review is untrusted and gives no verdict: the coordinator records
+  each finding.
+- `fixed` needs a completed review of the present head, which must be another
+  commit than the commit of the finding. `disputed` has a decision id. The
+  finding can change only after that decision is closed, and it blocks until it
+  changes.
+
+**The fixes** (`deliver/fix.rs`).
+
+- `Steps::fix` sends findings, checks that did not pass or a hold to the idle
+  worker of the source run (`BeadFix`), sets the bead to `in_progress` and
+  counts one attempt of this run. A hold needs an answered decision of this run
+  that is not older than the hold. A prompt that fails is taken back. At
+  `max_attempts`, and without a live worker, the bead becomes `escalated`.
+- The worker must add a commit: the proposal has the old commits, so an amend or
+  a rebase gives the hold `branch_moved`. `old_result` keeps the time of the
+  result file before the prompt, so an old file is not a result of the fix.
+- `Steps::verify_fix` records the new verified commit. Until then, the verdict
+  has the reason `fix_not_verified`. Then the coordinator integrates, and the
+  new head needs a new review and new checks.
+- The coordinator can clear the state `escalated` with a new fix below the limit
+  or with a passed verify. It cannot clear `manual`: `Steps::verify_takeover`
+  needs the operator, a closed bead and a clean worktree at the commit. It does
+  not read the worker status or the result file, but the session record and the
+  worktree must exist.
 
 **The checks of a deliver run** (`deliver/checks.rs`). The code of the
 proposal comes from agents, so `bdm` runs no check on the host.
@@ -4919,7 +5048,9 @@ Else the window opens and the executor reads the run (`DelegateCmd::Open`).
 - With a run that is not ended, the window shows the report of the run
   (`RunView`). `r` reads the run again. `p` pauses or continues, `a`
   shows what an accept writes, `m` takes the bead of the selected row
-  over, and `H` ends the run. `a`, `m` and `H` ask first.
+  over, `H` ends the run, and `X` rejects the proposal of a deliver run.
+  `a`, `m`, `H` and `X` ask first. The window has no key for the coordinator
+  steps of a deliver run.
 - Without such a run, the window shows the start form (`DelegateForm`)
   for the picked beads, else for the selected bead. The form shows each
   value of the run, and `Enter` gives `DelegateCmd::Start`. The default
@@ -4927,6 +5058,13 @@ Else the window opens and the executor reads the run (`DelegateCmd::Open`).
   settings apply.
 - The form selects the agents only. The model and the effort level come
   from the settings.
+- The form has the mode `Deliver` only when an ended implement run has a
+  verified bead (`Delegation::deliver_options`). The scope is the picked
+  beads, else all verified beads of the source run. `Enter` then starts
+  nothing: it opens the start text of the CLI, and `y` starts the run only
+  when the end of the text is visible. Thus the operator can see the
+  authorized remote and target. A reload and a change of the mode set the
+  publishing to off, and a reload also sets the mode to `Plan`.
 
 **Tests.** The unit tests of the core use a fake `WorkerHost` and the fake
 beads client: independent, overlapping, dependent and claimed beads, the
@@ -4934,7 +5072,11 @@ limit of workers, pause and handoff. `crates/beadmux/tests/delegate.rs`
 runs the binary with a fake `bd`, a fake agent and a private tmux server.
 The tests of the Delegate window give keys and messages to `update` and
 compare snapshots. One test compares the commands of `t`, `Enter`, `w`,
-`P` and `S` with and without a run.
+`P` and `S` with and without a run. `crates/beadmux/tests/deliver.rs` runs
+the binary through a deliver run: a local-only run, a finding, stale
+evidence, a conflict, a check that cannot run, a failed check, a failed
+publishing, reject, escalation and takeover. It uses temporary git
+repositories and a fake `bd`, `gh`, `ssh` and agent, and no network.
 
 ### 8.22 Decision records and the decision inbox
 
@@ -5906,7 +6048,9 @@ All steps then use the commit `WorktreeCounts::head`:
 6. A change of a file below `.github/` in one of these commits, also when a
    later commit takes it back.
 7. The merge, with `git merge-tree`. It needs no checkout. A merge driver of the git
-   configuration does not run: its file counts as a conflict.
+   configuration does not run: its file counts as a conflict. The call sets
+   `merge.renormalize=false`, because this setting would run the filters of the
+   files.
 8. The hooks that git would run on the host: `pre-push` and
    `reference-transaction`, from the hook directory and from the git
    configuration. `bdm` does not use `--no-verify`.
@@ -7040,7 +7184,8 @@ terminal too.
   in the section, the row is a helper row below the owner. Else the row
   comes after the rows of the project sessions and their helper rows, the
   oldest first. The label is the custom name, else the pane title, else
-  `review <branch>` in the normal style. A live branch review session does
+  `review <branch>` in the normal style. A validation session of a deliver run
+  (8.21) has a row by the same rules, with the label `checks <run>`. A live branch review session does
   not count as a live project session for `P`.
 - `App::project_sessions` gives the session rows in the drawn order, and
   marks the helper rows. `j` `k`, the wheel, a click, `[` `]` and `n` `N` go
@@ -7859,11 +8004,11 @@ not change the panel.
 | `<data>/projects/<hash>/ui.json` | The TUI state of one workspace for the next start: the last tree panel width and the value of `ui.tree_width` at the write (9.2), and the last sort mode of the tree and the value of `beads.sort` at the write (7.4). | `bdm`. |
 | `<data>/projects/<hash>/journal.json` | The last events journal record that `BeadsSync` got in one workspace. The journal follow of the next start begins after it (7.3). | `bdm`. |
 | `<data>/projects/<hash>/pull/` | The request for a pull of the project root (8.29): `request.json`, `answer.json`, and the lock files `request.lock` and `tui.lock`. | `bdm pull-root`, `bdm`. |
-| `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, the proposal record `deliver.json` and the summary `summary.md` of a deliver run, and the lock files `run.lock` and `step.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
+| `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, the proposal record `deliver.json` and the summary `summary.md` of a deliver run, and the lock files `run.lock`, `step.lock` and `deliver.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
 | `<data>/sessions/<name>/plugin/` | The Claude Code plugin `bdm` of a project session, with the skill `harvest` (8.12). Each start and each resume writes the files again. | `bdm`. |
 | `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed or a wrapped session (8.18): the argv, the variables and the names that pass (8.13). | `bdm`. |
-| `<data>/sessions/<name>/result/result.md` | The result file of a helper session (8.20). `bdm result` prints it. Each start removes the old `result` directory, and a start with an owner makes it again. The sandbox of a helper session can write this directory (8.13). | The agent of the session. |
+| `<data>/sessions/<name>/result/result.md` | The result file of a helper session (8.20). `bdm result` prints it. Each start removes the old `result` directory, and a start with an owner makes it again. The sandbox of a helper session can write this directory (8.13). For a validation session (8.21), the directory has `checks-request.json` and `checks.json` in place of the result file. | The agent of the session. `bdm` writes `checks-request.json`. |
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdm hook`. |
 | `<data>/logs/bdm.log` | Logs. The TUI never writes logs to the terminal. | `bdm`. |
 | `<data>/tmux.conf` | The configuration of the `bdm` tmux server (8.2). | `bdm`. |
@@ -7996,7 +8141,7 @@ providers = ["claude", "codex", "opencode"] # the providers that bdm reads; an u
 [delegate]                     # the delegated runs (8.21); a project file can only restrict them
 enabled = true                 # false: no delegated run starts in this project
 max_workers = 2                # the limit of workers of a run at the same time (1 to 8); a run can only make it lower
-max_attempts = 2               # the limit of starts and retries of one bead in a run (1 to 5); a run can only make it lower
+max_attempts = 2               # the limit of starts and retries of one bead in a run, or of its fixes in a deliver run (1 to 5); a run can only make it lower
 # [[delegate.checks]]          # a check of a deliver run (8.21); no default; only the global file sets checks
 # name = "test"
 # command = ["cargo", "test"]  # argv elements, no shell
@@ -8147,6 +8292,8 @@ escape applies to the system prompt of a project session.
 | Unit | The delegated runs (8.21): the run record and its locks, the dispatch selection, the outcome of a worker, the steps, the start point, the proposal and its accept, the start checks and the guards. | A fake `WorkerHost`, the fake beads client, temporary directories and temporary git repositories. The fixture has independent, overlapping, dependent and claimed beads. |
 | Unit | The Delegate window (8.21): the keys of the start form and of the run view, the commands of the executor, and the manual keys `t`, `Enter`, `w`, `P` and `S` with and without a run. | `update` with keys and messages, snapshots, and a run record in a temporary directory. |
 | Integration | `bdm delegate` (8.21): a plan run with an accept, an implement run with the limit of workers, the guards of `bdm start` and `bdm send`, takeover, handoff and `delegate.enabled = false`. | The binary with a fake `bd` script, the fake agent and a private tmux server. |
+| Unit | The deliver run (8.21): the proposal record, the verdict, the integration and its holds, the reviews, the findings, the fixes, the checks, the summary and the publishing. | Fake hosts and clients, temporary directories and temporary git repositories. The tests never call GitHub. |
+| Integration | `bdm delegate deliver` (8.21, `crates/beadmux/tests/deliver.rs`): a ready proposal without a remote call, a finding with its fix, stale evidence, a conflict, a check that cannot run, a failed check, a failed publishing that continues with one pull request, reject, escalation, takeover, and the start text. | The binary with temporary git repositories and a fake `bd`, `gh`, `ssh`, `tmux` and agent. Three live tests use a private tmux server. No network. |
 
 The tests never start the real `claude` or the real `vercel`, and never
 show a real desktop notification. The tests of the conversation history

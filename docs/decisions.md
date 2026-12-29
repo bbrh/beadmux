@@ -342,6 +342,8 @@ The session then has the status `Waiting`.
 - The decision commands run the `bd` CLI, also with
   `beads.backend = "http"`.
 - The references `run` and `session` are opaque text. `bdm` does not
-  check that a run exists.
+  check that a run exists. But a deliver run reads the records with its run
+  id: an open record holds its proposal. See
+  [delegation.md](delegation.md#the-approval-points).
 - `bdm` has no history view of the decisions. Use
   `bdm decisions list --state all` or `bd list --label bdm-decision --all`.
