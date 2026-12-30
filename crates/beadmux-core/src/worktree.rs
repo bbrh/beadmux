@@ -1265,7 +1265,7 @@ pub(crate) async fn delete_merged_branch(
 /// full commit id does not stay. `git rev-list --no-walk --ignore-missing`
 /// gives the others. A missing commit would stop a later `rev-list`, and
 /// `--ignore-missing` there would also hide a missing branch.
-async fn present_heads(project_root: &Path, heads: &[String]) -> Result<Vec<String>> {
+pub(crate) async fn present_heads(project_root: &Path, heads: &[String]) -> Result<Vec<String>> {
     let heads: Vec<&String> = heads.iter().filter(|oid| is_commit_id(oid)).collect();
     if heads.is_empty() {
         return Ok(Vec::new());

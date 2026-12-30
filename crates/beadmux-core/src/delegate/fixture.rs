@@ -31,9 +31,10 @@ use super::run::{
     Attempt, AttemptKind, AttemptPhase, BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunMode,
     RunRecord, RunScope, RunStore, SessionIdentity,
 };
-use super::select::Prerequisite;
+use super::select::{ManualBlockers, Prerequisite, UnmergedBranch};
 use super::start_point::{
     StartPoint, StartPointError, check_adopted_start, check_worker_start, prepare_start_point,
+    unmerged_branches,
 };
 use crate::session::model::{AgentStatus, Worktree};
 use crate::worktree::{self, StateCheck};
@@ -278,6 +279,8 @@ pub struct Host {
     pub exits_at_once: Mutex<bool>,
     /// An error makes each check of an adoption fail.
     pub adoption: Mutex<HostResult<()>>,
+    /// The heads of the merged pull requests on the git host.
+    pub merged: Mutex<Vec<String>>,
 }
 
 impl Host {
@@ -293,6 +296,7 @@ impl Host {
             fail_start: Mutex::default(),
             exits_at_once: Mutex::default(),
             adoption: Mutex::new(Ok(())),
+            merged: Mutex::default(),
         }
     }
 
@@ -433,6 +437,11 @@ impl WorkerHost for Host {
     ) -> std::result::Result<StartPoint, StartPointError> {
         self.machine.pass(Stop::Before(Point::Prepare)).await;
         prepare_start_point(&self.repo, bead, after, None).await
+    }
+
+    async fn unmerged(&self, manual: &ManualBlockers) -> Vec<UnmergedBranch> {
+        let merged = async { self.merged.lock().unwrap().clone() };
+        unmerged_branches(&self.repo, manual, None, merged).await
     }
 
     async fn launch(&self, request: WorkerRequest<'_>) -> HostResult<Launched> {

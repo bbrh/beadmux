@@ -80,10 +80,12 @@ pub use run::{
 };
 
 pub use select::{
-    AREA_PREFIX, Held, HoldReason, Prerequisite, SelectInput, Selection, Start, scope_beads, select,
+    AREA_PREFIX, Held, HoldReason, ManualBlocker, ManualBlockers, Prerequisite, SelectInput,
+    Selection, Start, UnmergedBranch, UnmergedWork, manual_blockers, scope_beads, select,
 };
 pub use start_point::{
-    StartPoint, StartPointError, check_adopted_start, check_worker_start, prepare_start_point,
+    StartPoint, StartPointError, all_unknown, check_adopted_start, check_worker_start,
+    prepare_start_point, unmerged_branches,
 };
 
 /// An error of a delegated run.
