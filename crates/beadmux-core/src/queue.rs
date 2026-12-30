@@ -10,29 +10,40 @@
 //! file. Each change checks its caller ([`StepCaller`]) here, so the CLI and
 //! the TUI have the same rule.
 //!
-//! Nothing here starts an agent.
+//! Nothing here starts an agent. The TUI does it, with the functions for a start
+//! ([`QueueStore::begin_start`]).
 
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 
 use beadmux_beads::{Bead, BeadStatus};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::AgentSession;
 use crate::delegate::run::{SessionIdentity, lock, off_thread, read_versioned, write_record};
 use crate::delegate::select::blockers;
 use crate::delegate::{DelegateError, StepCaller};
+use crate::error::io_err;
 use crate::expected::SessionPaths;
 use crate::paths::Paths;
 use crate::promote::SessionPromotion;
+use crate::slots::Full;
 
 /// The version of the queue record that this program writes. A new field
 /// needs a new version: an older `bdm` would remove the field at its next
 /// write, and it refuses a newer version.
-pub const QUEUE_VERSION: u32 = 1;
+pub const QUEUE_VERSION: u32 = 2;
+
+/// The number of starts of one entry that can fail. Then the entry needs the
+/// operator, because each start can cost money.
+pub const MAX_STARTS: u8 = 3;
+/// The wait after a failed start, for each start that failed before.
+const RETRY_WAIT: TimeDelta = TimeDelta::seconds(60);
 
 const RECORD_FILE: &str = "queue.json";
 const RECORD_LOCK: &str = "queue.lock";
+const STARTER_LOCK: &str = "queue-starter.lock";
 
 /// Why a change of the queue is refused.
 #[derive(Debug, thiserror::Error)]
@@ -95,6 +106,9 @@ pub enum QueueError {
         "the entry of the bead {0} changed during the approval. Examine it with `bdm queue list`"
     )]
     Changed(String),
+    /// The queue is paused.
+    #[error("the queue is paused")]
+    Paused,
 }
 
 type Result<T, E = QueueError> = std::result::Result<T, E>;
@@ -156,6 +170,22 @@ pub struct ConfirmedStage {
     pub paths: Option<SessionPaths>,
 }
 
+/// The starts of an entry by the queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartState {
+    /// The starts that count: each one that possibly started an agent.
+    pub attempts: u8,
+    /// A start is not complete. When its process ended, the next process that
+    /// starts entries settles it.
+    #[serde(default)]
+    pub running: bool,
+    /// The time of the begin of the start that runs, else of its failure.
+    pub at: DateTime<Utc>,
+    /// Why the last start failed.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// One bead of the queue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueEntry {
@@ -176,9 +206,42 @@ pub struct QueueEntry {
     /// The stage that the operator confirmed. `None`: the stage `none`.
     #[serde(default)]
     pub confirmed: Option<ConfirmedStage>,
+    /// The starts of the queue. `None`: no start yet.
+    #[serde(default)]
+    pub start: Option<StartState>,
 }
 
 impl QueueEntry {
+    /// True when the operator approved the entry and its last start permits
+    /// another one now.
+    pub fn can_try(&self, now: DateTime<Utc>) -> bool {
+        self.approved_at.is_some()
+            && self.start.as_ref().is_none_or(|start| {
+                let wait = RETRY_WAIT * i32::from(start.attempts.max(1));
+                !start.running && start.attempts < MAX_STARTS && now >= start.at + wait
+            })
+    }
+
+    /// True when one of `sessions` is a start of the work on the bead after
+    /// the approval, from the queue or from another command. Such an entry is
+    /// complete: the queue starts a bead one time.
+    pub fn is_started<'a>(&self, sessions: impl IntoIterator<Item = &'a AgentSession>) -> bool {
+        let Some(approved) = self.approved_at else {
+            return false;
+        };
+        let after = |session: &AgentSession| match &self.start {
+            // tmux gives whole seconds for a session without a record.
+            Some(start) if start.running => session.created_at.timestamp() >= start.at.timestamp(),
+            Some(start) => session.created_at >= start.at,
+            None => session.created_at >= approved,
+        };
+        sessions
+            .into_iter()
+            .filter(|session| session.bead_id == self.bead)
+            .filter(|session| !session.is_review() && !session.is_validation())
+            .any(after)
+    }
+
     /// The name of the confirmed stage, else `none`.
     pub fn stage(&self) -> &str {
         self.confirmed
@@ -271,6 +334,19 @@ pub enum WaitReason {
     },
     /// The work on the bead is postponed.
     Deferred,
+    /// The queue starts the bead now.
+    Starting,
+    /// The last start failed.
+    Failed {
+        /// The starts that count.
+        attempts: u8,
+        /// The queue does not start the entry again.
+        stopped: bool,
+        /// Why the start failed.
+        error: String,
+    },
+    /// The machine has no room for one more agent.
+    Slot(Full),
 }
 
 impl std::fmt::Display for WaitReason {
@@ -285,6 +361,17 @@ impl std::fmt::Display for WaitReason {
             }
             Self::Blocked { blockers } => write!(f, "blocked by {}", blockers.join(", ")),
             Self::Deferred => f.write_str("the bead is deferred"),
+            Self::Starting => f.write_str("the agent starts"),
+            Self::Failed {
+                stopped: true,
+                attempts,
+                error,
+            } => write!(
+                f,
+                "{attempts} starts failed, so remove the entry and add it again: {error}"
+            ),
+            Self::Failed { error, .. } => write!(f, "the start failed, bdm tries again: {error}"),
+            Self::Slot(full) => full.fmt(f),
         }
     }
 }
@@ -320,6 +407,33 @@ pub fn wait_reasons(entry: &QueueEntry, beads: &[Bead], live: Option<&str>) -> V
     }
     if bead.status == BeadStatus::Deferred {
         reasons.push(WaitReason::Deferred);
+    }
+    reasons
+}
+
+/// All reasons why `entry` waits, for a view: [`wait_reasons`], the last
+/// start, and the use of the machine `full` ([`crate::slots::Room::full`])
+/// when nothing else holds the entry.
+pub fn all_reasons(
+    entry: &QueueEntry,
+    beads: &[Bead],
+    live: Option<&str>,
+    full: Option<&Full>,
+) -> Vec<WaitReason> {
+    let mut reasons = wait_reasons(entry, beads, live);
+    if let Some(start) = &entry.start {
+        if start.running {
+            reasons.push(WaitReason::Starting);
+        } else if let Some(error) = &start.error {
+            reasons.push(WaitReason::Failed {
+                attempts: start.attempts,
+                stopped: start.attempts >= MAX_STARTS,
+                error: error.clone(),
+            });
+        }
+    }
+    if let (true, Some(full)) = (reasons.is_empty(), full) {
+        reasons.push(WaitReason::Slot(full.clone()));
     }
     reasons
 }
@@ -388,6 +502,7 @@ impl QueueStore {
                 added_at: now,
                 approved_at: is_operator.then_some(now),
                 confirmed: confirmed.filter(|_| is_operator),
+                start: None,
             });
             Ok(record.entries.len())
         })
@@ -465,6 +580,84 @@ impl QueueStore {
         })
     }
 
+    /// Records the begin of a start of the entry `seen`, before the claim of
+    /// its bead. A paused queue and an entry that changed give an error, and
+    /// then nothing starts. The caller holds the lock of
+    /// [`QueueStore::try_starter`] and a slot.
+    pub fn begin_start(&self, seen: &QueueEntry, now: DateTime<Utc>) -> Result<()> {
+        self.update(|record| {
+            if record.paused {
+                return Err(QueueError::Paused);
+            }
+            let index = record.index(&seen.bead)?;
+            let entry = &mut record.entries[index];
+            if entry != seen || !entry.can_try(now) {
+                return Err(QueueError::Changed(seen.bead.clone()));
+            }
+            let before = entry.start.as_ref().map_or(0, |start| start.attempts);
+            entry.start = Some(StartState {
+                attempts: before + 1,
+                running: true,
+                at: now,
+                error: None,
+            });
+            Ok(())
+        })
+    }
+
+    /// Removes the entry of a bead whose agent started.
+    pub fn finish_start(&self, bead: &str) -> Result<()> {
+        self.update(|record| {
+            record.entries.retain(|entry| entry.bead != bead);
+            Ok(())
+        })
+    }
+
+    /// Records that the start of `bead` failed. The entry keeps its place.
+    /// `counts` is false when no agent can have started, for example because
+    /// another person has the bead. Such a start does not use an attempt.
+    pub fn fail_start(
+        &self,
+        bead: &str,
+        error: String,
+        counts: bool,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        self.update(|record| {
+            let entry = record.entries.iter_mut().find(|entry| entry.bead == bead);
+            // The operator can remove the entry during its start.
+            if let Some(start) = entry.and_then(|entry| entry.start.as_mut()) {
+                start.running = false;
+                start.at = now;
+                start.error = Some(error);
+                start.attempts -= u8::from(!counts && start.attempts > 0);
+            }
+            Ok(())
+        })
+    }
+
+    /// Takes the lock of the one process that starts the entries of this
+    /// queue. `None`: another process has it. Close of the file releases it.
+    pub fn try_starter(&self) -> Result<Option<File>> {
+        let path = self.dir.join(STARTER_LOCK);
+        std::fs::create_dir_all(&self.dir)
+            .map_err(io_err("create directory", &self.dir))
+            .map_err(DelegateError::from)?;
+        let file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&path)
+            .map_err(io_err("open", &path))
+            .map_err(DelegateError::from)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => {
+                Err(DelegateError::from(io_err("lock", &path)(error)).into())
+            }
+        }
+    }
+
     /// Runs `work` with the store on a blocking thread. Async code uses it
     /// for each function of the store.
     pub async fn run<T, F>(&self, work: F) -> Result<T>
@@ -532,6 +725,149 @@ mod tests {
             "created_at": "2026-12-04T10:00:00Z", "updated_at": "2026-12-04T10:00:00Z",
         }))
         .unwrap()
+    }
+
+    fn add(store: &QueueStore, id: &str) -> QueueEntry {
+        store.add(Adder::Operator, id, None, None, at(0)).unwrap();
+        store.load().unwrap().entry(id).unwrap().clone()
+    }
+
+    fn session(bead: &str, created_at: DateTime<Utc>, more: serde_json::Value) -> AgentSession {
+        let mut value = json!({
+            "name": "bdm-x", "bead_id": bead, "agent": "claude", "agent_session_id": null,
+            "workdir": "/p", "created_at": created_at,
+        });
+        let fields = value.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_failed_start_keeps_its_place_and_stops_after_three_starts() {
+        let (_dir, store) = store();
+        add(&store, "x-1");
+        add(&store, "x-2");
+        let entry = || store.load().unwrap().entry("x-1").unwrap().clone();
+        for (n, minute) in [(1, 0), (2, 1), (3, 3)] {
+            let seen = entry();
+            assert!(seen.can_try(at(minute)), "start {n}");
+            store.begin_start(&seen, at(minute)).unwrap();
+            // A second begin of the same entry does nothing.
+            let again = store.begin_start(&seen, at(minute));
+            assert!(matches!(again, Err(QueueError::Changed(_))));
+            assert!(!entry().can_try(at(50)));
+            let error = format!("problem {n}");
+            store.fail_start("x-1", error, true, at(minute)).unwrap();
+            assert!(!entry().can_try(at(minute)), "no wait after start {n}");
+        }
+        assert!(!entry().can_try(at(59)));
+        assert_eq!(order(&store), ["x-1", "x-2"]);
+        let beads = [bead("x-1", "open", &[])];
+        let reasons = all_reasons(&entry(), &beads, None, None);
+        let failed = WaitReason::Failed {
+            attempts: 3,
+            stopped: true,
+            error: "problem 3".to_owned(),
+        };
+        assert_eq!(reasons, [failed]);
+    }
+
+    #[test]
+    fn a_refused_claim_uses_no_start() {
+        let (_dir, store) = store();
+        for minute in 0..5 {
+            let seen = match store.load().unwrap().entry("x-1") {
+                Ok(entry) => entry.clone(),
+                Err(_) => add(&store, "x-1"),
+            };
+            store.begin_start(&seen, at(minute)).unwrap();
+            let error = "another person has it".to_owned();
+            store.fail_start("x-1", error, false, at(minute)).unwrap();
+        }
+        let start = store.load().unwrap().entries[0].start.clone().unwrap();
+        assert_eq!((start.attempts, start.running), (0, false));
+        // The operator removed the entry during the start.
+        store.finish_start("x-1").unwrap();
+        store.fail_start("x-1", String::new(), true, at(9)).unwrap();
+        assert_eq!(order(&store), [""; 0]);
+    }
+
+    #[test]
+    fn a_paused_queue_and_an_entry_without_approval_do_not_start() {
+        let (_dir, store) = store();
+        let seen = add(&store, "x-1");
+        store.set_paused(&StepCaller::Operator, true).unwrap();
+        let begun = store.begin_start(&seen, at(1));
+        assert!(matches!(begun, Err(QueueError::Paused)));
+        store.set_paused(&StepCaller::Operator, false).unwrap();
+        let agent = Adder::Session(identity("bdm-root-p", 0));
+        store.add(agent, "x-2", None, None, at(0)).unwrap();
+        let waits = store.load().unwrap().entry("x-2").unwrap().clone();
+        assert!(!waits.can_try(at(1)));
+        assert!(store.begin_start(&waits, at(1)).is_err());
+    }
+
+    #[test]
+    fn a_session_after_the_approval_completes_the_entry() {
+        let (_dir, store) = store();
+        let entry = add(&store, "x-1");
+        let none = json!({});
+        let is_started = |entry: &QueueEntry, session: AgentSession| entry.is_started([&session]);
+        let second = TimeDelta::seconds(1);
+        assert!(!is_started(
+            &entry,
+            session("x-1", at(0) - second, none.clone())
+        ));
+        assert!(is_started(&entry, session("x-1", at(0), none.clone())));
+        assert!(!is_started(&entry, session("x-2", at(5), none.clone())));
+        let review = json!({"branch_review": {"branch": "b", "base": "m", "head_oid": "1"}});
+        assert!(!is_started(&entry, session("x-1", at(5), review)));
+
+        // A crash during the start: tmux gives only whole seconds.
+        let begin = at(1) + TimeDelta::milliseconds(900);
+        store.begin_start(&entry, begin).unwrap();
+        let running = store.load().unwrap().entries[0].clone();
+        assert!(is_started(&running, session("x-1", at(1), none.clone())));
+        // The session of a start that failed does not complete the entry.
+        let end = begin + TimeDelta::milliseconds(50);
+        store
+            .fail_start("x-1", "exited".to_owned(), true, end)
+            .unwrap();
+        let failed = store.load().unwrap().entries[0].clone();
+        assert!(!is_started(&failed, session("x-1", begin, none.clone())));
+        assert!(is_started(&failed, session("x-1", at(3), none)));
+    }
+
+    #[test]
+    fn one_process_starts_the_entries() {
+        let (_dir, store) = store();
+        let first = store.try_starter().unwrap();
+        assert!(first.is_some());
+        assert!(store.try_starter().unwrap().is_none());
+        drop(first);
+        assert!(store.try_starter().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_full_machine_is_a_reason_only_for_an_entry_that_can_start() {
+        let (_dir, store) = store();
+        let entry = add(&store, "x-1");
+        let full = Full::Machine { used: 3, limit: 3 };
+        let open = [bead("x-1", "open", &[])];
+        assert_eq!(
+            all_reasons(&entry, &open, None, Some(&full)),
+            [WaitReason::Slot(full.clone())]
+        );
+        let value = serde_json::to_value(WaitReason::Slot(full.clone())).unwrap();
+        assert_eq!(
+            value,
+            json!({"reason": "slot", "kind": "machine", "used": 3, "limit": 3})
+        );
+        let closed = [bead("x-1", "closed", &[])];
+        assert_eq!(
+            all_reasons(&entry, &closed, None, Some(&full)),
+            [WaitReason::Closed]
+        );
     }
 
     fn order(store: &QueueStore) -> Vec<String> {
@@ -682,10 +1018,10 @@ mod tests {
     fn a_newer_record_is_refused_and_stays() {
         let (_dir, store) = store();
         std::fs::create_dir_all(&store.dir).unwrap();
-        let text = r#"{"version": 2, "slots": 3, "entries": "other"}"#;
+        let text = r#"{"version": 3, "slots": 3, "entries": "other"}"#;
         std::fs::write(store.record_file(), text).unwrap();
         let error = store.set_paused(&StepCaller::Operator, true).unwrap_err();
-        assert!(error.to_string().contains("version 2"), "{error}");
+        assert!(error.to_string().contains("version 3"), "{error}");
         assert_eq!(std::fs::read_to_string(store.record_file()).unwrap(), text);
     }
 
@@ -733,6 +1069,7 @@ mod tests {
                 added_at: at(0),
                 approved_at: Some(at(0)),
                 confirmed: None,
+                start: None,
             };
             let reasons = wait_reasons(&entry, &beads, live);
             let texts: Vec<String> = reasons.iter().map(ToString::to_string).collect();

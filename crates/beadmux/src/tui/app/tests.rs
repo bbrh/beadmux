@@ -305,6 +305,7 @@ fn start_produces_a_command_with_the_pane_size() {
             stage_confirmed: false,
             paths: None,
             unlock: false,
+            slot: None,
         },
     }));
     assert_eq!(app.view, PanelView::Agent);
@@ -2589,6 +2590,7 @@ fn a_second_agent_needs_a_confirmation() {
         stage_confirmed: false,
         paths: None,
         unlock: false,
+        slot: None,
     };
     assert_eq!(
         start_options(&cmds),
@@ -4849,6 +4851,7 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
         stage_confirmed: false,
         paths: None,
         unlock: false,
+        slot: None,
     };
     assert_eq!(
         start_options(&cmds),
@@ -5428,6 +5431,7 @@ fn t_with_picked_beads_starts_an_agent_on_each_picked_bead() {
         stage_confirmed: false,
         paths: None,
         unlock: false,
+        slot: None,
     };
     let beads = vec![
         (

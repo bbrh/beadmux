@@ -29,6 +29,61 @@ pub fn fake_bwrap(dir: &Path) -> PathBuf {
     path
 }
 
+/// The content of [`fake_tmux`]. `@DIR@` is its directory.
+const FAKE_TMUX: &str = r#"#!/bin/sh
+dir='@DIR@'
+if [ "$1" = -V ]; then echo 'tmux 3.5a'; exit 0; fi
+case "$*" in
+*new-session*)
+  if [ -f "$dir/fail" ]; then echo 'the fake start fails' >&2; exit 1; fi
+  name=''; bead=''; agent=''; project=''; prev=''
+  for arg; do
+    case "$prev" in
+    -s) name=${name:-$arg} ;;
+    @bdm_bead) bead=$arg ;;
+    @bdm_agent) agent=$arg ;;
+    @bdm_project) project=$arg ;;
+    esac
+    prev=$arg
+  done
+  if [ -f "$dir/exits" ]; then echo 1 > "$dir/$name.dead"; fi
+  echo "$name" >> "$dir/starts"
+  echo "$bead|~|$agent|~|$project" > "$dir/$name.pane"
+  ;;
+*list-panes*)
+  for file in "$dir"/*.pane; do
+    [ -f "$file" ] || continue
+    name=$(basename "$file" .pane)
+    dead=0
+    if [ -f "$dir/$name.dead" ]; then dead=1; fi
+    echo "pane|~|$name|~|%$name|~|$dead|~||~||~|0|~|1|~|80|~|24|~|$(cat "$file")"
+    time=$(date +%s)
+    if [ -f "$dir/$name.silent" ]; then time=$((time - $(cat "$dir/$name.silent"))); fi
+    echo "activity|~|%$name|~|$time"
+  done
+  ;;
+esac
+"#;
+
+/// Writes a script `tmux` in the directory `dir` and returns its path. It
+/// keeps its sessions as files in `dir` and runs no program, so it also works
+/// where a sandbox stops a tmux server. A test changes the state with these
+/// files:
+///
+/// - `<session>.pane`: a session with a live agent. Remove it to end the
+///   session.
+/// - `<session>.dead`: the agent of the session exited.
+/// - `<session>.silent`: the seconds since the last output. The default is 0.
+/// - `fail`: each new session fails. `exits`: each new agent exits at once.
+///
+/// The file `starts` has a line with the name of each started session.
+pub fn fake_tmux(dir: &Path) -> PathBuf {
+    let path = dir.join("tmux");
+    let text = FAKE_TMUX.replace("@DIR@", &dir.display().to_string());
+    write_executable(&path, &text);
+    path
+}
+
 /// Writes the executable file `path` with `content` and mode 755. A test
 /// can then start the file immediately.
 ///

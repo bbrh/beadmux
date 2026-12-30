@@ -30,7 +30,7 @@ use beadmux_core::delegate::deliver::{
 use beadmux_core::delegate::{
     AdoptRequest, ApplyPlan, ApplyReport, BeadState, Checks, DelegateError, GitFacts, GitQuery,
     Launched, MAX_SCOPE_BEADS, NewRun, Prerequisite, RestartError, RestartRequest, ResultState,
-    RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunStatus, RunStore, SeenSession,
+    RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunState, RunStatus, RunStore, SeenSession,
     SessionFacts, SessionIdentity, StartPoint, StartPointError, StepCaller, Steps, VerifyReport,
     WorkerHost, WorkerOutcome, WorkerRequest, apply, check_adopted_start, check_goal,
     check_plan_mode, check_worker_start, default_goal, first_prompt, handoff, one_line, pause,
@@ -41,6 +41,7 @@ use beadmux_core::paths::{CHECK_REPORT_FILE_NAME, RESULT_FILE_NAME};
 use beadmux_core::promote::{PromoteConfig, StartValues};
 use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runtime::{EarlierWork, Runtime, SessionView, StartOptions};
+use beadmux_core::slots::Room;
 use beadmux_core::worktree::{base_branch, review_base};
 use beadmux_core::{
     AgentSession, BeadBrief, BeadContent, Config, EffortChoice, ModelChoice, Paths, SessionStore,
@@ -1229,6 +1230,30 @@ impl<'a> Delegation<'a> {
         }
     }
 
+    /// The number of beads that the open implement run can start now. The run
+    /// goes before the queue, because the operator started it.
+    pub async fn run_starts(&self) -> anyhow::Result<usize> {
+        let open = self.store().open_run_async().await?;
+        let Some(run) = open.filter(|run| {
+            run.mode == RunMode::Implement
+                && run.state == RunState::Active
+                && run.running() < usize::from(run.limits.max_workers)
+        }) else {
+            return Ok(0);
+        };
+        let status = self.status(Some(&run.id)).await?;
+        Ok(status.map_or(0, |status| status.selection.starts.len()))
+    }
+
+    /// The use of the machine now, for the views and the commands. `None`:
+    /// the runtime does not work.
+    pub async fn room(&self) -> anyhow::Result<Option<Room>> {
+        let Some(runtime) = self.runtime else {
+            return Ok(None);
+        };
+        Ok(Some(runtime.room(self.run_starts().await?).await?))
+    }
+
     /// The run `id` with the current state of its work. Without `id`: the
     /// run that is not ended, else the newest run. `None`: the project has
     /// no run.
@@ -1727,6 +1752,7 @@ async fn start_coordinator(
         stage_confirmed: false,
         paths: None,
         unlock: false,
+        slot: None,
     };
     let view = runtime.start_project_session_with(options).await?;
     Ok(SessionIdentity::of(&view.session))
@@ -1734,7 +1760,7 @@ async fn start_coordinator(
 
 /// Waits a short time. Returns the status of the session `name` when its
 /// agent exited.
-async fn exited_at_once(runtime: &Runtime, name: &str) -> Option<String> {
+pub(crate) async fn exited_at_once(runtime: &Runtime, name: &str) -> Option<String> {
     tokio::time::sleep(START_CHECK_DELAY).await;
     if let Err(error) = runtime.refresh().await {
         tracing::warn!(%error, "cannot refresh the sessions after a start");
@@ -1788,6 +1814,7 @@ fn worker_options(
         stage_confirmed: false,
         paths: values.paths,
         unlock: false,
+        slot: None,
     }
 }
 

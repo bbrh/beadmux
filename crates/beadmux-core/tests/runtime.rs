@@ -296,6 +296,7 @@ impl TestEnv {
             event: "Test".to_owned(),
             at,
             agent_session_id: None,
+            background: false,
         }
         .write(&self.paths.hook_record_file(session))
         .expect("write hook record");
@@ -4752,4 +4753,42 @@ async fn a_validation_session_has_its_own_worktree_the_check_list_and_a_sandbox(
     assert_eq!(request.checks, brief.checks);
     assert_eq!(request.worktree, tree.path);
     assert!(!tree.path.join("made").exists());
+}
+
+/// An agent that is silent for the quiet time is finished. A line that it
+/// writes later, after an idle moment, gives the slot back to it. The count
+/// also has an agent of another project.
+#[tokio::test]
+async fn an_agent_uses_its_slot_until_its_pane_is_silent() {
+    let env = TestEnv::new(AGENT);
+    let mut config = env.config();
+    config.queue.quiet_secs = 4;
+    config.queue.need_mib = 0;
+    config.queue.max_agents = 1;
+    let runtime = env.open_with(config, Duration::from_secs(1)).await;
+    assert_eq!(runtime.room(0).await.unwrap().used(), 0);
+    let slot = runtime.try_slot(0).await.unwrap();
+    let start = StartOptions {
+        slot: Some(slot.clone()),
+        ..options(Some(false), false)
+    };
+    let started = runtime.start_agent_with("x-1", &brief("One"), start).await;
+    let name = started.expect("start").view.session.name;
+    drop(slot);
+    wait_pane(&runtime, &name, "fake agent ready").await;
+    assert!(runtime.try_slot(0).await.is_err());
+    // An idle moment is shorter than the quiet time.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(runtime.try_slot(0).await.is_err());
+    send_line(&runtime, &name, "more work").await;
+    wait_pane(&runtime, &name, "got: more work").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(runtime.try_slot(0).await.is_err());
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(runtime.try_slot(0).await.is_ok());
+
+    env.raw_session("bdm-y-1", "y-1", "/other/.beads", &[])
+        .await;
+    let room = runtime.room(0).await.unwrap();
+    assert_eq!((room.used(), room.project_used()), (1, 0));
 }

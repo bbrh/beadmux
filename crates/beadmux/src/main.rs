@@ -5,6 +5,7 @@ mod delegate;
 mod promoter;
 mod promotion;
 mod pull_request;
+mod queue_starter;
 mod tui;
 
 fn main() -> std::process::ExitCode {

@@ -280,6 +280,7 @@ mod tests {
             event: "Test".to_string(),
             at: t(at),
             agent_session_id: None,
+            background: false,
         }
     }
 

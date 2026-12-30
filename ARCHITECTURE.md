@@ -197,7 +197,8 @@ beadmux/
 │   │       ├── activity.rs     # the periods, groups and day counts of the Activity panel (9.15)
 │   │       ├── decisions/      # the decision records: format (record.rs), operations (service.rs), the `bd` calls (backend.rs), a fake for tests (memory.rs) (8.22)
 │   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report, and the deliver run in deliver/ (8.21)
-│   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons (8.30)
+│   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons, the begin and the end of a start (8.30)
+│   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
 │   │       ├── resources.rs    # the memory, swap, CPU and disk of the machine and the past OOM kills (8.32)
@@ -222,11 +223,12 @@ beadmux/
 │   └── beadmux/                # the binary bdm
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, heavy, doctor, hook, agent-exec, run-checks
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, slots, heavy, doctor, hook, agent-exec, run-checks
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
 │           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
 │           ├── delegate.rs     # the delegated runs for the CLI and the TUI (8.21); the commands are in cli/delegate.rs, the Delegate window in tui/app/delegate.rs, tui/view/delegate.rs and tui/exec/delegate.rs
+│           ├── queue_starter.rs # the start of the queue entries while the TUI is open (8.30)
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
 │               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), paths.rs (folder picker and paths window, 8.26), promote.rs (the promotion at the end of an agent, 8.27), terminals.rs (terminal rows and menu, 8.14), tests.rs, mouse_tests.rs, terminal_tests.rs
@@ -1582,6 +1584,11 @@ on stdin. Codex and OpenCode do not run `bdm hook` (8.1). The command:
      "agent_session_id": "5f0c…" }
    ```
 
+   A `Stop` event has the lists `background_tasks` and `session_crons` since
+   Claude Code 2.1.145. When one of them has an entry, the record also has
+   `"background": true`: the agent can continue without a prompt (8.33). The
+   mark stays until the agent works again.
+
 5. In a locked project session, prints an answer for an edit or a failed
    command in the project root (8.29). The arguments `--edit-tool`,
    `--locked-root` and `--writable` give the rules.
@@ -2463,7 +2470,9 @@ itself. The text is the setting
   `bdm review <number> --agent <id> --json`,
   `bdm review --branch <branch> --agent <id> --json`,
   `bdm start --project --agent <id> --prompt-file <file> --json`,
-  `bdm start <bead id> --agent <id> --json`, `bdm wait <session> --json`
+  `bdm start <bead id> --agent <id> --json`, `bdm slots --json` with
+  `bdm queue add <bead id>` for a full machine (8.33),
+  `bdm wait <session> --json`
   (exit status 2 at the time limit of `--timeout`, default 1800 seconds),
   `bdm result <session>`, `bdm send <session> --file <file>` and
   `bdm ls --json`. `<session>` is the field `session` of the JSON output,
@@ -6929,9 +6938,9 @@ Nobody checked the macOS form yet.
 
 The queue is the list of the beads to start next. The operator and the project
 sessions (8.12) of a workspace share it, so that the starts of agents spread
-over time and do not overload the machine. The queue is not a limit: `bdm
-start` does not read it. For now, nothing starts an entry: the operator uses
-`bdm start`, and the entry stays until a removal.
+over time and do not overload the machine. While a TUI is open, `bdm` starts
+the next approved entry when an agent slot is free (8.33). The queue is not a
+limit: `bdm start` does not read it.
 
 **The record.** `QueueRecord` (`crates/beadmux-core/src/queue.rs`) is the file
 `<data>/projects/<hash>/queue.json`. It is in the data directory of `bdm`, so a
@@ -6942,7 +6951,7 @@ the session that added an entry.
 | Field | Content |
 | --- | --- |
 | `version` | The version of the format (`QUEUE_VERSION`). |
-| `paused` | The operator paused the queue. For now, only `bdm queue list` shows it. |
+| `paused` | The operator paused the queue. Then `bdm` starts no entry. |
 | `entries` | The entries. Their order is their position. |
 
 | Field of a `QueueEntry` | Content |
@@ -6952,6 +6961,7 @@ the session that added an entry.
 | `added_by`, `added_at` | `operator`, or the `SessionIdentity` (8.21) of the project session, and the time. |
 | `approved_at` | The time of the approval. `null`: the entry waits for it. |
 | `confirmed` | The promotion (8.25) and the expected paths (8.26) that the operator saw and confirmed. `null`: the stage `none`. |
+| `start` | The starts of the queue: `attempts`, `running`, the time `at` and the last `error`. `null`: no start yet. |
 
 - `QueueStore` uses the functions of the run record (8.21): `lock`,
   `read_versioned` and `write_record`. Each write takes an exclusive lock on
@@ -6962,7 +6972,9 @@ the session that added an entry.
 - The reason why an entry waits is not in the record. `wait_reasons` finds it at
   each read from `bd` and from the live sessions: `approval`, `live`, `missing`,
   `closed`, `blocked` with the open blockers, and `deferred`. A blocker that
-  `bd` does not know blocks, as in the tree (7.4).
+  `bd` does not know blocks, as in the tree (7.4). `all_reasons` adds
+  `starting`, `failed` with the error, and `slot` with the reason of 8.33 when
+  nothing else holds the entry. `bdm queue list` shows these reasons.
 
 **The add.** `check_bead` and `QueueRecord::check_new` refuse a bead that `bd`
 does not know, that is closed, that has a live session or that is in the queue.
@@ -7001,7 +7013,40 @@ the question, because an agent can change the bead later.
 `approve` gets the entry that the operator saw. When an agent replaced the entry
 during the question, the result is `QueueError::Changed` and nothing changes. An
 approved entry gets no second approval: to change its stage, remove it and add
-it again.
+it again. `bdm queue approve` takes several beads, with one question for each.
+An entry that it cannot approve does not stop the others.
+
+**The start.** `queue_starter::Starter` runs in the TUI, one step each 10
+seconds. A TUI that runs in an agent session starts nothing.
+
+1. The process takes the `flock` lock `queue-starter.lock` and keeps it. Another
+   TUI of the project does nothing until it gets the lock. Thus only one process
+   starts entries, and the end of this process needs no repair.
+2. It removes each approved entry whose bead got an agent session after the
+   approval, also from `bdm start` (`QueueEntry::is_started`).
+3. For each entry without a wait reason, in the order of the queue, it reserves
+   an agent slot (`Runtime::try_slot`, 8.33). Without a free slot, the step ends.
+   Nothing has a claim or an attempt then.
+4. `QueueStore::begin_start` marks the entry as `running`. It refuses a paused
+   queue and an entry that changed after the read.
+5. The checks, the claim and the first prompt are those of `bdm start`. The stage
+   is `confirmed`. An entry without a confirmed stage gets the values of the
+   bead without the confirmation, as a start of an agent. Without the claim,
+   nothing starts.
+6. When the agent runs, the entry leaves the queue. The queue does nothing after
+   the work: the promotion of 8.27 applies as for each other session.
+
+| Event | Result |
+| --- | --- |
+| Another person has the bead | The entry keeps its place and shows the error. The start uses no attempt. The next try is after 60 seconds. |
+| The start fails, or the agent exits in the first 0.5 seconds | The entry keeps its place and shows the error. The next try is after 60 seconds, then after 120 seconds. After 3 attempts, the entry waits for the operator: remove it and add it again. |
+| A crash before the session exists | The kernel releases the slot. The next step finds `running` without a session, and counts a failed attempt. The bead can have the claim, which the next try takes again. |
+| A crash after the session exists | The next step finds the session and removes the entry. The bead does not start two times. |
+
+An entry that cannot start does not stop the entries after it.
+
+**The limits.** Without an open TUI, nothing starts. A pause does not stop a
+start that began.
 
 ### 8.31 The slot for heavy commands
 
@@ -7103,6 +7148,79 @@ fields, units and limits.
 - `counters_id` has the boot id and the inode of the cgroup. The inode is the id
   that the kernel gives to a cgroup. A new id tells a caller that the counters
   started again. `bdm` keeps no earlier sample.
+
+### 8.33 The agent slots
+
+The number of agents that work at one time has a recommended value for the whole
+machine, `queue.max_agents` (11). It is a guide and not a hard limit. Only the
+queue (8.30) holds a start because of it. Each other start gives a warning with
+the reason and continues.
+
+**One decision.** `Room::full` (`crates/beadmux-core/src/slots.rs`) decides for
+all start paths. `Room` has the used slots, the limits, the free memory, the load
+and the reason: `bdm slots`, `bdm queue list` and the TUI use these values. The
+reasons are, in this order:
+
+1. `machine`: the machine has the recommended number of agents.
+2. `project`: the project has the lower number of its `.bdm.toml`.
+3. `memory`: the free memory (8.31) is smaller than `queue.need_mib` for this
+   start and for each start that is not complete, plus `queue.reserve_mib`.
+   macOS gives no value, so only the count applies there.
+4. `run`: the free slots are for a delegated run (8.21), which goes first. The
+   queue uses the slots that remain after the beads that the run can start now.
+5. `unknown`: `bdm` cannot count, for example because tmux does not work. The
+   queue starts nothing.
+
+**The count.** All projects share it. It has each tmux session with a live agent
+that is not finished: beads, workers, reviews, validations and helper sessions,
+from each start path. A project session without an owner does not count. It waits
+for its helpers and for the operator most of the time, and it would hold the
+beads that it waits for.
+
+**The sign for a finished agent.** The status `idle` is not sufficient. An agent
+ends a turn and continues when a task in the background ends, and Codex can show
+its idle screen for 2 minutes before its first turn. `slots::uses_slot` uses this
+rule for each agent:
+
+| Sign | Slot |
+| --- | --- |
+| The agent exited, or its session is gone | Free at once |
+| The pane has no output (`#{window_activity}`) for `queue.quiet_secs`, 180 seconds by default | Free: the agent is finished, or parked at a dialog |
+| As before, but the last `Stop` of Claude Code had work in the background or a scheduled prompt (8.5) | Free after 1 hour without output |
+| tmux gives no time | In use |
+
+- Claude Code and Codex draw a timer while they work, so the pane of a working
+  agent is never silent for long. The rule needs no process that watches, so each
+  `bdm` command gets the same result.
+- Codex has no hook, so only the output applies.
+- The limit of 1 hour is for a server that an agent did not stop.
+- An agent that continues after the quiet time uses a slot again. The count can
+  then be above the number.
+- A resize of the window and keys of the operator also give output. They hold the
+  slot for one more quiet time.
+- A finished agent with work that is not merged uses no slot. Its process still
+  uses memory, and the memory check counts it.
+- The tests use a fake agent. No test measured a real agent.
+
+**The reservation.** A start that is not complete holds an `flock` lock on a file
+`<data>/slots/<project hash>-<n>`, and counts as one agent. The start takes the
+lock `count.lock`, lists the panes, looks at each reservation, decides, and
+reserves. Thus two starts never take the last slot. The slot comes before the
+claim of the bead, and the start releases it when the session is in tmux. The
+kernel releases the lock after a crash, so no record needs a repair. `bdm` never
+deletes the files. They are not in `<data>/pool`, because a sandboxed agent can
+read that directory, and read access is sufficient for a lock.
+
+| Start | Slot |
+| --- | --- |
+| The queue | `Runtime::try_slot`: holds the entry and gives the reason |
+| `bdm start`, `bdm review`, `bdm resume`, a helper session, the TUI | `Runtime::take_slot` before the claim: a warning, then the start continues |
+| `bdm delegate` | `Runtime::start` takes the slot. After the start, the command gives a warning above the number. It does not wait, because nothing wakes a coordinator without a worker. `delegate.max_workers` still applies |
+| Each other caller of `Runtime::start` | `Runtime::start` takes the slot. The warning is in the log |
+
+**`bdm slots [--json]`** gives the values, the agents and the advice: `start`, or
+`queue` with the reason. The system prompt of a project session names it (8.12).
+The answer reserves nothing, so the next start can still get the warning.
 
 ## 9. TUI
 
@@ -8671,6 +8789,8 @@ not change the panel.
 | `<data>/projects/<hash>/pull/` | The request for a pull of the project root (8.29): `request.json`, `answer.json`, and the lock files `request.lock` and `tui.lock`. | `bdm pull-root`, `bdm`. |
 | `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, the proposal record `deliver.json` and the summary `summary.md` of a deliver run, and the lock files `run.lock`, `step.lock` and `deliver.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
 | `<data>/projects/<hash>/queue.json` | The queue of the beads to start next (8.30). `queue.lock` is its lock file. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm queue`. |
+| `<data>/projects/<hash>/queue-starter.lock` | The lock of the TUI that starts the entries of the queue (8.30). | `bdm`. |
+| `<data>/slots/` | The agent slots of all projects (8.33): `count.lock`, and one lock file for each start at the same time. The files are empty. | `bdm`, and each command that starts an agent. |
 | `<data>/pool/` | The slot for heavy commands of all projects (8.31): the lock files `heavy-<n>` and the limits `limits.json`. A sandboxed agent can only read them. | `bdm`, `bdm start`, `bdm heavy`, `bdm run-checks`. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
 | `<data>/sessions/<name>/plugin/` | The Claude Code plugin `bdm` of a project session, with the skill `harvest` (8.12). Each start and each resume writes the files again. | `bdm`. |
@@ -8824,6 +8944,12 @@ need_mib = 0                   # the free memory that a heavy command needs, in 
 reserve_mib = 0                # the free memory that must stay next to need_mib, in MiB
 max_wait_secs = 90             # the longest wait of bdm heavy (0 to 86400)
 
+[queue]                        # the agent slots of the machine (8.33)
+max_agents = 2                 # the recommended number of agents that work at one time (1 to 64)
+need_mib = 512                 # the free memory that the start of an agent needs, in MiB; 0: no memory check
+reserve_mib = 1024             # the free memory that must stay next to need_mib, in MiB
+quiet_secs = 180               # the time without output after which an agent is finished or parked (1 to 3600)
+
 [promote]
 always_permitted = ["Cargo.lock"]  # the paths that each session can change without an acceptance (8.26); the default is an empty list
 on_finish = false              # true: the TUI runs `bdm promote` when an agent stops (8.27); only the global file sets true
@@ -8891,6 +9017,10 @@ is an error.
 decide if the work of agents is ready, and an agent can change the project
 file. No section of the global file is for one project, so a check has the
 key `project` (`DelegateConfig::checks_for`).
+
+In `[queue]`, a `.bdm.toml` can only set a `max_agents` that is not above the
+global value. It then applies to the agents of this project, and the global value
+still applies to the machine. `bdm` ignores the other keys there, with a warning.
 
 `bdm` ignores the section `[heavy]` in `.bdm.toml`, with a warning: all projects
 of the machine share the slot and its limits (8.31).
@@ -8972,7 +9102,9 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm delegate` (8.21): a plan run with an accept, an implement run with the limit of workers, the guards of `bdm start` and `bdm send`, takeover, handoff, the recovery commands, `delegate.enabled = false`, an unknown `BDM_SESSION`, and a call from an agent pane without `BDM_SESSION` or with the name of a different session. | The binary with a fake `bd` script, the fake agent and a private tmux server. The state after a reboot: a fake `tmux` without a server. |
 | Unit | The deliver run (8.21): the proposal record, the verdict, the integration and its holds, the reviews, the findings, the fixes, the checks, the summary and the publishing. | Fake hosts and clients, temporary directories and temporary git repositories. The tests never call GitHub. |
 | Integration | `bdm delegate deliver` (8.21, `crates/beadmux/tests/deliver.rs`): a ready proposal without a remote call, a finding with its fix, stale evidence, a conflict, a check that cannot run, a failed check, a failed publishing that continues with one pull request, reject, escalation, takeover, the refusal of each recovery command, and the start text. | The binary with temporary git repositories and a fake `bd`, `gh`, `ssh`, `tmux` and agent. Three live tests use a private tmux server. No network. |
-| Unit | The queue (8.30): writers at the same time, the approval, the stage, the callers of each change, the version, the refused beads and the wait reasons. | Temporary directories. No tmux. |
+| Unit | The queue (8.30): writers at the same time, the approval, the stage, the callers of each change, the version, the refused beads, the wait reasons, the attempts and the entry of a bead that got an agent. | Temporary directories. No tmux. |
+| Unit | The agent slots (8.33): the sign for a finished agent, the count, each reason, and starts at the same time. | Temporary directories and pane values. No tmux. |
+| Unit | The start of the queue entries (8.30, `queue_starter/tests.rs`): an agent that ends, an idle moment, starts of other processes, little memory, a pause, two TUIs, a failed start, a claim of another person, and a crash before and after the start. | A fake `tmux` script that keeps its sessions in files. No agent and no tmux server. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 | Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |
 | Integration | `bdm heavy` (8.31, `crates/beadmux/tests/heavy.rs`): two projects, a busy slot, too little memory, a killed owner, signals, exit codes, a nested command and a project file with limits. | The binary with commands that only sleep. The need is larger than the memory of each machine. |

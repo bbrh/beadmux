@@ -84,6 +84,11 @@ pub struct HookRecord {
     /// The `session_id` from the hook input, when the input had one.
     #[serde(default)]
     pub agent_session_id: Option<String>,
+    /// The turn ended, but work in the background or a scheduled prompt can
+    /// wake the agent (`background_tasks` and `session_crons` of a `Stop`
+    /// event). The agent is not finished ([`crate::slots`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
 }
 
 impl HookRecord {
@@ -244,6 +249,9 @@ pub struct HookInput {
     pub tool_name: Option<String>,
     /// `notification_type`, for `Notification` events.
     pub notification_type: Option<String>,
+    /// `background_tasks` or `session_crons` has an entry. `None`: the event
+    /// has neither field.
+    pub background: Option<bool>,
 }
 
 impl HookInput {
@@ -260,7 +268,12 @@ impl HookInput {
             tool_name: Option<serde_json::Value>,
             #[serde(default)]
             notification_type: Option<serde_json::Value>,
+            #[serde(default)]
+            background_tasks: Option<serde_json::Value>,
+            #[serde(default)]
+            session_crons: Option<serde_json::Value>,
         }
+        let has_entry = |v: &serde_json::Value| v.as_array().is_some_and(|list| !list.is_empty());
         let text = |v: Option<serde_json::Value>| match v {
             Some(serde_json::Value::String(s)) if !s.is_empty() => Some(s),
             _ => None,
@@ -271,6 +284,11 @@ impl HookInput {
                 session_id: text(raw.session_id),
                 tool_name: text(raw.tool_name),
                 notification_type: text(raw.notification_type),
+                background: [raw.background_tasks, raw.session_crons]
+                    .iter()
+                    .flatten()
+                    .map(has_entry)
+                    .reduce(|a, b| a || b),
             },
             Err(_) => Self::default(),
         }
@@ -405,13 +423,22 @@ fn run_hook_at(
         return Ok(HookOutcome::Skipped(SkipReason::NoStatus));
     };
     let paths = Paths::from_lookup(env)?;
+    let path = paths.hook_record_file(&session);
+    // The `idle_prompt` notification comes 60 seconds after `Stop` and does
+    // not tell if work is open, so it keeps the value of `Stop`.
+    let background = status == HookStatus::Idle
+        && input.background.unwrap_or_else(|| {
+            let old = HookRecord::read(&path).ok().flatten();
+            event == "Notification"
+                && old.is_some_and(|old| old.status == HookStatus::Idle && old.background)
+        });
     let record = HookRecord {
         status,
         event,
         at: now,
         agent_session_id: input.session_id,
+        background,
     };
-    let path = paths.hook_record_file(&session);
     record.write(&path)?;
     Ok(HookOutcome::Written { path, record })
 }
@@ -555,6 +582,30 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_with_open_work_keeps_its_mark_until_the_agent_works_again() {
+        let env = Env::new(Some("bdm-x_1"));
+        let background = |event: &str, status, stdin: &str| {
+            let out = env.run(&args(event, status, &[]), stdin.as_bytes());
+            let HookOutcome::Written { record, .. } = out else {
+                panic!("no write");
+            };
+            record.background
+        };
+        let (idle, running) = (HookStatus::Idle, HookStatus::Running);
+        let none = r#"{"background_tasks": [], "session_crons": []}"#;
+        let task = r#"{"background_tasks": [{"id": "1", "type": "shell"}], "session_crons": []}"#;
+        let cron = r#"{"background_tasks": [], "session_crons": [{"id": "1"}]}"#;
+        assert!(!background("Stop", idle, none));
+        assert!(!background("Notification", idle, "{}"));
+        assert!(background("Stop", idle, task));
+        assert!(background("Notification", idle, "{}"));
+        assert!(!background("PreToolUse", running, "{}"));
+        assert!(background("Stop", idle, cron));
+        // Claude Code before 2.1.145 does not give the fields.
+        assert!(!background("Stop", idle, "{}"));
+    }
+
+    #[test]
     fn waiting_tool_changes_the_status() {
         let env = Env::new(Some("bdm-x_1"));
         let hook = args("PreToolUse", HookStatus::Running, &["AskUserQuestion"]);
@@ -633,6 +684,7 @@ mod tests {
             event: "Stop".to_string(),
             at: now(),
             agent_session_id: None,
+            background: false,
         };
         record.write(&paths.hook_record_file("bdm-a")).unwrap();
         assert_eq!(read_hook_record(&paths, "bdm-a").unwrap(), Some(record));

@@ -43,7 +43,7 @@ pub struct PaneSize {
 
 impl PaneSize {
     /// The size of the terminal of the user, else 200x50.
-    pub(super) fn of_terminal() -> PaneSize {
+    pub(crate) fn of_terminal() -> PaneSize {
         match crossterm::terminal::size() {
             Ok((cols, rows)) if cols > 0 && rows > 0 => PaneSize { cols, rows },
             _ => FALLBACK_SIZE,
@@ -183,6 +183,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         stage_confirmed: false,
         paths: None,
         unlock: false,
+        slot: None,
     };
     let (id, prepared, options) = match &args.target {
         StartTarget::Project => return start_project(runtime, args, caller).await,
@@ -192,6 +193,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
                 .await
                 .with_context(|| format!("cannot read bead {bead}"))?;
             let options = with_promotion(ctx, runtime, &detail.id, options, !args.json).await?;
+            let options = with_slot(runtime, options).await;
             let id = detail.id.as_str().to_owned();
             (id, brief::prepare_detail(beads, &detail).await, options)
         }
@@ -205,6 +207,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
                 println!("Next ready bead: {} {}", bead.id.as_str(), bead.title);
             }
             let options = with_promotion(ctx, runtime, &bead.id, options, !args.json).await?;
+            let options = with_slot(runtime, options).await;
             let id = bead.id.as_str().to_owned();
             let prepared = brief::prepare(beads, &bead.id, &bead.title).await;
             (id, prepared, options)
@@ -242,6 +245,17 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     }
     println!("Attach with: bdm attach {}", view.session.name);
     Ok(ExitCode::SUCCESS)
+}
+
+/// Reserves an agent slot for the start, before the claim (ARCHITECTURE
+/// 8.33). A machine without room gives a warning, and the start continues.
+pub(super) async fn with_slot(runtime: &Runtime, mut options: StartOptions) -> StartOptions {
+    let slot = runtime.take_slot().await;
+    if let Some(warning) = slot.warning() {
+        eprintln!("warning: {warning}");
+    }
+    options.slot = Some(slot);
+    options
 }
 
 /// Adds the promotion and the expected paths of the bead `id` to the options
@@ -321,6 +335,12 @@ async fn start_project(
         stage_confirmed: false,
         paths: None,
         unlock: args.unlock,
+        slot: None,
+    };
+    // Only a helper session uses a slot.
+    let options = match runtime.check_caller(options.caller.as_deref())? {
+        Some(_) => with_slot(runtime, options).await,
+        None => options,
     };
     let view = runtime.start_project_session_with(options).await?;
     if let Some(code) = check_started(runtime, &view.session.name).await? {
@@ -515,6 +535,12 @@ pub async fn resume(
     let size = size.unwrap_or_else(PaneSize::of_terminal);
     let (name, size_of_pane) = (&view.session.name, (size.cols, size.rows));
     let caller = caller();
+    // A project session without an owner uses no slot.
+    let slot = if view.session.is_project() && !view.session.is_helper() {
+        None
+    } else {
+        with_slot(runtime, StartOptions::default()).await.slot
+    };
     let view = if unlock {
         runtime
             .unlock_session(name, size_of_pane, caller.as_deref())
@@ -524,6 +550,7 @@ pub async fn resume(
             .resume_agent(name, size_of_pane, caller.as_deref())
             .await?
     };
+    drop(slot);
     if let Some(code) = check_started(runtime, &view.session.name).await? {
         return Ok(code);
     }

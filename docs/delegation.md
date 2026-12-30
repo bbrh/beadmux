@@ -290,6 +290,9 @@ session cannot.
   of the project root, or the verified commit of a blocker.
 - The run never has more than `max_workers` beads in the state `running`.
   A bead never has more than `max_attempts` attempts.
+- The workers use the [agent slots](guide.md#agent-slots) of the machine. A
+  dispatch above the recommended number gives a warning and continues. The queue
+  waits for the beads that the run can start.
 - A bead gets the state `verified` only when the facts of `bdm` agree, and
   only at the commit that the coordinator examined.
 - `bdm` makes no push, no pull request and no merge.

@@ -38,6 +38,8 @@ case "$1" in
     done
     echo ']'
     ;;
+  show) printf '['; cat "$dir/beads/$4.json"; echo ']' ;;
+  update) echo "$*" >> "$dir/updates"; echo '[]' ;;
   *) echo "fake bd: unknown command $1" >&2; exit 1 ;;
 esac
 "#;
@@ -69,7 +71,8 @@ impl Fixture {
         beadmux_testutil::write_executable(fx.base.join("bin/bd"), &script(FAKE_BD));
         beadmux_testutil::write_executable(fx.base.join("bin/tmux"), &script(FAKE_TMUX));
         beadmux_testutil::fake_bwrap(&fx.base.join("bin"));
-        let config = "[[promote.stages]]\nname = \"main\"\nbranch = \"main\"\n";
+        let config = "[[promote.stages]]\nname = \"main\"\nbranch = \"main\"\n\
+                      [queue]\nneed_mib = 0\n";
         std::fs::write(fx.base.join("config/config.toml"), config).expect("config");
         for id in ["t-1", "t-2", "t-3", "t-6"] {
             fx.bead(id, &json!({}));
@@ -135,6 +138,11 @@ impl Fixture {
 
     /// `bdm queue` with `args`. `caller` is the value of `BDM_SESSION`.
     fn command(&self, caller: Option<&str>, args: &[&str]) -> Command {
+        self.bdm(caller, &[&["queue"], args].concat())
+    }
+
+    /// `bdm` with `args`.
+    fn bdm(&self, caller: Option<&str>, args: &[&str]) -> Command {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut paths = vec![self.base.join("bin")];
         paths.extend(std::env::split_paths(&path));
@@ -145,7 +153,6 @@ impl Fixture {
             .arg(self.base.join("bin/bd"))
             .args(["--socket", "bdm-test-queue", "-C"])
             .arg(self.base.join("project"))
-            .arg("queue")
             .args(args)
             .env("BDM_CONFIG_DIR", self.base.join("config"))
             .env("BDM_DATA_DIR", self.base.join("data"))
@@ -486,4 +493,76 @@ fn only_the_operator_confirms_the_stage_on_a_terminal() {
     let record = fx.record();
     let stages: Vec<&str> = record.entries.iter().map(|entry| entry.stage()).collect();
     assert_eq!(stages, ["main", "main", "none"]);
+}
+
+#[test]
+fn an_approval_of_several_beads_approves_each_one_that_it_can() {
+    let fx = Fixture::new();
+    for id in ["t-1", "t-2", "t-3"] {
+        fx.ok(Some(ROOT), &["add", id]);
+    }
+    let (out, _) = fx.ok(None, &["approve", "t-1", "t-2"]);
+    assert!(
+        out.contains("Approved t-1.") && out.contains("Approved t-2."),
+        "{out}"
+    );
+    let output = fx.run(None, &["approve", "t-1", "t-9", "t-3"]);
+    assert_eq!(output.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("t-1") && err.contains("t-9"), "{err}");
+    assert!(
+        fx.record()
+            .entries
+            .iter()
+            .all(|entry| entry.approved_at.is_some())
+    );
+    assert_eq!(fx.run(None, &["approve"]).status.code(), Some(2));
+}
+
+#[test]
+fn a_full_machine_shows_in_the_list_and_warns_at_a_start_that_continues() {
+    let fx = Fixture::new();
+    beadmux_testutil::fake_tmux(&fx.base.join("bin"));
+    let config = std::fs::read_to_string(fx.base.join("config/config.toml")).expect("config");
+    let agent = fx.base.join("bin/agent");
+    beadmux_testutil::write_executable(&agent, "#!/bin/sh\nexit 0\n");
+    let config = format!(
+        "{config}max_agents = 1\n[agent]\nsandbox = false\n[agents.claude]\ncommand = {:?}\n",
+        agent.display().to_string()
+    );
+    std::fs::write(fx.base.join("config/config.toml"), config).expect("config");
+    let slots = || -> Value {
+        let output = fx.bdm(Some(ROOT), &["slots", "--json"]).output();
+        serde_json::from_slice(&output.expect("run bdm").stdout).expect("one JSON value")
+    };
+    let start = |id: &str| {
+        let output = fx.bdm(None, &["start", id]).output().expect("run bdm");
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        assert!(output.status.success(), "{output:?}");
+        text(&output.stderr)
+    };
+    fx.ok(None, &["add", "t-3"]);
+    let free = slots();
+    assert_eq!(
+        (&free["advice"], &free["used"]),
+        (&json!("start"), &json!(0))
+    );
+    assert_eq!(fx.list()["entries"][0]["waits_for"], json!([]));
+
+    let err = start("t-1");
+    assert!(!err.contains("agent slot"), "{err}");
+    let full = slots();
+    assert_eq!(
+        (&full["advice"], &full["used"]),
+        (&json!("queue"), &json!(1))
+    );
+    assert_eq!(full["agents"][0]["session"], "bdm-t-1");
+    let reason = json!([{"reason": "slot", "kind": "machine", "used": 1, "limit": 1}]);
+    assert_eq!(fx.list()["entries"][0]["waits_for"], reason);
+
+    let err = start("t-2");
+    assert!(err.contains("the machine has no free agent slot"), "{err}");
+    assert_eq!(slots()["used"], 2);
+    let updates = std::fs::read_to_string(fx.base.join("updates")).expect("claims");
+    assert_eq!(updates.matches("--claim").count(), 2, "{updates}");
 }

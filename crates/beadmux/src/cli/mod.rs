@@ -8,7 +8,7 @@
 //! All other commands run in a tokio runtime and log to
 //! `<data>/logs/bdm.log`, never to the terminal.
 
-mod agent;
+pub(crate) mod agent;
 mod agent_exec;
 mod decisions;
 mod delegate;
@@ -31,6 +31,7 @@ mod review;
 mod run_checks;
 mod send;
 mod set;
+mod slots;
 mod wait;
 
 use std::ffi::OsString;
@@ -446,11 +447,21 @@ enum Command {
         command: delegate::DelegateCommand,
     },
     /// The queue of the beads to start next. The operator and the project
-    /// sessions share it. bdm does not start an agent from the queue: use
-    /// bdm start.
+    /// sessions share it. While the bdm TUI is open, it starts the next
+    /// approved bead when the machine has a free agent slot (bdm slots).
     Queue {
         #[command(subcommand)]
         command: queue::QueueCommand,
+    },
+    /// Show if the machine has room for one more agent: the used slots, the
+    /// recommended number, the free memory and the load.
+    ///
+    /// The number is a guide ([queue] in the global configuration). The advice
+    /// is to start the agent now, or to add its bead to the queue.
+    Slots {
+        /// Write JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Run a heavy command, for example a build or a test, in the one slot
     /// that all projects of this machine share.
@@ -727,6 +738,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Queue { command } => {
             let ctx = AppContext::load(&options).await?;
             queue::run(&ctx, command).await
+        }
+        Command::Slots { json } => {
+            let ctx = AppContext::load(&options).await?;
+            slots::run(&ctx, json).await
         }
         Command::Hook { args } => Ok(hook::run(&args)),
         Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),

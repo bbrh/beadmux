@@ -62,6 +62,12 @@ need_mib = 0            # the free memory that a heavy command needs, in MiB; 0:
 reserve_mib = 0         # the free memory that must stay next to need_mib, in MiB
 max_wait_secs = 90      # the longest wait before exit code 75 (0 to 86400)
 
+[queue]                 # the agent slots of the whole machine
+max_agents = 2          # the recommended number of agents that work at one time (1 to 64); a .bdm.toml can only set a lower number for its project
+need_mib = 512          # the free memory that the start of an agent needs, in MiB; 0: no memory check
+reserve_mib = 1024      # the free memory that must stay next to need_mib, in MiB
+quiet_secs = 180        # an agent without output for this time uses no slot (1 to 3600)
+
 [promote]
 always_permitted = ["Cargo.lock"]  # the paths that each agent can change also when its bead has expected paths; the default is an empty list
 on_finish = false       # true: the TUI runs `bdm promote` when an agent stops; a .bdm.toml can set false, but not true
@@ -330,6 +336,28 @@ max_wait_secs = 90
 - A sandboxed agent cannot read the global file. It gets the values that `bdm`
   wrote at the last start of an agent or at the last `bdm heavy` on the host.
   After a change, restart the TUI.
+
+## The agent slots
+
+[The agent slots](guide.md#agent-slots) are a guide for the number of agents that
+work at one time on the machine. The default is 2, because `bdm` does not know
+your machine. Set your number in the global `config.toml`. This example
+permits 3 agents:
+
+```toml
+[queue]
+max_agents = 3
+need_mib = 512
+reserve_mib = 1024
+```
+
+- The queue starts an agent only when `need_mib` and `reserve_mib` together are
+  free, also below `max_agents`. Another start gives only a warning.
+- A `.bdm.toml` can set a lower `max_agents` for its own project. `bdm` ignores a
+  higher number and the other keys, with a warning.
+- `quiet_secs` must be longer than the longest time without output of an agent
+  that works. Codex can wait 2 minutes before its first turn.
+- After a change, restart the TUI.
 
 ## Notifications
 

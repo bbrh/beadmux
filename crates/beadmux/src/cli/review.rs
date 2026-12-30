@@ -86,6 +86,7 @@ pub async fn run(ctx: &AppContext, args: &ReviewArgs) -> anyhow::Result<ExitCode
                 Some(branch) => bead_of(ctx.beads.as_ref(), &sessions, branch).await,
                 None => None,
             };
+            let options = agent::with_slot(runtime, options).await;
             let started = runtime
                 .start_review(
                     bead.as_deref().unwrap_or_default(),
@@ -100,6 +101,7 @@ pub async fn run(ctx: &AppContext, args: &ReviewArgs) -> anyhow::Result<ExitCode
             let sessions = runtime.sessions().borrow().clone();
             let bead = bead_of(ctx.beads.as_ref(), &sessions, &review.branch).await;
             let bead_id = bead.as_deref().unwrap_or_default();
+            let options = agent::with_slot(runtime, options).await;
             let started = runtime
                 .start_branch_review(bead_id, &review, options)
                 .await?;
@@ -139,6 +141,7 @@ async fn checked_options(
         promotion: None,
         stage_confirmed: false,
         paths: None,
+        slot: None,
     };
     let id = options
         .agent
