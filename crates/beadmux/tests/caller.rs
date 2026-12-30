@@ -14,6 +14,7 @@ const BDM: &str = env!("CARGO_BIN_EXE_bdm");
 const ROOT: &str = "bdm-root-project";
 const HELPER: &str = "bdm-root-project-2";
 const WORKER: &str = "bdm-t-6";
+const SOCKET: &str = "bdm-test-caller";
 
 const FAKE_BD: &str = r#"#!/bin/sh
 case "$1" in
@@ -24,12 +25,12 @@ case "$1" in
 esac
 "#;
 
-/// Gives the panes of the file `panes`. Without it, no server runs. With the
-/// file `broken`, tmux does not work.
+/// Gives the panes of the file `panes`, only on the socket [`SOCKET`]. Without
+/// the file, no server runs. With the file `broken`, tmux does not work.
 const FAKE_TMUX: &str = r#"#!/bin/sh
 if [ -f '@BASE@/broken' ]; then echo 'tmux is broken' >&2; exit 1; fi
 if [ "$1" = "-V" ]; then echo 'tmux 3.5a'; exit 0; fi
-if [ ! -f '@BASE@/panes' ]; then echo 'no server running on /nowhere' >&2; exit 1; fi
+if [ "$2" != bdm-test-caller ] || [ ! -f '@BASE@/panes' ]; then echo 'no server running on /nowhere' >&2; exit 1; fi
 case "$*" in *list-panes*) cat '@BASE@/panes' ;; esac
 "#;
 
@@ -93,27 +94,34 @@ impl Fixture {
     }
 
     fn run(&self, caller: Option<&str>, args: &[&str]) -> Output {
+        let bd = self.base.join("bin/bd").display().to_string();
+        let mut command = self.command(caller);
+        command.args(["--bd", &bd, "--socket", SOCKET]).args(args);
+        command.output().expect("run bdm")
+    }
+
+    /// `bdm` in the project, without `--bd` and `--socket`.
+    fn command(&self, caller: Option<&str>) -> Command {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut paths = vec![self.base.join("bin")];
         paths.extend(std::env::split_paths(&path));
         let mut command = Command::new(BDM);
         command
             .env("PATH", std::env::join_paths(paths).expect("PATH"))
-            .arg("--bd")
-            .arg(self.base.join("bin/bd"))
-            .args(["--socket", "bdm-test-caller", "-C"])
+            .arg("-C")
             .arg(self.base.join("project"))
-            .args(args)
             .env("BDM_CONFIG_DIR", self.base.join("config"))
             .env("BDM_DATA_DIR", self.base.join("data"))
             .env_remove("BEADS_DIR")
             .env_remove("BDM_SESSION")
+            .env_remove("BDM_SOCKET")
+            .env_remove("BDM_BD")
             .env_remove("TMUX")
             .stdin(Stdio::null());
         if let Some(caller) = caller {
             command.env("BDM_SESSION", caller);
         }
-        command.output().expect("run bdm")
+        command
     }
 
     /// The stderr of a command that must fail and not write with `bd`.
@@ -305,4 +313,48 @@ fn the_operator_passes_the_caller_checks() {
             }
         }
     }
+}
+
+/// The stderr of `bdm <options> stop` in the pane of the helper session, with
+/// `vars` from the `bdm` that started the agent.
+fn stop_from_helper(fx: &Fixture, vars: &[(&str, &str)], options: &[&str]) -> String {
+    fx.enter_pane(HELPER, "");
+    let mut command = fx.command(None);
+    command.envs(vars.iter().copied()).args(options);
+    let output = command.args(["stop", WORKER]).output().expect("run bdm");
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// The TUI got `--socket`. Its agent runs `bdm` without the option.
+#[test]
+fn an_agent_command_uses_the_socket_of_its_bdm() {
+    let fx = Fixture::new();
+    let refusal = "is a helper session of";
+    let err = stop_from_helper(&fx, &[("BDM_SOCKET", SOCKET)], &[]);
+    assert!(err.contains(refusal), "{err}");
+    // The option comes before the variable.
+    let nowhere = "bdm-test-nowhere";
+    let err = stop_from_helper(&fx, &[("BDM_SOCKET", nowhere)], &["--socket", SOCKET]);
+    assert!(err.contains(refusal), "{err}");
+    let err = stop_from_helper(&fx, &[("BDM_SOCKET", SOCKET)], &["--socket", nowhere]);
+    assert!(!err.contains(refusal), "{err}");
+}
+
+#[test]
+fn an_agent_command_uses_the_bd_of_its_bdm() {
+    let fx = Fixture::new();
+    let (real, broken) = (fx.base.join("real-bd"), fx.base.join("bin/bd"));
+    std::fs::rename(&broken, &real).expect("move bd");
+    beadmux_testutil::write_executable(&broken, "#!/bin/sh\nexit 1\n");
+    let real = real.display().to_string();
+    let socket = ["--socket", SOCKET];
+    let err = stop_from_helper(&fx, &[("BDM_BD", &real)], &socket);
+    assert!(err.contains("is a helper session of"), "{err}");
+    // An empty value counts as not set, and the option comes first.
+    let err = stop_from_helper(&fx, &[("BDM_BD", "")], &socket);
+    assert!(err.contains("cannot find a beads workspace"), "{err}");
+    let broken = broken.display().to_string();
+    let options = ["--socket", SOCKET, "--bd", &broken];
+    let err = stop_from_helper(&fx, &[("BDM_BD", &real)], &options);
+    assert!(err.contains("cannot find a beads workspace"), "{err}");
 }

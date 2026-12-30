@@ -468,9 +468,7 @@ pub(crate) async fn find_caller(runtime: &Runtime) -> anyhow::Result<Option<Stri
 /// The value of `BDM_SESSION`. `None` without the variable, or with an empty
 /// value or a value that is not UTF-8. A caller check uses [`find_caller`].
 pub(crate) fn caller() -> Option<String> {
-    std::env::var(SESSION_ENV)
-        .ok()
-        .filter(|name| !name.is_empty())
+    super::variable(SESSION_ENV)
 }
 
 /// Prints the new session as one JSON object with the fields of one row of

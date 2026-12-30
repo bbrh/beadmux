@@ -150,15 +150,20 @@ impl Fixture {
         }
     }
 
-    /// The command of [`Fixture::bdm`]. The fake `gh` comes first on its
-    /// `PATH`.
-    fn command(&self, args: &[&str]) -> Command {
+    /// The `PATH` of the test with the fake programs first.
+    fn path(&self) -> std::ffi::OsString {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut paths = vec![self.base.join("bin")];
         paths.extend(std::env::split_paths(&path));
+        std::env::join_paths(paths).expect("PATH")
+    }
+
+    /// The command of [`Fixture::bdm`]. The fake `gh` comes first on its
+    /// `PATH`.
+    fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(BDM);
         command
-            .env("PATH", std::env::join_paths(paths).expect("PATH"))
+            .env("PATH", self.path())
             .arg("--bd")
             .arg(self.base.join("bd"))
             .args(["--socket", &self.socket, "-C"])
@@ -1541,6 +1546,56 @@ fn a_helper_session_cannot_stop_resume_or_remove() {
     ] {
         let output = bdm_from(&fx, owner, args);
         assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+}
+
+/// `bdm` got `--socket` and `--bd`, and the configuration has other values. The
+/// agent runs `bdm` without the options, with the variables of its session.
+#[test]
+fn an_agent_command_without_the_options_uses_the_server_of_its_session() {
+    let fx = Fixture::new();
+    // Its server ends with the test when a command starts it by mistake.
+    let other = Fixture::without_server();
+    let config = fx.base.join("config/config.toml");
+    let mut text = std::fs::read_to_string(&config).expect("config file");
+    text.push_str(&format!(
+        "[tmux]\nsocket = \"{}\"\n[beads]\nbd_path = \"/nowhere/bd\"\n",
+        other.socket
+    ));
+    std::fs::write(&config, text).expect("config file");
+    let start = ["start", "--project", "--json", "--size", "100x30"];
+    fx.bdm_ok(&start);
+    fx.argv("bdm-root-project");
+
+    // A helper of the project session gets the variables too.
+    for (caller, name) in [
+        ("bdm-root-project", "bdm-root-project-2"),
+        ("bdm-root-project-2", ""),
+    ] {
+        let vars = fx.base.join(format!("data/argv/{caller}.env"));
+        let vars = std::fs::read_to_string(vars).expect("env file");
+        let vars = vars.lines().filter_map(|line| line.split_once('='));
+        let output = Command::new(BDM)
+            .env_clear()
+            .envs(vars.filter(|(name, _)| !name.is_empty()))
+            .env_remove("TMUX")
+            // The pane has the `PATH` of the tmux server.
+            .env("PATH", fx.path())
+            .current_dir(&fx.project)
+            .args(start)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run bdm");
+        if name.is_empty() {
+            assert_refused(&output, &helper_refusal(caller));
+            continue;
+        }
+        assert!(output.status.success(), "{output:?}");
+        let helper: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("one JSON object");
+        assert_eq!(helper["session"], name);
+        assert_eq!(helper["owner"], caller);
+        fx.argv(name);
     }
 }
 

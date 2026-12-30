@@ -491,6 +491,7 @@ mod tests {
         let socket = format!("bdm-test-{}-exec-delegate", std::process::id());
         let options = RuntimeOptions {
             tmux_socket: socket.clone(),
+            bd: None,
             bdm_exe: PathBuf::from("/usr/local/bin/bdm"),
             project_root: env.project_root.clone(),
             workspace: env.workspace.clone(),
@@ -674,6 +675,7 @@ mod tests {
         let server = Server(format!("bdm-test-{}-window", std::process::id()));
         let options = beadmux_core::runtime::RuntimeOptions {
             tmux_socket: server.0.clone(),
+            bd: None,
             bdm_exe: "/usr/local/bin/bdm".into(),
             project_root: root.clone(),
             workspace: workspace.clone(),

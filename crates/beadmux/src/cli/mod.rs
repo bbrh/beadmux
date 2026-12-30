@@ -47,6 +47,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use beadmux_core::agent::launch::{BD_ENV, SOCKET_ENV};
 use beadmux_core::capacity::status_line::{COMMAND_OPTION, STATUS_LINE_COMMAND};
 use beadmux_core::routing::Task;
 use beadmux_core::usage::Recorder;
@@ -67,10 +68,10 @@ struct Cli {
     /// The directory where the workspace discovery starts.
     #[arg(short = 'C', long = "dir", value_name = "PATH", global = true)]
     dir: Option<PathBuf>,
-    /// The tmux socket name. Overrides `tmux.socket`.
+    /// The tmux socket name. Overrides `BDM_SOCKET` and `tmux.socket`.
     #[arg(long, value_name = "NAME", global = true)]
     socket: Option<String>,
-    /// The `bd` program. Overrides `beads.bd_path`.
+    /// The `bd` program. Overrides `BDM_BD` and `beads.bd_path`.
     #[arg(long, value_name = "PATH", global = true)]
     bd: Option<String>,
     /// Start and resume bead agents without a sandbox. Overrides
@@ -642,14 +643,20 @@ fn fail(err: &anyhow::Error) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// The value of the environment variable `name`. `None` for an empty value and
+/// for a value that is not UTF-8.
+fn variable(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
 async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
     let options = LoadOptions {
         dir: match cli.dir {
             Some(dir) => dir,
             None => std::env::current_dir()?,
         },
-        socket: cli.socket,
-        bd: cli.bd,
+        socket: cli.socket.or_else(|| variable(SOCKET_ENV)),
+        bd: cli.bd.or_else(|| variable(BD_ENV)),
         agent: None,
         profile: None,
         no_sandbox: cli.no_sandbox,

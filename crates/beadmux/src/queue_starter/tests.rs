@@ -72,6 +72,7 @@ impl Fixture {
         let bwrap = beadmux_testutil::fake_bwrap(&self.base);
         let options = RuntimeOptions {
             tmux_socket: socket,
+            bd: None,
             bdm_exe: PathBuf::from("/usr/local/bin/bdm"),
             project_root: self.base.join("project"),
             workspace: self.workspace(),

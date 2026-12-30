@@ -55,6 +55,7 @@ async fn start(agent: &str, project_settings: &str, sandbox: bool) -> Started {
         beadmux_tmux::Tmux::new(socket.clone()).with_binary(beadmux_testutil::fake_tmux(&base));
     let options = RuntimeOptions {
         tmux_socket: socket,
+        bd: None,
         bdm_exe: PathBuf::from("/opt/bdm"),
         project_root: root.clone(),
         workspace: root.join(".beads"),

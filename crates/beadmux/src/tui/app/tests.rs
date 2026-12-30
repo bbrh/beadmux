@@ -6335,6 +6335,8 @@ fn launch_argv(options: &StartOptions) -> Vec<String> {
         project_root: Path::new("/repo"),
         workspace: Path::new("/repo/.beads"),
         bdm_exe: Path::new("/bin/bdm"),
+        tmux_socket: None,
+        bd: None,
         mode: LaunchMode::Start,
         sandbox: None,
         root_lock: None,

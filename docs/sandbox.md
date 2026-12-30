@@ -114,7 +114,9 @@ Codex.
 - `--no-sandbox` (for example `bdm --no-sandbox` for the TUI, or `bdm start
   <id> --no-sandbox`) and the setting `agent.sandbox = false` turn off the
   sandbox. A project file `.bdm.toml` can turn on the sandbox, but cannot
-  turn it off, and cannot set the other `agent.sandbox_*` keys.
+  turn it off, and cannot set the other `agent.sandbox_*` keys. The option
+  `--no-sandbox` does not apply to the `bdm` commands that the agent of a
+  project session runs: they use the setting.
 - The agent can read and change the files that the setting
   `agent.worktree_copy` copies into its worktree, for example `.env`. See
   [configuration.md](configuration.md).
