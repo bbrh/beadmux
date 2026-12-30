@@ -3,13 +3,13 @@ source: crates/beadmux/src/tui/view/tests.rs
 expression: draw(&app)
 ---
 "╭ beads · demo · 7 open · 2 agents ─────────┬ bdtest-hkd.2 · Session store ───────────────── Agent │ Details ╮"
-"│ ⌂ Project root                            │ ● Running · claude · 4m · bdm-bdtest-hkd_2                     │"
+"│ ⌂ Project root                            │ ■ Running · claude · 4m · bdm-bdtest-hkd_2                     │"
 "│   + Start in the project root             │ Waiting for the agent output…                                  │"
 "│ ◷ Activity           ╭ Start agent ─────────────────────────────────────────────────╮                      │"
 "│ ─────────────────────│ Start a second agent on bdtest-hkd.2? y/n                    │                      │"
-"│ ▾ ○ P1 bdtest-hkd    │ The bead has 1 live agent. The new agent runs in the project │                      │"
-"│     ◐ P2 bdtest-hkd.2│ root.                                                        │                      │"
-"│     ○ P2 bdtest-hkd.1╰──────────────────────────────────────────────────────────────╯                      │"
+"│ ▾ ◆ P1 bdtest-hkd    │ The bead has 1 live agent. The new agent runs in the project │                      │"
+"│     ■ P2 bdtest-hkd.2│ root.                                                        │                      │"
+"│     ◆ P2 bdtest-hkd.1╰──────────────────────────────────────────────────────────────╯                      │"
 "│     ⊘ P3 bdtest-hkd.3  Logout button   5h │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
 "│ y start the agent  n cancel                                                                   bd ✓  tmux ✓ │"

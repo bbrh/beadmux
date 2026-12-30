@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use beadmux_beads::{BeadId, BeadTree, MarkSummary, TreeRow};
+use beadmux_beads::{BeadId, BeadTree, TreeRow};
 use beadmux_core::expected::PathState;
 use beadmux_core::runtime::SessionView;
 use beadmux_core::terminal::TerminalView;
@@ -479,7 +479,7 @@ const HELPER_INDENT: usize = 2;
 const TERMINAL_INDENT: usize = 4;
 
 /// An agent session row below a bead row: the status glyph, the agent and
-/// the custom name or the pane title, for example `● claude · Fix the
+/// the custom name or the pane title, for example `■ claude · Fix the
 /// store`. Without them, the start time follows the agent in a dim style.
 /// `indent` is the column of the glyph. A long label loses its end.
 fn session_line(
@@ -676,7 +676,7 @@ struct RowParts {
     left: Vec<Span<'static>>,
     title: String,
     title_style: Style,
-    /// The agent marks and the worktree marker, see [`marks`].
+    /// The marker of an exited agent and the work markers, see [`marks`].
     marks: Vec<Span<'static>>,
     dimmed: bool,
 }
@@ -697,7 +697,16 @@ impl RowParts {
             (true, false) => "▸ ",
             (false, _) => "  ",
         };
-        let (glyph, status_style) = theme::bead_status(bead.status, row.blocked);
+        // The most urgent live agent of the subtree replaces the bead status.
+        // It keeps its color on a dimmed row.
+        let live = row.most_urgent.map(|mark| mark.0);
+        let (glyph, status_style) = match live.filter(|&status| in_status_column(status)) {
+            Some(status) => (status.glyph(), theme::agent(status)),
+            None => {
+                let (glyph, style) = theme::bead_status(bead.status, row.blocked);
+                (glyph, tone(style))
+            }
+        };
         let (id_style, title_style) = if selected {
             (
                 Style::new()
@@ -712,7 +721,7 @@ impl RowParts {
         let left = vec![
             Span::raw(" ".repeat(indent)),
             Span::styled(expand, theme::dim()),
-            Span::styled(format!("{glyph} "), tone(status_style)),
+            Span::styled(format!("{glyph} "), status_style),
             Span::styled(
                 format!("P{} ", bead.priority),
                 tone(theme::priority(bead.priority)),
@@ -723,7 +732,7 @@ impl RowParts {
             left,
             title: bead.title.clone(),
             title_style: tone(title_style),
-            marks: marks(&row.marks, &row.descendants, work),
+            marks: marks(&row.marks, work),
             dimmed,
         })
     }
@@ -785,41 +794,31 @@ fn update_span(age: &str, column: usize, dimmed: bool) -> Span<'static> {
     Span::styled(format!("{}{age}", " ".repeat(gap)), style)
 }
 
-/// The agent glyph of the bead and the roll-up counts of its subtree, for
-/// example `● ●1 ◆1`. The glyph shows the most urgent session: `own` has
-/// the most urgent mark first. With more than one session, the number of
-/// sessions follows: `◆×2`. The markers `work` follow the glyph: `✕±`, or
-/// `✕↑` during a push and when open pull requests have all the work, and
-/// `✕±!` with a change outside the expected paths.
-fn marks(
-    own: &[AgentMark],
-    descendants: &MarkSummary<AgentMark>,
-    work: Vec<Span<'static>>,
-) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    if let Some(mark) = own.first() {
-        let glyph = match own.len() {
-            1 => mark.0.glyph().to_string(),
-            n => format!("{}×{n}", mark.0.glyph()),
-        };
-        spans.push(Span::styled(glyph, theme::agent(mark.0)));
-    }
-    spans.extend(work);
-    let mut groups: Vec<(char, usize, Style)> = Vec::new();
-    for &(mark, count) in descendants.counts() {
-        let glyph = mark.0.glyph();
-        match groups.iter_mut().find(|(g, _, _)| *g == glyph) {
-            Some(group) => group.1 += count,
-            None => groups.push((glyph, count, theme::agent(mark.0))),
+/// True for the status of a live agent that replaces the bead status in the
+/// status column of a bead row.
+fn in_status_column(status: AgentStatus) -> bool {
+    match status {
+        AgentStatus::Starting | AgentStatus::Running | AgentStatus::Waiting | AgentStatus::Idle => {
+            true
         }
+        AgentStatus::Exited { .. } | AgentStatus::Unknown => false,
     }
-    for (glyph, count, style) in groups {
-        if !spans.is_empty() {
-            spans.push(Span::raw(" "));
-        }
-        spans.push(Span::styled(format!("{glyph}{count}"), style));
-    }
-    spans
+}
+
+/// The markers on the right of a bead row. `own` has the marks of the bead,
+/// the most urgent first. A status that is not in the status column shows
+/// here: `✕` for an exited session, or `?` for an unknown status. The
+/// markers `work` follow it: `✕±`, or `✕↑` during a push and when open pull
+/// requests have all the work, and `✕±!` with a change outside the expected
+/// paths.
+fn marks(own: &[AgentMark], work: Vec<Span<'static>>) -> Vec<Span<'static>> {
+    own.first()
+        .map(|mark| mark.0)
+        .filter(|&status| !in_status_column(status))
+        .map(|status| Span::styled(status.glyph().to_string(), theme::agent(status)))
+        .into_iter()
+        .chain(work)
+        .collect()
 }
 
 fn filter_line(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {

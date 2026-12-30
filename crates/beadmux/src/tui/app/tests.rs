@@ -73,11 +73,8 @@ fn sessions_mark_the_tree_and_keep_the_order() {
     assert_eq!(marks("bdtest-hkd.2"), [AgentMark(AgentStatus::Running)]);
     assert_eq!(marks("bdtest-hkd.1"), [AgentMark(AgentStatus::Waiting)]);
     let epic = &rows[0];
-    assert_eq!(epic.descendants.total(), 2);
-    assert_eq!(
-        epic.descendants.most_urgent(),
-        Some(AgentMark(AgentStatus::Waiting))
-    );
+    assert!(epic.marks.is_empty());
+    assert_eq!(epic.most_urgent, Some(AgentMark(AgentStatus::Waiting)));
     assert_eq!(app.live_agents(), 2);
 }
 
@@ -391,9 +388,10 @@ fn a_start_marks_the_bead_until_the_agent_runs_or_fails() {
     assert!(marks(&app, "bdtest-k2m.1").is_empty());
     press_start(&mut app);
     assert_eq!(marks(&app, "bdtest-k2m.1"), starting);
-    let epic = app.tree.as_ref().unwrap();
-    let epic = epic.descendant_marks(&BeadId::from("bdtest-k2m")).unwrap();
-    assert_eq!(epic.most_urgent(), Some(AgentMark(AgentStatus::Starting)));
+    let rows = app.rows();
+    let epic = rows.iter().find(|row| row.id.as_str() == "bdtest-k2m");
+    let epic = epic.unwrap().most_urgent;
+    assert_eq!(epic, Some(AgentMark(AgentStatus::Starting)));
 
     // A session list without the new session keeps the mark.
     update(&mut app, Msg::Sessions(sessions()));

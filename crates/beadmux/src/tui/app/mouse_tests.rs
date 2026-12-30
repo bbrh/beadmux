@@ -910,7 +910,7 @@ fn a_drag_in_the_tree_selects_text_of_the_tree_only() {
     let right = right_area(&app);
     drag(&mut app, (right.x + 10, at.1));
     let cmds = release(&mut app, (right.x + 10, at.1));
-    assert_eq!(copied(&cmds), ["bdtest-hkd.1  Login form       ◆  4m"]);
+    assert_eq!(copied(&cmds), ["bdtest-hkd.1  Login form          4m"]);
     assert_eq!(selected(&app), "bdtest-hkd.1");
 }
 

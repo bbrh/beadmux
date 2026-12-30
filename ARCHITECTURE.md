@@ -724,9 +724,10 @@ Limits:
    agent start times and sorts again, so a new agent run changes the order
    without a reload. The start times change the order only in the sort mode
    `default`.
-5. Calculate the agent roll-up for each node: the count of agent sessions in
-   the subtree, and the most urgent status. The order of urgency is
-   `Waiting`, `Running`, `Starting`, `Idle`, `Exited`.
+5. Calculate the agent roll-up for each node: the most urgent status of its
+   own agent sessions and of the sessions in its subtree
+   (`TreeRow::most_urgent`). The order of urgency is `Waiting`, `Running`,
+   `Starting`, `Idle`, `Unknown`, `Exited`.
 
 The tree keeps the expanded state and the selection by bead id, so a reload
 does not move the cursor.
@@ -6786,7 +6787,7 @@ paths <bead|session> --accept`.
 
 **The views.**
 
-- The tree shows a red `!` after the agent marker, and the Agent view shows
+- The tree shows a red `!` at the right side of the bead row, and the Agent view shows
   `2 outside` or `paths unknown` (9.5).
 - `bdm paths <bead|session>` shows the expected paths, the accepted paths and
   each change outside.
@@ -7892,7 +7893,7 @@ Tests call `update` directly with messages. They do not need a terminal,
 - **Details**: the header has the id, the type, the status, the priority and
   the assignee. The body has the description, design, acceptance criteria and
   notes as markdown, then the dependencies and the comments.
-- **Agent**: a status line (`● Running · claude · 4m · bdm-bdtest-hkd_2`),
+- **Agent**: a status line (`■ Running · claude · 4m · bdm-bdtest-hkd_2`),
   then the last pane frame. When the bead has more than one session, the line
   starts with the position, for example `2/2`. The custom name of the
   session (9.5), else its pane title (8.6), in bold, follows the status.
@@ -7994,8 +7995,21 @@ terminal too.
   the session with `Runtime::forget_session`. `D` on a live session shows a
   message. The status bar shows `D remove worktree` or `D remove` for an
   exited session.
-- The tree marker shows the most urgent status of the bead and the number of
-  sessions when there is more than one, for example `◆×2`.
+- **The status marker.** A bead row has one status marker. A circle is a
+  bead status (`○ ◐ ⊘ ◌ ✓`). A square or the diamond is an agent status:
+  `◧` `Starting`, `■` `Running`, `◆` `Waiting`, `□` `Idle`
+  (`AgentStatus::glyph`).
+  - The tree marker shows the most urgent status of the live sessions
+    (`Starting`, `Running`, `Waiting`, `Idle`) of the bead and of its
+    subtree, collapsed or expanded. It replaces each bead status, also
+    blocked and closed. Without such a session, it shows the bead status.
+  - The row shows no number of sessions. The session rows show each session.
+  - An exited session does not replace the bead status. `✕` shows at the
+    right side of the row, before the work markers, when the bead has an
+    exited session and no live session. It is red for a failure. A session
+    with the status `Unknown` shows `?` in the same place.
+  - `✕` and `?` show only on the row of their bead, not on its parents.
+  - A dimmed row keeps the color of an agent marker.
 - **The session rows.** A bead with more than one agent session, or with one
   agent session and a terminal (8.14), is a group: each agent session has a
   row below the bead row, the oldest first, before the terminal rows, the
@@ -8005,7 +8019,7 @@ terminal too.
   (8.17) and a project session (9.7) never have a session row below a bead.
   - The row shows the status glyph, the agent id and the custom name (see
     below), else the pane title (8.6):
-    `● claude · Implement the session store`. Without them, the
+    `■ claude · Implement the session store`. Without them, the
     start time of the current run follows the agent in a dim style:
     `◆ codex · started 09:12`. The glyph is in the column of the `$` of a
     terminal row, below the priority of the bead. A long row loses its end.
@@ -8058,12 +8072,14 @@ terminal too.
   - Without tmux, `E` shows the reason in the status bar, as the other
     agent keys do. On a row without an agent and a terminal, `E` shows a
     message. The help grays out `E` on these rows (`When::Rename`).
-- A start gives the bead the marker `◌` (`Starting`) at once. The session
+- A start gives the bead the marker `◧` (`Starting`) at once. The session
   comes only after the claim and the tmux start, some seconds later, and
-  then replaces the marker. A failed start removes the marker.
-- The marker `±` follows the agent marker when a worktree of the bead has
-  changes that are not committed or commits that are not in the base branch
-  (8.9), for example `✕±`. An exited session counts too: its work stays in
+  then gives the marker. The marker stays `◧` while the session has the
+  status `Starting`, for example before Codex submits the start prompt
+  (8.6). A failed start removes the marker.
+- The marker `±` shows at the right side of the row when a worktree of the
+  bead has changes that are not committed or commits that are not in the
+  base branch (8.9). It follows the marker of an exited session: `✕±`. An exited session counts too: its work stays in
   the worktree until the user removes it, for example with `D`.
 - The marker `↑` replaces `±` while `bdm` pushes a branch of the bead and
   opens its pull request (`u`, 8.15), for example `✕↑`. These steps take
@@ -8086,7 +8102,7 @@ terminal too.
   `±`.
 - A red `!` follows these markers when a session of the bead has a change
   outside its expected paths that the operator did not accept (8.26), for
-  example `●±!`. An exited session counts too. The Agent view shows `2
+  example `±!` or `✕±!`. An exited session counts too. The Agent view shows `2
   outside` after the git state, or `paths unknown` after a comparison that
   failed.
 - `p` opens the paths window of the selected session (`Overlay::Paths`): the
@@ -8195,7 +8211,7 @@ terminal too.
   agent.`, and the set stays.
 - `Enter` in that window reads the target again, because an agent can start
   while the window is open. Then each bead of the target gets the marker
-  `◌`, the set of picked beads becomes empty, and one `Cmd::StartAgents`
+  `◧`, the set of picked beads becomes empty, and one `Cmd::StartAgents`
   goes out with the beads, their titles and one `StartOptions` without
   `allow_more`. The message is `Starting <agent> on <n> beads…`, with the
   number of skipped beads when it is not zero. The start does not change
@@ -8203,7 +8219,7 @@ terminal too.
   with a live agent, as `S` does: a second agent on a bead needs the
   confirmation of the start on its row. `Enter` on the row `+ Start in the
   project root` and the key `w` keep the selected row.
-- `Msg::AgentFailed` and `Msg::AgentsFailed` remove the marker `◌` of each
+- `Msg::AgentFailed` and `Msg::AgentsFailed` remove the marker `◧` of each
   failed bead (`App::on_start_failed`). One failed start gives the error
   dialog `Cannot start an agent on <id>`. More failed starts give one
   dialog `Cannot start an agent on <n> beads`. Its text has each error one
@@ -8445,7 +8461,7 @@ terminal too.
   Without a known state, the row shows only the title.
 - A session row shows the status glyph, the label, the status and the age
   of the last activity (`last_activity`, 8.6):
-  `○ Worktrees and sandboxing for new agents  Idle 4m`. The label is the
+  `□ Worktrees and sandboxing for new agents  Idle 4m`. The label is the
   custom name (9.5), else the pane title (8.6). Without them, the label is
   the agent and the start time of the current run in local time, in a dim
   style: `claude · started 09:12`. A long label loses its end. The statuses are
@@ -8456,7 +8472,7 @@ terminal too.
   label and the status stay.
 - The marker `±` follows the status glyph of a live project session when the
   project root changed since the start of the session (8.12), also on a
-  helper row: `●± Plan the release`. The Agent view shows the changes before
+  helper row: `■± Plan the release`. The Agent view shows the changes before
   the tmux session name: `root: branch main → topic, 2 files changed`. The
   marker goes away when the state is the start state again.
 - A change gives one message in the status bar, after the current message
@@ -8480,12 +8496,12 @@ terminal too.
 
   ```text
   ⌂ Project root · main · 3 changed
-    ● Plan the release                 Running  1m
+    ■ Plan the release                 Running  1m
       ◆ codex · started 09:12          Waiting 12m
-      ○ Review #7                      Idle     5m
+      □ Review #7                      Idle     5m
       ◆ review bead/x-1                Waiting  3m
-    ○ claude · started 08:40           Idle     2h
-    ● review bug/parser                Running  3m
+    □ claude · started 08:40           Idle     2h
+    ■ review bug/parser                Running  3m
   ```
 
   Only a session without an owner has helper rows below it. When the record
@@ -8613,7 +8629,7 @@ terminal too.
 ### 9.8 The last change of a bead
 
 - Each bead row shows the age of the last change of the bead at its right
-  side, after the agent markers: `5m` or `2h`.
+  side, after the markers `✕`, `±`, `↑` and `!`: `5m` or `2h`.
 - The last change is the newer of two times: `updated_at` of the bead, and
   the newest `last_activity` of the agent sessions on the bead (8.6). A
   review session does not count. The row does not show which time it is.
@@ -9735,9 +9751,9 @@ seconds after `tmux kill-session`.
    `.bdm/worktrees/<name>` on the branch `bead/<id>`, and `git status` in the
    project root is clean. Press `w` on a bead. The agent runs in the project
    root.
-2. Press `t`, then `Enter`, on the same bead and confirm. The tree marker
-   shows `×2`, and `[` `]` change the session in the Agent view. Each session
-   has a row below the bead row.
+2. Press `t`, then `Enter`, on the same bead and confirm. Each session
+   has a row below the bead row, and `[` `]` change the session in the Agent
+   view.
 3. Press `c`, `m`, `C` and `o` on a bead. `bd show` gives each new state, and
    the tree shows it in 2 seconds or less. Press `e`, change the title and
    the parent, and press `Enter`. `bd show` gives the new values.

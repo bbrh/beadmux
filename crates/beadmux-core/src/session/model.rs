@@ -303,13 +303,14 @@ impl AgentStatus {
         statuses.into_iter().max_by_key(|s| s.urgency())
     }
 
-    /// The tree marker of the status.
+    /// The marker of the status. A square or the diamond is an agent status,
+    /// and a circle is a bead status.
     pub fn glyph(self) -> char {
         match self {
-            Self::Running => '●',
+            Self::Running => '■',
             Self::Waiting => '◆',
-            Self::Idle => '○',
-            Self::Starting => '◌',
+            Self::Idle => '□',
+            Self::Starting => '◧',
             Self::Exited { .. } => '✕',
             Self::Unknown => '?',
         }
@@ -585,10 +586,10 @@ mod tests {
 
     #[test]
     fn glyphs_and_labels() {
-        assert_eq!(AgentStatus::Running.glyph(), '●');
+        assert_eq!(AgentStatus::Running.glyph(), '■');
         assert_eq!(AgentStatus::Waiting.glyph(), '◆');
-        assert_eq!(AgentStatus::Idle.glyph(), '○');
-        assert_eq!(AgentStatus::Starting.glyph(), '◌');
+        assert_eq!(AgentStatus::Idle.glyph(), '□');
+        assert_eq!(AgentStatus::Starting.glyph(), '◧');
         assert_eq!(AgentStatus::Exited { code: None }.glyph(), '✕');
         assert_eq!(AgentStatus::Unknown.glyph(), '?');
         assert_eq!(AgentStatus::Waiting.label(), "Waiting");

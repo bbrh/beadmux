@@ -8,18 +8,18 @@ mouse actions. [configuration.md](configuration.md) lists the settings.
 ## The screen
 
 `bdm` opens the beads workspace of the current directory. The left panel
-shows the tree of beads. A bead with an agent has a status marker. The right
-panel shows the description of the selected bead, or the live terminal
-output of its agent. The panel that gets the keys has a border in the
+shows the tree of beads. The status marker of a bead with a live agent shows
+the status of the agent. The right panel shows the description of the
+selected bead, or the live terminal output of its agent. The panel that gets the keys has a border in the
 accent color: the tree panel, or the right panel during the focus on an
 agent, a terminal, the Activity panel or the Deployments panel,
 and in the diff view.
 
 ```
 ┌ beads · 9 open · 2 agents ──────────────────┬ bdtest-hkd.2 · Session store ──── Agent │ Details ┐
-│ ▾ ○ P1 bdtest-hkd    Epic: auth        ●1 ◆1│ ● Running · claude · 4m                            │
-│     ◐ P2 bdtest-hkd.2  Session store       ●│                                                    │
-│     ○ P2 bdtest-hkd.1  Login form          ◆│ > Implement the session store with redis           │
+│ ▾ ◆ P1 bdtest-hkd    Epic: auth             │ ■ Running · claude · 4m                            │
+│     ■ P2 bdtest-hkd.2  Session store        │                                                    │
+│     ◆ P2 bdtest-hkd.1  Login form           │ > Implement the session store with redis           │
 │     ⊘ P3 bdtest-hkd.3  Logout button        │                                                    │
 │ ▸ ○ P2 bdtest-k2m    Epic: billing          │ ● Read(src/session/store.rs)                       │
 │   ✓ P4 bdtest-a91    Fix typo in footer     │ ● Update(src/session/store.rs)                     │
@@ -31,10 +31,20 @@ and in the diff view.
 ```
 
 Bead markers: `○` open, `◐` in progress, `⊘` blocked, `◌` deferred, `✓` closed.
-Agent markers: `◌` starting, `●` running, `◆` waiting for input, `○` idle,
-`✕` exited. The marker `◌` shows at once when you start an agent. A
-collapsed parent shows the number of agents in its subtree. `±` after an
-agent marker tells that a worktree of the bead has changes that are not
+Agent markers: `◧` starting, `■` running, `◆` waiting for input, `□` idle,
+`✕` exited. A circle is a bead status, and a square is an agent status.
+
+Each bead row has one status marker, before the priority. A live agent
+replaces the bead status, also on a blocked or closed bead. With more than
+one live agent, the marker shows the most urgent status: waiting, running,
+starting, then idle. A parent shows the most urgent live agent of its own
+and of its subtree, collapsed or expanded. The marker `◧` shows at once when
+you start an agent.
+
+The other markers are at the right side of the row. `✕` tells that an agent
+of the bead exited and that the bead has no live agent. An exited agent does
+not replace the bead status. `?` tells that `bdm` does not know the status of the
+agent. `±` tells that a worktree of the bead has changes that are not
 committed, or commits that are not merged into the base branch. A blinking
 `↑` replaces `±` while `bdm` pushes the branch of the bead and opens its
 pull request, until the list of pull requests loads again. A green `↑`
@@ -59,8 +69,8 @@ session, `±` tells that the project root changed during the session. `▌` at t
   sort mode for the next start. Without a kept sort mode, the setting
   `beads.sort` gives the sort mode at the start. See
   [The sort modes](keys.md#the-sort-modes).
-- An agent marker on each bead that has an agent. A collapsed parent shows a
-  count of the agents below it.
+- An agent marker on each bead that has an agent. A parent shows the most
+  urgent live agent below it.
 - A right panel with two views:
   - **Details**: description, design, acceptance criteria, notes,
     dependencies and comments of the bead.
@@ -94,8 +104,8 @@ session, `±` tells that the project root changed during the session. `▌` at t
   above the terminal rows and the child beads:
 
   ```
-  ▾ ◐ P2 bdtest-hkd.2  Session store       ◆×2
-      ● claude · Implement the session store
+  ▾ ◆ P2 bdtest-hkd.2  Session store
+      ■ claude · Implement the session store
       ◆ codex · started 09:12
       $ node
       ○ P2 bdtest-hkd.5  Session expiry
@@ -434,7 +444,7 @@ For files that each task can change, for example `Cargo.lock`, use the setting
 
   ```text
   ⌂ Project root · main · 3 changed
-    ○ Worktrees and sandboxing for new agents   Idle     4m
+    □ Worktrees and sandboxing for new agents   Idle     4m
     ◆ claude · started 09:12                    Waiting 12m
   ```
 
@@ -472,7 +482,7 @@ For files that each task can change, for example `Cargo.lock`, use the setting
 
   ```text
   ⌂ Project root · topic · 2 changed
-    ●± Plan the release                         Running  1m
+    ■± Plan the release                         Running  1m
 
   ! Project root: branch main → topic, 2 files changed during the session Plan the release.
   ```
@@ -519,7 +529,7 @@ For files that each task can change, for example `Cargo.lock`, use the setting
   Path       root ~/demo · beads ~/demo/.beads · backend bd CLI (bd)
   Git        top level, remotes, branch, upstream (ahead and behind),
              files (changed, staged, untracked), last commit, lines (+ −)
-  Agents     ● 1 Running · ◆ 1 Waiting · ○ 1 Idle · ✕ 0 Exited, then one
+  Agents     ■ 1 Running · ◆ 1 Waiting · □ 1 Idle · ✕ 0 Exited, then one
              line for each live session: custom name, else bead or
              project root, then agent, status, age
   Sandboxes  sandbox setting, extra paths and domains, wrapper, then one
@@ -574,10 +584,10 @@ For files that each task can change, for example `Cargo.lock`, use the setting
 
   ```text
   ⌂ Project root · main · 3 changed
-    ● Plan the release                 Running  1m
+    ■ Plan the release                 Running  1m
       ◆ codex · started 09:12          Waiting 12m
-      ○ Review #7                      Idle     5m
-    ○ claude · started 08:40           Idle     2h
+      □ Review #7                      Idle     5m
+    □ claude · started 08:40           Idle     2h
   ```
 
   `j` `k`, the wheel, a click, `[` `]` and `n` `N` go through the rows in

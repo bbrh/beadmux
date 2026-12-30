@@ -642,7 +642,7 @@ mod tests {
             "commit    Cannot read the last commit: git log failed",
             "lines     Cannot read git diff: git diff failed",
             "Agents",
-            "● 1 Running · ◆ 1 Waiting · ○ 0 Idle · ✕ 0 Exited",
+            "■ 1 Running · ◆ 1 Waiting · □ 0 Idle · ✕ 0 Exited",
             "sandbox   on for bead and review sessions",
             "directory ~/demo/.bdm/worktrees",
             "Cannot list the worktrees: git worktree list timed out",
