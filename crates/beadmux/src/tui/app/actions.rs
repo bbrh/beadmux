@@ -6,6 +6,7 @@
 //! to the picked beads and not to the selected bead.
 
 use beadmux_beads::{Bead, BeadId, BeadStatus};
+use beadmux_core::usage::Feature;
 use crossterm::event::{KeyCode, KeyEvent};
 use tui_input::Input;
 
@@ -81,6 +82,7 @@ impl App {
             cmds.push(Cmd::Copy {
                 text: ids.join(" "),
                 label: format!("the ids of {}", bead_count(ids.len())),
+                feature: Feature::BeadCopyId,
             });
             return;
         }
@@ -91,6 +93,7 @@ impl App {
         cmds.push(Cmd::Copy {
             label: text.clone(),
             text,
+            feature: Feature::BeadCopyId,
         });
     }
 
@@ -110,6 +113,7 @@ impl App {
             Some(text) => cmds.push(Cmd::Copy {
                 text: text.to_owned(),
                 label,
+                feature: Feature::SessionCopyPath,
             }),
             None => self.flash(
                 Level::Error,
@@ -208,6 +212,7 @@ impl App {
     ) {
         match result {
             Ok(()) => {
+                self.used_bead_action(action);
                 self.reload_changed(action, cmds);
                 if action.is_picked() {
                     self.tree_state.clear_picked();

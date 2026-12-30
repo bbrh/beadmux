@@ -4,6 +4,7 @@
 //! by rows does not count.
 
 use beadmux_beads::BeadId;
+use beadmux_core::usage::Feature;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{App, Cmd, Level, PROJECT_ID, ProjectRow, review_number, row_key_of};
@@ -145,6 +146,7 @@ impl App {
             self.flash(Level::Info, text);
             return;
         };
+        self.used(Feature::TreeLastPane);
         let focused = self.focus.take().is_some() || self.activity.focus || self.deployments.focus;
         match row {
             EntryRow::Terminal { key, name } => {

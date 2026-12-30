@@ -10,6 +10,7 @@ use std::sync::Arc;
 use beadmux_beads::BeadId;
 use beadmux_core::config::PanelView;
 use beadmux_core::terminal::{TerminalDir, TerminalView};
+use beadmux_core::usage::Feature;
 use crossterm::event::KeyCode;
 
 use super::{App, Cmd, Focus, Level, Overlay, PROJECT_ID, PROJECT_LABEL, ProjectRow, SubRow};
@@ -271,6 +272,7 @@ impl App {
     /// the terminal gets the live focus. A dialog or the live focus that
     /// came after the start keeps the keys.
     pub(super) fn on_terminal_started(&mut self, view: TerminalView, cmds: &mut Vec<Cmd>) {
+        self.used(Feature::TerminalStart);
         let name = view.name.clone();
         let text = format!("The terminal {name} runs in {}.", view.dir.display());
         let mut list: Vec<TerminalView> = self.terminals.as_ref().clone();

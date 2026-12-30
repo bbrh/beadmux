@@ -6,6 +6,7 @@ use std::sync::Arc;
 use beadmux_core::WorktreeState;
 use beadmux_core::config::PanelView;
 use beadmux_core::diff::{DiffSource, FileDiff};
+use beadmux_core::usage::Feature;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::text::Line;
 
@@ -193,7 +194,12 @@ impl App {
             starts.iter().rev().find(|start| **start < scroll)
         };
         if let Some(start) = next.copied() {
+            let file = |scroll: usize| starts.partition_point(|start| *start <= scroll);
+            let before = file(scroll);
             self.set_diff_scroll(start);
+            if file(self.diff_scroll()) != before {
+                self.used(Feature::DiffFile);
+            }
         }
     }
 
@@ -211,6 +217,7 @@ impl App {
             return;
         };
         self.diff_view = Some(DiffView { target, scroll: 0 });
+        self.used(Feature::DiffShow);
         self.selection = None;
         if self.one_panel() {
             self.panel = Panel::Right;

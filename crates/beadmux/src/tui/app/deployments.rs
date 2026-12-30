@@ -2,6 +2,7 @@
 
 use beadmux_beads::BeadId;
 use beadmux_core::pr_list;
+use beadmux_core::usage::Feature;
 use crossterm::event::KeyCode;
 
 use super::{App, Cmd, Level, Panel, review_key};
@@ -15,7 +16,7 @@ impl App {
                 return false;
             }
             self.show_right_panel();
-            self.highlight_deployment(None);
+            self.open_deployments(None);
             return true;
         }
         match key {
@@ -86,6 +87,7 @@ impl App {
         };
         self.end_deployments_focus();
         self.select_row_key(&row_key);
+        self.used(Feature::DeploymentsSelect);
     }
 
     /// `y` in the focus: copies the URL of the highlighted deployment.
@@ -101,6 +103,7 @@ impl App {
         cmds.push(Cmd::Copy {
             label: text.clone(),
             text,
+            feature: Feature::DeploymentsCopyUrl,
         });
     }
 }

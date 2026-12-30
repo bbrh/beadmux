@@ -24,6 +24,7 @@ use beadmux_core::runtime::{
 };
 use beadmux_core::slots::StartSlot;
 use beadmux_core::terminal::{self, TerminalDir, TerminalView};
+use beadmux_core::usage::Feature;
 use beadmux_core::vercel;
 use beadmux_core::worktree;
 use beadmux_core::{
@@ -566,7 +567,10 @@ impl Executor {
                     let msg = match rt.root_pull().approve(&offer, caller.as_deref()).await {
                         Ok(output) => {
                             let last = output.lines().last().unwrap_or("no output").trim();
-                            Msg::ActionDone(format!("Pulled the project root: {last}"))
+                            Msg::ActionUsed(
+                                Feature::RootPull,
+                                format!("Pulled the project root: {last}"),
+                            )
                         }
                         Err(e) => Msg::ActionFailed(e.to_string()),
                     };
@@ -576,7 +580,10 @@ impl Executor {
             Cmd::RefuseRootPull(offer) => {
                 self.spawn_agent_job(move |rt, tx| async move {
                     let msg = match rt.root_pull().refuse(offer.request.id).await {
-                        Ok(()) => Msg::ActionDone("Refused the pull of the project root.".into()),
+                        Ok(()) => Msg::ActionUsed(
+                            Feature::RootPull,
+                            "Refused the pull of the project root.".into(),
+                        ),
                         Err(e) => Msg::ActionFailed(e.to_string()),
                     };
                     let _ = tx.send(msg);
@@ -585,7 +592,7 @@ impl Executor {
             Cmd::StopAgent(name) => {
                 self.spawn_agent_job(move |rt, tx| async move {
                     let msg = match rt.stop_agent(&name).await {
-                        Ok(()) => Msg::ActionDone(format!("Stopped {name}.")),
+                        Ok(()) => Msg::ActionUsed(Feature::SessionStop, format!("Stopped {name}.")),
                         Err(e) => Msg::ActionFailed(format!("Cannot stop {name}: {e}")),
                     };
                     let _ = tx.send(msg);
@@ -606,7 +613,10 @@ impl Executor {
             Cmd::ForgetSession(name) => {
                 self.spawn_agent_job(move |rt, tx| async move {
                     let msg = match rt.forget_session(&name).await {
-                        Ok(()) => Msg::ActionDone(format!("Removed the agent {name}.")),
+                        Ok(()) => Msg::ActionUsed(
+                            Feature::SessionRemove,
+                            format!("Removed the agent {name}."),
+                        ),
                         Err(e) => Msg::ActionFailed(format!("Cannot remove {name}: {e}")),
                     };
                     let _ = tx.send(msg);
@@ -636,7 +646,10 @@ impl Executor {
                 self.spawn_agent_job(move |rt, tx| async move {
                     let caller = session_caller();
                     let msg = match rt.accept_paths(&name, &paths, caller.as_deref()).await {
-                        Ok(()) => Msg::ActionDone(format!("Accepted the changes of {name}.")),
+                        Ok(()) => Msg::ActionUsed(
+                            Feature::PathsAccept,
+                            format!("Accepted the changes of {name}."),
+                        ),
                         Err(e) => Msg::ActionFailed(format!("Cannot accept the changes: {e}")),
                     };
                     let _ = tx.send(msg);
@@ -656,7 +669,10 @@ impl Executor {
             Cmd::OpenWindow { dir, label, mode } => {
                 self.spawn_agent_job(move |rt, tx| async move {
                     let msg = match rt.open_window(&dir, &mode).await {
-                        Ok(()) => Msg::ActionDone(format!("Opened {label} in {}.", mode.label())),
+                        Ok(()) => Msg::ActionUsed(
+                            Feature::TerminalWindow,
+                            format!("Opened {label} in {}.", mode.label()),
+                        ),
                         Err(e) => Msg::ActionFailed(format!("Cannot open {label}: {e}")),
                     };
                     let _ = tx.send(msg);
@@ -665,7 +681,10 @@ impl Executor {
             Cmd::StopTerminal(name) => {
                 self.spawn_agent_job(move |rt, tx| async move {
                     let msg = match rt.stop_terminal(&name).await {
-                        Ok(()) => Msg::ActionDone(format!("Stopped the terminal {name}.")),
+                        Ok(()) => Msg::ActionUsed(
+                            Feature::SessionStop,
+                            format!("Stopped the terminal {name}."),
+                        ),
                         Err(e) => {
                             Msg::ActionFailed(format!("Cannot stop the terminal {name}: {e}"))
                         }
@@ -684,7 +703,10 @@ impl Executor {
                         }
                     };
                     let msg = match result {
-                        Ok(()) => Msg::ActionDone(target.done_text(name.is_some())),
+                        Ok(()) => Msg::ActionUsed(
+                            Feature::SessionRename,
+                            target.done_text(name.is_some()),
+                        ),
                         Err(e) => Msg::ActionFailed(format!(
                             "Cannot rename the {} {}: {e}",
                             target.noun(),
@@ -712,7 +734,8 @@ impl Executor {
                 tokio::spawn(async move {
                     let decisions = Decisions::new(bd, bd_actor(&root).await);
                     let result = run_action(&decisions, &action).await;
-                    let _ = tx.send(Msg::DecisionDone(result));
+                    let feature = action.feature();
+                    let _ = tx.send(Msg::DecisionDone { feature, result });
                 });
             }
             Cmd::LoadPrBases {
@@ -2135,6 +2158,91 @@ mod tests {
         start_each(starts(&["x-2"]), &tx, start).await;
         assert!(matches!(rx.try_recv(), Ok(Msg::ActionDone(_))));
         assert!(rx.try_recv().is_err(), "no other message");
+    }
+
+    /// A `tmux` without a server: each session is exited.
+    async fn runtime_without_sessions(
+        base: &Path,
+        workspace: &Path,
+        paths: &beadmux_core::Paths,
+    ) -> Runtime {
+        let program = base.join("tmux");
+        let script = "#!/bin/sh\n[ \"$1\" = -V ] && echo 'tmux 3.4' && exit 0\n\
+                      echo 'no server running on /tmp/none' >&2\nexit 1\n";
+        beadmux_testutil::write_executable(&program, script);
+        let socket = format!("bdm-test-{}-exec-usage", std::process::id());
+        let options = beadmux_core::runtime::RuntimeOptions {
+            tmux_socket: socket.clone(),
+            bdm_exe: PathBuf::from("/usr/local/bin/bdm"),
+            project_root: base.to_path_buf(),
+            workspace: workspace.to_path_buf(),
+            monitor_interval: Duration::from_secs(1),
+            gh: base.join("no-gh"),
+            lock_program: None,
+        };
+        let agents = beadmux_core::AgentRegistry::builtin().unwrap();
+        let tmux = beadmux_tmux::Tmux::new(socket).with_binary(program);
+        Runtime::open_with_tmux(paths.clone(), Config::default(), agents, options, tmux)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_a_success_names_the_feature_that_it_uses() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let workspace = base.join(".beads");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let paths = beadmux_core::Paths::new(base.join("config"), base.join("data"));
+        let exited = beadmux_core::AgentStatus::Exited { code: Some(0) };
+        let record = crate::tui::testutil::session("x-1", exited).session;
+        let name = record.name.clone();
+        beadmux_core::SessionStore::for_workspace(&paths, &workspace)
+            .update(|records| records.push(record))
+            .unwrap();
+        let runtime = runtime_without_sessions(&base, &workspace, &paths).await;
+        let beads: Arc<dyn BeadsClient> = Arc::new(FakeBeadsClient::with_beads(Vec::new()));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let files = StateFiles::for_workspace(&paths, &workspace);
+        let config = Config::default();
+        let mut exec = Executor::start(beads, workspace, Some(runtime), &config, files, tx);
+        let window = |command: &str| Cmd::OpenWindow {
+            dir: base.clone(),
+            label: "x".to_owned(),
+            mode: crate::tui::WindowMode::Command(vec![command.to_owned()]),
+        };
+        let cases = [
+            (
+                Cmd::Rename {
+                    target: RenameTarget::Session(name.clone()),
+                    name: Some("A name".to_owned()),
+                },
+                Some(Feature::SessionRename),
+            ),
+            (window("true"), Some(Feature::TerminalWindow)),
+            (window("bdm-no-such-program"), None),
+            (Cmd::StopTerminal("bdmsh-none".to_owned()), None),
+            (
+                Cmd::ForgetSession(name.clone()),
+                Some(Feature::SessionRemove),
+            ),
+            // The record is gone.
+            (Cmd::ForgetSession(name.clone()), None),
+            (Cmd::StopAgent(name), None),
+        ];
+        for (cmd, expected) in cases {
+            let text = format!("{cmd:?}");
+            exec.run(cmd);
+            let used = loop {
+                match next(&mut rx).await {
+                    Msg::ActionUsed(feature, _) => break Some(feature),
+                    Msg::ActionFailed(_) => break None,
+                    Msg::ActionDone(_) => panic!("{text} gives no feature"),
+                    _ => {}
+                }
+            };
+            assert_eq!(used, expected, "{text}");
+        }
     }
 
     #[tokio::test]

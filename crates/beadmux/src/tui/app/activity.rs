@@ -2,13 +2,20 @@
 
 use beadmux_beads::BeadId;
 use beadmux_core::activity::Subject;
+use beadmux_core::usage::Feature;
 use crossterm::event::KeyCode;
 
 use super::{App, Level, PROJECT_ID, Panel, review_key, review_number, row_key_of};
 
 impl App {
     pub(super) fn on_activity_key(&mut self, key: KeyCode) -> bool {
+        let window = self.activity_window();
         if self.activity.change_window(key) {
+            if key == KeyCode::Char('v') {
+                self.used(Feature::ActivityView);
+            } else if self.activity_window() != window {
+                self.used(Feature::ActivityPeriod);
+            }
             return true;
         }
         if !self.activity.focus {
@@ -16,7 +23,7 @@ impl App {
                 return false;
             }
             self.show_right_panel();
-            self.highlight_activity(None);
+            self.open_activity(None);
             return true;
         }
         match key {
@@ -66,5 +73,6 @@ impl App {
         if let Some(name) = session {
             self.choose_session(row_key, name);
         }
+        self.used(Feature::ActivitySelect);
     }
 }

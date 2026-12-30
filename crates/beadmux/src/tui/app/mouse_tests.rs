@@ -875,6 +875,7 @@ async fn a_selection_stays_in_the_content_area_of_its_panel() {
         [Cmd::Copy {
             text: "redis.\n\n•".to_owned(),
             label: "3 lines".to_owned(),
+            feature: Feature::ScreenCopyText,
         }]
     );
 
@@ -940,6 +941,7 @@ fn the_live_focus_takes_the_selection_in_the_right_panel() {
         [Cmd::Copy {
             text: "world".to_owned(),
             label: "1 line".to_owned(),
+            feature: Feature::ScreenCopyText,
         }],
         "no input to the agent"
     );

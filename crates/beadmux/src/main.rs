@@ -7,6 +7,7 @@ mod promotion;
 mod pull_request;
 mod queue_starter;
 mod tui;
+mod usage;
 
 fn main() -> std::process::ExitCode {
     cli::main()

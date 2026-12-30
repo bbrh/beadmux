@@ -1545,11 +1545,17 @@ fn id(s: &str) -> BeadId {
     BeadId::from(s)
 }
 
-/// The copy command of `text` with the label `label`.
+/// The copy command of `text` with the label `label`: a path or bead ids.
 fn copy(text: &str, label: &str) -> Cmd {
+    let feature = if text.starts_with('/') {
+        Feature::SessionCopyPath
+    } else {
+        Feature::BeadCopyId
+    };
     Cmd::Copy {
         text: text.to_owned(),
         label: label.to_owned(),
+        feature,
     }
 }
 
