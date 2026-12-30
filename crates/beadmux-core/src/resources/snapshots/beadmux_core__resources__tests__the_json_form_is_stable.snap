@@ -1,0 +1,107 @@
+---
+source: crates/beadmux-core/src/resources/tests.rs
+expression: snapshot
+---
+{
+  "version": 1,
+  "sampled_at": "2026-12-30T10:20:30Z",
+  "os": "linux",
+  "system_is_shared": true,
+  "memory": {
+    "scope": {
+      "kind": "cgroup",
+      "path": "/"
+    },
+    "limit_bytes": 8589934592,
+    "used_bytes": 3221225472,
+    "reclaimable_bytes": 1073741824,
+    "headroom_bytes": 6442450944,
+    "effective_limit": {
+      "bytes": 8589934592,
+      "scope": {
+        "kind": "cgroup",
+        "path": "/"
+      }
+    },
+    "pressure": null,
+    "levels": [
+      {
+        "cgroup": "/init.scope",
+        "limit": "unlimited",
+        "limit_bytes": null,
+        "high_bytes": null,
+        "used_bytes": 104857600,
+        "reclaimable_bytes": 0,
+        "headroom_bytes": null,
+        "peak_bytes": null,
+        "oom_kills": 0
+      },
+      {
+        "cgroup": "/",
+        "limit": "set",
+        "limit_bytes": 8589934592,
+        "high_bytes": null,
+        "used_bytes": 3221225472,
+        "reclaimable_bytes": 1073741824,
+        "headroom_bytes": 6442450944,
+        "peak_bytes": 8589934592,
+        "oom_kills": 2
+      }
+    ]
+  },
+  "swap": {
+    "scope": {
+      "kind": "cgroup",
+      "path": "/"
+    },
+    "limit_bytes": 4294967296,
+    "used_bytes": 1073741824,
+    "free_bytes": 3221225472
+  },
+  "cpu": {
+    "allowance": {
+      "scope": {
+        "kind": "process"
+      },
+      "cpus": 10.0
+    },
+    "load": {
+      "scope": {
+        "kind": "system"
+      },
+      "avg_1m": 7.56,
+      "avg_5m": 11.41,
+      "avg_15m": 9.99
+    },
+    "pressure": null
+  },
+  "disk": {
+    "path": "/project",
+    "total_bytes": 68719476736,
+    "available_bytes": 34359738368,
+    "quota_bytes": null
+  },
+  "past": {
+    "scope": {
+      "kind": "cgroup",
+      "path": "/"
+    },
+    "counters_id": "5f0c0a52-0000-4000-8000-000000000001:7421",
+    "peak_memory_bytes": 8589934592,
+    "oom_kills": 2
+  },
+  "unavailable": [
+    {
+      "metric": "memory.pressure",
+      "reason": "the kernel gives no pressure file (PSI)"
+    },
+    {
+      "metric": "cpu.pressure",
+      "reason": "the kernel gives no pressure file (PSI)"
+    },
+    {
+      "metric": "disk.quota_bytes",
+      "reason": "bdm cannot read a disk quota of the machine, which can be smaller"
+    }
+  ]
+}

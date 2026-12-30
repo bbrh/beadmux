@@ -1,0 +1,33 @@
+---
+source: crates/beadmux/src/cli/resources.rs
+expression: text
+---
+Sampled at 2026-12-30T10:20:30Z
+
+NOW                  VALUE                         SCOPE
+memory headroom      about 5.5 GiB                 cgroup /
+memory used          3.0 GiB                       cgroup /
+  reclaimable cache  512 MiB                       cgroup /
+memory limit         8.0 GiB                       cgroup /
+smallest limit       8.0 GiB                       cgroup /
+memory pressure      unavailable                   -
+swap used            1.0 GiB of 4.0 GiB            cgroup /
+CPU allowance        10 CPUs                       this process
+load 1, 5, 15 min    7.56, 11.40, 9.99             system, shared with other machines
+CPU pressure         1.50% in 10 s, 0.00% in 60 s  system, shared with other machines
+disk free            40.0 GiB of 100.0 GiB         file system of /project [31m
+disk quota           unavailable                   the machine
+
+PAST         VALUE      SCOPE
+memory peak  8.0 GiB    cgroup /
+OOM kills    2          cgroup /
+counters id  boot:7421  cgroup /
+
+CGROUP       LIMIT     HIGH  USED     CACHE    HEADROOM  PEAK         OOM KILLS
+/init.scope  no limit  -     3.0 GiB  512 MiB  -         unavailable  2
+/            8.0 GiB   -     3.0 GiB  512 MiB  5.5 GiB   unavailable  2
+A level includes the levels above it in this table: do not add them.
+
+Unavailable:
+- memory.pressure: no value
+- disk.quota_bytes: no value

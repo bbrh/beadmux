@@ -719,6 +719,28 @@ bdm heavy -- cargo test --workspace
 - `bdm heavy` gives the command no input from the terminal, so do not run a
   command that asks a question. A pipe works.
 
+## The resources of the machine
+
+`bdm resources` shows how much memory, swap, CPU and disk the machine has now,
+and the past OOM kills. You and each agent can run it, in each directory and
+also without a beads workspace:
+
+```sh
+bdm resources
+bdm resources --json
+```
+
+- `memory headroom` is the estimate of the memory that new processes can use. In
+  an OrbStack machine, it respects the memory limit of the machine. `free` does
+  not: it shows the memory that all machines share.
+- `NOW` is the state at the sample time. `PAST` has the events since the start
+  of the machine: an OOM kill there does not mean that the memory is low now.
+- `SCOPE` tells what a value measures. A value that the system does not give is
+  `unavailable`, and the end of the output has the reason. On macOS, this
+  applies to the memory, the swap and the load.
+
+[resources.md](resources.md) explains each value and the JSON form.
+
 ## The Activity panel
 
 Select `◷ Activity` in `⌂ Project root`.
@@ -1259,6 +1281,7 @@ bdm queue remove <bead-id>      # Remove a bead from the queue (alias rm; an age
 bdm queue approve <bead-id>     # Approve the entry of an agent (only the operator)
 bdm queue pause                 # Pause the queue (bdm queue resume continues it; only the operator)
 bdm heavy -- <command>          # Run a build or a test in the one slot of the machine (exit 75: it did not run, try again later)
+bdm resources                   # Show the memory, swap, CPU and disk of the machine and the past OOM kills (--json)
 bdm history status              # Show the setting of the conversation history and the provider directories
 bdm history list                # List the past conversations of the project (also --provider, --bead, --session, --since, --until, --json)
 bdm history search <words>      # Search the past prompts and replies of the project

@@ -1,5 +1,6 @@
 //! The free memory of the machine: the one place that reads it. The slot for
-//! heavy commands ([`crate::heavy`]) uses it.
+//! heavy commands ([`crate::heavy`]) and `bdm resources`
+//! ([`crate::resources`]) use it.
 //!
 //! The value is the smallest of `MemAvailable` and, for each cgroup level
 //! (version 2) with a limit, the space below the limit. `/proc/meminfo` alone
@@ -48,35 +49,158 @@ pub fn free_memory() -> Option<FreeMemory> {
 
 /// [`free_memory`] with `root` in place of `/`.
 fn free_memory_below(root: &Path) -> Option<FreeMemory> {
-    let meminfo = std::fs::read_to_string(root.join("proc/meminfo")).ok()?;
-    let available = meminfo
-        .lines()
-        .find_map(|line| line.strip_prefix("MemAvailable:"))
-        .and_then(|value| value.split_whitespace().next()?.parse::<u64>().ok())?;
-    let whole = FreeMemory {
-        bytes: available.saturating_mul(1024),
-        cgroup: None,
-    };
-    let top = root.join("sys/fs/cgroup");
-    let own = own_cgroup(root).unwrap_or_default();
-    let levels = top.join(own);
-    levels
-        .ancestors()
-        .take_while(|level| level.starts_with(&top))
-        .filter_map(|level| {
-            Some(FreeMemory {
-                bytes: cgroup_space(level)?,
-                cgroup: Some(level.to_path_buf()),
+    MemoryReading::read(root).free()
+}
+
+/// One read of the memory: the whole system and each cgroup level of this
+/// process. [`crate::resources`] shows it.
+#[derive(Debug)]
+pub(crate) struct MemoryReading {
+    /// `None`: no `MemAvailable`.
+    pub system: Option<SystemMemory>,
+    /// The visible cgroup levels, the cgroup of this process first.
+    pub levels: Vec<CgroupMemory>,
+}
+
+/// The values of `/proc/meminfo` in bytes.
+#[derive(Debug)]
+pub(crate) struct SystemMemory {
+    pub available: u64,
+    pub total: Option<u64>,
+    pub free: Option<u64>,
+    pub swap_total: Option<u64>,
+    pub swap_free: Option<u64>,
+}
+
+/// The memory of one cgroup level in bytes.
+#[derive(Debug)]
+pub(crate) struct CgroupMemory {
+    pub dir: PathBuf,
+    /// `None`: the level does not give the limit.
+    pub limit: Option<Limit>,
+    pub used: Option<u64>,
+    /// The file pages, without the files of a `tmpfs`.
+    pub files: Option<u64>,
+}
+
+/// The value of a cgroup limit file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Limit {
+    Bytes(u64),
+    /// `max`.
+    Unlimited,
+}
+
+impl Limit {
+    pub fn bytes(self) -> Option<u64> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Unlimited => None,
+        }
+    }
+}
+
+impl MemoryReading {
+    /// Reads the values with `root` in place of `/`.
+    pub fn read(root: &Path) -> Self {
+        Self {
+            system: SystemMemory::read(root),
+            levels: cgroup_levels(root)
+                .into_iter()
+                .map(CgroupMemory::read)
+                .collect(),
+        }
+    }
+
+    pub fn free(&self) -> Option<FreeMemory> {
+        let whole = FreeMemory {
+            bytes: self.system.as_ref()?.available,
+            cgroup: None,
+        };
+        self.levels
+            .iter()
+            .filter_map(|level| {
+                Some(FreeMemory {
+                    bytes: level.space()?,
+                    cgroup: Some(level.dir.clone()),
+                })
             })
+            .chain([whole])
+            .min_by_key(|free| free.bytes)
+    }
+}
+
+impl SystemMemory {
+    fn read(root: &Path) -> Option<Self> {
+        let meminfo = std::fs::read_to_string(root.join("proc/meminfo")).ok()?;
+        let value = |name: &str| {
+            let line = meminfo.lines().find_map(|line| line.strip_prefix(name))?;
+            let value = line.strip_prefix(':')?.split_whitespace().next()?;
+            Some(value.parse::<u64>().ok()?.saturating_mul(1024))
+        };
+        Some(Self {
+            available: value("MemAvailable")?,
+            total: value("MemTotal"),
+            free: value("MemFree"),
+            swap_total: value("SwapTotal"),
+            swap_free: value("SwapFree"),
         })
-        .chain([whole])
-        .min_by_key(|free| free.bytes)
+    }
+}
+
+impl CgroupMemory {
+    fn read(dir: PathBuf) -> Self {
+        let files = std::fs::read_to_string(dir.join("memory.stat"))
+            .ok()
+            .map(|stat| {
+                stat.lines()
+                    .filter_map(|line| line.split_once(' '))
+                    .filter(|(key, _)| matches!(*key, "active_file" | "inactive_file"))
+                    .filter_map(|(_, value)| value.trim().parse::<u64>().ok())
+                    .sum()
+            });
+        Self {
+            limit: read_limit(&dir.join("memory.max")),
+            used: read_number(&dir.join("memory.current")),
+            files,
+            dir,
+        }
+    }
+
+    /// The space below the limit. `None`: the level has no limit.
+    pub fn space(&self) -> Option<u64> {
+        let limit = self.limit?.bytes()?;
+        let files = self.files.unwrap_or_default();
+        Some(
+            limit
+                .saturating_add(files)
+                .saturating_sub(self.used?)
+                .min(limit),
+        )
+    }
+}
+
+/// The directories of the cgroup of this process and of its visible
+/// ancestors, the cgroup of this process first.
+pub(crate) fn cgroup_levels(root: &Path) -> Vec<PathBuf> {
+    let top = cgroup_top(root);
+    let own = top.join(own_cgroup(root).unwrap_or_default());
+    own.ancestors()
+        .take_while(|level| level.starts_with(&top))
+        .filter(|level| level.is_dir())
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+/// The top of the cgroup file system.
+pub(crate) fn cgroup_top(root: &Path) -> PathBuf {
+    root.join("sys/fs/cgroup")
 }
 
 /// The cgroup of this process, relative to the top of the cgroup file
 /// system. A cgroup outside the namespace of the process has `..` in its
 /// path. Then only the top level is visible.
-fn own_cgroup(root: &Path) -> Option<PathBuf> {
+pub(crate) fn own_cgroup(root: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(root.join("proc/self/cgroup")).ok()?;
     let path = text.lines().find_map(|line| line.strip_prefix("0::/"))?;
     let path = PathBuf::from(path);
@@ -85,22 +209,17 @@ fn own_cgroup(root: &Path) -> Option<PathBuf> {
         .then_some(path)
 }
 
-/// The space below the memory limit of one cgroup level. `None`: the level
-/// has no limit.
-fn cgroup_space(level: &Path) -> Option<u64> {
-    let read = |name: &str| std::fs::read_to_string(level.join(name)).ok();
-    let number = |name: &str| read(name)?.trim().parse::<u64>().ok();
-    // `max` is not a number: no limit.
-    let limit = number("memory.max")?;
-    let used = number("memory.current")?;
-    let files: u64 = read("memory.stat")
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| line.split_once(' '))
-        .filter(|(key, _)| matches!(*key, "active_file" | "inactive_file"))
-        .filter_map(|(_, value)| value.trim().parse::<u64>().ok())
-        .sum();
-    Some(limit.saturating_add(files).saturating_sub(used).min(limit))
+/// Reads a file with one number.
+pub(crate) fn read_number(file: &Path) -> Option<u64> {
+    std::fs::read_to_string(file).ok()?.trim().parse().ok()
+}
+
+/// Reads a cgroup limit file: a number of bytes or `max`.
+pub(crate) fn read_limit(file: &Path) -> Option<Limit> {
+    match std::fs::read_to_string(file).ok()?.trim() {
+        "max" => Some(Limit::Unlimited),
+        bytes => bytes.parse().ok().map(Limit::Bytes),
+    }
 }
 
 #[cfg(test)]
