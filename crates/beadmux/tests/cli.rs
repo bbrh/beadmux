@@ -735,6 +735,152 @@ fn start_refuses_an_effort_that_the_agent_does_not_have() {
     assert!(!fx.base.join("data/sessions").exists());
 }
 
+/// Adds text to the global configuration file of the fixture.
+fn add_config(fx: &Fixture, text: &str) {
+    let file = fx.base.join("config/config.toml");
+    let config = std::fs::read_to_string(&file).expect("config file");
+    std::fs::write(&file, format!("{config}{text}")).expect("config file");
+}
+
+/// These errors come before the check for tmux.
+#[test]
+fn start_refuses_a_profile_that_the_project_cannot_use() {
+    let fx = Fixture::without_server();
+    add_config(
+        &fx,
+        "[routing.profiles]\n\
+         deep = { agent = \"codex\", model = \"model-a\", effort = \"high\" }\n\
+         quick = { agent = \"codex\", model = \"model-b\", effort = \"low\" }\n\
+         open = { agent = \"codex\", model = \"m\", effort = \"low\", sandbox = false }\n",
+    );
+    let unknown = "bdm: unknown profile \"nope\": the profiles are deep, quick\n";
+    for target in ["t-1.2", "--next", "--project"] {
+        refused_start(&fx, &[target, "--profile", "nope"], unknown);
+    }
+    refused_start(
+        &fx,
+        &["t-1.2", "--profile", "open"],
+        "bdm: the profile \"open\" in the global configuration file is not valid: \
+         a profile has only the fields agent, model and effort",
+    );
+
+    // A project file adds and changes nothing. It only restricts.
+    let project = "[routing]\nallowed_profiles = [\"quick\", \"own\"]\n\
+                   [routing.profiles]\n\
+                   own = { agent = \"codex\", model = \"m\", effort = \"low\" }\n";
+    std::fs::write(fx.project.join(".bdm.toml"), project).expect("project file");
+    refused_start(
+        &fx,
+        &["t-1.2", "--profile", "own"],
+        "bdm: unknown profile \"own\": the profiles are quick\n",
+    );
+    refused_start(
+        &fx,
+        &["t-1.2", "--profile", "deep"],
+        "bdm: routing.allowed_profiles in the .bdm.toml of the project does not permit the \
+         profile \"deep\": the profiles are quick\n",
+    );
+
+    let conflict = fx.bdm(&["start", "t-1.2", "--profile", "quick", "--effort", "low"]);
+    assert_eq!(conflict.status.code(), Some(2));
+    let error = String::from_utf8_lossy(&conflict.stderr).into_owned();
+    assert!(error.contains("cannot be used with"), "{error}");
+
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert!(!fx.base.join("data/sessions").exists());
+}
+
+#[test]
+fn start_with_a_profile_gives_its_values_to_the_agent() {
+    let fx = Fixture::new();
+    // The model list of Codex, then the usual fake agent.
+    let codex = fx.base.join("codex.sh");
+    let script = "#!/bin/sh\n\
+                  dir=\"$(dirname \"$0\")\"\n\
+                  if [ \"$1\" = debug ]; then exec cat \"$dir/models.json\"; fi\n\
+                  exec \"$dir/agent.sh\" \"$@\"\n";
+    write_script(&codex, script);
+    let models = r#"{"models": [
+        {"slug": "model-a", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]},
+        {"slug": "model-b", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "extra"}]}
+    ]}"#;
+    let models_file = fx.base.join("models.json");
+    std::fs::write(&models_file, models).expect("model list");
+    // The settings of the agent differ from the profiles.
+    let config = format!(
+        "[agents.codex]\ncommand = \"{}\"\nmodel = \"setting\"\neffort = \"medium\"\n\
+         [routing.profiles]\n\
+         deep = {{ agent = \"codex\", model = \"model-a\", effort = \"high\" }}\n\
+         quick = {{ agent = \"codex\", model = \"model-b\", effort = \"extra\" }}\n\
+         wrong = {{ agent = \"codex\", model = \"model-b\", effort = \"high\" }}\n\
+         gone = {{ agent = \"nope\", model = \"model-b\", effort = \"high\" }}\n",
+        codex.display()
+    );
+    std::fs::write(fx.base.join("config/config.toml"), config).expect("config file");
+    let has = |argv: &[String], model: &str, level: &str| {
+        let effort = format!("model_reasoning_effort=\"{level}\"");
+        let expected = ["--model", model, "-c", effort.as_str()];
+        assert!(argv.windows(4).any(|args| args == expected), "{argv:?}");
+        assert_eq!(argv.iter().filter(|arg| *arg == "--model").count(), 1);
+    };
+    let common = ["--size", "100x30", "--no-sandbox"];
+
+    // These errors come before the claim.
+    let wrong = "bdm: the profile \"wrong\" (agent codex, model model-b, effort high) is not \
+                 supported: the model does not have the effort level\n";
+    refused_start(&fx, &["t-1.2", "--profile", "wrong"], wrong);
+    let gone = "bdm: cannot use the profile \"gone\": unknown agent \"nope\"";
+    refused_start(&fx, &["t-1.2", "--profile", "gone"], gone);
+    assert!(!fx.base.join("bd-updates.log").exists());
+
+    let deep = [&["start", "t-1.2", "--profile", "deep"], &common[..]].concat();
+    let started = fx.bdm_ok(&deep);
+    assert!(
+        started.starts_with("Profile deep: agent codex, model model-a, effort high\n"),
+        "{started}"
+    );
+    has(&fx.argv("bdm-t-1_2"), "model-a", "high");
+
+    // With --json, stdout has only the session.
+    let quick = ["start", "t-1.3", "--profile", "quick", "--json"];
+    let output = fx.bdm(&[&quick, &common[..]].concat());
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(one_json_object(&output)["agent"], "codex");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let line = "Profile quick: agent codex, model model-b, effort extra\n";
+    assert!(stderr.starts_with(line), "{stderr}");
+    has(&fx.argv("bdm-t-1_3"), "model-b", "extra");
+
+    // A resume gives the values of the start, not the new profile.
+    let config_file = fx.base.join("config/config.toml");
+    let config = std::fs::read_to_string(&config_file).expect("config file");
+    let config = config.replace("\"model-a\"", "\"model-c\"");
+    std::fs::write(&config_file, config).expect("config file");
+    fx.bdm_ok(&["stop", "t-1.2"]);
+    std::fs::remove_file(fx.base.join("data/argv/bdm-t-1_2")).expect("remove argv");
+    fx.bdm_ok(&[&["resume", "t-1.2"], &common[..]].concat());
+    has(&fx.argv("bdm-t-1_2"), "model-a", "high");
+
+    // Without a model list, the start continues with a warning.
+    std::fs::remove_file(&models_file).expect("remove the model list");
+    let args = ["start", "t-1.4", "--profile", "deep"];
+    let output = fx.bdm(&[&args, &common[..]].concat());
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let warning = "warning: bdm could not check the profile deep: the agent CLI gave no model \
+                   list (exit status 1)";
+    assert!(stderr.contains(warning), "{stderr}");
+    has(&fx.argv("bdm-t-1_4"), "model-c", "high");
+
+    // A start without a profile uses the settings, also when the project
+    // permits no profile.
+    let project = "[routing]\nallowed_profiles = []\n";
+    std::fs::write(fx.project.join(".bdm.toml"), project).expect("project file");
+    let started = fx.bdm_ok(&[&["start", "t-1.5", "--agent", "codex"], &common[..]].concat());
+    assert!(!started.contains("Profile"), "{started}");
+    has(&fx.argv("bdm-t-1_5"), "setting", "medium");
+}
+
 #[test]
 fn doctor_and_start_check_the_cli_of_each_agent() {
     let fx = Fixture::new();

@@ -214,6 +214,7 @@ beadmux/
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons, the begin and the end of a start (8.30)
 │   │       ├── flock.rs        # the guard of an `flock` lock: its drop unlocks the file
 │   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
+│   │       ├── routing.rs      # the named profiles: the names of a project, the check, the choices of a start (8.36)
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
 │   │       ├── resources.rs    # the memory, swap, CPU and disk of the machine and the past OOM kills (8.32)
@@ -7939,6 +7940,49 @@ the sandbox, in December 2026. It sends no prompt.
   (only the documentation says so), more than one limit of Codex, and
   `spend_limit`.
 
+### 8.36 The named profiles
+
+`crates/beadmux-core/src/routing.rs` has the section `[routing]`. A profile
+(`[routing.profiles]`) is a name for an agent, a model and an effort.
+
+| Function | Result |
+| --- | --- |
+| `RoutingConfig::allowed` | The profiles that a start in the project can use, in the order of their names. |
+| `RoutingConfig::resolve` | The `Profile` of a name, or a `ProfileError`: `Unknown`, `NotAllowed` or `Invalid`. |
+| `Profile::check` | `ProfileCheck`: `Supported`, `Unsupported` or `NotChecked`, each reason as a value with a fixed text. It needs the choices of the agent definition (`AgentTraits`) and the model list, or why there is no list. It does no I/O. |
+| `Profile::start` | The agent, `ModelChoice` and `EffortChoice` for `StartOptions`, or `ProfileError::Unsupported`. |
+
+`bdm start --profile` and the start window use these functions. No function reads
+the usage limits (8.35).
+
+**The values.** `Profile::start` always gives a model choice and an effort choice.
+Thus the settings `agents.<id>.model` and `agents.<id>.effort` have no effect
+(8.1). An empty field gives `NoFlag`. `check` permits an empty field only when
+the agent or the model has no such choice. The session record keeps the model and
+the effort, and not the name of the profile. Thus a resume does not depend on the
+configuration (8.8).
+
+**The check of the effort:**
+
+| Model list | Rule |
+| --- | --- |
+| It has the model with its levels | The level must be in this list. The levels of the agent definition do not count. |
+| It does not have the model, it tells no levels, or the agent has no list command | A level of the definition gives `NotChecked`. Another level gives `Unsupported`, as `--effort` does. |
+| It failed, or it is not there yet | `NotChecked`. The definition does not have each level, so `bdm` cannot refuse the level. The start gives it as `ModelLevel`. |
+
+**The command.** `AppContext::load` resolves the name directly after the load of the
+configuration, and sets `agent.default` to the agent, as for `--agent`. Then the
+check of the CLI is for this agent. `with_profile` in `cli/agent.rs` runs
+`Runtime::list_models`, checks the profile and prints the three values, all before
+the claim. With `--json`, the line goes to stderr. clap refuses `--profile`
+together with `--agent`, `--model` or `--effort`.
+
+**The definition.** Only the global file defines a profile (11). The loader takes a
+profile that is not valid out of the configuration, with a warning, and keeps the
+problem in `RoutingConfig::invalid` for the error of a start. A field that is not
+`agent`, `model` or `effort` makes the profile not valid: for example, `bdm` must
+not start an agent without the `permission_mode` that the operator wrote there.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -8322,6 +8366,7 @@ terminal too.
   | Field | Choices | Default |
   | --- | --- | --- |
   | `Start` | Each agent definition by name, then `Terminal`. | `agent.default` |
+  | `Profile` | `None`, then the profiles of the project (8.36). Only for an agent, and only when there is a profile. | `None` |
   | `Model` | `Default`, then the setting when the list does not have it, then the model list of the agent CLI (8.1). `Default` gives no model arguments, also when the setting has a value. Only for an agent with `model_args`. | The setting `agents.<id>.model`, else `Default`. |
   | `Effort` | `Default`, then each level of the selected model, else of `launch.efforts` (8.1). `Default` gives no effort arguments, also when the setting has a level. Only for an agent and a model with effort levels. | The setting `agents.<id>.effort`, else `Default`. |
   | `Directory` | An agent on a bead: `New worktree` or `Project root`. A terminal: the project root and the worktrees of the agent sessions of the row. A project session: only the project root. A review: only a new worktree. | An agent: the setting `agent.worktree`. A terminal: the worktree of the selected session, else the project root. |
@@ -8365,6 +8410,14 @@ terminal too.
   have, the field `Effort` selects no choice. A line below shows the setting,
   for example `not valid: agents.claude.effort = "huge"`. A start without a
   change of the field then gives the error of 8.1.
+  A choice in the field `Profile` sets `Start`, `Model` and `Effort`. Lines below
+  give the three values and the result of `Profile::check`. The profile applies
+  only while the three fields have its values. After a change of one of them,
+  `Profile` shows `None`, a line tells that the profile does not apply, and the
+  start uses the fields. `None` gives the default agent with its settings.
+  `Enter` does not start a profile that is not supported. While the model list
+  loads, `Enter` does not start a profile either: the load has a time limit, and
+  after an error the profile can start.
 - `Enter` in the start window starts with the values. A model, an effort, a
   directory or a branch that is the default value gives `None` in
   `StartChoice`. Thus `t`, then `Enter`, starts with `StartOptions.agent`
@@ -9693,6 +9746,12 @@ quiet_secs = 180               # the time without output after which an agent is
 [usage]                        # the local usage counts (8.34); only the global file sets this section
 enabled = false                # true: count the actions of the operator, only on this machine
 
+[routing]
+# allowed_profiles = ["quick"] # the profiles that the project can use (8.36); only .bdm.toml sets it; default: all
+
+[routing.profiles]             # a name for an agent, a model and an effort (8.36); only the global file sets it
+# quick = { agent = "codex", model = "...", effort = "medium" }
+
 [promote]
 always_permitted = ["Cargo.lock"]  # the paths that each session can change without an acceptance (8.26); the default is an empty list
 on_finish = false              # true: the TUI runs `bdm promote` when an agent stops (8.27); only the global file sets true
@@ -9772,6 +9831,11 @@ key `project` (`DelegateConfig::checks_for`).
 In `[queue]`, a `.bdm.toml` can only set a `max_agents` that is not above the
 global value. It then applies to the agents of this project, and the global value
 still applies to the machine. `bdm` ignores the other keys there, with a warning.
+
+`bdm` ignores `routing.profiles` in `.bdm.toml`, with a warning: a profile can
+select the provider that gets the code. `.bdm.toml` can set only
+`routing.allowed_profiles`, a list of names of the global file. `bdm` ignores an
+unknown name, with a warning, and the rest of the list still restricts (8.36).
 
 `bdm` ignores the section `[heavy]` in `.bdm.toml`, with a warning: all projects
 of the machine share the slot and its limits (8.31).

@@ -72,6 +72,9 @@ quiet_secs = 180        # an agent without output for this time uses no slot (1 
 [usage]                 # the local counts of the features that you use; only the global file sets this section
 enabled = false         # true: bdm counts your actions, only on this machine
 
+[routing.profiles]      # the names for bdm start --profile and the start window, see The profiles below; only the global file sets it
+# quick = { agent = "codex", model = "<model>", effort = "medium" }
+
 [promote]
 always_permitted = ["Cargo.lock"]  # the paths that each agent can change also when its bead has expected paths; the default is an empty list
 on_finish = false       # true: the TUI runs `bdm promote` when an agent stops; a .bdm.toml can set false, but not true
@@ -433,6 +436,72 @@ enabled = true
 - To clear the data, run `bdm usage reset`. This does not change `enabled`.
 
 [The usage report](guide.md#the-usage-report) shows the counts.
+
+## The profiles
+
+A profile is one name for an agent, a model and an effort. You define the
+profiles in the global `config.toml`. Use the names of models and levels that
+your agent CLIs accept (see [agents.md](agents.md)):
+
+```toml
+[routing.profiles]
+architect = { agent = "claude", model = "<model A>", effort = "high" }
+developer = { agent = "codex", model = "<model B>", effort = "high" }
+quick = { agent = "codex", model = "<model C>", effort = "medium" }
+```
+
+Then start an agent with `bdm start <bead id> --profile quick`, or select the
+profile in the start window (`t`). The start gives the agent exactly the three
+values. They replace `agents.<id>.model` and `agents.<id>.effort`. Without a
+profile, each start works as before.
+
+- The three fields are necessary. They can be an empty text only when there is
+  nothing to select: `model = ""` for an agent that takes no model, and
+  `effort = ""` for an agent or a model without effort levels, for example for
+  OpenCode. With `effort = ""`, `bdm` gives no effort argument, also when
+  `agents.<id>.effort` has a value.
+- A name has 1 to 64 ASCII letters, digits, `-`, `_` and `.`, and does not start
+  with `-`. The lists of `bdm` have the order of the names.
+- A profile has no other field. It cannot give a sandbox, permission, command,
+  argument or environment setting. A profile with such a field is not valid.
+- A profile that is not valid gives a warning in the TUI and in `bdm doctor`.
+  Only a start with this profile fails. The other profiles and starts work.
+- A resume uses the model and the effort of the start, also after a change of
+  the profile.
+- The usage limits have no effect on a profile.
+
+**The check.** Before the claim of the bead, `bdm` asks the agent CLI for its
+model list and compares the model and the effort. A combination that is not
+possible gives an error, for example an effort level that the model does not
+have. When the list is not available, or does not have the model, the start
+continues, and `bdm` tells that it could not check the profile. An agent CLI
+also accepts model names that are not in its list.
+
+**A restriction for one project.** A `.bdm.toml` can only make the choice
+smaller:
+
+```toml
+[routing]
+allowed_profiles = ["developer", "quick"]
+```
+
+- Without the key, the project can use all profiles. With `[]`, it can use none.
+- `bdm` ignores a name that the global file does not define, and
+  `[routing.profiles]` in a `.bdm.toml`, with a warning. A repository cannot
+  add or change a profile, because a profile can select the provider that gets
+  your code.
+- The list limits only the profiles. It does not limit a start with `--agent`,
+  `--model` and `--effort`, or with other values in the start window. Thus it is
+  not a protection against a provider.
+- `bdm` ignores the key in the global file, with a warning.
+
+**Your own values.** `--profile` together with `--agent`, `--model` or `--effort`
+is an error. To use other values, give the three options without `--profile`. In
+the start window, you can change the agent, the model or the effort after you
+selected a profile. Then the window tells that the profile does not apply, and
+the start uses the values that the window shows.
+
+`bdm review`, `bdm queue` and `bdm delegate` have no option `--profile`.
 
 ## Notifications
 

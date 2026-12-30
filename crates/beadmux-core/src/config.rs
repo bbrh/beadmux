@@ -52,6 +52,11 @@
 //! loader ignores an entry with an absolute path, a `.` or `..` part or a
 //! path in `.git`, with a warning for each entry.
 //!
+//! Only the global file defines the profiles of `[routing.profiles]`. A
+//! project file can only select some of their names
+//! (`routing.allowed_profiles`). A profile that is not valid gives a warning,
+//! and not an error, because only a start with this profile needs it.
+//!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
 //! an error. A value out of its range, for example `ui.tree_width`, is also an
 //! error. The key `beads.sort` is different: a value that is not a sort mode
@@ -72,6 +77,7 @@ use crate::history::HistoryConfig;
 use crate::paths::{Paths, canonical_path, project_config_file};
 use crate::promote::PromoteConfig;
 use crate::promoter::EvaluatorConfig;
+use crate::routing::{Profile, ProfileProblem, RoutingConfig};
 use crate::worktree::DEFAULT_WORKTREE_DIR;
 use crate::worktree_copy;
 
@@ -279,6 +285,8 @@ pub struct Config {
     pub queue: QueueConfig,
     /// The `[usage]` section ([`crate::usage`]).
     pub usage: UsageConfig,
+    /// The `[routing]` section ([`crate::routing`]).
+    pub routing: RoutingConfig,
 }
 
 impl Default for Config {
@@ -295,6 +303,7 @@ impl Default for Config {
             heavy: HeavyConfig::default(),
             queue: QueueConfig::default(),
             usage: UsageConfig::default(),
+            routing: RoutingConfig::default(),
         }
     }
 }
@@ -1179,12 +1188,19 @@ pub enum ConfigWarningKind {
     UnknownKey,
     /// The key is not permitted in a project file. The loader ignores it.
     IgnoredInProject,
+    /// The key has an effect only in a project file. The loader ignores it.
+    IgnoredInGlobal,
     /// The value of a project file gives the project more than the global
     /// file permits, for example a higher run limit. The loader ignores it.
     RestrictOnly,
     /// An entry of a path list is not permitted, for this reason. The loader
     /// ignores the entry and keeps the others.
     RefusedPath(&'static str),
+    /// The profile is not valid. The loader ignores it.
+    InvalidProfile(ProfileProblem),
+    /// `routing.allowed_profiles` of a project file has a name that the
+    /// global file does not define. The loader ignores the name.
+    UnknownProfile,
 }
 
 impl fmt::Display for ConfigWarning {
@@ -1199,6 +1215,11 @@ impl fmt::Display for ConfigWarning {
                 "{path}: `{}` is ignored, because only the global configuration file can set it",
                 self.key
             ),
+            ConfigWarningKind::IgnoredInGlobal => write!(
+                f,
+                "{path}: `{}` is ignored, because only the .bdm.toml of a project can set it",
+                self.key
+            ),
             ConfigWarningKind::RestrictOnly => write!(
                 f,
                 "{path}: `{}` is ignored, because a project file can only restrict this setting",
@@ -1207,6 +1228,17 @@ impl fmt::Display for ConfigWarning {
             ConfigWarningKind::RefusedPath(reason) => {
                 write!(f, "{path}: `{}` is ignored: {reason}", self.key)
             }
+            ConfigWarningKind::InvalidProfile(problem) => write!(
+                f,
+                "{path}: `{}` is not valid, so no start can use the profile: {problem}",
+                self.key
+            ),
+            ConfigWarningKind::UnknownProfile => write!(
+                f,
+                "{path}: `{}` is ignored, because the global configuration file does not \
+                 define this profile",
+                self.key
+            ),
         }
     }
 }
@@ -1219,7 +1251,7 @@ enum Layer {
 
 const TOP_KEYS: &[&str] = &[
     "beads", "tmux", "agent", "agents", "ui", "history", "delegate", "promote", "heavy", "queue",
-    "usage",
+    "usage", "routing",
 ];
 const BEADS_KEYS: &[&str] = &[
     "bd_path",
@@ -1290,6 +1322,9 @@ const QUEUE_LIMIT_KEYS: &[&str] = &["max_agents"];
 /// The counts are of the operator and of all projects, so only the global file
 /// sets `[usage]`.
 const USAGE_KEYS: &[&str] = &["enabled"];
+const ROUTING_KEYS: &[&str] = &["profiles", "allowed_profiles"];
+/// A profile can select the provider that gets the code.
+const PROJECT_FORBIDDEN_ROUTING: &[&str] = &["profiles"];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
     "args",
@@ -1376,6 +1411,7 @@ impl Config {
         overrides: &ConfigOverrides,
     ) -> Result<(Config, Vec<ConfigWarning>)> {
         let mut warnings = Vec::new();
+        let mut invalid_profiles = BTreeMap::new();
         let mut config = Config::default();
         let mut merged = toml::Table::try_from(&config).map_err(|e| CoreError::Toml {
             path: PathBuf::from("<built-in defaults>"),
@@ -1401,6 +1437,13 @@ impl Config {
                     source.path,
                     &mut warnings,
                 );
+                let known = |name: &str| {
+                    config.routing.profiles.contains_key(name)
+                        || invalid_profiles.contains_key(name)
+                };
+                restrict_profiles(&mut table, known, source.path, &mut warnings);
+            } else {
+                invalid_profiles = remove_invalid_profiles(&mut table, source.path, &mut warnings);
             }
             refuse_copy_paths(&mut table, source.path, &mut warnings);
             remove_unknown(&mut table, source.path, &mut warnings);
@@ -1433,6 +1476,7 @@ impl Config {
                     reason,
                 })?;
         }
+        config.routing.invalid = invalid_profiles;
         overrides.apply(&mut config);
         Ok((config, warnings))
     }
@@ -1505,6 +1549,7 @@ fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Con
         ("heavy", HEAVY_KEYS),
         ("queue", PROJECT_FORBIDDEN_QUEUE),
         ("usage", USAGE_KEYS),
+        ("routing", PROJECT_FORBIDDEN_ROUTING),
     ] {
         if let Some(toml::Value::Table(inner)) = table.get_mut(section) {
             for key in keys {
@@ -1618,6 +1663,72 @@ fn refuse_copy_paths(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Co
     });
 }
 
+/// Removes the profiles of the global file that are not valid, and returns
+/// their names. The key `allowed_profiles` goes out too: the global file is
+/// for all projects, so it restricts nothing there.
+fn remove_invalid_profiles(
+    table: &mut toml::Table,
+    path: &Path,
+    warnings: &mut Vec<ConfigWarning>,
+) -> BTreeMap<String, ProfileProblem> {
+    let mut invalid = BTreeMap::new();
+    let Some(toml::Value::Table(routing)) = table.get_mut("routing") else {
+        return invalid;
+    };
+    let mut warn = |key: String, kind| {
+        warnings.push(ConfigWarning {
+            path: path.to_path_buf(),
+            key,
+            kind,
+        });
+    };
+    if routing.remove("allowed_profiles").is_some() {
+        let key = "routing.allowed_profiles".to_owned();
+        warn(key, ConfigWarningKind::IgnoredInGlobal);
+    }
+    if let Some(toml::Value::Table(profiles)) = routing.get_mut("profiles") {
+        profiles.retain(|name, value| {
+            let Err((problem, field)) = Profile::read(name, value) else {
+                return true;
+            };
+            let field = field.map(|field| format!(".{field}")).unwrap_or_default();
+            let key = format!("routing.profiles.{name}{field}");
+            warn(key, ConfigWarningKind::InvalidProfile(problem));
+            invalid.insert(name.to_owned(), problem);
+            false
+        });
+    }
+    invalid
+}
+
+/// Removes the names of `routing.allowed_profiles` in a project file that
+/// the global file does not define (`known`). The rest of the list still
+/// restricts, also when it is empty.
+fn restrict_profiles(
+    table: &mut toml::Table,
+    known: impl Fn(&str) -> bool,
+    path: &Path,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    let Some(toml::Value::Table(routing)) = table.get_mut("routing") else {
+        return;
+    };
+    if let Some(toml::Value::Array(names)) = routing.get_mut("allowed_profiles") {
+        names.retain(|name| {
+            // The load gives the error of a value that is not a text.
+            let Some(name) = name.as_str().filter(|name| !known(name)) else {
+                return true;
+            };
+            warnings.push(ConfigWarning {
+                path: path.to_path_buf(),
+                key: format!("routing.allowed_profiles.{name:?}"),
+                kind: ConfigWarningKind::UnknownProfile,
+            });
+            false
+        });
+    }
+}
+
 fn remove_unknown(table: &mut toml::Table, path: &Path, warnings: &mut Vec<ConfigWarning>) {
     let mut unknown = Vec::new();
     retain_known(table, TOP_KEYS, "", &mut unknown);
@@ -1645,6 +1756,7 @@ fn remove_unknown(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Confi
                     "heavy" => HEAVY_KEYS,
                     "queue" => QUEUE_KEYS,
                     "usage" => USAGE_KEYS,
+                    "routing" => ROUTING_KEYS,
                     _ => UI_KEYS,
                 };
                 retain_known(inner, known, &format!("{name}."), &mut unknown);
@@ -2869,6 +2981,7 @@ mod tests {
                 "heavy" => HEAVY_KEYS,
                 "queue" => QUEUE_KEYS,
                 "usage" => USAGE_KEYS,
+                "routing" => ROUTING_KEYS,
                 _ => UI_KEYS,
             };
             for key in value.as_table().unwrap().keys() {
@@ -3267,5 +3380,112 @@ project = "/srv/app"
         };
         let (config, _) = load(&format!("{}{}", one("/a"), one("/b")), "");
         assert_eq!(config.delegate.checks.len(), 2);
+    }
+
+    #[test]
+    fn only_the_global_file_defines_profiles() {
+        let global = "[routing.profiles]\n\
+                      a = { agent = \"claude\", model = \"m1\", effort = \"high\" }\n\
+                      b = { agent = \"codex\", model = \"m2\", effort = \"low\" }\n";
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.routing.allowed().count(), 2);
+
+        // A project file cannot change or add a profile.
+        let project = "[routing.profiles]\n\
+                       a = { agent = \"opencode\", model = \"x/y\", effort = \"\" }\n\
+                       c = { agent = \"claude\", model = \"m1\", effort = \"max\" }\n";
+        let (changed, warnings) = load(global, project);
+        assert_eq!(changed, config);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "routing.profiles");
+        assert_eq!(warnings[0].kind, ConfigWarningKind::IgnoredInProject);
+
+        // It can only select names. An unknown name gives no profile, and the
+        // list restricts also without a known name.
+        for (names, allowed, unknown) in [
+            ("[\"b\"]", &["b"][..], 0),
+            ("[\"b\", \"c\"]", &["b"], 1),
+            ("[\"c\"]", &[], 1),
+            ("[]", &[], 0),
+        ] {
+            let project = format!("[routing]\nallowed_profiles = {names}\n");
+            let (config, warnings) = load(global, &project);
+            let got: Vec<&str> = config.routing.allowed().map(|(name, _)| name).collect();
+            assert_eq!(got, allowed, "{names}");
+            assert_eq!(warnings.len(), unknown, "{names}: {warnings:?}");
+            for warning in &warnings {
+                assert_eq!(
+                    warning.to_string(),
+                    "/p/.bdm.toml: `routing.allowed_profiles.\"c\"` is ignored, because the \
+                     global configuration file does not define this profile"
+                );
+            }
+        }
+
+        // The key has no effect in the global file.
+        let text = format!("[routing]\nallowed_profiles = []\n{global}");
+        let (config, warnings) = load(&text, "");
+        assert_eq!(config.routing.allowed().count(), 2);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].kind, ConfigWarningKind::IgnoredInGlobal);
+    }
+
+    #[test]
+    fn a_profile_that_is_not_valid_gives_only_a_warning() {
+        use ProfileProblem as P;
+        let full = "agent = \"claude\", model = \"m\", effort = \"high\"";
+        let extra = |field: &str| format!("bad = {{ {full}, {field} }}");
+        for (line, key, problem) in [
+            ("bad = 3".to_owned(), "bad", P::NotATable),
+            (
+                "bad = { agent = \"claude\", model = \"m\" }".to_owned(),
+                "bad",
+                P::Missing("effort"),
+            ),
+            (
+                "bad = { agent = \"claude\", model = 1, effort = \"\" }".to_owned(),
+                "bad",
+                P::NotText("model"),
+            ),
+            (
+                "bad = { agent = \"\", model = \"m\", effort = \"\" }".to_owned(),
+                "bad",
+                P::NoAgent,
+            ),
+            (
+                "bad = { agent = \"claude\", model = \"--yolo\", effort = \"\" }".to_owned(),
+                "bad",
+                P::Model,
+            ),
+            (
+                "bad = { agent = \"claude\", model = \"m\", effort = 'a\"b' }".to_owned(),
+                "bad",
+                P::Effort,
+            ),
+            (format!("\"a b\" = {{ {full} }}"), "a b", P::Name),
+            (format!("-x = {{ {full} }}"), "-x", P::Name),
+            (extra("sandbox = false"), "bad.sandbox", P::OtherField),
+            (
+                extra("permission_mode = \"plan\""),
+                "bad.permission_mode",
+                P::OtherField,
+            ),
+            (extra("command = \"sh\""), "bad.command", P::OtherField),
+            (extra("args = [\"-x\"]"), "bad.args", P::OtherField),
+            (extra("env = { A = \"b\" }"), "bad.env", P::OtherField),
+        ] {
+            let global = format!("[routing.profiles]\n{line}\ngood = {{ {full} }}\n");
+            // A project can permit the name without a second warning.
+            let name = key.split('.').next().unwrap();
+            let project = format!("[routing]\nallowed_profiles = [{name:?}, \"good\"]\n");
+            let (config, warnings) = load(&global, &project);
+            let names: Vec<&str> = config.routing.allowed().map(|(name, _)| name).collect();
+            assert_eq!(names, ["good"], "{line}");
+            assert_eq!(config.routing.invalid.get(name), Some(&problem), "{line}");
+            assert_eq!(warnings.len(), 1, "{line}: {warnings:?}");
+            assert_eq!(warnings[0].key, format!("routing.profiles.{key}"));
+            assert_eq!(warnings[0].kind, ConfigWarningKind::InvalidProfile(problem));
+        }
     }
 }

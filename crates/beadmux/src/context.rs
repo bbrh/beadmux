@@ -232,6 +232,9 @@ pub struct LoadOptions {
     pub bd: Option<String>,
     /// Overrides `agent.default`, for `bdm start --agent`.
     pub agent: Option<String>,
+    /// The profile whose agent overrides `agent.default`, for `bdm start
+    /// --profile`. A name that the project cannot use fails the load.
+    pub profile: Option<String>,
     /// Sets `agent.sandbox = false` (`--no-sandbox`).
     pub no_sandbox: bool,
     /// Counts the use of a command (ARCHITECTURE 8.34). The TUI has its own
@@ -264,7 +267,11 @@ impl AppContext {
         let (global, _) = Config::load(&paths, None, &overrides)?;
         let (bd, workspace) = discover(&global, &options.dir).await?;
         let project_root = project_root_of(&workspace.path);
-        let (config, config_warnings) = Config::load(&paths, Some(&project_root), &overrides)?;
+        let (mut config, config_warnings) = Config::load(&paths, Some(&project_root), &overrides)?;
+        if let Some(name) = &options.profile {
+            let agent = config.routing.resolve(name)?.agent.clone();
+            config.agent.default = agent;
+        }
         let (agents, agent_warnings) = AgentRegistry::load(&paths)?;
         let mut warnings: Vec<String> = config_warnings
             .iter()
@@ -514,6 +521,7 @@ mod tests {
             socket: Some("s".into()),
             bd: Some("/x/bd".into()),
             agent: Some("codex".into()),
+            profile: None,
             no_sandbox: false,
             usage: Recorder::default(),
         };

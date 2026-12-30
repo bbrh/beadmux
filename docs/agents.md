@@ -68,6 +68,10 @@
   - When you select a model in the start window, the window shows the levels
     of this model. `bdm start` and the setting accept only the levels of the
     two lists above, and `bdm` does not compare them with the model.
+- A profile gives the agent, the model and the effort one name:
+  `bdm start <id> --profile <name>`, or the field `Profile` of the start window.
+  Before the start, `bdm` compares the profile with the model list of the agent
+  CLI. See [The profiles](configuration.md#the-profiles).
 - OpenCode gets the bead prompt with `--prompt`. OpenCode has no flag for a
   system prompt, a permission mode or an effort, so `bdm` gives none. Thus
   the agent of an OpenCode project session does not get the commands for

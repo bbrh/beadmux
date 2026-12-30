@@ -144,6 +144,16 @@ enum Command {
         /// level of the agent definition. Overrides `agents.<id>.effort`.
         #[arg(long, value_name = "LEVEL")]
         effort: Option<String>,
+        /// The profile (`routing.profiles.<name>` of the global
+        /// configuration file) that gives the agent, the model and the
+        /// effort together. It replaces the settings of the agent, so it
+        /// does not go with --agent, --model or --effort.
+        #[arg(
+            long,
+            value_name = "NAME",
+            conflicts_with_all = ["agent", "model", "effort"]
+        )]
+        profile: Option<String>,
         /// The branch of the new worktree, for example bug/abc-123: a
         /// prefix, one `/` and a name. The session and the worktree
         /// directory get the name bdm-bug-abc-123. A space becomes `-`. The
@@ -613,6 +623,7 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
         socket: cli.socket,
         bd: cli.bd,
         agent: None,
+        profile: None,
         no_sandbox: cli.no_sandbox,
         usage,
     };
@@ -635,6 +646,7 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
             no_wrapper,
             model,
             effort,
+            profile,
             branch,
             no_prompt,
             prompt_file,
@@ -645,6 +657,7 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
             // The tool check and the runtime then use this agent.
             let options = LoadOptions {
                 agent: agent.clone(),
+                profile: profile.clone(),
                 ..options
             };
             let ctx = AppContext::load(&options).await?;
@@ -657,6 +670,7 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
                 no_wrapper,
                 model: model.map(ModelChoice::Model),
                 effort: effort.map(EffortChoice::Level),
+                profile,
                 branch,
                 no_prompt,
                 prompt_file,
@@ -891,6 +905,7 @@ pub(crate) mod tests {
                 no_wrapper,
                 model,
                 effort,
+                profile,
                 branch,
                 no_prompt,
                 prompt_file,
@@ -898,6 +913,7 @@ pub(crate) mod tests {
                 json,
             }) => {
                 assert_eq!(bead.as_deref(), Some("x-1.2"));
+                assert_eq!(profile, None);
                 assert_eq!(agent, None);
                 assert_eq!(model, None);
                 assert_eq!(effort, None);
@@ -956,6 +972,25 @@ pub(crate) mod tests {
                 ),
                 "{cli:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_profile_does_not_go_with_an_agent_a_model_or_an_effort() {
+        for target in [&["x"][..], &["--next"], &["--project"]] {
+            let args = [&["bdm", "start", "--profile", "quick"], target].concat();
+            assert!(
+                matches!(
+                    Cli::parse_from(&args).command,
+                    Some(Command::Start { profile: Some(name), agent: None, .. }) if name == "quick"
+                ),
+                "{args:?}"
+            );
+            for flag in ["--agent", "--model", "--effort"] {
+                let args = [&args[..], &[flag, "a"]].concat();
+                let error = Cli::try_parse_from(&args).expect_err("a conflict");
+                assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+            }
         }
     }
 

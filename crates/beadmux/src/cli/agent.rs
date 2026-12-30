@@ -14,6 +14,7 @@ use beadmux_core::agent::hook::SESSION_ENV;
 use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, check_prompt};
 use beadmux_core::decisions::clean_line;
 use beadmux_core::promote::SessionPromotion;
+use beadmux_core::routing::{AgentTraits, NotChecked};
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
 use beadmux_core::usage::{Feature, Recorder};
 use beadmux_core::worktree::{BranchRule, branch_from_text, is_valid_branch_name};
@@ -106,6 +107,9 @@ pub struct StartArgs {
     pub model: Option<ModelChoice>,
     /// `None`: the setting `agents.<id>.effort`.
     pub effort: Option<EffortChoice>,
+    /// The profile that gives the agent, the model and the effort
+    /// ([`with_profile`]). clap refuses it together with one of them.
+    pub profile: Option<String>,
     /// The branch of the worktree of a bead agent ([`parse_branch`]).
     /// `None`: the default branch `bead/<id>`.
     pub branch: Option<String>,
@@ -154,14 +158,26 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         StartTarget::Bead(_) | StartTarget::Next => StartKind::Bead,
     };
     guard_start(ctx, caller.as_deref(), kind).await?;
-    // `--agent` sets `agent.default`, so `tools.claude` is the state of
-    // this agent.
+    // `--agent` and `--profile` set `agent.default`, so `tools.claude` is
+    // the state of this agent.
     let id = &ctx.config.agent.default;
     let cli = AgentCli::of(&ctx.config, runtime.agents(), id)
-        .ok_or_else(|| CoreError::UnknownAgent(id.clone()))?;
+        .ok_or_else(|| CoreError::UnknownAgent(id.clone()));
+    let cli = match &args.profile {
+        Some(name) => cli.with_context(|| format!("cannot use the profile {name:?}"))?,
+        None => cli?,
+    };
     if let Some(error) = cli.start_error(&ctx.tools.claude) {
         bail!(error);
     }
+    let of_profile;
+    let args = match &args.profile {
+        Some(name) => {
+            of_profile = with_profile(ctx, runtime, name, args).await?;
+            &of_profile
+        }
+        None => args,
+    };
     let beads = ctx.beads.as_ref();
     if args.target != StartTarget::Project {
         // Before the claim, as the CLI check.
@@ -263,6 +279,42 @@ fn start_feature(target: &StartTarget, worktree: bool) -> Feature {
         StartTarget::Bead(_) if worktree => Feature::AgentStart,
         StartTarget::Bead(_) => Feature::AgentStartInRoot,
     }
+}
+
+/// The arguments `args` with the agent, the model and the effort of the
+/// profile `name`, before the claim. It prints the three values, and a
+/// warning when `bdm` cannot check them. With `--json`, stdout gets only the
+/// session, so the values go to stderr.
+async fn with_profile(
+    ctx: &AppContext,
+    runtime: &Runtime,
+    name: &str,
+    args: &StartArgs,
+) -> anyhow::Result<StartArgs> {
+    let profile = ctx.config.routing.resolve(name)?;
+    let listed = runtime.list_models(&profile.agent).await;
+    let agent = runtime.agents().get(&profile.agent).map(AgentTraits::from);
+    let models = listed.as_deref().map_err(NotChecked::from);
+    let start = profile.start(name, agent, models)?;
+    let line = format!("Profile {name}: {profile}");
+    if args.json {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
+    if let Some(reason) = start.not_checked {
+        let detail = match &listed {
+            Err(err) if reason == NotChecked::ListFailed => format!(" ({err})"),
+            _ => String::new(),
+        };
+        eprintln!("warning: bdm could not check the profile {name}: {reason}{detail}");
+    }
+    Ok(StartArgs {
+        agent: Some(start.agent),
+        model: Some(start.model),
+        effort: Some(start.effort),
+        ..args.clone()
+    })
 }
 
 /// Reserves an agent slot for the start, before the claim (ARCHITECTURE

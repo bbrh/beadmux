@@ -193,6 +193,12 @@ session, `±` tells that the project root changed during the session. `▌` at t
   so the agent uses its own setting. When you select a model, the field shows
   the levels of this model. A resume gives the level of the start again. See
   [agents.md](agents.md) for the levels.
+- Profiles. In the global configuration, you can give a name to an agent, a
+  model and an effort together. `bdm start <id> --profile <name>` and the field
+  `Profile` of the start window then use the three values. The command prints
+  them before the start, and the window shows them. When you change one of the
+  values in the window after that, the window tells that the profile does not
+  apply. See [The profiles](configuration.md#the-profiles).
 - A commit permission in the prompt of a task. The agent commits its work
   on the session branch `bead/<id>` without a question, then closes the
   bead. Before the first commit, the agent checks the branch. On another
@@ -1435,6 +1441,7 @@ bdm start <bead-id> --another   # Start one more agent on a bead that has a live
 bdm start <bead-id> --agent codex  # Start a different agent: claude, codex or opencode (setting agent.default)
 bdm start <bead-id> --model <model>  # Start the agent with a model, also with --next and --project (setting agents.<id>.model)
 bdm start <bead-id> --effort high  # Start the agent with an effort level, also with --next and --project (setting agents.<id>.effort)
+bdm start <bead-id> --profile <name>  # Start the agent with the agent, the model and the effort of a profile, also with --next and --project (setting routing.profiles)
 bdm start <bead-id> --no-sandbox   # Start the agent without the sandbox (setting agent.sandbox)
 bdm start --next                # Start an agent on the next ready bead
 bdm start --project             # Start a project session: the project root, no bead
