@@ -39,6 +39,9 @@ Run cargo in the foreground. Do not detach it.
 - Tests never use the default tmux server. Use a private socket
   (`-L bdm-test-<pid>-<n>`) and kill that server at the end of the test.
 - Tests that need the real `bd` run only when `BDM_CONTRACT_TESTS=1`.
+- A test that takes a file lock again after its release uses
+  `beadmux_testutil::until_free` (or `until_free_async`). A child process of
+  another test can keep a released lock for a short time.
 - Keep comments short. Add a comment only for a reason that the code cannot
   show.
 - Write docs and comments in ASD-STE100 Simplified Technical English: short

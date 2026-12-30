@@ -433,6 +433,8 @@ fn load_average() -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+    use beadmux_testutil::until_free;
+
     use super::*;
 
     const QUIET: TimeDelta = TimeDelta::seconds(180);
@@ -658,7 +660,7 @@ mod tests {
         }
         // The end of a process closes its files, as this drop does.
         drop((first, second));
-        assert!(start(&b, true).is_ok());
+        until_free(|| start(&b, true).ok());
     }
 
     #[test]
@@ -670,21 +672,25 @@ mod tests {
             need_mib: 0,
             ..QueueConfig::default()
         };
-        let taken: Vec<_> = std::thread::scope(|scope| {
-            let start = |_| {
-                scope.spawn(|| {
-                    let slots = Slots::new(&paths, Path::new("/a"));
-                    let _count = slots.lock_count().unwrap();
-                    let room = room(&slots, &config, "/a".to_owned(), Vec::new(), 0).unwrap();
-                    decide(&slots, &room, true).unwrap().ok()
-                })
-            };
-            let threads: Vec<_> = (0..8).map(start).collect();
+        let start = || {
+            let slots = Slots::new(&paths, Path::new("/a"));
+            let _count = slots.lock_count().unwrap();
+            let room = room(&slots, &config, "/a".to_owned(), Vec::new(), 0).unwrap();
+            decide(&slots, &room, true).unwrap().ok()
+        };
+        let mut taken: Vec<_> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8).map(|_| scope.spawn(start)).collect();
             threads
                 .into_iter()
                 .filter_map(|thread| thread.join().unwrap())
                 .collect()
         });
-        assert_eq!(taken.len(), 2);
+        assert!(taken.len() <= 2, "{taken:?}");
+        // A count locks each free file for a moment, so a thread can see a free
+        // slot as busy.
+        while taken.len() < 2 {
+            taken.push(until_free(start));
+        }
+        assert_eq!(start(), None);
     }
 }

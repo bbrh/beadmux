@@ -681,6 +681,7 @@ pub const RESUME: &str = "resume the queue";
 
 #[cfg(test)]
 mod tests {
+    use beadmux_testutil::until_free;
     use chrono::TimeZone;
     use serde_json::json;
 
@@ -845,7 +846,7 @@ mod tests {
         assert!(first.is_some());
         assert!(store.try_starter().unwrap().is_none());
         drop(first);
-        assert!(store.try_starter().unwrap().is_some());
+        until_free(|| store.try_starter().unwrap());
     }
 
     #[test]

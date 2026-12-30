@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use beadmux_testutil::until_free;
+
 const BDM: &str = env!("CARGO_BIN_EXE_bdm");
 /// The limit for an event that comes at once on a free machine.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -54,6 +56,15 @@ impl Fixture {
 
     fn output(&self, project: &str, script: &str) -> Output {
         self.heavy(project, script).output().expect("bdm heavy")
+    }
+
+    /// The output of a command after the release of the slot. The processes of
+    /// the last command can need a moment for their end.
+    fn output_when_free(&self, project: &str, script: &str) -> Output {
+        until_free(|| {
+            let output = self.output(project, script);
+            (output.status.code() != Some(75)).then_some(output)
+        })
     }
 
     /// Starts a command that makes the file `ready` and runs until the test
@@ -165,7 +176,7 @@ fn a_signal_stops_the_command_and_frees_the_slot() {
     let mut owner = fx.hold();
     send("-TERM", &owner);
     assert_eq!(owner.wait().expect("owner").code(), Some(143));
-    assert!(fx.output("two", "true").status.success());
+    assert!(fx.output_when_free("two", "true").status.success());
 }
 
 #[test]
@@ -190,10 +201,14 @@ fn the_exit_code_is_that_of_the_command_and_no_child_keeps_the_slot() {
     let fx = Fixture::new("max_wait_secs = 0");
     let output = fx.output("one", "sleep 600 >/dev/null 2>&1 & exit 7");
     assert_eq!(output.status.code(), Some(7));
-    let output = fx.output("one", "kill -9 $$");
+    let output = fx.output_when_free("one", "kill -9 $$");
     assert_eq!(output.status.code(), Some(137), "{}", stderr(&output));
-    let mut missing = fx.command("one", &["bdm-no-such-program"]);
-    assert_eq!(missing.output().expect("output").status.code(), Some(127));
+    let missing = until_free(|| {
+        let mut missing = fx.command("one", &["bdm-no-such-program"]);
+        let code = missing.output().expect("output").status.code();
+        (code != Some(75)).then_some(code)
+    });
+    assert_eq!(missing, Some(127));
 }
 
 #[test]

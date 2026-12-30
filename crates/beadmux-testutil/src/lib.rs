@@ -2,6 +2,9 @@
 //! outside its tests.
 
 pub mod history;
+mod lock;
+
+pub use lock::{until_free, until_free_async};
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

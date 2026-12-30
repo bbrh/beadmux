@@ -11,5 +11,8 @@ publish = false
 [lints]
 workspace = true
 
+[dependencies]
+tokio = { workspace = true }
+
 [dev-dependencies]
 tempfile = { workspace = true }

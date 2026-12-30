@@ -351,6 +351,8 @@ mod tests {
     use super::*;
     use std::process::Command;
 
+    use beadmux_testutil::{until_free, until_free_async};
+
     fn git(dir: &Path, args: &[&str]) -> String {
         let output = Command::new("git")
             .arg("-C")
@@ -459,8 +461,15 @@ mod tests {
             RootPullOutcome::Answer(RootPullAnswer::Refused)
         );
 
-        let outcome = fx.ask(Duration::from_millis(50)).await.unwrap().unwrap();
-        assert_eq!(outcome, RootPullOutcome::TimedOut);
+        // The first request released its lock.
+        let outcome =
+            until_free_async(
+                async || match fx.ask(Duration::from_millis(50)).await.unwrap() {
+                    Err(err) if err.to_string().contains("another request") => None,
+                    result => Some(result.unwrap()),
+                },
+            );
+        assert_eq!(outcome.await, RootPullOutcome::TimedOut);
         assert_eq!(fx.files.offer().await.unwrap(), None);
         assert_eq!(fx.head(), head);
     }
@@ -470,7 +479,8 @@ mod tests {
         let fx = Fixture::new();
         let err = fx.files.ask(None, LONG).await.unwrap_err();
         assert!(err.to_string().contains("no TUI of bdm runs"), "{err}");
-        let _tui = fx.files.announce_tui().unwrap().unwrap();
+        // The request locked the file of the TUI for a moment.
+        let _tui = until_free(|| fx.files.announce_tui().unwrap());
         git(&fx.root, &["checkout", "-q", "-b", "alone"]);
         let err = fx.files.ask(None, LONG).await.unwrap_err();
         assert!(err.to_string().contains("no upstream"), "{err}");
