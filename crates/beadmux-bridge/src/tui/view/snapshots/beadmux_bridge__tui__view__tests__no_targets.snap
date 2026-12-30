@@ -1,0 +1,14 @@
+---
+source: crates/beadmux-bridge/src/tui/view/tests.rs
+expression: "text(&none, &select(0), (60, 10))"
+---
+"╭ bdm-bridge · 0 targets ──────────────────────────────────╮"
+"│                                                          │"
+"│                                                          │"
+"│                                                          │"
+"├──────────────────────────────────────────────────────────┤"
+"│ The configuration has no targets.                        │"
+"│                                                          │"
+"├──────────────────────────────────────────────────────────┤"
+"│ ⏎ bdm  t shell  q quit  r refresh  ↑↓/jk select          │"
+"╰──────────────────────────────────────────────────────────╯"

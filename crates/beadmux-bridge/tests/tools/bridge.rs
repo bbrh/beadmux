@@ -1,0 +1,394 @@
+//! The real `bdm-bridge` in a pseudoterminal. Its `PATH` has only the fakes.
+
+use std::fs;
+use std::process::{Child, Command, ExitStatus};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use beadmux_bridge::config::Target;
+use beadmux_bridge::transport::{GuestProgram, OpenError, StatusError, StatusLimits, Transport};
+use beadmux_bridge::tui;
+use beadmux_testutil::write_executable;
+use rustix::process::{Pid, Signal, kill_process};
+use vt100::MouseProtocolMode;
+
+use crate::on_terminal;
+use crate::world::{Pty, World, assert_no_child, target};
+
+/// The modes that a program such as `bdm` sets.
+const GUEST_MODES: &str = r"\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[?2004h\033[?1h";
+
+/// Both targets, with one waiting agent in the second.
+struct Setup {
+    world: World,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let world = World::new();
+        fs::write(world.mkdir("alpha").join("ls.json"), "[]").expect("write the file");
+        fs::write(
+            world.mkdir("it's").join("ls.json"),
+            r#"[{"status": "waiting"}, {"status": "running"}]"#,
+        )
+        .expect("write the file");
+        // The program answers each line. `die` breaks the connection.
+        world.bdm(&format!(
+            "if [ \"$1\" = ls ]; then cat ls.json; exit; fi\n\
+             echo \"guest bdm in $PWD\"\n\
+             while read -r line; do case $line in\n\
+             size) stty size ;;\n\
+             bye) exit 0 ;;\n\
+             fail) exit 3 ;;\n\
+             die) printf '{GUEST_MODES}'; stty raw -echo; kill -9 $PPID; exit ;;\n\
+             *) echo \"got <$line>\" ;;\n\
+             esac; done"
+        ));
+        fs::write(
+            world.path("config.toml"),
+            "[targets.alpha]\ntransport = \"orb\"\nmachine = \"vm\"\ndirectory = \"~/alpha\"\n\
+             [targets.beta]\ntransport = \"ssh\"\nmachine = \"vm\"\ndirectory = \"~/it's\"\n",
+        )
+        .expect("write the file");
+        // The bridge must run none of these on the host.
+        for project_tool in ["bdm", "bd", "git", "tmux", "sh"] {
+            write_executable(
+                world.path("host").join(project_tool),
+                &format!(
+                    "#!/bin/sh\necho > '{}'\n",
+                    world.path("forbidden").display()
+                ),
+            );
+        }
+        Self { world }
+    }
+
+    fn start(&self) -> Bridge<'_> {
+        let pty = Pty::open();
+        let [stdin, stdout, stderr] = pty.stdio();
+        let mode = pty.mode();
+        let child = Command::new(env!("CARGO_BIN_EXE_bdm-bridge"))
+            .arg("--config")
+            .arg(self.world.path("config.toml"))
+            .current_dir(self.world.path("guest"))
+            .env_clear()
+            .env("PATH", self.world.path("host"))
+            .env("HOME", self.world.path("host"))
+            .env("TERM", "xterm-256color")
+            .stdin(stdin)
+            .stdout(stdout)
+            .stderr(stderr)
+            .spawn()
+            .expect("start bdm-bridge");
+        Bridge {
+            setup: self,
+            pty,
+            mode,
+            child,
+        }
+    }
+}
+
+struct Bridge<'a> {
+    setup: &'a Setup,
+    pty: Pty,
+    /// The mode of the terminal before the start.
+    mode: String,
+    child: Child,
+}
+
+impl Drop for Bridge<'_> {
+    /// Only a failed test has a process here.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Bridge<'_> {
+    /// Waits for the overview with the target `name` selected and with its
+    /// own modes. vt100 keeps the text of the alternate screen, so the text
+    /// alone can be that of an earlier overview.
+    async fn overview(&self, name: &str) {
+        self.pty
+            .wait(|screen| {
+                let text = screen.contents();
+                let row = text.lines().find(|line| line.contains('›'));
+                row.is_some_and(|row| row.contains(name))
+                    && screen.alternate_screen()
+                    && screen.hide_cursor()
+                    && screen.bracketed_paste()
+                    && !screen.application_cursor()
+                    && screen.mouse_protocol_mode() == MouseProtocolMode::None
+            })
+            .await;
+    }
+
+    /// Goes to the target `beta` when its count is known.
+    async fn select_beta(&self) {
+        self.pty.wait_text("1 waiting · 1 running").await;
+        self.overview("alpha").await;
+        self.pty.send("j");
+        self.overview("beta").await;
+    }
+
+    fn signal(&self, signal: Signal) {
+        kill_process(Pid::from_child(&self.child), signal).expect("send the signal");
+    }
+
+    /// Waits for the end of the bridge, and examines the terminal and the
+    /// host after it.
+    async fn end(&mut self) -> ExitStatus {
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("wait for the bridge") {
+                break status;
+            }
+            let text = self.pty.screen().contents();
+            assert!(start.elapsed() < Duration::from_secs(60), "runs:\n{text}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_restored(&self.pty, &self.mode).await;
+        assert_no_child(&self.setup.world).await;
+        let forbidden = self.setup.world.path("forbidden");
+        assert!(!forbidden.exists(), "a project tool ran on the host");
+        status
+    }
+}
+
+async fn assert_restored(pty: &Pty, mode: &str) {
+    // The thread can still have output to read.
+    pty.wait(|screen| !screen.alternate_screen() && !screen.hide_cursor())
+        .await;
+    let screen = pty.screen();
+    assert!(!screen.bracketed_paste());
+    assert!(!screen.application_cursor());
+    assert_eq!(screen.mouse_protocol_mode(), MouseProtocolMode::None);
+    assert_eq!(pty.mode(), mode);
+}
+
+#[tokio::test]
+async fn enter_opens_bdm_and_its_end_returns_to_the_same_target() {
+    for name in ["alpha", "beta"] {
+        let setup = Setup::new();
+        let mut bridge = setup.start();
+        bridge.select_beta().await;
+        let mut directory = "it's";
+        if name == "alpha" {
+            bridge.pty.send("\x1b[A");
+            bridge.overview(name).await;
+            directory = "alpha";
+        }
+        let path = setup.world.path("guest/home").join(directory);
+
+        // Twice, because the second open uses the restored terminal.
+        for (count, rows, cols) in [(1, 33, 99), (2, 40, 120)] {
+            bridge.pty.send("\r");
+            bridge
+                .pty
+                .wait_count(&format!("guest bdm in {}", path.display()), count)
+                .await;
+            let screen = bridge.pty.screen();
+            assert!(!screen.alternate_screen() && !screen.hide_cursor());
+            assert_eq!(bridge.pty.mode(), bridge.mode);
+            // The keys of the overview are text for the guest.
+            bridge.pty.send("qrtjk\n");
+            bridge.pty.wait_count("got <qrtjk>", count).await;
+            bridge.pty.resize(rows, cols);
+            bridge.pty.send("size\n");
+            bridge.pty.wait_text(&format!("{rows} {cols}")).await;
+
+            // The guest does not read this q, and the overview must not.
+            bridge.pty.send("bye\nq");
+            bridge.overview(name).await;
+            // A late reply of the terminal, and pasted text.
+            bridge.pty.send("\x1bP>|q t\x1b\\\x1b[200~q\r\x1b[201~");
+            bridge.pty.send("r");
+            bridge.pty.wait_text("0s ago").await;
+            assert!(!bridge.pty.screen().contents().contains('✕'));
+        }
+        bridge.pty.send("q");
+        assert_eq!(bridge.end().await.code(), Some(0));
+    }
+}
+
+#[tokio::test]
+async fn t_opens_a_shell_in_the_directory() {
+    let setup = Setup::new();
+    let mut bridge = setup.start();
+    bridge.select_beta().await;
+    bridge.pty.send("t");
+    bridge.pty.wait_text("opening a shell").await;
+    bridge.pty.send("echo \"in:$PWD:\"; exit 3\n");
+    let path = setup.world.path("guest/home/it's");
+    // The screen can break the line of a long directory.
+    bridge
+        .pty
+        .wait(|screen| {
+            let text = screen.contents().replace('\n', "");
+            text.contains(&format!("in:{}:", path.display())) || screen.alternate_screen()
+        })
+        .await;
+    bridge.overview("beta").await;
+    assert!(!bridge.pty.screen().contents().contains('✕'));
+    bridge.pty.send("\x03");
+    assert_eq!(bridge.end().await.code(), Some(0));
+}
+
+#[tokio::test]
+async fn a_broken_connection_returns_to_a_good_terminal() {
+    let setup = Setup::new();
+    let mut bridge = setup.start();
+    bridge.select_beta().await;
+    bridge.pty.send("\r");
+    bridge.pty.wait_text("guest bdm in").await;
+    bridge.pty.send("die\n");
+    bridge.pty.wait_count("Press Enter to return", 1).await;
+    let screen = bridge.pty.screen();
+    assert_eq!(screen.mouse_protocol_mode(), MouseProtocolMode::None);
+    assert!(!screen.hide_cursor());
+    // Text for the lost guest does not end the message or the bridge.
+    bridge.pty.send("q\r");
+    bridge.overview("beta").await;
+    bridge.pty.wait_text("✕ beta: cannot connect: ").await;
+
+    // The failure stays during a check and ends with the next action.
+    bridge.pty.wait_text("0s ago").await;
+    bridge.pty.wait_text("✕ beta: cannot connect: ").await;
+    bridge.pty.send("k");
+    bridge.overview("alpha").await;
+    bridge
+        .pty
+        .wait(|screen| !screen.contents().contains('✕'))
+        .await;
+
+    // A new connection works. A failure of bdm shows its code.
+    bridge.pty.send("j\r");
+    bridge.pty.wait_text("guest bdm in").await;
+    bridge.pty.send("fail\n");
+    bridge.pty.wait_text("`bdm` had exit code 3").await;
+    bridge.pty.wait_count("Press Enter to return", 1).await;
+    bridge.pty.send("\r");
+    bridge.overview("beta").await;
+    bridge.pty.send("q");
+    assert_eq!(bridge.end().await.code(), Some(0));
+}
+
+#[tokio::test]
+async fn a_failed_launch_shows_the_reason_and_runs_nothing_on_the_host() {
+    let setup = Setup::new();
+    let mut bridge = setup.start();
+    bridge.select_beta().await;
+    let refused = "ssh: connect to host vm port 22: Connection refused";
+    // Ctrl-C during a connection also goes to the bridge. A check has no
+    // `-t` and no Ctrl-C.
+    setup.world.tool(
+        "ssh",
+        &format!(
+            "case \"$*\" in *' -t '*) kill -INT $PPID ;; esac; echo '{refused}' >&2; exit 255"
+        ),
+    );
+    for (count, key) in [(1, "\r"), (2, "t")] {
+        bridge.pty.send(key);
+        bridge.pty.wait_count("Press Enter to return", count).await;
+        let screen = bridge.pty.screen();
+        assert!(screen.contents().contains(refused));
+        assert!(!screen.alternate_screen());
+        bridge.pty.send("\r");
+        bridge.overview("beta").await;
+        bridge.pty.wait_text("✕ beta: cannot connect: ").await;
+    }
+    // The last counts are not current.
+    bridge.pty.send("r");
+    bridge
+        .pty
+        .wait_text("the host refused the connection")
+        .await;
+    bridge.pty.wait_text("cannot connect · last: ").await;
+
+    fs::remove_file(setup.world.path("host/ssh")).unwrap();
+    bridge.pty.send("\r");
+    bridge.pty.wait_count("Press Enter to return", 3).await;
+    bridge.pty.send("\r");
+    bridge.overview("beta").await;
+    bridge.pty.wait_text("install OpenSSH").await;
+    bridge.pty.send("q");
+    assert_eq!(bridge.end().await.code(), Some(0));
+}
+
+#[tokio::test]
+async fn a_signal_restores_the_terminal_and_ends_the_connection() {
+    for (signal, code) in [(Signal::TERM, 143), (Signal::HUP, 129)] {
+        let setup = Setup::new();
+        let mut bridge = setup.start();
+        bridge.select_beta().await;
+        bridge.signal(signal);
+        assert_eq!(bridge.end().await.code(), Some(code));
+
+        let mut bridge = setup.start();
+        bridge.select_beta().await;
+        bridge.pty.send("\r");
+        bridge.pty.wait_text("guest bdm in").await;
+        bridge.signal(signal);
+        assert_eq!(bridge.end().await.code(), Some(code));
+    }
+}
+
+#[tokio::test]
+async fn the_overview_follows_the_size_of_the_terminal() {
+    let setup = Setup::new();
+    let mut bridge = setup.start();
+    bridge.select_beta().await;
+    for (rows, cols) in [(12, 60), (4, 20), (30, 120)] {
+        bridge.pty.resize(rows, cols);
+        bridge.signal(Signal::WINCH);
+        let corner = usize::from(rows) - 1;
+        bridge
+            .pty
+            .wait(|screen| {
+                let text = screen.contents();
+                let last = text.lines().nth(corner).unwrap_or_default();
+                if rows < 8 {
+                    text.contains("The terminal is too")
+                } else {
+                    last.starts_with('╰') && last.chars().count() == usize::from(cols)
+                }
+            })
+            .await;
+    }
+    bridge.overview("beta").await;
+    bridge.pty.send("q");
+    assert_eq!(bridge.end().await.code(), Some(0));
+}
+
+/// A defect in a check.
+struct Defect;
+
+#[async_trait]
+impl Transport for Defect {
+    async fn status(&self, _: &Target, _: StatusLimits) -> Result<Vec<u8>, StatusError> {
+        panic!("a defect in a check");
+    }
+
+    async fn open(&self, _: &Target, _: GuestProgram) -> Result<(), OpenError> {
+        unreachable!("the test opens nothing")
+    }
+}
+
+/// Not a test of its own: `a_panic_restores_the_terminal` starts it.
+pub async fn panic_helper() -> String {
+    let run = tokio::spawn(tui::run(vec![target("orb", "/p")], Arc::new(Defect)));
+    format!("panic: {}", run.await.is_err_and(|err| err.is_panic()))
+}
+
+#[tokio::test]
+async fn a_panic_restores_the_terminal() {
+    let world = World::new();
+    let result = on_terminal(&world, "orb", "panic", async |pty| {
+        pty.wait_text("a defect in a check").await;
+        assert_restored(pty, &Pty::open().mode()).await;
+    })
+    .await;
+    assert_eq!(result, "panic: true\n");
+}

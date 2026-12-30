@@ -1,0 +1,9 @@
+---
+source: crates/beadmux-bridge/src/tui/view/tests.rs
+expression: "text(&mixed, &select(0), (20, 5))"
+---
+"The terminal is too "
+"small. q quits.     "
+"                    "
+"                    "
+"                    "

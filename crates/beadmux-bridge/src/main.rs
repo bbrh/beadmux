@@ -1,13 +1,18 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
-use beadmux_bridge::config::{self, Target};
+use beadmux_bridge::config;
+use beadmux_bridge::tools::HostTools;
+use beadmux_bridge::tui::{self, End};
 use clap::Parser;
 
 /// Select a project on the host and run bdm inside its VM.
 ///
-/// The command prints the configured targets. It does not connect to them.
+/// The overview shows the agents of each configured target. Enter opens the
+/// bdm of the selected target, and t opens a shell in its directory. The end
+/// of bdm or of the shell returns to the overview. q quits.
 #[derive(Parser)]
 #[command(name = "bdm-bridge", version)]
 struct Args {
@@ -19,29 +24,27 @@ struct Args {
 
 fn main() -> ExitCode {
     match run(Args::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(End::Quit) => ExitCode::SUCCESS,
+        // The code of a program that the signal stopped.
+        Ok(End::Signal(number)) => {
+            u8::try_from(128 + number).map_or(ExitCode::FAILURE, ExitCode::from)
+        }
         Err(err) => {
-            eprintln!("bdm-bridge: {err}");
+            // stderr can be a terminal that closed: `eprintln!` then panics.
+            let _ = writeln!(io::stderr(), "bdm-bridge: {err}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
+fn run(args: Args) -> Result<End, Box<dyn std::error::Error>> {
     let path = args.config.map_or_else(config::default_path, Ok)?;
     let targets = config::load(&path)?;
-    print_targets(&targets)?;
-    Ok(())
-}
-
-fn print_targets(targets: &[Target]) -> io::Result<()> {
-    let mut out = io::stdout().lock();
-    for target in targets {
-        writeln!(
-            out,
-            "{}\t{}\t{}\t{}",
-            target.name, target.transport, target.machine, target.directory
-        )?;
+    if !tui::available() {
+        return Err("the overview needs a terminal as stdin and stdout".into());
     }
-    Ok(())
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    Ok(runtime.block_on(tui::run(targets, Arc::new(HostTools::default())))?)
 }

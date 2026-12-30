@@ -2,194 +2,24 @@
 //! as the real tools do, in a temporary guest with a fake `bdm`. No test can
 //! reach a real tool: the paths of the fakes are absolute.
 
-use std::fs;
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+mod bridge;
+mod world;
 
-use beadmux_bridge::config::{Target, load};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
 use beadmux_bridge::tools::HostTools;
 use beadmux_bridge::transport::{GuestProgram, OpenError, StatusError, StatusLimits, Transport};
-use beadmux_testutil::write_executable;
-use tempfile::TempDir;
+
+use self::world::{Pty, RUNNING, World, assert_no_child, target, wait_for};
 
 const KINDS: [&str; 2] = ["orb", "ssh"];
-const RUNNING: &str = r#"[{"id":"1","name":"other","state":"stopped"},{"id":"2","name":"vm","image":{"distro":"debian"},"state":"running"}]"#;
-
-/// A host directory with the fakes and a guest home directory.
-struct World {
-    dir: TempDir,
-}
-
-impl World {
-    fn new() -> Self {
-        let world = Self {
-            dir: tempfile::tempdir().expect("a temporary directory"),
-        };
-        for dir in ["host", "guest/bin", "guest/home"] {
-            fs::create_dir_all(world.path(dir)).expect("make the directory");
-        }
-        // The startup files of the guest give the PATH and print text.
-        let profile = format!(
-            "PATH='{}:/usr/bin:/bin'; export PATH; echo profile noise\n",
-            world.path("guest/bin").display()
-        );
-        for name in [".profile", ".bash_profile", ".zprofile"] {
-            fs::write(world.path("guest/home").join(name), &profile).expect("write the file");
-        }
-        world.login_shell("/bin/sh");
-        world.bdm(r#"printf '%s|' "$PWD" "$@""#);
-        world.orb_state("echo Running", RUNNING);
-        // Both fakes give the guest only its own environment.
-        let guest = format!(
-            "cd /; exec env -i HOME='{}' SHELL=/bin/sh PATH='{}:/usr/bin:/bin' TERM=\"$TERM\"",
-            world.path("guest/home").display(),
-            world.path("guest/bin").display(),
-        );
-        world.tool(
-            "orb",
-            &format!(
-                "case \"$1\" in\nstatus) . '{state}'; exit ;;\nlist) cat '{list}'; exit ;;\n\
-                 run) shift 3 ;;\n*) exit 64 ;;\nesac\n{guest} \"$@\"",
-                state = world.path("status").display(),
-                list = world.path("list").display(),
-            ),
-        );
-        // The real ssh joins its arguments for the login shell of the guest.
-        world.tool(
-            "ssh",
-            &format!(
-                "while :; do case \"$1\" in -*) shift ;; *) break ;; esac; done\n\
-                 shift\n{guest} sh -c \"$*\""
-            ),
-        );
-        world
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().join(name)
-    }
-
-    /// Writes a fake tool that records its arguments, environment and
-    /// directory before `body`.
-    fn tool(&self, name: &str, body: &str) {
-        let host = self.path("host");
-        write_executable(
-            host.join(name),
-            &format!(
-                "#!/bin/sh\necho $$ >> '{host}/pids'\nenv > '{host}/env'\npwd > '{host}/cwd'\n\
-                 {{ printf '%s\\n' {name} \"$@\"; echo; }} >> '{host}/calls'\n{body}\n",
-                host = host.display()
-            ),
-        );
-    }
-
-    fn bdm(&self, body: &str) {
-        write_executable(self.path("guest/bin/bdm"), &format!("#!/bin/sh\n{body}\n"));
-    }
-
-    fn login_shell(&self, shell: &str) {
-        write_executable(
-            self.path("guest/bin/getent"),
-            &format!("#!/bin/sh\necho user:x:1:1::/home/user:{shell}\n"),
-        );
-    }
-
-    fn orb_state(&self, status: &str, list: &str) {
-        fs::write(self.path("status"), status).expect("write the file");
-        fs::write(self.path("list"), list).expect("write the file");
-    }
-
-    fn tools(&self) -> HostTools {
-        HostTools::new(self.path("host/orb"), self.path("host/ssh"))
-    }
-
-    /// The calls of the fakes: the name of the tool and its arguments.
-    fn calls(&self) -> Vec<Vec<String>> {
-        let text = fs::read_to_string(self.path("host/calls")).unwrap_or_default();
-        text.split_terminator("\n\n")
-            .map(|call| call.lines().map(str::to_owned).collect())
-            .collect()
-    }
-
-    fn mkdir(&self, name: &str) -> PathBuf {
-        let path = self.path("guest/home").join(name);
-        fs::create_dir_all(&path).expect("make the directory");
-        path
-    }
-
-    async fn status(&self, kind: &str, directory: &str) -> Result<String, StatusError> {
-        self.status_in(kind, directory, Duration::from_secs(60))
-            .await
-    }
-
-    async fn status_in(
-        &self,
-        kind: &str,
-        directory: &str,
-        timeout: Duration,
-    ) -> Result<String, StatusError> {
-        let limits = StatusLimits {
-            timeout,
-            max_output: 4096,
-        };
-        self.tools()
-            .status(&target(kind, directory), limits)
-            .await
-            .map(|out| String::from_utf8(out).expect("UTF-8"))
-    }
-}
-
-fn target(kind: &str, directory: &str) -> Target {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let path = dir.path().join("config.toml");
-    fs::write(
-        &path,
-        format!(
-            "[targets.a]\ntransport = {kind:?}\nmachine = \"vm\"\ndirectory = {}\n",
-            toml_string(directory)
-        ),
-    )
-    .expect("write the file");
-    load(&path).expect("good targets").remove(0)
-}
-
-fn toml_string(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
 fn reason(result: Result<String, StatusError>) -> String {
     match result.expect_err("a failure") {
         StatusError::Unavailable { reason } => reason,
         other => panic!("not Unavailable: {other:?}"),
-    }
-}
-
-/// Waits until no process with a recorded id exists. A zombie also counts.
-async fn assert_no_child(world: &World) {
-    let pids = fs::read_to_string(world.path("host/pids")).expect("a recorded process");
-    assert!(!pids.is_empty());
-    for pid in pids.lines() {
-        let pid = rustix::process::Pid::from_raw(pid.trim().parse().expect("a process id"))
-            .expect("a process id");
-        let start = Instant::now();
-        while rustix::process::test_kill_process(pid).is_ok() {
-            assert!(start.elapsed() < Duration::from_secs(20), "{pid:?} stays");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-}
-
-/// Waits until the file has a full line, and returns the text.
-async fn wait_for(path: &Path) -> String {
-    let start = Instant::now();
-    loop {
-        match fs::read_to_string(path) {
-            Ok(text) if text.ends_with('\n') => return text,
-            _ => assert!(start.elapsed() < Duration::from_secs(60), "no {path:?}"),
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -604,6 +434,11 @@ async fn interactive_helper() {
         panic!("bad arguments: {args}");
     };
     let root = Path::new(root);
+    if program == "panic" {
+        let result = bridge::panic_helper().await;
+        fs::write(root.join("result"), format!("{result}\n")).unwrap();
+        return;
+    }
     let program = match program {
         "bdm" => GuestProgram::Bdm,
         _ => GuestProgram::Shell,
@@ -620,39 +455,23 @@ async fn on_terminal(
     world: &World,
     kind: &str,
     program: &str,
-    operate: impl AsyncFnOnce(&mut fs::File),
+    operate: impl AsyncFnOnce(&Pty),
 ) -> String {
-    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
-
     let _ = fs::remove_file(world.path("result"));
-    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("open a pseudoterminal");
-    grantpt(&master).expect("grant the terminal");
-    unlockpt(&master).expect("unlock the terminal");
-    let name = ptsname(&master, Vec::new()).expect("the name of the terminal");
-    let slave = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(name.to_str().expect("UTF-8"))
-        .expect("open the terminal");
+    let terminal = Pty::open();
+    let [stdin, stdout, stderr] = terminal.stdio();
     let mut child = Command::new(std::env::current_exe().expect("the test program"))
         .args(["--exact", "interactive_helper", "--nocapture"])
         .env(
             "BRIDGE_TEST_OPEN",
             format!("{}\n{kind}\n{program}", world.dir.path().display()),
         )
-        .stdin(Stdio::from(slave.try_clone().expect("copy the descriptor")))
-        .stdout(Stdio::from(slave.try_clone().expect("copy the descriptor")))
-        .stderr(Stdio::from(slave))
+        .stdin(stdin)
+        .stdout(stdout)
+        .stderr(stderr)
         .spawn()
         .expect("start the helper");
-    let mut master = fs::File::from(master);
-    // The output must not fill the buffer of the terminal.
-    let mut output = master.try_clone().expect("copy the descriptor");
-    std::thread::spawn(move || {
-        let mut buffer = [0; 1024];
-        while output.read(&mut buffer).is_ok_and(|n| n > 0) {}
-    });
-    operate(&mut master).await;
+    operate(&terminal).await;
     let result = wait_for(&world.path("result")).await;
     assert!(child.wait().expect("wait for the helper").success());
     result
@@ -670,12 +489,6 @@ async fn open_gives_the_terminal_to_the_guest() {
          {{ echo \"$line\"; stty size; }} > '{seen}.t'; mv '{seen}.t' '{seen}.2'; exit $line",
         seen = seen.display()
     );
-    let size = |rows, cols| rustix::termios::Winsize {
-        ws_row: rows,
-        ws_col: cols,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
     world.bdm(&body);
     for kind in KINDS {
         for (program, input, expected) in [
@@ -689,12 +502,12 @@ async fn open_gives_the_terminal_to_the_guest() {
             let result = on_terminal(&world, kind, program, async |terminal| {
                 if program == "shell" {
                     // The guest shell is a real sh: start the program in it.
-                    terminal.write_all(b"bdm; exit 255\n").unwrap();
+                    terminal.send("bdm; exit 255\n");
                 }
                 let first = wait_for(&seen.with_extension("1")).await;
                 assert!(first.starts_with(&format!("{}\n", project.display())));
-                rustix::termios::tcsetwinsize(&*terminal, size(33, 99)).unwrap();
-                terminal.write_all(format!("{input}\n").as_bytes()).unwrap();
+                terminal.resize(33, 99);
+                terminal.send(&format!("{input}\n"));
                 let second = wait_for(&seen.with_extension("2")).await;
                 assert_eq!(second, format!("{input}\n33 99\n"));
             })

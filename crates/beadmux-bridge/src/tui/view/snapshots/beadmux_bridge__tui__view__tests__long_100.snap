@@ -1,0 +1,18 @@
+---
+source: crates/beadmux-bridge/src/tui/view/tests.rs
+expression: "text(&overview, &select(0), (100, 14))"
+---
+"╭ bdm-bridge · 2 targets · 2 waiting ──────────────────────────────────────────────────────────────╮"
+"│     PROJECT              AGENTS                        CHECKED    VIA  MACHINE                   │"
+"│ › ◆ a-very-long-projec…  2 waiting · 1 running · 1 i…  0s ago     orb  a-machine-with-…          │"
+"│   ● 日本語のプロジェク…  1 running · 1 starting · 1 …  0s ago     ssh  vm                        │" Hidden by multi-width symbols: [(7, " "), (9, " "), (11, " "), (13, " "), (15, " "), (17, " "), (19, " "), (21, " "), (23, " ")]
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"├──────────────────────────────────────────────────────────────────────────────────────────────────┤"
+"│ a-very-long-project-name-without-an-end · orb · a-machine-with-a-very-long-name ·                │"
+"│ /waiting/one/two/three/four/five/six/seven/eight/nine/ten/eleven/twelve/thirteen/fourteen        │"
+"│ Last good check 0s ago: 2 waiting · 1 running · 1 idle                                           │"
+"├──────────────────────────────────────────────────────────────────────────────────────────────────┤"
+"│ ⏎ bdm  t shell  q quit  r refresh  ↑↓/jk select                                                  │"
+"╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
