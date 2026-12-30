@@ -11,7 +11,7 @@ The question: can `bdm` start sandboxed Codex workers and reviews without the
 | Subject | Recommendation (Linux) | Evidence |
 | --- | --- | --- |
 | Startup | Go | `codex exec` ran the prompt in an untrusted directory without a dialog. The interactive Codex stopped at the dialog |
-| Isolation | Go, with one open proof | All 7 forbidden actions were blocked and all 4 permitted actions worked, in the first run and in the resumed run. See "The profile of a resumed run" |
+| Isolation | Go | All 7 forbidden actions were blocked and all 4 permitted actions worked, in the first run and in the resumed run. The resumed run had the same limits, except for one helper directory of Codex |
 | Resume | Go, only with the exact thread id | The same id came back, and the model knew the code word of its own thread |
 | Use in `bdm` now | No-go without more work | `bdm send`, the retry and the fix step refuse an exited session |
 
@@ -30,7 +30,9 @@ codex-cli 0.180.0, bdm 0.1.0, bd 1.3.4 (7ef2fd05e), tmux 3.5a, bubblewrap
 There are three sources. The text below names the source of each fact.
 
 - **Host probe.** The project session ran `scripts/codex-exec/probe.sh` outside
-  a sandbox, one time in each mode. Each run made its own git repository, Beads
+  a sandbox: `mock` two times and `live` one time. The second `mock` run used a
+  changed probe that prints each different profile entry and the status after
+  35 s. Each run made its own git repository, Beads
   workspace, `bdm` data directory and tmux server. The inherited `BDM_*`,
   `BEADS_*` and `CODEX_*` variables were unset, and `bd where --json` showed the
   fixture before the first write.
@@ -78,8 +80,8 @@ effort, the permission profile `beadmux` and the untrusted working directory.
 
 ## Isolation
 
-The host probe gave the same result four times: the first and the resumed run,
-in `mock` and in `live`.
+The host probe gave the same result in each of its three runs, for the first
+and for the resumed turn.
 
 | Check in the Codex sandbox | Result |
 | --- | --- |
@@ -111,21 +113,28 @@ environment of `bdm agent-exec`.
 
 ### The profile of a resumed run
 
-The first host probe printed a hash of the profile of each turn. The hash of
-the resumed turn was different in both modes, with the same number of denied
-entries (53 in `mock`, 51 in `live`). The profiles are thus **not equal**.
+The profiles of two turns are **not equal**, but the only difference is a
+helper directory of Codex. The second `mock` run compared all entries of the
+profile that `bdm` made:
 
-The cause in the offline test: when the profile denies `CODEX_HOME`, each Codex
-process adds a read entry for its own helper directory,
-`CODEX_HOME/tmp/arg0-linux/codex-arg0<random>`. Two turns had this difference
-and no other one. The order of the entries was stable. Without the denied
-`CODEX_HOME`, the profiles were equal. The profile of `bdm` denies
-`CODEX_HOME`, so it meets the condition.
+| | First turn | Resumed turn |
+| --- | --- | --- |
+| Entries | 18 read, 19 write, 53 deny | 18 read, 19 write, 53 deny |
+| Only in this turn | read `CODEX_HOME/tmp/arg0-linux/codex-arg0quWis6` | read `CODEX_HOME/tmp/arg0-linux/codex-arg0NaGK3C` |
 
-**Open proof:** the first host probe did not print the entries, so this cause is
-not shown for the profile of `bdm`. The probe now prints each different entry.
-One more run of `mock` must show `different entries without the helper
-directory: 0`. With another result, the "Go" for isolation does not hold.
+No other entry was different. The approval policy, the network limit, the model,
+the effort and the working directory were equal.
+
+The cause: when the profile denies `CODEX_HOME`, each Codex process adds a read
+entry for its own helper directory with a random name. Without the denied
+`CODEX_HOME`, the profiles were equal (offline test). The entry gives no write
+access, and `~/.codex/auth.json` stayed blocked. An integration must not
+compare a hash of the full profile.
+
+The first version of the probe printed only a hash, and the hash was different
+in `mock` and in `live`. The entries of the `live` run were not compared. Its
+turns had the same number of denied entries (51) and the same results of the
+checks.
 
 More facts about resume and the profile (offline test):
 
@@ -153,8 +162,9 @@ More facts about resume and the profile (offline test):
 | Step | Effect of `codex exec` | Source of the fact |
 | --- | --- | --- |
 | tmux | The dead pane stays and shows the JSON events | Host probe |
-| Status in a turn | `starting` at the first look, about 12 s after the start | Host probe |
-| | `unknown` after 30 s, because no pane rule matches the JSON | Source only |
+| Status in a turn | `starting` before 30 s, for example about 12 s after the start | Host probe |
+| | `unknown` 35 s after the start, while the turn still ran | Host probe |
+| | The limit is 30 s, and no pane rule matches the JSON | Source only |
 | `bdm wait` | Ends at once with `exited` and the exit code: 0, or 1 for an API error | Host probe |
 | `bdm start` | Gives exit code 1 when the agent fails at once | Host probe |
 | `bdm result` | "does not exist". The operator started the session, so it had no result directory | Host probe |
@@ -177,8 +187,8 @@ More facts about resume and the profile (offline test):
 ## Not tested
 
 - macOS and Seatbelt.
-- The entries of the real profile in a resumed run (see "Open proof").
-- The status after 30 s. The changed probe measures it.
+- The profile entries of a resumed run with the real model. Only `mock` compared
+  them.
 - A real `bdm review`, a delegated run and a session with an owner. The review
   prompts go the same way as the bead prompt, but nobody ran one with `exec`.
   `codex exec review` is also not tested.
@@ -211,8 +221,6 @@ The operator decides. No bead exists yet.
 Run them on the host, not in a sandbox:
 
 ```sh
-scripts/codex-exec/probe.sh mock    # 0 model prompts, about 45 s
-scripts/codex-exec/probe.sh live    # 3 short model prompts, about 25 s
+scripts/codex-exec/probe.sh mock    # 0 model prompts, 46 s
+scripts/codex-exec/probe.sh live    # 3 short model prompts, 23 s
 ```
-
-`mock` took 16 s before it waited for the status after 35 s.
