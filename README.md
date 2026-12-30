@@ -150,6 +150,7 @@ bdm paths <bead|session>     # show the changes outside the expected paths of a 
 bdm promote <bead|session>   # check the finished work of an agent and move it one stage
 bdm prs [--json]             # list the open pull requests with their beads and agents
 bdm decisions                # list the questions of agents that wait for your answer
+bdm queue list               # list the beads to start next, and why each one waits
 bdm delegate plan --epic <epic>       # opt-in: a project agent proposes beads, and you accept them
 bdm delegate implement --epic <epic>  # opt-in: a project agent starts agents on the beads and checks their results
 bdm delegate deliver         # opt-in: a project agent makes one reviewed proposal from the finished beads

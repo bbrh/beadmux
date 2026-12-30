@@ -21,6 +21,7 @@ mod pr;
 mod promote;
 mod prs;
 mod pull_root;
+mod queue;
 pub(crate) mod result;
 mod review;
 mod run_checks;
@@ -440,6 +441,13 @@ enum Command {
         #[command(subcommand)]
         command: delegate::DelegateCommand,
     },
+    /// The queue of the beads to start next. The operator and the project
+    /// sessions share it. bdm does not start an agent from the queue: use
+    /// bdm start.
+    Queue {
+        #[command(subcommand)]
+        command: queue::QueueCommand,
+    },
     /// Write a hook record. The agent runs this command.
     #[command(hide = true)]
     Hook {
@@ -686,6 +694,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Delegate { command } => {
             let ctx = AppContext::load(&options).await?;
             delegate::run(&ctx, command).await
+        }
+        Command::Queue { command } => {
+            let ctx = AppContext::load(&options).await?;
+            queue::run(&ctx, command).await
         }
         Command::Hook { args } => Ok(hook::run(&args)),
         Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),

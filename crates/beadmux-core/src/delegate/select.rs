@@ -412,7 +412,7 @@ fn attempts(run: &RunRecord, id: &str) -> u8 {
 
 /// The ids of the blockers of `bead`: the targets of its `blocks`
 /// dependencies.
-pub(super) fn blockers(bead: &Bead) -> impl Iterator<Item = &str> {
+pub(crate) fn blockers(bead: &Bead) -> impl Iterator<Item = &str> {
     bead.deps()
         .iter()
         .filter(|dep| dep.kind == DepKind::Blocks && dep.issue_id == bead.id)

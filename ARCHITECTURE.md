@@ -190,6 +190,7 @@ beadmux/
 │   │       ├── activity.rs     # the periods, groups and day counts of the Activity panel (9.15)
 │   │       ├── decisions/      # the decision records: format (record.rs), operations (service.rs), the `bd` calls (backend.rs), a fake for tests (memory.rs) (8.22)
 │   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report, and the deliver run in deliver/ (8.21)
+│   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons (8.30)
 │   │       ├── deployments.rs  # the deployment model: Deployment, DeploymentState, Environment (8.24)
 │   │       ├── vercel.rs       # the Vercel source of the deployments: the link file, the private directory and `vercel list` (8.24)
 │   │       ├── notify.rs       # desktop notifications: the notification program and the OSC 9 sequence (8.11)
@@ -200,7 +201,7 @@ beadmux/
 │   └── beadmux/                # the binary
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, doctor, hook, agent-exec, run-checks
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, doctor, hook, agent-exec, run-checks
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
 │           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
@@ -4891,8 +4892,8 @@ its pane, for example with `tmux run-shell`. It is also the operator when its
 sandbox hides tmux or the process ids of the host, and it can write in the
 project root.
 
-The scope of this rule is `bdm delegate`. The other commands with a caller
-check do not look at the agent pane. For the commands of 8.20, an unknown
+The scope of this rule is `bdm delegate` and `bdm queue` (8.30). The other
+commands with a caller check do not look at the agent pane. For the commands of 8.20, an unknown
 name gives no owner.
 
 **The guards of the manual commands.** `bdm start` and `bdm review` call
@@ -6889,6 +6890,84 @@ Nobody checked the macOS form yet.
 - An agent with a user definition for Codex needs `locked_permission_mode`.
   Without it, the sandbox of Codex fails in the lock.
 
+### 8.30 The queue
+
+The queue is the list of the beads to start next. The operator and the project
+sessions (8.12) of a workspace share it, so that the starts of agents spread
+over time and do not overload the machine. The queue is not a limit: `bdm
+start` does not read it. For now, nothing starts an entry: the operator uses
+`bdm start`, and the entry stays until a removal.
+
+**The record.** `QueueRecord` (`crates/beadmux-core/src/queue.rs`) is the file
+`<data>/projects/<hash>/queue.json`. It is in the data directory of `bdm`, so a
+change in a checkout cannot change it. It does not depend on a session or on a
+running `bdm`: it stays after a restart, and after the end and the removal of
+the session that added an entry.
+
+| Field | Content |
+| --- | --- |
+| `version` | The version of the format (`QUEUE_VERSION`). |
+| `paused` | The operator paused the queue. For now, only `bdm queue list` shows it. |
+| `entries` | The entries. Their order is their position. |
+
+| Field of a `QueueEntry` | Content |
+| --- | --- |
+| `bead` | The bead id. A bead has at most one entry. |
+| `agent` | The id of the agent definition. `null`: `agent.default` at the start decides. |
+| `added_by`, `added_at` | `operator`, or the `SessionIdentity` (8.21) of the project session, and the time. |
+| `approved_at` | The time of the approval. `null`: the entry waits for it. |
+| `confirmed` | The promotion (8.25) and the expected paths (8.26) that the operator saw and confirmed. `null`: the stage `none`. |
+
+- `QueueStore` uses the functions of the run record (8.21): `lock`,
+  `read_versioned` and `write_record`. Each write takes an exclusive lock on
+  `queue.lock`, reads the file, changes the record, writes a temporary file and
+  renames it. Thus two processes that write at the same time lose no change.
+- A new field needs a new `QUEUE_VERSION`. An older `bdm` refuses the newer
+  record and does not write it. Else it would remove the field.
+- The reason why an entry waits is not in the record. `wait_reasons` finds it at
+  each read from `bd` and from the live sessions: `approval`, `live`, `missing`,
+  `closed`, `blocked` with the open blockers, and `deferred`. A blocker that
+  `bd` does not know blocks, as in the tree (7.4).
+
+**The add.** `check_bead` and `QueueRecord::check_new` refuse a bead that `bd`
+does not know, that is closed, that has a live session or that is in the queue.
+A blocked bead is permitted.
+
+**The callers.** `cli/queue.rs` finds the caller with `Delegation::caller_of`,
+the rule of 8.21: first the agent pane, then `BDM_SESSION`. `QueueStore` checks
+the caller of each change.
+
+| Command | Operator | Project session without an owner | Other agent session | Unknown name |
+| --- | --- | --- | --- | --- |
+| `list` | Yes | Yes | Yes | Yes |
+| `add` | Yes. The entry is approved. | Yes. The entry waits for the approval. | Refused | Refused |
+| `remove` | Yes | Only an entry that the same session added | Refused | Refused |
+| `approve`, `move`, `pause`, `resume` | Yes | Refused | Refused | Refused |
+
+- A caller without a proven identity is never the operator. Each change needs
+  the runtime: without it, `bdm` cannot look for the agent pane, and the command
+  stops. This occurs when tmux does not work and when `bdm` cannot read the
+  session records. `check_operator` (8.29) also refuses a process that cannot
+  write in the project root.
+- `remove` compares the identity (`SessionIdentity::is_same`), so a later
+  session with the same name cannot remove the entry.
+- As in 8.21, the check is a guard, not a security barrier. The limits there
+  also apply here. With the default settings, the sandbox does not let a bead
+  agent write the record (8.13).
+
+**The stage.** The operator confirms the promotion stage on the terminal at the
+add or at the approval, with the question of `bdm start` (`with_promotion`).
+`QueueStore::add` ignores a stage of an agent. Without a confirmation, the entry
+has the stage `none`, and the command gives a warning. This applies to an agent,
+to a command without a terminal, to the answer no, and to a promotion that `bdm`
+cannot read or whose base branch does not exist. `confirmed` keeps all values of
+the question, because an agent can change the bead later.
+
+`approve` gets the entry that the operator saw. When an agent replaced the entry
+during the question, the result is `QueueError::Changed` and nothing changes. An
+approved entry gets no second approval: to change its stage, remove it and add
+it again.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -8455,6 +8534,7 @@ not change the panel.
 | `<data>/projects/<hash>/journal.json` | The last events journal record that `BeadsSync` got in one workspace. The journal follow of the next start begins after it (7.3). | `bdm`. |
 | `<data>/projects/<hash>/pull/` | The request for a pull of the project root (8.29): `request.json`, `answer.json`, and the lock files `request.lock` and `tui.lock`. | `bdm pull-root`, `bdm`. |
 | `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, the proposal record `deliver.json` and the summary `summary.md` of a deliver run, and the lock files `run.lock`, `step.lock` and `deliver.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
+| `<data>/projects/<hash>/queue.json` | The queue of the beads to start next (8.30). `queue.lock` is its lock file. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm queue`. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
 | `<data>/sessions/<name>/plugin/` | The Claude Code plugin `bdm` of a project session, with the skill `harvest` (8.12). Each start and each resume writes the files again. | `bdm`. |
 | `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed or a wrapped session (8.18): the argv, the variables and the names that pass (8.13). | `bdm`. |
@@ -8744,6 +8824,8 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm delegate` (8.21): a plan run with an accept, an implement run with the limit of workers, the guards of `bdm start` and `bdm send`, takeover, handoff, the recovery commands, `delegate.enabled = false`, an unknown `BDM_SESSION`, and a call from an agent pane without `BDM_SESSION` or with the name of a different session. | The binary with a fake `bd` script, the fake agent and a private tmux server. The state after a reboot: a fake `tmux` without a server. |
 | Unit | The deliver run (8.21): the proposal record, the verdict, the integration and its holds, the reviews, the findings, the fixes, the checks, the summary and the publishing. | Fake hosts and clients, temporary directories and temporary git repositories. The tests never call GitHub. |
 | Integration | `bdm delegate deliver` (8.21, `crates/beadmux/tests/deliver.rs`): a ready proposal without a remote call, a finding with its fix, stale evidence, a conflict, a check that cannot run, a failed check, a failed publishing that continues with one pull request, reject, escalation, takeover, the refusal of each recovery command, and the start text. | The binary with temporary git repositories and a fake `bd`, `gh`, `ssh`, `tmux` and agent. Three live tests use a private tmux server. No network. |
+| Unit | The queue (8.30): writers at the same time, the approval, the stage, the callers of each change, the version, the refused beads and the wait reasons. | Temporary directories. No tmux. |
+| Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 
 The tests never start the real `claude` or the real `vercel`, and never
 show a real desktop notification. The tests of the conversation history
