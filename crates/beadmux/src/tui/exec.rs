@@ -37,7 +37,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::app::{
-    BeadAction, Cmd, DiffTarget, Level, LoadedDetail, Msg, PROJECT_ID, PrListError, RenameTarget,
+    BeadAction, Cmd, DiffTarget, LoadedDetail, Msg, PROJECT_ID, PrListError, RenameTarget,
     RenderedFiles, StreamTarget,
 };
 use super::decisions::run_action;
@@ -935,16 +935,15 @@ impl Executor {
                     queue::Event::Room(room.map_err(|e| format!("{e:#}")))
                 }
                 queue::Request::Change(change) => {
-                    let (level, text) = match &env.runtime {
+                    let outcome = match &env.runtime {
                         Some(runtime) => {
                             let ops = QueueOps::new(env.delegation(), runtime);
                             queue::run_change(&ops, change).await
                         }
-                        None => (Level::Error, "tmux is not available.".to_owned()),
+                        None => queue::Outcome::failed("tmux is not available.".to_owned()),
                     };
                     queue::Event::Done {
-                        level,
-                        text,
+                        outcome,
                         record: read_queue(&queue_store(&env)).await,
                     }
                 }

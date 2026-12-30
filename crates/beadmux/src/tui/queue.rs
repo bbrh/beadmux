@@ -6,6 +6,7 @@ use beadmux_core::decisions::clean_line;
 use beadmux_core::promote::StartValues;
 use beadmux_core::queue::{ConfirmedStage, QueueEntry, QueueRecord, WaitReason, all_reasons};
 use beadmux_core::slots::{Full, Room};
+use beadmux_core::usage::Feature;
 use chrono::{DateTime, TimeDelta, Utc};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -40,10 +41,7 @@ pub enum Event {
     Room(Result<Option<Room>, String>),
     /// The end of a [`Change`], with the record after it.
     Done {
-        /// The message for the operator.
-        level: Level,
-        /// See `level`.
-        text: String,
+        outcome: Outcome,
         /// The record after the change.
         record: Result<QueueRecord, String>,
     },
@@ -78,8 +76,45 @@ pub enum Change {
     SetPaused(bool),
 }
 
-/// Runs a change. Gives the message for the operator.
-pub async fn run_change(ops: &QueueOps<'_>, change: Change) -> (Level, String) {
+impl Change {
+    /// The feature that a success of the change uses, as its command.
+    pub fn feature(&self) -> Feature {
+        match self {
+            Self::Add(_) => Feature::QueueAdd,
+            Self::Approve { .. } => Feature::QueueApprove,
+            Self::Move { .. } => Feature::QueueMove,
+            Self::Remove(_) => Feature::QueueRemove,
+            Self::SetPaused(true) => Feature::QueuePause,
+            Self::SetPaused(false) => Feature::QueueResume,
+        }
+    }
+}
+
+/// The result of a [`Change`].
+#[derive(Debug, Clone)]
+pub struct Outcome {
+    /// The message for the operator.
+    pub level: Level,
+    /// See `level`.
+    pub text: String,
+    /// The feature that the change used. `None`: the queue did not change.
+    pub used: Option<Feature>,
+}
+
+impl Outcome {
+    /// A change that `bdm` could not make.
+    pub fn failed(text: String) -> Self {
+        Self {
+            level: Level::Error,
+            text,
+            used: None,
+        }
+    }
+}
+
+/// Runs a change.
+pub async fn run_change(ops: &QueueOps<'_>, change: Change) -> Outcome {
+    let mut used = Some(change.feature());
     let mut warnings = Vec::new();
     let result = match change {
         Change::Add(beads) => return add_all(ops, beads).await,
@@ -106,21 +141,27 @@ pub async fn run_change(ops: &QueueOps<'_>, change: Change) -> (Level, String) {
                 true => "The queue is paused.",
                 false => "The queue continues.",
             };
-            changed.map(|_| text.to_owned())
+            changed.map(|changed| {
+                // Another process was first.
+                used.take_if(|_| !changed);
+                text.to_owned()
+            })
         }
     };
-    match result {
+    let (level, text) = match result {
         Ok(text) if warnings.is_empty() => (Level::Info, text),
         Ok(text) => (Level::Warn, clean_line(&with(text, &warnings))),
-        Err(error) => (
-            Level::Error,
-            clean_line(&format!("Cannot change the queue: {error:#}")),
-        ),
-    }
+        Err(error) => {
+            let text = format!("Cannot change the queue: {error:#}");
+            return Outcome::failed(clean_line(&text));
+        }
+    };
+    Outcome { level, text, used }
 }
 
-/// Adds each bead. A bead that `bdm` cannot add does not stop the others.
-async fn add_all(ops: &QueueOps<'_>, beads: Vec<Add>) -> (Level, String) {
+/// Adds each bead. A bead that `bdm` cannot add does not stop the others. All
+/// beads are one use.
+async fn add_all(ops: &QueueOps<'_>, beads: Vec<Add>) -> Outcome {
     let (mut added, mut warnings, mut errors) = (Vec::new(), Vec::new(), Vec::new());
     for add in beads {
         let result = match ops.check_add(&add.bead, add.agent).await {
@@ -150,7 +191,11 @@ async fn add_all(ops: &QueueOps<'_>, beads: Vec<Add>) -> (Level, String) {
         (true, true) => Level::Info,
     };
     errors.extend(warnings);
-    (level, clean_line(&with(text, &errors)))
+    Outcome {
+        level,
+        text: clean_line(&with(text, &errors)),
+        used: (!added.is_empty()).then_some(Feature::QueueAdd),
+    }
 }
 
 fn with(text: String, problems: &[String]) -> String {

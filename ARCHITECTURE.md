@@ -7142,6 +7142,8 @@ the `QueueState`, also while the window is closed.
   (`QueueState::approvals`), but not while the window is open: its title has the
   number.
 - The window has no mouse target.
+- A change counts as the feature of its command (8.34). `Outcome::used` names it
+  only when the queue changed, also after the end of the window.
 
 **The start.** `queue_starter::Starter` runs in the TUI, one step each 10
 seconds. A TUI that runs in an agent session starts nothing.
@@ -7412,7 +7414,10 @@ before `Cmd::Quit` are not lost.
   operator is `Msg::ActionUsed` with the feature, and the queue sends only
   `Msg::ActionDone`. For the starts, the Delegate window, `R` and a search in the
   history, `App` remembers the request and compares it with the result.
-- The automatic selections, the refreshes, the queue (8.30) and the automatic
+- The changes of the queue window (8.30) and of `bdm queue` have the same features.
+  An add of some picked beads is one use. `Event::Done` has the feature only when the
+  queue changed.
+- The automatic selections, the refreshes, the starts of the queue (8.30) and the automatic
   promotion (8.27) have no such request, so they never count.
 - Text in an input, a paste and the keys for a focused agent never count.
 - `tui/usage.rs` saves in one task: at the start, 3 seconds after the first use of a

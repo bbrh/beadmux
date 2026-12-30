@@ -2,6 +2,7 @@
 
 use beadmux_beads::BeadId;
 use beadmux_core::queue::check_bead;
+use beadmux_core::usage::Feature;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{App, Cmd, Level, Overlay};
@@ -20,6 +21,7 @@ impl App {
         let entries = &self.queue.record.entries;
         window.select(entries, window.index(entries).unwrap_or(0));
         self.overlay = Some(Overlay::Queue(Box::new(window)));
+        self.used(Feature::QueueList);
     }
 
     /// Counts the agent slots while the window is open.
@@ -34,13 +36,12 @@ impl App {
         let record = match event {
             Event::Room(room) => return self.queue.set_room(room),
             Event::Record(record) => record,
-            Event::Done {
-                level,
-                text,
-                record,
-            } => {
+            Event::Done { outcome, record } => {
                 self.queue.changing = false;
-                self.flash(level, text);
+                self.flash(outcome.level, outcome.text);
+                if let Some(feature) = outcome.used {
+                    self.used(feature);
+                }
                 record
             }
         };
@@ -111,6 +112,7 @@ impl App {
                     KeyCode::Char('x') => window.removing = Some(entry.bead),
                     KeyCode::Enter => {
                         if self.open_bead(&BeadId::from(entry.bead.as_str())) {
+                            self.used(Feature::QueueSource);
                             return None;
                         }
                     }

@@ -9,6 +9,7 @@ use beadmux_core::deployments::{DeploymentState, Environment};
 use beadmux_core::diff::split;
 use beadmux_core::expected::SessionPaths;
 use beadmux_core::history::{Author, Conversation, Entry, Link, Loaded, Place, Provider};
+use beadmux_core::queue::{Adder, QueueEntry, QueueRecord};
 use beadmux_core::usage::Policy;
 use beadmux_core::{LockState, Review, WorktreeCounts};
 use ratatui::Terminal;
@@ -22,6 +23,7 @@ use crate::delegate::fixtures::{
 use crate::tui::decisions::fixture;
 use crate::tui::history::{Browser, Event, ListEnd, Request, Row, Setting};
 use crate::tui::keymap::{DECISIONS_HINTS, EXIT_KEY as EXIT, FULL_SCREEN_KEY as FULL, HELP, When};
+use crate::tui::queue;
 use crate::tui::testutil::{self, beads, clock, ctrl, extra_session, key, loaded, session};
 use Feature::*;
 
@@ -56,6 +58,7 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
     ("View", "^u ^d", When::Always, MOVE),
     ("View", "d", When::Diff, counts(&[DiffShow])),
     ("View", "i", When::Always, counts(&[DecisionsOpen])),
+    ("View", "Q", When::Always, counts(&[QueueList])),
     ("Diff view", "j k  ↓ ↑", When::DiffOpen, MOVE),
     ("Diff view", "g G", When::DiffOpen, MOVE),
     ("Diff view", "[ ]", When::DiffOpen, counts(&[DiffFile])),
@@ -222,6 +225,26 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
         When::Tmux,
         counts(&[DelegateSettle]),
     ),
+    ("Queue window", "j k  ↓ ↑", When::Always, MOVE),
+    ("Queue window", "g G", When::Always, MOVE),
+    ("Queue window", "+", When::Always, counts(&[QueueAdd])),
+    ("Queue window", "a", When::Always, counts(&[QueueApprove])),
+    (
+        "Queue window",
+        "J K  ⇧↓ ⇧↑",
+        When::Always,
+        counts(&[QueueMove]),
+    ),
+    ("Queue window", "x", When::Always, counts(&[QueueRemove])),
+    (
+        "Queue window",
+        "p",
+        When::Always,
+        counts(&[QueuePause, QueueResume]),
+    ),
+    ("Queue window", "⏎", When::Always, counts(&[QueueSource])),
+    ("Queue window", "R", When::Always, LOADS),
+    ("Queue window", "Q  q  esc", When::Always, BACK),
     ("General", "esc", When::Always, BACK),
     ("General", "^g", When::Always, counts(&[BeadEditor])),
     ("General", "B", When::Always, counts(&[HistoryOpen])),
@@ -303,13 +326,6 @@ const ONLY_COMMANDS: &[Feature] = &[
     DelegateRelease,
     DelegateProposal,
     DelegateStep,
-    QueueList,
-    QueueAdd,
-    QueueMove,
-    QueueRemove,
-    QueueApprove,
-    QueuePause,
-    QueueResume,
     MachineSlots,
     MachineHeavy,
     MachineResources,
@@ -687,6 +703,7 @@ impl Tui {
             }],
             Cmd::Delegate(request, cmd) => vec![Msg::Delegate(request, self.delegated(cmd))],
             Cmd::History(request) => self.history(request),
+            Cmd::Queue(request) => vec![Msg::Queue(Box::new(self.queue(request)))],
             _ => Vec::new(),
         }
     }
@@ -718,6 +735,23 @@ impl Tui {
                 deliver: None,
             },
         }
+    }
+
+    /// As the executor. The record stays the same.
+    fn queue(&self, request: queue::Request) -> queue::Event {
+        let queue::Request::Change(change) = request else {
+            return queue::Event::Room(Ok(None));
+        };
+        let outcome = match self.result(()) {
+            Ok(()) => queue::Outcome {
+                level: Level::Info,
+                text: "Done.".to_owned(),
+                used: Some(change.feature()),
+            },
+            Err(error) => queue::Outcome::failed(error),
+        };
+        let record = Ok(self.app.queue.record.clone());
+        queue::Event::Done { outcome, record }
     }
 
     fn history(&self, request: Request) -> Vec<Msg> {
@@ -1196,6 +1230,104 @@ async fn inbox() -> BTreeSet<Feature> {
     tui.seen
 }
 
+/// A record of the queue with an approved entry and an entry that waits for the
+/// approval.
+fn queue_record(paused: bool) -> Msg {
+    let entry = |bead: &str, approved: bool| QueueEntry {
+        bead: bead.to_owned(),
+        agent: None,
+        added_by: Adder::Operator,
+        added_at: clock(),
+        approved_at: approved.then(clock),
+        confirmed: None,
+        start: None,
+    };
+    let record = QueueRecord {
+        paused,
+        entries: vec![entry("bdtest-hkd.1", true), entry("bdtest-hkd.2", false)],
+        ..QueueRecord::default()
+    };
+    Msg::Queue(Box::new(queue::Event::Record(Ok(record))))
+}
+
+fn queue_window() -> BTreeSet<Feature> {
+    let mut tui = Tui::new(loaded(120, 30));
+    tui.select("bdtest-hkd.1");
+    tui.send(queue_record(false));
+    tui.keys("Q");
+    tui.used(&[QueueList]);
+    for (keys, feature) in [("J", QueueMove), ("K", QueueMove), ("p", QueuePause)] {
+        tui.keys("g");
+        if keys == "K" {
+            tui.keys("j");
+        }
+        tui.keys(keys);
+        tui.used(&[feature]);
+    }
+    tui.send(queue_record(true));
+    tui.keys("p");
+    tui.used(&[QueueResume]);
+    tui.keys("Ga");
+    tui.used(&[]);
+    tui.enter();
+    tui.used(&[QueueApprove]);
+    tui.keys("x");
+    tui.used(&[]);
+    tui.keys("y");
+    tui.used(&[QueueRemove]);
+    // The selection, a new count and the end of the window.
+    tui.keys("jkgGRQ");
+    tui.used(&[]);
+    // Two picked beads are one use, after the last form.
+    for id in ["bdtest-k2m.1", "bdtest-k2m"] {
+        tui.select(id);
+        tui.keys(" ");
+    }
+    tui.used(&[BeadPick]);
+    tui.keys("Q+");
+    tui.enter();
+    tui.used(&[QueueList]);
+    tui.enter();
+    tui.used(&[QueueAdd]);
+    tui.keys("g");
+    tui.enter();
+    tui.used(&[QueueSource]);
+    assert!(tui.app.overlay.is_none());
+    tui.seen
+}
+
+#[test]
+fn a_failed_or_cancelled_change_of_the_queue_does_not_count() {
+    let mut tui = Tui::new(loaded(120, 30));
+    tui.select("bdtest-k2m.1");
+    tui.send(queue_record(false));
+    tui.keys("Q");
+    tui.used(&[QueueList]);
+    for keys in ["+", "Ga", "x"] {
+        tui.keys(keys);
+        tui.esc();
+        tui.used(&[]);
+    }
+    // The first entry is approved, and it cannot move up.
+    tui.keys("gaK");
+    tui.used(&[]);
+    tui.fails = true;
+    for keys in ["+", "Ga", "x"] {
+        tui.keys(keys);
+        tui.enter();
+        tui.used(&[]);
+    }
+    tui.keys("gJp");
+    tui.used(&[]);
+    // A change of another process.
+    tui.send(queue_record(true));
+    tui.used(&[]);
+    // The next success counts one time.
+    tui.fails = false;
+    tui.keys("p");
+    tui.used(&[QueueResume]);
+}
+
 fn history() -> BTreeSet<Feature> {
     let mut app = loaded(120, 30);
     app.set_history(Setting {
@@ -1375,6 +1507,7 @@ async fn each_feature_of_the_tui_has_a_real_route() {
     seen.extend(session_actions());
     seen.extend(panels());
     seen.extend(inbox().await);
+    seen.extend(queue_window());
     seen.extend(history());
     seen.extend(delegate());
     seen.extend(mouse());
