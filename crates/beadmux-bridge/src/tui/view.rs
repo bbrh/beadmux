@@ -42,7 +42,7 @@ const HINTS: &[(&str, &str)] = &[
 const GAP: usize = 2;
 /// The selection mark and the state mark, each with a space.
 const MARKS: usize = 4;
-/// The least width of the two columns of the agents: `●2 ○1` and `◆2 ●8 ○3`.
+/// The least width of the two columns of the agents: `■2 □1` and `◆2 ■8 □3`.
 const MIN_ROOT: usize = 5;
 const MIN_WORKERS: usize = 8;
 /// The width of both columns with `unresponsive · last: no agents`.
@@ -411,9 +411,9 @@ struct State {
 fn states(counts: &AgentCounts) -> [State; 5] {
     [
         (counts.waiting, '◆', "waiting", waiting_style()),
-        (counts.running, '●', "running", Style::new().fg(GREEN)),
-        (counts.starting, '◌', "starting", Style::new().fg(TEAL)),
-        (counts.idle, '○', "idle", Style::new().fg(TEAL)),
+        (counts.running, '■', "running", Style::new().fg(GREEN)),
+        (counts.starting, '◧', "starting", Style::new().fg(TEAL)),
+        (counts.idle, '□', "idle", Style::new().fg(TEAL)),
         (counts.unknown, '?', "unknown", dim()),
     ]
     .map(|(count, glyph, label, style)| State {
@@ -424,7 +424,7 @@ fn states(counts: &AgentCounts) -> [State; 5] {
     })
 }
 
-/// The counts that are not zero, for example `◆2 ●8 ○3`.
+/// The counts that are not zero, for example `◆2 ■8 □3`.
 fn glyphs(counts: &AgentCounts) -> Text {
     let mut spans = Vec::new();
     for state in states(counts).into_iter().filter(|state| state.count > 0) {

@@ -75,7 +75,7 @@ fn tree_styles_marks_and_selection() {
         .map(|x| buf[(x, 6)].symbol().to_owned())
         .collect::<String>();
     assert!(row.contains("bdtest-hkd.2"), "{row}");
-    let mark = (0..44).find(|&x| buf[(x, 6)].symbol() == "●").unwrap();
+    let mark = (0..44).find(|&x| buf[(x, 6)].symbol() == "■").unwrap();
     assert_eq!(buf[(mark, 6)].fg, crate::tui::theme::GREEN);
     assert_eq!(buf[(5, 6)].bg, crate::tui::theme::SELECTION_BG);
     let waiting = (0..44).find(|&x| buf[(x, 7)].symbol() == "◆").unwrap();
@@ -295,14 +295,14 @@ fn row_ends(width: u16) -> Vec<String> {
 
 #[test]
 fn a_narrow_tree_hides_the_ages_on_all_rows() {
-    // At 45 columns each title keeps 12 columns or its full width.
-    let ends = row_ends(45);
+    // At 43 columns each title keeps 12 columns or its full width.
+    let ends = row_ends(43);
     let ages = [" 2d", "<1m", " 4m", " 5h", "12d", "45m", "30d"];
     assert!(ends.len() >= ages.len(), "{ends:?}");
     for (end, age) in ends.iter().zip(ages) {
         assert!(end.ends_with(&format!(" {age}")), "{end:?} has no {age:?}");
     }
-    let ends = row_ends(44);
+    let ends = row_ends(42);
     assert!(ends.len() >= ages.len(), "{ends:?}");
     for (end, age) in ends.iter().zip(ages) {
         assert!(!end.ends_with(age), "{end:?} shows {age:?}");
@@ -658,7 +658,7 @@ fn a_change_outside_the_expected_paths_shows_a_marker_and_a_window() {
     };
     let outside = vec!["docs/a.md".to_owned(), "x\u{1b}[2J".to_owned()];
     let (main, window) = show(Some(outside.clone()), &[]);
-    assert!(main.contains("●±!"), "{main}");
+    assert!(main.contains(" ±!"), "{main}");
     assert!(window.contains("Accept 2 changes outside? y/n"), "{window}");
     assert!(window.contains("  docs/a.md"), "{window}");
     assert!(window.contains(r#"  "x\u{1b}[2J""#), "{window}");
@@ -1299,15 +1299,15 @@ fn custom_names_replace_the_default_labels() {
     select(&mut app, "bdtest-hkd.2");
     press(&mut app, 'j');
     let screen = draw(&app);
-    assert!(screen.contains("● claude · Store work"), "{screen}");
+    assert!(screen.contains("■ claude · Store work"), "{screen}");
     assert!(!screen.contains("Implement the session"), "{screen}");
     assert!(screen.contains("◆ claude · started 10:02"), "{screen}");
-    assert!(screen.contains("○ Root work"), "{screen}");
+    assert!(screen.contains("□ Root work"), "{screen}");
     assert!(!screen.contains("Root task"), "{screen}");
     assert!(screen.contains("$ Dev server"), "{screen}");
     // The Agent view shows the custom name after the status.
     assert!(
-        screen.contains("● Running · Store work · claude"),
+        screen.contains("■ Running · Store work · claude"),
         "{screen}"
     );
 
@@ -1422,22 +1422,14 @@ fn a_starting_agent_marks_the_bead_row_at_once() {
     let y = (0..buf.area.height)
         .find(|&y| tree_line(buf, y).contains("bdtest-k2m.1"))
         .unwrap();
-    assert!(
-        tree_line(buf, y).ends_with("◌ 45m"),
-        "{}",
-        tree_line(buf, y)
-    );
-    let x = (1..44)
-        .rev()
-        .find(|&x| buf[(x, y)].symbol() == "◌")
-        .unwrap();
-    assert_eq!(buf[(x, y)].fg, theme::TEAL);
-    // The parent counts the starting agent.
-    assert!(
-        tree_line(buf, y - 1).ends_with("◌1 12d"),
-        "{}",
-        tree_line(buf, y - 1)
-    );
+    // The starting agent replaces the status of the bead and of its parent.
+    for (y, id, x) in [(y, "P2 bdtest-k2m.1", 6), (y - 1, "P2 bdtest-k2m ", 4)] {
+        let line = tree_line(buf, y);
+        assert!(line.contains(&format!("◧ {id}")), "{line}");
+        assert_eq!(line.matches('◧').count(), 1, "{line}");
+        assert_eq!(buf[(x, y)].symbol(), "◧", "{line}");
+        assert_eq!(buf[(x, y)].fg, theme::TEAL);
+    }
 }
 
 #[test]
@@ -1617,10 +1609,10 @@ fn project_section_shows_the_helper_sessions_below_their_owner() {
     let buf = drawn.backend().buffer();
     let tree = app.areas().tree.unwrap();
     let rows = [
-        ("  ● Plan the release", "Running"),
+        ("  ■ Plan the release", "Running"),
         ("    ◆ codex · started 09:12", "Waiting"),
-        ("    ○ Review #7", "Idle"),
-        ("  ○ claude · started 08:40", "Idle"),
+        ("    □ Review #7", "Idle"),
+        ("  □ claude · started 08:40", "Idle"),
     ];
     let mut status_columns = Vec::new();
     let mut ends = Vec::new();
@@ -1672,7 +1664,7 @@ fn a_changed_project_root_marks_the_project_sessions_and_gives_a_message() {
     press(&mut app, 'g');
     press(&mut app, 'j');
     let changed = draw(&app);
-    assert!(changed.contains("  ●± Plan the release"), "{changed}");
+    assert!(changed.contains("  ■± Plan the release"), "{changed}");
     assert!(
         changed.contains("    ◆± codex · started 09:12"),
         "{changed}"
@@ -1770,12 +1762,12 @@ fn project_section_shows_a_branch_review_below_its_owner_or_at_the_end() {
     // first. The branch review without an owner comes last, also when it
     // is the oldest session.
     let rows = [
-        "  ● Plan the release",
+        "  ■ Plan the release",
         "    ◆ codex · started 09:12",
-        "    ○ Review #7",
+        "    □ Review #7",
         "    ◆ review bead/x-1",
-        "  ○ claude · started 08:40",
-        "  ● review bug/parser",
+        "  □ claude · started 08:40",
+        "  ■ review bug/parser",
     ];
     for (y, label) in (tree.y + 1..).zip(rows) {
         assert_eq!(
@@ -1942,18 +1934,105 @@ fn agent_view_and_tree_show_the_git_state_of_the_worktrees() {
     assert_snapshot!(format!("{running}\n{exited}\n{clean}\n{unknown}"));
 }
 
-/// The cell after the agent glyph `agent` on the tree row of the bead `id`.
-fn after_glyph(app: &App, id: &str, agent: &str) -> ratatui::buffer::Cell {
+/// The tree row of the bead `id`, and its cells.
+fn bead_row(app: &App, id: &str) -> (String, Vec<ratatui::buffer::Cell>) {
     let drawn = terminal(app);
     let buf = drawn.backend().buffer();
     let y = (0..buf.area.height)
-        .find(|&y| tree_line(buf, y).contains(id))
+        .find(|&y| tree_line(buf, y).contains(&format!(" {id} ")))
         .unwrap();
-    let x = (1..44)
-        .rev()
-        .find(|&x| buf[(x, y)].symbol() == agent)
+    let cells = (1..44).map(|x| buf[(x, y)].clone()).collect();
+    (tree_line(buf, y), cells)
+}
+
+/// The work marker on the tree row of the bead `id`. It is after a space, or
+/// after `✕` when the agent exited.
+fn work_marker(app: &App, id: &str, exited: bool) -> ratatui::buffer::Cell {
+    let (line, cells) = bead_row(app, id);
+    let x = cells
+        .iter()
+        .rposition(|cell| ["±", "↑"].contains(&cell.symbol()))
         .unwrap();
-    buf[(x + 1, y)].clone()
+    let before = if exited { "✕" } else { " " };
+    assert_eq!(cells[x - 1].symbol(), before, "{line}");
+    cells[x].clone()
+}
+
+#[test]
+fn a_live_agent_replaces_the_bead_status() {
+    let row = |statuses: &[AgentStatus]| {
+        let mut app = loaded(110, 20);
+        let views = statuses.iter().enumerate().map(|(i, &status)| {
+            let mut view = session("bdtest-hkd.3", status);
+            view.session.name.push_str(&format!("-{i}"));
+            view
+        });
+        update(&mut app, Msg::Sessions(Arc::new(views.collect())));
+        let (line, cells) = bead_row(&app, "bdtest-hkd.3");
+        let (parent, _) = bead_row(&app, "bdtest-hkd");
+        (line, cells[5].clone(), parent)
+    };
+    let exited = AgentStatus::Exited { code: Some(1) };
+    // The bead is blocked.
+    let (line, status, parent) = row(&[]);
+    assert_eq!((status.symbol(), status.fg), ("⊘", theme::RED), "{line}");
+    assert!(parent.contains("▾ ○ P1"), "{parent}");
+    for (live, glyph, color) in [
+        (AgentStatus::Starting, "◧", theme::TEAL),
+        (AgentStatus::Running, "■", theme::GREEN),
+        (AgentStatus::Waiting, "◆", theme::AMBER),
+        (AgentStatus::Idle, "□", theme::TEAL),
+    ] {
+        // An exited session does not show next to a live session.
+        let (line, status, parent) = row(&[exited, live, live]);
+        assert_eq!((status.symbol(), status.fg), (glyph, color), "{line}");
+        assert_eq!(line.matches(glyph).count(), 1, "{line}");
+        assert!(!line.contains(['×', '✕', '⊘']), "{line}");
+        assert!(parent.contains(&format!("▾ {glyph} P1")), "{parent}");
+        assert_eq!(parent.matches(glyph).count(), 1, "{parent}");
+    }
+    let (line, status, _) = row(&[AgentStatus::Idle, AgentStatus::Waiting]);
+    assert_eq!(status.symbol(), "◆", "the most urgent: {line}");
+    // These statuses show on the right, and the parent does not show them.
+    for (other, glyph) in [(exited, '✕'), (AgentStatus::Unknown, '?')] {
+        let (line, status, parent) = row(&[other]);
+        assert_eq!(status.symbol(), "⊘", "{line}");
+        assert_eq!(line.matches(glyph).count(), 1, "{line}");
+        assert!(parent.contains("▾ ○ P1"), "{parent}");
+        assert!(!parent.contains(glyph), "{parent}");
+    }
+}
+
+#[test]
+fn a_parent_shows_the_live_agents_of_its_subtree_when_collapsed_and_dimmed() {
+    let mut app = loaded(110, 20);
+    let status = |app: &App| {
+        let (line, cells) = bead_row(app, "bdtest-hkd");
+        (line, cells[3].clone())
+    };
+    let (line, expanded) = status(&app);
+    assert!(line.contains("▾ ◆ P1"), "{line}");
+    assert_eq!(expanded.fg, theme::AMBER);
+    select(&mut app, "bdtest-hkd");
+    press(&mut app, 'h');
+    let (line, collapsed) = status(&app);
+    assert!(line.contains("▸ ◆ P1"), "{line}");
+    assert_eq!(collapsed.fg, theme::AMBER);
+    assert_eq!(line.matches('◆').count(), 1, "no count: {line}");
+    assert!(!line.contains('■'), "{line}");
+
+    // The filter matches only a child, so the parent is dimmed.
+    press(&mut app, '/');
+    for c in "login".chars() {
+        press(&mut app, c);
+    }
+    let (line, cells) = bead_row(&app, "bdtest-hkd");
+    assert_eq!(
+        (cells[3].symbol(), cells[3].fg),
+        ("◆", theme::AMBER),
+        "{line}"
+    );
+    assert_eq!(cells[5].fg, theme::FAINT, "{line}");
 }
 
 #[test]
@@ -1984,18 +2063,18 @@ fn the_push_marker_replaces_the_worktree_marker_until_the_list_loads() {
             result: Ok(done),
         },
     );
-    let bright = after_glyph(&app, "bdtest-hkd.1", "✕");
+    let bright = work_marker(&app, "bdtest-hkd.1", true);
     assert_eq!(bright.symbol(), "↑");
     assert_eq!(bright.fg, theme::AMBER);
     assert!(bright.modifier.contains(Modifier::BOLD));
     // The marker blinks.
     update(&mut app, Msg::Animate);
-    let dim = after_glyph(&app, "bdtest-hkd.1", "✕");
+    let dim = work_marker(&app, "bdtest-hkd.1", true);
     assert_eq!(dim.symbol(), "↑");
     assert_eq!(dim.fg, theme::DIM);
     assert!(!dim.modifier.contains(Modifier::BOLD));
     // The other bead keeps its worktree marker.
-    assert_eq!(after_glyph(&app, "bdtest-hkd.2", "●").symbol(), "±");
+    assert_eq!(work_marker(&app, "bdtest-hkd.2", false).symbol(), "±");
 
     update(
         &mut app,
@@ -2004,7 +2083,7 @@ fn the_push_marker_replaces_the_worktree_marker_until_the_list_loads() {
             result: Ok(testutil::open_prs()),
         },
     );
-    let work = after_glyph(&app, "bdtest-hkd.1", "✕");
+    let work = work_marker(&app, "bdtest-hkd.1", true);
     assert_eq!(work.symbol(), "±");
     assert_eq!(work.fg, theme::AMBER);
 }
@@ -2028,7 +2107,7 @@ fn the_sent_marker_replaces_the_worktree_marker_when_the_pull_request_has_all_th
     let pr_head = format!("{:040x}", 7);
     let marker = |app: &mut App, sessions: Vec<beadmux_core::runtime::SessionView>| {
         update(app, Msg::Sessions(Arc::new(sessions)));
-        after_glyph(app, "bdtest-hkd.2", "●")
+        work_marker(app, "bdtest-hkd.2", false)
     };
     let running = AgentStatus::Running;
 
@@ -2044,7 +2123,7 @@ fn the_sent_marker_replaces_the_worktree_marker_when_the_pull_request_has_all_th
     assert_eq!(sent.fg, theme::GREEN);
     // The marker does not blink.
     update(&mut app, Msg::Animate);
-    assert_eq!(after_glyph(&app, "bdtest-hkd.2", "●").fg, theme::GREEN);
+    assert_eq!(work_marker(&app, "bdtest-hkd.2", false).fg, theme::GREEN);
 
     // A change that is not committed, and a commit that is not in the pull
     // request.
@@ -2072,13 +2151,7 @@ fn the_sent_marker_replaces_the_worktree_marker_when_the_pull_request_has_all_th
         second,
     ];
     update(&mut app, Msg::Sessions(Arc::new(both)));
-    let drawn = terminal(&app);
-    let buf = drawn.backend().buffer();
-    let row = (0..buf.area.height)
-        .map(|y| tree_line(buf, y))
-        .find(|line| line.contains("bdtest-hkd.2"))
-        .unwrap();
-    assert!(row.contains("●×2±"), "{row}");
+    assert_eq!(work_marker(&app, "bdtest-hkd.2", false).symbol(), "±");
 
     // Without the pull request in the list, the work is local.
     let list = vec![worktree_session(
@@ -2094,7 +2167,7 @@ fn the_sent_marker_replaces_the_worktree_marker_when_the_pull_request_has_all_th
             result: Ok(Vec::new()),
         },
     );
-    assert_eq!(after_glyph(&app, "bdtest-hkd.2", "●").symbol(), "±");
+    assert_eq!(work_marker(&app, "bdtest-hkd.2", false).symbol(), "±");
 }
 
 /// Runs git in `dir` with a fixed author, committer and date, so that the

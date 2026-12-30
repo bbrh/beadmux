@@ -259,7 +259,7 @@ fn row(screen: &vt100::Screen, name: &str) -> String {
 fn has_counts(screen: &vt100::Screen) -> bool {
     let row = row(screen, "beta");
     let cells: Vec<_> = row.split_whitespace().collect();
-    cells.windows(3).any(|cells| cells == ["beta", "●1", "◆1"])
+    cells.windows(3).any(|cells| cells == ["beta", "■1", "◆1"])
 }
 
 /// The line of a machine, for example `ssh vm`, above its targets.
@@ -483,7 +483,7 @@ async fn a_failed_launch_shows_the_reason_and_runs_nothing_on_the_host() {
         .await;
     bridge
         .pty
-        .wait(|screen| row(screen, "beta").contains("last: ◆1 ●1"))
+        .wait(|screen| row(screen, "beta").contains("last: ◆1 ■1"))
         .await;
 
     fs::remove_file(setup.world.path("host/ssh")).unwrap();

@@ -340,8 +340,8 @@ async fn each_size_has_a_screen() {
                     assert!(text.contains('›'), "{text}");
                     assert!(text.contains("⏎ bdm  t shell  q quit"), "{text}");
                     let wanted = selector.selected != 0
-                        || text.contains("◆ api      ◆2 ●8 ○3")
-                        || text.contains("◆ api      ●2 ○1");
+                        || text.contains("◆ api      ◆2 ■8 □3")
+                        || text.contains("◆ api      ■2 □1");
                     assert!(wanted, "{text}");
                     let failed = text.contains("✕ mobile: ");
                     assert_eq!(failed, selector.failure.is_some(), "{text}");
@@ -432,11 +432,11 @@ async fn a_silent_target_gets_slow_and_then_unresponsive() {
     overview.resume();
     let back = text(&overview, &select(0), (100, 24));
     assert!(!back.contains(UNRESPONSIVE) && !back.contains(SLOW));
-    assert!(row_of(&back, "app").contains("last: ●1 ○2"), "{back}");
+    assert!(row_of(&back, "app").contains("last: ■1 □2"), "{back}");
     run(&mut overview, 31).await;
     let slow = text(&overview, &select(0), (100, 24));
     let row = row_of(&slow, "app");
-    assert!(row.contains("slow · last: ●1 ○2"), "{slow}");
+    assert!(row.contains("slow · last: ■1 □2"), "{slow}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -451,11 +451,11 @@ async fn old_counts_have_no_colors() {
         let x = x.unwrap_or_else(|| panic!("no {wanted}:\n{}", terminal.backend()));
         buffer[(x, y)].fg
     };
-    assert_eq!(color(&overview, "●"), GREEN);
+    assert_eq!(color(&overview, "■"), GREEN);
     run(&mut overview, 45).await;
-    assert_eq!(color(&overview, "●"), GREEN);
+    assert_eq!(color(&overview, "■"), GREEN);
     run(&mut overview, 30).await;
-    assert_eq!(color(&overview, "●"), DIM);
+    assert_eq!(color(&overview, "■"), DIM);
 }
 
 #[tokio::test(start_paused = true)]
@@ -502,4 +502,17 @@ async fn the_workers_are_the_last_column_of_a_narrow_screen() {
     assert_eq!(last, 4);
     assert_snapshot!("mixed_28", text(&overview, &select(0), (28, 24)));
     assert_snapshot!("mixed_40", text(&overview, &select(0), (40, 24)));
+}
+
+#[test]
+fn an_agent_status_is_a_square_or_the_diamond() {
+    let glyphs = states(&AgentCounts::default()).map(|state| (state.label, state.glyph));
+    let wanted = [
+        ("waiting", '◆'),
+        ("running", '■'),
+        ("starting", '◧'),
+        ("idle", '□'),
+        ("unknown", '?'),
+    ];
+    assert_eq!(glyphs, wanted);
 }

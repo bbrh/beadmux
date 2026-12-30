@@ -187,15 +187,15 @@ limit of 10 seconds. A slow target does not delay the other targets.
 | `DIRECTORY` | The directory of the target. |
 
 `ROOT` and `WORKERS` show the number of agents in each state, for example
-`◆2 ●8 ○3`. A state without agents does not show, and a column without agents
+`◆2 ■8 □3`. A state without agents does not show, and a column without agents
 is empty. The states have this order:
 
 | Glyph | State | Meaning |
 | --- | --- | --- |
 | `◆` | waiting | The agent waits for you. The title shows the sum of all targets. |
-| `●` | running | The agent works. |
-| `◌` | starting | The agent starts. |
-| `○` | idle | The agent is idle. |
+| `■` | running | The agent works. |
+| `◧` | starting | The agent starts. |
+| `□` | idle | The agent is idle. |
 | `?` | unknown | `bdm` does not know the state of the agent, or the state is new for this `bdm-bridge`. |
 
 The mark at the left of a target is the first glyph of all its agents. A text

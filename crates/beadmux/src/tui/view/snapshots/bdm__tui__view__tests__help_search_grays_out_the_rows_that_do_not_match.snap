@@ -3,13 +3,13 @@ source: crates/beadmux/src/tui/view/tests.rs
 expression: terminal.backend().to_string()
 ---
 "╭ beads · demo · 7 open · 2 agents ─────────┬ bdtest-hkd.2 · Session store ───────────────── Agent │ Details ╮"
-"│ ⌂ Project root                            │ ● Running · claude · 4m · bdm-bdtest-hkd_2                     │"
+"│ ⌂ Project root                            │ ■ Running · claude · 4m · bdm-bdtest-hkd_2                     │"
 "│   + Start in the ╭ Keys ────────────────────────────────────────────────────────────────╮                  │"
 "│ ◷ Activity       │ › agent                                                   23 matches │                  │"
 "│ ─────────────────│ ──────────────────────────────────────────────────────────────────── │                  │"
-"│ ▾ ○ P1 bdtest-hkd│ Move                                                                 │                  │"
-"│     ◐ P2 bdtest-h│ j k  ↓ ↑    Move the selection                                       │                  │"
-"│     ○ P2 bdtest-h│ J K  ⇧↓ ⇧↑  Move the selection 13 rows                               │                  │"
+"│ ▾ ◆ P1 bdtest-hkd│ Move                                                                 │                  │"
+"│     ■ P2 bdtest-h│ j k  ↓ ↑    Move the selection                                       │                  │"
+"│     ◆ P2 bdtest-h│ J K  ⇧↓ ⇧↑  Move the selection 13 rows                               │                  │"
 "│     ⊘ P3 bdtest-h│ g G         Go to the project root or to the last bead               │                  │"
 "│ ▾ ○ P2 bdtest-k2m│ ⌥0          Go to the project root                                   │                  │"
 "│     ○ P2 bdtest-k│ ⌥1-⌥9       Go to a root bead in progress, then a closed one         │                  │"

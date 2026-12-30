@@ -11,7 +11,7 @@
 //! order of the beads in each group.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -89,54 +89,6 @@ impl TreeFilter {
     }
 }
 
-/// The count of each mark in a set of beads, the most urgent mark first.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MarkSummary<M> {
-    counts: Vec<(M, usize)>,
-}
-
-impl<M> Default for MarkSummary<M> {
-    fn default() -> Self {
-        Self { counts: Vec::new() }
-    }
-}
-
-impl<M: Copy + Ord> MarkSummary<M> {
-    fn from_map(map: BTreeMap<M, usize>) -> Self {
-        Self {
-            counts: map.into_iter().rev().collect(),
-        }
-    }
-
-    /// Returns each mark with its count, the most urgent mark first.
-    pub fn counts(&self) -> &[(M, usize)] {
-        &self.counts
-    }
-
-    /// Returns the number of marks.
-    pub fn total(&self) -> usize {
-        self.counts.iter().map(|(_, n)| n).sum()
-    }
-
-    /// Returns the most urgent mark.
-    pub fn most_urgent(&self) -> Option<M> {
-        self.counts.first().map(|(m, _)| *m)
-    }
-
-    /// Returns the count of one mark.
-    pub fn count(&self, mark: M) -> usize {
-        self.counts
-            .iter()
-            .find(|(m, _)| *m == mark)
-            .map_or(0, |(_, n)| *n)
-    }
-
-    /// Returns true when there are no marks.
-    pub fn is_empty(&self) -> bool {
-        self.counts.is_empty()
-    }
-}
-
 /// One visible row of the tree, in display order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeRow<M> {
@@ -159,8 +111,9 @@ pub struct TreeRow<M> {
     pub picked: bool,
     /// The marks of the bead, the most urgent first.
     pub marks: Vec<M>,
-    /// The marks of all descendants, also the hidden ones.
-    pub descendants: MarkSummary<M>,
+    /// The most urgent mark of the bead and all its descendants, also the
+    /// hidden ones.
+    pub most_urgent: Option<M>,
 }
 
 #[derive(Debug, Clone)]
@@ -171,7 +124,7 @@ struct Node<M> {
     blocked: bool,
     started: Option<DateTime<Utc>>,
     marks: Vec<M>,
-    descendants: MarkSummary<M>,
+    most_urgent: Option<M>,
     matched: bool,
     visible: bool,
 }
@@ -215,7 +168,7 @@ impl<M: Copy + Ord> BeadTree<M> {
                 blocked: false,
                 started: None,
                 marks: Vec::new(),
-                descendants: MarkSummary::default(),
+                most_urgent: None,
                 matched: true,
                 visible: true,
             });
@@ -300,17 +253,12 @@ impl<M: Copy + Ord> BeadTree<M> {
             node.marks.sort_unstable_by(|a, b| b.cmp(a));
         }
         for &i in self.preorder.iter().rev() {
-            let mut counts = BTreeMap::new();
-            for &c in &self.nodes[i].children {
-                let child = &self.nodes[c];
-                for &m in &child.marks {
-                    *counts.entry(m).or_insert(0) += 1;
-                }
-                for &(m, n) in child.descendants.counts() {
-                    *counts.entry(m).or_insert(0) += n;
-                }
-            }
-            self.nodes[i].descendants = MarkSummary::from_map(counts);
+            let node = &self.nodes[i];
+            let children = node.children.iter();
+            self.nodes[i].most_urgent = children
+                .filter_map(|&c| self.nodes[c].most_urgent)
+                .chain(node.marks.first().copied())
+                .max();
         }
         let filter = std::mem::take(&mut self.filter);
         self.set_filter(&filter);
@@ -446,11 +394,6 @@ impl<M: Copy + Ord> BeadTree<M> {
             .unwrap_or_default()
     }
 
-    /// Returns the marks of all descendants of a bead.
-    pub fn descendant_marks(&self, id: &BeadId) -> Option<&MarkSummary<M>> {
-        self.node(id).map(|n| &n.descendants)
-    }
-
     /// Returns the visible rows in display order. A bead shows its children
     /// when `state` has it as expanded, or when the filter is narrowing.
     pub fn rows(&self, state: &TreeState) -> Vec<TreeRow<M>> {
@@ -484,7 +427,7 @@ impl<M: Copy + Ord> BeadTree<M> {
                 gap_above,
                 picked: state.is_picked(&node.bead.id),
                 marks: node.marks.clone(),
-                descendants: node.descendants.clone(),
+                most_urgent: node.most_urgent,
             });
             if expanded {
                 stack.extend(
@@ -1363,34 +1306,31 @@ mod tests {
             TreeSort::Default,
             &sample_marks(),
         );
-        let epic = tree.descendant_marks(&id("ws1-ofc")).unwrap();
-        assert_eq!(
-            epic.counts(),
-            [
-                (Urgency::Waiting, 1),
-                (Urgency::Running, 2),
-                (Urgency::Idle, 1)
-            ]
-        );
-        assert_eq!(epic.total(), 4);
-        assert_eq!(epic.most_urgent(), Some(Urgency::Waiting));
-        assert_eq!(epic.count(Urgency::Running), 2);
-        let child_a = tree.descendant_marks(&id("ws1-ofc.1")).unwrap();
-        assert_eq!(child_a.counts(), [(Urgency::Waiting, 1)]);
-        assert!(
-            tree.descendant_marks(&id("ws1-ofc.1.1"))
-                .unwrap()
-                .is_empty()
-        );
         assert_eq!(
             tree.marks(&id("ws1-ofc.4")),
             [Urgency::Running, Urgency::Idle]
         );
 
-        let rows = tree.rows(&TreeState::new());
-        assert_eq!(rows[1].id, id("ws1-ofc"));
-        assert!(rows[1].marks.is_empty());
-        assert_eq!(rows[1].descendants.most_urgent(), Some(Urgency::Waiting));
+        // A collapsed bead has the marks of its hidden descendants too.
+        let mut state = TreeState::new();
+        let collapsed = tree.rows(&state);
+        assert_eq!(collapsed[1].id, id("ws1-ofc"));
+        assert!(!collapsed[1].expanded);
+        assert!(collapsed[1].marks.is_empty());
+        assert_eq!(collapsed[1].most_urgent, Some(Urgency::Waiting));
+
+        state.expand_all(&tree);
+        let rows = tree.rows(&state);
+        let most_urgent = |bead: &str| {
+            let row = rows.iter().find(|row| row.id == id(bead));
+            row.unwrap().most_urgent
+        };
+        assert_eq!(most_urgent("ws1-ofc"), Some(Urgency::Waiting));
+        assert_eq!(most_urgent("ws1-ofc.1"), Some(Urgency::Waiting));
+        assert_eq!(most_urgent("ws1-ofc.1.1"), Some(Urgency::Waiting));
+        assert_eq!(most_urgent("ws1-ofc.2"), Some(Urgency::Running));
+        assert_eq!(most_urgent("ws1-ofc.4"), Some(Urgency::Running));
+        assert_eq!(most_urgent("ws1-ofc.3"), None);
     }
 
     #[test]

@@ -201,8 +201,8 @@ impl PrRow {
     }
 }
 
-/// The mark of the review agents of the pull request `number`, like the
-/// agent mark of a bead row: `◆`, or `◆×2` with two agents.
+/// The mark of the review agents of the pull request `number`, the
+/// most urgent status: `◆`, or `◆×2` with two agents.
 fn review_mark(app: &App, number: u64) -> (String, Style) {
     let key = review_key(number);
     let mut marks: Vec<AgentMark> = app
