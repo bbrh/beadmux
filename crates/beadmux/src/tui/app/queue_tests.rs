@@ -12,7 +12,7 @@ use ratatui::backend::TestBackend;
 use super::*;
 use crate::queue_ops::QueueOps;
 use crate::queue_starter::tests::Fixture;
-use crate::tui::queue::{Change, Event, QueueForm, QueueWindow, Request, run_change};
+use crate::tui::queue::{Change, Event, Outcome, QueueForm, QueueWindow, Request, run_change};
 use crate::tui::testutil::{beads, clock, key, loaded, press, select};
 
 /// The bead that `bdtest-hkd.1` blocks, and a bead without a blocker.
@@ -304,8 +304,11 @@ fn a_second_change_waits_for_the_first() {
         ..QueueRecord::default()
     };
     let done = Event::Done {
-        level: Level::Info,
-        text: "Moved x-1 to position 2.".to_owned(),
+        outcome: Outcome {
+            level: Level::Info,
+            text: "Moved x-1 to position 2.".to_owned(),
+            used: Some(Feature::QueueMove),
+        },
         record: Ok(record),
     };
     send(&mut app, done);
@@ -441,14 +444,10 @@ async fn run(app: &mut App, fx: &Fixture, cmds: &[Cmd]) -> Level {
     let [change] = &changes(cmds)[..] else {
         panic!("no change: {cmds:?}");
     };
-    let (level, text) = run_change(&ops, change.clone()).await;
+    let outcome = run_change(&ops, change.clone()).await;
+    let level = outcome.level;
     let record = fx.store().load().map_err(|e| e.to_string());
-    let done = Event::Done {
-        level,
-        text,
-        record,
-    };
-    send(app, done);
+    send(app, Event::Done { outcome, record });
     level
 }
 
@@ -494,6 +493,8 @@ async fn each_key_does_the_same_as_its_command() {
     }
     update(&mut app, Msg::BeadsLoaded(Ok(all.to_vec())));
 
+    app.take_uses();
+
     // bdm queue add
     for id in ["x-1", "x-2"] {
         select(&mut app, id);
@@ -504,6 +505,7 @@ async fn each_key_does_the_same_as_its_command() {
         let cmds = update(&mut app, key(KeyCode::Enter));
         assert_eq!(run(&mut app, &fx, &cmds).await, Level::Info);
         press(&mut app, 'q');
+        assert_eq!(app.take_uses(), [Feature::QueueList, Feature::QueueAdd]);
     }
     assert_eq!(fx.queue(), ["x-1", "x-2"]);
     let added = fx.entry("x-1");
@@ -523,6 +525,7 @@ async fn each_key_does_the_same_as_its_command() {
     assert_eq!(run(&mut app, &fx, &cmds).await, Level::Info);
     assert!(fx.entry("x-3").approved_at.is_some());
     assert_eq!(fx.entry("x-3").stage(), "main");
+    assert_eq!(app.take_uses(), [Feature::QueueList, Feature::QueueApprove]);
 
     // bdm queue move
     let cmds = press(&mut app, 'K');
@@ -531,6 +534,7 @@ async fn each_key_does_the_same_as_its_command() {
     let cmds = press(&mut app, 'J');
     run(&mut app, &fx, &cmds).await;
     assert_eq!(fx.queue(), ["x-1", "x-2", "x-3"]);
+    assert_eq!(app.take_uses(), [Feature::QueueMove; 2]);
 
     // bdm queue pause and bdm queue resume
     for paused in [true, false] {
@@ -538,12 +542,29 @@ async fn each_key_does_the_same_as_its_command() {
         run(&mut app, &fx, &cmds).await;
         assert_eq!(fx.store().load().unwrap().paused, paused);
     }
+    assert_eq!(app.take_uses(), [Feature::QueuePause, Feature::QueueResume]);
 
     // bdm queue remove
     press(&mut app, 'x');
     let cmds = press(&mut app, 'y');
     run(&mut app, &fx, &cmds).await;
     assert_eq!(fx.queue(), ["x-1", "x-2"]);
+    assert_eq!(app.take_uses(), [Feature::QueueRemove]);
+
+    // An add of some picked beads is one use.
+    let add = |bead: &str| crate::tui::queue::Add {
+        bead: bead.to_owned(),
+        agent: None,
+        confirmed: None,
+    };
+    fx.store()
+        .remove(&beadmux_core::delegate::StepCaller::Operator, "x-2")
+        .unwrap();
+    let both = Change::Add(["x-2", "x-3"].map(add).to_vec());
+    let cmd = Cmd::Queue(Request::Change(both));
+    assert_eq!(run(&mut app, &fx, &[cmd]).await, Level::Info);
+    assert_eq!(fx.queue(), ["x-1", "x-2", "x-3"]);
+    assert_eq!(app.take_uses(), [Feature::QueueAdd]);
 }
 
 #[tokio::test]
@@ -562,8 +583,9 @@ async fn a_change_that_the_command_refuses_changes_nothing() {
     // One refused bead does not stop the next one.
     let ops = QueueOps::new(env.delegation(), env.runtime.as_ref().unwrap());
     let change = Change::Add(["x-1", "x-9", "x-2"].map(add).to_vec());
-    let (level, text) = run_change(&ops, change).await;
-    assert_eq!(level, Level::Error);
+    let Outcome { level, text, used } = run_change(&ops, change).await;
+    // One bead came into the queue, so the add is a use.
+    assert_eq!((level, used), (Level::Error, Some(Feature::QueueAdd)));
     for part in ["Added x-2", "position 1", "does not know the bead x-9"] {
         assert!(text.contains(part), "{text}");
     }
@@ -584,10 +606,14 @@ async fn a_change_that_the_command_refuses_changes_nothing() {
             paths: values.paths,
         }),
     };
-    let (level, text) = run_change(&ops, approve.clone()).await;
-    assert_eq!(level, Level::Warn);
+    let Outcome { level, text, used } = run_change(&ops, approve.clone()).await;
+    assert_eq!((level, used), (Level::Warn, Some(Feature::QueueApprove)));
     assert!(text.contains("gets the stage none"), "{text}");
     assert_eq!(fx.entry("x-3").stage(), "none");
+
+    // Another process was first: the queue has this state.
+    let same = run_change(&ops, Change::SetPaused(false)).await;
+    assert_eq!((same.level, same.used), (Level::Info, None));
 
     // A TUI in an agent session is not the operator.
     drop(ops);
@@ -604,8 +630,8 @@ async fn a_change_that_the_command_refuses_changes_nothing() {
             position: 2,
         },
     ] {
-        let (level, text) = run_change(&ops, change).await;
-        assert_eq!(level, Level::Error, "{text}");
+        let Outcome { level, text, used } = run_change(&ops, change).await;
+        assert_eq!((level, used), (Level::Error, None), "{text}");
         assert!(text.contains("bdm-nope"), "{text}");
     }
     assert_eq!(store.load().unwrap(), before);
