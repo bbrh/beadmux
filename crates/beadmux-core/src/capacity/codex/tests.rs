@@ -118,7 +118,7 @@ async fn a_probe_stores_each_limit_one_time() {
         (main.name.as_str(), main.reported_reached),
         ("codex", false)
     );
-    let primary = window(main, WindowKind::Primary);
+    let primary = window(main, WindowKind::FiveHour);
     assert_eq!(primary.state, WindowState::Current);
     assert_eq!(primary.used_percent, Some(25.0));
     assert_eq!(primary.duration_minutes, Some(300));
@@ -130,13 +130,8 @@ async fn a_probe_stores_each_limit_one_time() {
         ("Small model", true)
     );
     assert_eq!(window(small, WindowKind::Spend).used_percent, Some(70.0));
-    let missing = window(small, WindowKind::Secondary);
-    assert_eq!(missing.state, WindowState::Missing);
     let reason = |metric: &str| why(&view, metric);
-    assert_eq!(
-        reason("limits[codex_small].secondary"),
-        Some(Reason::WindowMissing)
-    );
+    assert_eq!(small.windows.len(), 2, "only the windows of the answer");
     assert_eq!(
         reason("limits[codex_small].primary.resets_at"),
         Some(Reason::NotGiven)
@@ -214,7 +209,7 @@ async fn a_failed_read_keeps_the_last_sample() {
         let view = codex.view(at);
         assert_eq!(code(&view), Some(reason), "{text}");
         assert!(view.checked_at.unwrap() >= t(at));
-        assert!(view.sample.unwrap().age_seconds >= 90);
+        assert!(view.sample.unwrap().age_seconds.unwrap() >= 90);
         assert!(codex.is_gone());
         let file = std::fs::read_to_string(codex.env.paths.capacity_file("codex")).unwrap();
         assert!(!file.contains("SECRET"));
@@ -319,7 +314,13 @@ async fn refreshes_at_the_same_time_run_one_probe() {
     assert_eq!(codex.refresh(-500).await, Refresh::Done);
 
     let lock = cache::open_lock(&codex.env.paths, Provider::Codex).unwrap();
-    assert!(cache::try_lock(&codex.env.paths, &lock).unwrap());
+    // A process that another test starts holds a copy of the old lock until
+    // its `exec`.
+    let start = Instant::now();
+    while !cache::try_lock(&codex.env.paths, &lock).unwrap() {
+        assert!(start.elapsed() < LIMIT, "the lock is not free");
+        tokio::time::sleep(LOCK_POLL).await;
+    }
     let tool = Some(Tool {
         command: codex.path(),
         args: Vec::new(),
@@ -370,4 +371,34 @@ fn values_that_are_not_possible_are_refused() {
         "resetsAt": 1, "used": "0"}, "spendControlReached": true});
     let sample = limit("codex", unlimited).unwrap();
     assert!(sample.limits[0].windows.is_empty() && sample.limits[0].reached);
+}
+
+#[tokio::test]
+async fn a_login_with_only_a_weekly_window_has_no_error_and_no_other_window() {
+    let codex = Codex::new(SERVER);
+    let limits: Value = serde_json::from_str(&fixture("codex-weekly.json")).unwrap();
+    codex.answer("limits", &json!({ "id": 3, "result": limits }).to_string());
+    codex.refresh(0).await;
+    let view = codex.view(1);
+    assert_eq!((&view.problem, &view.unavailable), (&None, &Vec::new()));
+    let limits = view.sample.unwrap().limits;
+    assert_eq!((limits.len(), limits[0].windows.len()), (1, 1));
+    let weekly = window(&limits[0], WindowKind::SevenDay);
+    assert_eq!(weekly.state, WindowState::Current);
+    assert_eq!(weekly.used_percent, Some(6.0));
+}
+
+#[test]
+fn the_length_and_not_the_position_names_a_window() {
+    let kinds = |first: Value, second: Value| {
+        let window = |minutes| json!({"usedPercent": 1, "windowDurationMins": minutes});
+        let limit = json!({"primary": window(first), "secondary": window(second)});
+        let limits = parsed(&json!({ "rateLimits": limit }).to_string()).unwrap();
+        let windows = limits.limits[0].windows.iter();
+        windows.map(|window| window.kind).collect::<Vec<_>>()
+    };
+    use WindowKind::{FiveHour, Primary, Secondary, SevenDay};
+    assert_eq!(kinds(json!(10_080), json!(300)), [SevenDay, FiveHour]);
+    assert_eq!(kinds(json!(60), Value::Null), [Primary, Secondary]);
+    assert_eq!(kinds(json!(300), json!(300)), [FiveHour, Secondary]);
 }

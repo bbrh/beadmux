@@ -31,7 +31,8 @@ pub(super) struct Record {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Sample {
-    pub observed_at: DateTime<Utc>,
+    /// `None` when no window has a time.
+    pub observed_at: Option<DateTime<Utc>>,
     pub ordinary_usage_allowed: Option<bool>,
     pub limits: Vec<CachedLimit>,
 }
@@ -47,7 +48,12 @@ pub(super) struct CachedLimit {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct CachedWindow {
     pub kind: WindowKind,
+    /// The time of the observation. For an undated window, the time of the
+    /// record: the observation is not later.
     pub observed_at: DateTime<Utc>,
+    /// The time of the observation is not known.
+    #[serde(default)]
+    pub undated: bool,
     pub used_percent: f64,
     pub duration_minutes: Option<u64>,
     pub resets_at: Option<DateTime<Utc>>,

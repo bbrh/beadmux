@@ -22,7 +22,8 @@ claude
   has a status line command: this script. It shows whether `--settings` wins
   over the status line of your settings. For this, the script reads if the
   field `statusLine` is in your settings.json. Claude Code connects to its
-  provider as at each start. Without a prompt, it gives no `rate_limits`.
+  provider as at each start. The script shows if `rate_limits` is there
+  without a prompt (2.1.358: yes). It cannot tell how old these values are.
 
 Printed: the names and the types of the fields, percentages, durations, reset
 times, the type of the login, the versions and the numbers of errors. Not

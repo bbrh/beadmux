@@ -90,6 +90,8 @@ pub enum Reason {
     WindowMissing,
     /// The window reset after the last observation.
     WindowReset,
+    /// The provider gave the value, but not the time of its observation.
+    UnknownAge,
     /// The provider did not give this field.
     NotGiven,
     TimedOut,
@@ -108,6 +110,7 @@ impl fmt::Display for Reason {
             Self::NoData => "no agent gave its limits yet",
             Self::WindowMissing => "the provider did not give this window",
             Self::WindowReset => "the window reset, and there is no newer observation",
+            Self::UnknownAge => "the agent gave a value that can be old, without its time",
             Self::NotGiven => "the provider did not give the value",
             Self::TimedOut => "the agent program did not answer in time",
             Self::Malformed => "bdm cannot read the answer of the agent program",
@@ -121,13 +124,12 @@ impl fmt::Display for Reason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowKind {
-    /// Claude Code: 5 hours.
     FiveHour,
-    /// Claude Code: 7 days.
     SevenDay,
-    /// Codex: the first window of a limit. `duration_minutes` has its length.
+    /// Codex: the first window of a limit, when its length has no name here.
+    /// The position tells nothing about the length: `duration_minutes` has it.
     Primary,
-    /// Codex: the second window of a limit.
+    /// Codex: the same for the second window.
     Secondary,
     /// The spend limit of an organization.
     Spend,
@@ -153,10 +155,13 @@ pub enum WindowState {
     Current,
     /// The values are the last good ones, but they are old.
     Stale,
+    /// The age of the values is not known, and they can be old. There is no
+    /// value with a time. This is never a fresh value.
+    Undated,
     /// The window reset after the observation, so its use is not known. This
     /// does not mean that capacity is available.
     Reset,
-    /// The provider did not give the window.
+    /// Claude Code did not give the window. Its use is not known.
     Missing,
 }
 
@@ -218,9 +223,10 @@ pub struct Unavailable {
 /// A good sample of one provider.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Observed {
-    #[serde(serialize_with = "utc_seconds")]
-    pub observed_at: DateTime<Utc>,
-    pub age_seconds: u64,
+    /// `None` when all windows are [`WindowState::Undated`].
+    #[serde(serialize_with = "optional_utc_seconds")]
+    pub observed_at: Option<DateTime<Utc>>,
+    pub age_seconds: Option<u64>,
     /// Whether the provider permits the use that the plan includes. `false`
     /// stays until a new sample: a reset time does not change it.
     pub ordinary_usage_allowed: Option<bool>,
@@ -237,6 +243,8 @@ pub struct LimitGroup {
     /// The provider said that this limit is reached. `false`: it did not say
     /// so.
     pub reported_reached: bool,
+    /// For Codex, only the windows in its answer. Nothing is known about
+    /// another window: this is no error, and no free capacity.
     pub windows: Vec<Window>,
 }
 
@@ -251,7 +259,7 @@ pub struct Window {
     #[serde(serialize_with = "optional_utc_seconds")]
     pub resets_at: Option<DateTime<Utc>>,
     /// Can be older than the sample: Claude Code does not give each window
-    /// each time.
+    /// each time. `None` for a value without a time.
     #[serde(serialize_with = "optional_utc_seconds")]
     pub observed_at: Option<DateTime<Utc>>,
     pub age_seconds: Option<u64>,
@@ -329,9 +337,13 @@ fn observed(
     if sample.limits.is_empty() {
         missing.add("sample.limits", Reason::NotGiven);
     }
+    if sample.observed_at.is_none() {
+        missing.add("sample.observed_at", Reason::UnknownAge);
+        missing.add("sample.age_seconds", Reason::UnknownAge);
+    }
     Observed {
         observed_at: sample.observed_at,
-        age_seconds: age(sample.observed_at, now),
+        age_seconds: sample.observed_at.map(|time| age(time, now)),
         ordinary_usage_allowed: sample.ordinary_usage_allowed,
         limits: sample
             .limits
@@ -352,8 +364,12 @@ fn group(
         // A gateway has only a spend limit.
         Provider::Claude if limit.windows.len() == 1 && has(WindowKind::Spend) => &[],
         Provider::Claude => &[WindowKind::FiveHour, WindowKind::SevenDay],
-        Provider::Codex => &[WindowKind::Primary, WindowKind::Secondary],
+        // The answer is complete, and the windows depend on the login.
+        Provider::Codex => &[],
     };
+    if limit.windows.is_empty() && expected.is_empty() {
+        missing.add(format!("limits[{}].windows", limit.id), Reason::NotGiven);
+    }
     let absent: Vec<_> = expected
         .iter()
         .copied()
@@ -393,6 +409,8 @@ fn group(
 fn window(cached: &CachedWindow, now: DateTime<Utc>, path: &str, missing: &mut Missing) -> Window {
     let state = if cached.ended(now) {
         WindowState::Reset
+    } else if cached.undated {
+        WindowState::Undated
     } else if now - cached.observed_at > STALE_AFTER || cached.observed_at - now > CLOCK_SKEW {
         WindowState::Stale
     } else {
@@ -407,14 +425,19 @@ fn window(cached: &CachedWindow, now: DateTime<Utc>, path: &str, missing: &mut M
     if cached.resets_at.is_none() {
         missing.add(format!("{path}.resets_at"), Reason::NotGiven);
     }
+    let observed_at = (!cached.undated).then_some(cached.observed_at);
+    if observed_at.is_none() {
+        missing.add(format!("{path}.observed_at"), Reason::UnknownAge);
+        missing.add(format!("{path}.age_seconds"), Reason::UnknownAge);
+    }
     Window {
         kind: cached.kind,
         state,
         used_percent: (state != WindowState::Reset).then_some(cached.used_percent),
         duration_minutes: cached.duration_minutes,
         resets_at: cached.resets_at,
-        observed_at: Some(cached.observed_at),
-        age_seconds: Some(age(cached.observed_at, now)),
+        observed_at,
+        age_seconds: observed_at.map(|time| age(time, now)),
     }
 }
 
