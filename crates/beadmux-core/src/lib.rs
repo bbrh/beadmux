@@ -13,6 +13,7 @@
 pub mod activity;
 pub mod agent;
 pub mod config;
+pub mod config_lock;
 pub mod decisions;
 pub mod delegate;
 pub mod deployments;

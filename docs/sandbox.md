@@ -356,6 +356,15 @@ conversation of the agent continues.
     remove the worktree. When the worktree has another changed or untracked
     file, `bdm` deletes nothing and shows the message of git. `bdm` does
     not delete the files in the project root. Delete them there by hand.
+  - The sandbox also makes an empty file `config.lock` in the git directory
+    of the project. When this file stays, each write of the git config
+    fails for all sessions and for you: `could not lock config file
+    .git/config: File exists`. `bdm doctor` shows a warning when no process
+    uses the file, and a note when a live sandbox uses it. `bdm` does not
+    delete the file. When `bdm doctor` shows the warning and no agent runs
+    a command, delete it: `rm -f .git/config.lock`. Run `bdm doctor`
+    outside a sandbox, because in a sandbox it cannot see the other
+    processes.
   - A later version of Claude Code can make a file with another name.
     `bdm` counts that file until the list has the name. The list is
     `sandbox.mount_points` in the agent definition
