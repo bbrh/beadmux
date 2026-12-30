@@ -1,0 +1,31 @@
+[package]
+name = "beadmux-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Selects a project on the host and runs bdm inside its VM."
+repository.workspace = true
+publish = false
+
+[lib]
+name = "beadmux_bridge"
+
+[[bin]]
+name = "bdm-bridge"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+clap = { workspace = true }
+directories = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
