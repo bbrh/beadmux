@@ -337,7 +337,43 @@ fn a_storage_that_works_again_gets_the_counts() {
 }
 
 #[test]
-fn a_damaged_file_starts_the_measurement_again() {
+fn a_power_loss_loses_not_more_than_the_present_day() {
+    let world = World::new("2026-12-29T12:00:00+02:00");
+    world.run(&[Feature::AgentStart]);
+    world.run(&[Feature::AgentStart]);
+    world.set(NOON);
+    world.run(&[Feature::AgentStart]);
+    world.run(&[Feature::AgentStart]);
+    assert_eq!(world.names(), [DATA_FILE, BACKUP_FILE, LOCK_FILE]);
+    let uses = || {
+        let data = world.data();
+        let start = data.feature_use(Feature::AgentStart, &all());
+        (start.active_days, start.uses)
+    };
+    assert_eq!(uses(), (2, 4));
+    // The states of a file without a sync after a power loss.
+    let size = fs::metadata(world.file()).unwrap().len() as usize;
+    for text in ["", "{\"version\": 1, \"da", &"\0".repeat(size)] {
+        world.write(text);
+        // The report tells about the damage until the next save.
+        assert!(world.store().load().is_err());
+        world.run(&[Feature::AgentStart]);
+        assert_eq!(uses(), (2, 3), "{text:?}");
+        let copy = world.paths.usage_dir().join(DAMAGED_FILE);
+        assert_eq!(fs::read_to_string(copy).unwrap(), text);
+    }
+    // A save stopped between its two renames.
+    fs::remove_file(world.file()).unwrap();
+    assert_eq!(uses(), (1, 2));
+    world.run(&[Feature::AgentStart]);
+    assert_eq!(uses(), (2, 3));
+    assert!(world.reset());
+    assert_eq!(world.names(), [LOCK_FILE]);
+    assert!(world.store().load().unwrap().is_none());
+}
+
+#[test]
+fn a_damaged_file_without_a_backup_starts_the_measurement_again() {
     for text in [
         "{\"version\": 1, \"days\": {\"2026-12",
         "",

@@ -158,22 +158,24 @@ impl Fixture {
         uses
     }
 
-    /// Runs `args` with `answer`, and gives the new uses.
-    fn new_uses(&self, args: &[&str], answer: &str) -> Vec<(String, u64)> {
+    /// Runs `args` with `answer`. Fails when this does not add one use of each
+    /// of `ids` and nothing else.
+    fn counts(&self, args: &[&str], answer: &str, ids: &[&str]) -> Shown {
         let before = self.file().map(|_| self.uses()).unwrap_or_default();
-        self.typed(args, answer);
+        let shown = self.typed(args, answer);
         let new = |(id, count): (String, u64)| {
             let count = count - before.get(&id).copied().unwrap_or_default();
             (count > 0).then_some((id, count))
         };
-        self.uses().into_iter().filter_map(new).collect()
-    }
-
-    /// Fails when `args` with `answer` does not add one use of each of `ids`
-    /// and nothing else.
-    fn counts(&self, args: &[&str], answer: &str, ids: &[&str]) {
+        let after = self.file().map(|_| self.uses()).unwrap_or_default();
+        let uses: Vec<_> = after.into_iter().filter_map(new).collect();
         let expected: Vec<_> = ids.iter().map(|id| ((*id).to_owned(), 1)).collect();
-        assert_eq!(self.new_uses(args, answer), expected, "{args:?}");
+        assert_eq!(
+            uses, expected,
+            "{args:?}, exit status {:?}, output:\n{}",
+            shown.code, shown.text
+        );
+        shown
     }
 }
 
@@ -217,21 +219,29 @@ fn on_terminal(mut command: Command, answer: &str) -> Shown {
 }
 
 fn wait_until(what: &str, done: impl Fn() -> bool) {
+    assert!(in_time(done), "not in time: {what}");
+}
+
+/// Waits for `done`. `false`: it did not come in [`LIMIT`].
+fn in_time(done: impl Fn() -> bool) -> bool {
     let begin = Instant::now();
     while !done() {
-        assert!(begin.elapsed() < LIMIT, "not in time: {what}");
+        if begin.elapsed() >= LIMIT {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
+    true
 }
 
 #[test]
 fn a_command_at_a_terminal_counts_after_its_success_and_the_counts_stay() {
     let fx = Fixture::new(true);
-    fx.ok(&["resources"]);
-    fx.ok(&["resources", "--json"]);
-    fx.ok(&["ls"]);
-    fx.ok(&["slots"]);
-    fx.ok(&["history", "status"]);
+    fx.counts(&["resources"], "", &["machine.resources"]);
+    fx.counts(&["resources", "--json"], "", &["machine.resources"]);
+    fx.counts(&["ls"], "", &["session.list"]);
+    fx.counts(&["slots"], "", &["machine.slots"]);
+    fx.counts(&["history", "status"], "", &["history.status"]);
     // A failed command of the operator measures the day and has no use.
     fx.counts(&["result", "t-1"], "", &[]);
     fx.counts(&["history", "list"], "", &[]);
@@ -244,11 +254,10 @@ fn a_command_at_a_terminal_counts_after_its_success_and_the_counts_stay() {
     fx.counts(&["queue", "pause"], "", &[]);
     fx.counts(&["queue", "resume"], "", &["queue.resume"]);
     fx.counts(&["doctor"], "", &["machine.doctor"]);
+    // The counts of the first commands are still there.
     let uses = fx.uses();
-    assert_eq!(uses["machine.resources"], 2);
-    assert_eq!(uses["session.list"], 1);
-    assert_eq!(uses["machine.slots"], 1);
-    assert_eq!(uses["history.status"], 1);
+    assert_eq!(uses.get("machine.resources"), Some(&2), "{uses:?}");
+    assert_eq!(uses.get("history.status"), Some(&1), "{uses:?}");
 }
 
 #[test]
@@ -348,13 +357,14 @@ fn an_attach_counts_while_it_runs() {
     beadmux_testutil::write_executable(bin.join("tmux"), &script);
     let attach = fx.command(&["attach", "bdm-t-1"]);
     let running = std::thread::spawn(move || on_terminal(attach, ""));
-    wait_until("the use of the attach", || {
-        fx.uses().contains_key("session.attach")
-    });
+    let uses = || fx.uses().get("session.attach").copied();
+    let counted = in_time(|| uses().is_some());
     std::fs::write(bin.join("detach"), "").expect("detach");
     let shown = running.join().expect("no panic");
-    assert_eq!(shown.code, Some(1), "{}", shown.text);
-    assert_eq!(fx.uses()["session.attach"], 1);
+    let (code, text) = (shown.code, shown.text);
+    assert!(counted, "no use, exit status {code:?}, output:\n{text}");
+    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(uses(), Some(1), "{text}");
     // An attach that fails at once has no use.
     fx.counts(&["attach", "bdm-t-1"], "", &[]);
 }
@@ -375,16 +385,15 @@ fn one_approval_of_some_beads_is_one_use() {
     // The bead t-3 is not in the queue, so the exit status is 1.
     let args = ["queue", "approve", "t-1", "t-2", "t-3"];
     fx.counts(&args, "", &["queue.approve"]);
-    assert_eq!(fx.typed(&args, "").code, Some(1));
-    assert_eq!(fx.uses()["queue.approve"], 1, "no approval, no use");
+    // No approval, no use.
+    assert_eq!(fx.counts(&args, "", &[]).code, Some(1));
 }
 
 #[test]
 fn a_heavy_command_counts_when_it_runs() {
     let fx = Fixture::new(true);
     let args = ["heavy", "--", "sh", "-c", "exit 3"];
-    assert_eq!(fx.typed(&args, "").code, Some(3));
-    assert_eq!(fx.uses()["machine.heavy"], 1);
+    assert_eq!(fx.counts(&args, "", &["machine.heavy"]).code, Some(3));
     fx.counts(&["heavy", "--", "/nowhere/secret-program"], "", &[]);
     assert!(!fx.file().expect("a usage file").contains("secret"));
 }
@@ -472,7 +481,8 @@ fn the_counts_change_no_output_and_no_exit_status() {
         }
     }
     assert!(!off.usage_dir().exists());
-    assert_eq!(on.uses()["session.list"], 2);
+    let uses = on.uses();
+    assert_eq!(uses.get("session.list"), Some(&2), "{uses:?}");
 }
 
 /// The TUI on its own terminal. The end of the test stops it.
@@ -561,7 +571,7 @@ fn a_key_of_the_tui_and_a_command_are_in_one_row_of_the_report() {
     });
     let inbox = "Open the decision inbox";
     assert_eq!(cells(&report(&fx, &[]), inbox)[1..3], ["1 of 1 day", "1"]);
-    fx.ok(&["decisions"]);
+    fx.counts(&["decisions"], "", &["decisions.open"]);
     let both = report(&fx, &[]);
     assert_eq!(cells(&both, inbox)[1..3], ["1 of 1 day", "2"]);
     assert!(!report(&fx, &["--unused"]).contains(inbox));
@@ -675,7 +685,7 @@ fn the_report_needs_no_project_and_no_program_and_writes_nothing() {
     check("\nMeasured: 1 of ", true);
 
     write("{ damaged");
-    check("the usage file is damaged, so nothing is known", false);
+    check("the usage file is damaged", false);
     write(r#"{"version":9,"days":{}}"#);
     check("use a newer bdm", false);
 
@@ -706,9 +716,8 @@ fn a_reset_asks_and_starts_the_measurement_again() {
     let nothing = "There are no usage counts. Nothing changed.";
     assert!(fx.ok(&["usage", "reset"]).contains(nothing));
     assert!(!fx.usage_dir().exists());
-    fx.ok(&["resources"]);
+    fx.counts(&["resources"], "", &["machine.resources"]);
     let before = fx.file();
-    assert!(before.is_some());
 
     for answer in ["n\n", "\n"] {
         let shown = fx.typed(&["usage", "reset"], answer);
@@ -736,7 +745,7 @@ fn a_reset_asks_and_starts_the_measurement_again() {
     );
     assert_eq!(fx.file(), None);
     assert!(report(&fx, &[]).contains("There is no usage data"));
-    fx.ok(&["ls"]);
+    fx.counts(&["ls"], "", &["session.list"]);
     let text = report(&fx, &[]);
     assert_eq!(cells(&text, "List the agent sessions")[2], "1");
     let old = cells(&text, "Show the resources of the machine");
@@ -744,12 +753,11 @@ fn a_reset_asks_and_starts_the_measurement_again() {
 
     // The collection off keeps the data. Only the reset removes it.
     std::fs::write(fx.base.join("config/config.toml"), "").expect("config");
-    fx.ok(&["ls"]);
+    fx.counts(&["ls"], "", &[]);
     assert_eq!(
         report(&fx, &[]).lines().skip(2).count(),
         text.lines().skip(2).count()
     );
-    assert_eq!(fx.uses()["session.list"], 1);
     let output = piped(fx.command(&["usage", "reset", "--yes"]));
     assert!(output.status.success(), "{output:?}");
     assert_eq!(fx.file(), None);

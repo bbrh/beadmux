@@ -377,7 +377,8 @@ it. To turn it on, set this in the global `config.toml`:
 enabled = true
 ```
 
-- The counts stay in `<data>/usage/` on this machine, one file for all projects.
+- The counts stay in `<data>/usage/` on this machine, one file for all projects, with
+  a backup of the days before.
   `bdm` sends them nowhere. In a VM, they stay in the VM.
 - The file has only the days, the ids of the features and the number of uses. It
   has no time of day, project, bead, path, key, command or text.
