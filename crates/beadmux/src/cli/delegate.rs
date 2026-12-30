@@ -605,6 +605,9 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             };
             request.route_workers = route_workers;
             let started = start(&delegation, &run.into(), request).await?;
+            if started && route_workers {
+                ctx.usage.record(Feature::DelegateRouteWorkers);
+            }
             Ok(count(ctx, Feature::DelegateImplement, started))
         }
         DelegateCommand::Deliver(args) => {

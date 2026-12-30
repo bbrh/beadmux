@@ -8,6 +8,7 @@ use beadmux_core::capacity::Report;
 use beadmux_core::routing::{
     Complexity, Recommendation, Request, RoutingConfig, RoutingMode, Task, recommend,
 };
+use beadmux_core::usage::Feature;
 
 use super::capacity::CapacityLoads;
 use super::start::{StartField, StartForm};
@@ -25,6 +26,8 @@ pub struct StartTask {
     /// `None` before the first read.
     pub report: Option<Report>,
     pub(super) loads: CapacityLoads,
+    /// The first answer has its use (ARCHITECTURE 8.34).
+    pub(super) counted: bool,
 }
 
 impl StartTask {
@@ -39,6 +42,7 @@ impl StartTask {
             complexity: Complexity::default(),
             report: None,
             loads: CapacityLoads::default(),
+            counted: false,
         })
     }
 
@@ -102,6 +106,7 @@ impl App {
             Some(index) => {
                 form.select_profile(Some(index));
                 form.field = StartField::Profile;
+                self.used(Feature::RoutingAccept);
             }
             None => self.flash(Level::Info, NO_PROFILE.to_owned()),
         }

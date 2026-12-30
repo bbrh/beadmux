@@ -937,6 +937,8 @@ uses.
   or refused action does not count.
 - `S` in the TUI and `bdm start --next` count as the start of the next ready bead,
   and not as "Start an agent on a bead".
+- A start with a profile counts also as "Start an agent with a profile", and a run that
+  selects a profile for each bead also as "Let a run select a profile for each bead".
 - An attach in the TUI counts when you detach. `bdm attach` counts after 1 second.
 - A script that you start at a terminal counts, because `bdm` cannot tell it from
   you.

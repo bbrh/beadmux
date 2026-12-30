@@ -55,6 +55,8 @@ pub struct StartChoice {
     /// Start a project session without the lock of the project root
     /// (ARCHITECTURE 8.29).
     pub unlock: bool,
+    /// The agent, the model and the effort are of a named profile.
+    pub profile: bool,
 }
 
 /// A field of the start window.
@@ -660,7 +662,9 @@ impl StartForm {
             .then(|| branch.to_owned());
         let values = self.values.clone().ok().filter(|_| self.has_branch());
         let values = values.unwrap_or_default();
-        let (agent, model, effort) = match self.profile_start() {
+        let start = self.profile_start();
+        let profile = matches!(start, Some(Ok(_)));
+        let (agent, model, effort) = match start {
             Some(Ok(start)) => (Some(start.agent), Some(start.model), Some(start.effort)),
             _ => {
                 let agent = self.agent().map(|agent| agent.id.clone());
@@ -677,6 +681,7 @@ impl StartForm {
             stage_confirmed: self.promote && values.promotion.is_some(),
             values,
             unlock: self.unlock,
+            profile,
         }
     }
 }
@@ -1007,6 +1012,7 @@ impl App {
             .iter()
             .map(|id| (id.clone(), title_of(id).unwrap_or_default()))
             .collect();
+        self.expect_profile(&choice);
         let options = self.start_options(choice, false);
         let who = options
             .agent

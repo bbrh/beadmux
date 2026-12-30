@@ -3,6 +3,7 @@
 //! shows a recommendation (8.37).
 
 use beadmux_core::capacity::Report;
+use beadmux_core::usage::Feature;
 use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -74,6 +75,7 @@ impl App {
     /// `%`: opens the window.
     pub(super) fn open_capacity(&mut self) {
         self.overlay = Some(Overlay::Capacity(Box::default()));
+        self.used(Feature::MachineCapacity);
     }
 
     /// The loads of the open window that can show the limits.

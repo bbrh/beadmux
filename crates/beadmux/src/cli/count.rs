@@ -123,13 +123,14 @@ fn rule(command: &Command) -> Rule {
         Command::Slots { .. } => Success(&[Feature::MachineSlots]),
         Command::Resources { .. } => Success(&[Feature::MachineResources]),
         Command::Beads { .. } => Success(&[Feature::BeadCounts]),
+        Command::Capacity { .. } => Success(&[Feature::MachineCapacity]),
+        // A hold is an answer, with the exit status 0.
+        Command::Recommend { .. } => Success(&[Feature::RoutingRecommend]),
         // A save after a reset would measure the day again.
         Command::Usage(_)
         | Command::PullRoot { .. }
         | Command::Hook { .. }
         | Command::StatusLine { .. }
-        | Command::Capacity { .. }
-        | Command::Recommend { .. }
         | Command::AgentExec { .. }
         | Command::RunChecks => Never,
     }
