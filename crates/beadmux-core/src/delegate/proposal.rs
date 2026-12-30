@@ -51,7 +51,7 @@ use serde::{Deserialize, Serialize};
 use super::caller::{StepCaller, load_for_coordinator};
 use super::run::{RunMode, RunRecord, RunScope, RunState, RunStore};
 use super::select::AREA_PREFIX;
-use super::text::{clean_block, clean_line, printable};
+use super::text::{clean_block, clean_line, count_removed, printable};
 use super::{DelegateError, Result};
 use crate::error::io_err;
 use crate::fsutil::{atomic_write, blocking};
@@ -239,6 +239,9 @@ pub struct ApplyPlan {
     pub dependencies: Vec<PlannedDep>,
     /// The open questions.
     pub questions: Vec<String>,
+    /// The number of characters of the proposal file that [`plan`] removed
+    /// from the text or replaced, for example hidden characters.
+    pub removed: usize,
 }
 
 impl ApplyPlan {
@@ -252,8 +255,18 @@ impl ApplyPlan {
     /// writes. A bead that the accept makes shows its description and its
     /// acceptance criteria. No line has a control character or a hidden
     /// character, and a long text continues on lines that start with `|`.
+    /// When the text differs from the proposal file, the first lines say so.
     pub fn summary(&self) -> String {
         let mut text = String::new();
+        if self.removed > 0 {
+            let _ = writeln!(
+                text,
+                "Warning: the proposal file has hidden characters: {}\n\
+                 bdm removed them from the text below. An accept writes this text.\n\
+                 To see them, run: bdm delegate proposal",
+                self.removed
+            );
+        }
         let _ = writeln!(
             text,
             "Beads: {} ({} to make)",
@@ -417,7 +430,13 @@ pub fn plan(proposal: &Proposal, run: &RunRecord, beads: &[Bead]) -> Result<Appl
         }
     }
 
-    let mut plan = ApplyPlan::default();
+    let texts = proposal.beads.iter();
+    let texts = texts.flat_map(|bead| [&bead.title, &bead.description, &bead.acceptance]);
+    let texts = texts.chain(proposal.questions.iter().map(|question| &question.text));
+    let mut plan = ApplyPlan {
+        removed: texts.map(|text| count_removed(text)).sum(),
+        ..ApplyPlan::default()
+    };
     // The normal title and the parent of each bead of the proposal.
     let mut titles: BTreeMap<(String, String), String> = BTreeMap::new();
     for proposed in &proposal.beads {
@@ -1073,7 +1092,10 @@ text = "First line?\nBeads: 0 (0 to make)"
         let twelve = ["word"; 12].join(" ");
         let six = ["word"; 6].join(" ");
         let expected = format!(
-            "Beads: 2 (1 to make)
+            "Warning: the proposal file has hidden characters: 1
+bdm removed them from the text below. An accept writes this text.
+To see them, run: bdm delegate proposal
+Beads: 2 (1 to make)
   parser [make] P2 task: Parse the model list
       parent: x
       description:
@@ -1135,7 +1157,10 @@ text = "Is the{hidden} old format in use?{hidden}"
             assert_eq!(text.matches(hidden).count(), 10);
             let plan = world.plan(&text).await.unwrap();
             // The bead `config` exists with the same visible title.
-            let expected = "Beads: 2 (1 to make)
+            let expected = "Warning: the proposal file has hidden characters: 10
+bdm removed them from the text below. An accept writes this text.
+To see them, run: bdm delegate proposal
+Beads: 2 (1 to make)
   parser [make] P2 task: Parse the model list
       parent: x
       description:
@@ -1244,6 +1269,7 @@ description = "Read\U000E0041 the list.\u2028A second\u200B line."
             ],
             dependencies: Vec::new(),
             questions: vec!["Why\u{e0041}?".to_owned()],
+            removed: 0,
         };
         let expected = "Beads: 2 (1 to make)
   parser [make] P2 task: Parse\\u{202e} the list

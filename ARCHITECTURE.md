@@ -1467,7 +1467,9 @@ The sections in `{content}` have a limit of 8 KiB (`CONTENT_LIMIT`), because
 one tmux command starts the agent with its whole argv, and tmux refuses a
 command of more than about 16 KiB. Above the limit, the text stops at a line
 break and a note tells the agent to run `bd show {id}`. The bead text keeps
-its line breaks and tabs. Other control characters become spaces.
+its line breaks and tabs. Other control characters become spaces. The hidden
+characters go (`filter_hidden` in `hidden.rs`), but a joiner or a
+presentation selector of visible text stays.
 
 **Commits.** Agent instructions often permit a commit only when the
 operator asks. Examples are Claude Code itself and the Conservative profile
@@ -5052,7 +5054,14 @@ session.
   The limits are `MAX_PROPOSAL_BYTES` (256 KiB), `MAX_PROPOSED_BEADS` (50)
   and `MAX_QUESTIONS` (30).
 - `bdm delegate proposal` prints the text and what an accept writes
-  (`preview`, `ApplyPlan::summary`).
+  (`preview`, `ApplyPlan::summary`). The text shows each hidden character
+  and each control character of the file as an escape such as `\u{202e}`
+  (`show_hidden` in `hidden.rs`).
+- When `plan` removes or replaces a character of the text, the summary
+  starts with a warning and the number of these characters
+  (`ApplyPlan::removed`). `propose`, `proposal`, `apply` and the Delegate
+  window show the warning. Thus the operator knows that the accept writes a
+  text that differs from the file.
 - `plan` removes the hidden characters from the title, the description,
   the acceptance criteria and each question (`clean_line`,
   `clean_block`). A hidden character is a character that a terminal does
@@ -5416,12 +5425,13 @@ current coordinator looks like the current coordinator.
   coordinator, each bead of the run with its entry and outcome, and the
   selection. `report` makes the text, and `status_json` the JSON object.
   The titles, the notes and the hold reasons have parts from `bd` and
-  from agents. Thus the text shows each of them on one line and without
-  control characters (`one_line`). `bdm delegate dispatch` shows each
+  from agents. Thus the text shows each of them on one line, without
+  control characters and with an escape for each hidden character
+  (`one_line`). `bdm delegate dispatch` shows each
   reason in the same way. The commands `status`, `proposal`, `propose`,
   `apply`, `dispatch`, `recover` and the recovery actions print text from `bd`
   or from an agent. They remove each escape sequence from it
-  (`print_untrusted`).
+  and show each hidden character as an escape (`print_untrusted`).
 - `pause` and `resume` change the state between `active` and `paused`. A
   paused run starts no session, sends no retry and no fix, and does not
   integrate or publish. The sessions continue.

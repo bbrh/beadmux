@@ -174,7 +174,10 @@ coordinator does not start, `bdm` ends the run at once.
 
    The text is the text that `bdm` writes. `bdm` first removes the
    characters that a terminal does not show. See the rules in "The
-   boundary of a plan run" below.
+   boundary of a plan run" below. When `bdm` removed or replaced a
+   character, the text starts with a warning, because it differs from the
+   file. `bdm delegate proposal` prints the file with an escape such as
+   `\u{202e}` in the place of each of these characters.
 5. You end the run with `bdm delegate handoff`.
 
 The proposal is a TOML file:

@@ -12,6 +12,7 @@ use anyhow::{Context as _, bail};
 use beadmux_beads::{Bead, BeadId};
 use beadmux_core::agent::hook::SESSION_ENV;
 use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, check_prompt};
+use beadmux_core::decisions::clean_line;
 use beadmux_core::promote::SessionPromotion;
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
 use beadmux_core::usage::{Feature, Recorder};
@@ -208,7 +209,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
                      or has a live agent session",
             )?;
             if !args.json {
-                println!("Next ready bead: {} {}", bead.id.as_str(), bead.title);
+                println!("Next ready bead: {} {}", bead.id, clean_line(&bead.title));
             }
             let options = with_promotion(ctx, runtime, &bead.id, options, !args.json).await?;
             let options = with_slot(runtime, options).await;

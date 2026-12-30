@@ -33,12 +33,12 @@ use beadmux_core::delegate::{
     RunAgent, RunMode, RunStore, StepCaller, Steps, one_line, propose, report,
 };
 use beadmux_core::usage::Feature;
+use beadmux_core::{show_hidden, strip_ansi};
 use chrono::Utc;
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 use super::agent::{PaneSize, PromptRule, caller, read_prompt};
-use super::result::write_result;
 use super::send;
 use crate::context::AppContext;
 use crate::delegate::recovery::{RecoveryRequest, recovery_json, recovery_text};
@@ -884,7 +884,7 @@ async fn optional_text(file: Option<PathBuf>, rule: PromptRule) -> anyhow::Resul
 }
 
 /// Prints the result of a step as one JSON object, or as text without
-/// escape sequences and hidden characters.
+/// escape sequences and with an escape for each hidden character.
 fn print_result(
     json: bool,
     value: impl FnOnce() -> Value,
@@ -1410,8 +1410,8 @@ async fn proposal(delegation: &Delegation<'_>, path: bool) -> anyhow::Result<Exi
         return Ok(ExitCode::SUCCESS);
     }
     let (text, plan) = delegation.proposal(&store, &run).await?;
-    print_untrusted(&text)?;
-    println!();
+    // The operator sees each character of the file, also a hidden one.
+    println!("{}", show_hidden(&text));
     print_untrusted(&plan.summary())?;
     println!("Accept the proposal with: bdm delegate apply");
     Ok(ExitCode::SUCCESS)
@@ -1589,10 +1589,11 @@ fn dispatch_json(report: &DispatchReport) -> serde_json::Value {
 
 /// Prints a text that has parts from `bd` or from an agent: without escape
 /// sequences and without control characters other than the line break and
-/// the tab.
+/// the tab. The operator sees each hidden character as an escape
+/// ([`show_hidden`]).
 fn print_untrusted(text: &str) -> anyhow::Result<()> {
     let mut stdout = std::io::stdout().lock();
-    write_result(&mut stdout, text)?;
+    stdout.write_all(show_hidden(&strip_ansi(text)).as_bytes())?;
     stdout.flush()?;
     Ok(())
 }
@@ -2229,7 +2230,7 @@ mod tests {
             failed: vec![not_started("x.2", "the worker did not start: no agent")],
             skipped: vec![not_started(
                 "x.3",
-                "cannot claim the bead: bd failed\n  x.9: session bdm-x_9, attempt 1",
+                "cannot claim\u{202e} the bead: bd\u{e0041} failed\n  x.9: session bdm-x_9, attempt 1",
             )],
             held: vec![
                 Held {
@@ -2252,7 +2253,7 @@ Started 1 workers.
 A launch failed, and each failure counts one attempt:
   x.2: the worker did not start: no agent
 No worker started on these beads:
-  x.3: cannot claim the bead: bd failed   x.9: session bdm-x_9, attempt 1
+  x.3: cannot claim\\u{202e} the bead: bd\\u{e0041} failed   x.9: session bdm-x_9, attempt 1
 These beads do not start now:
   x.4: all 2 worker slots are in use
   x.5: the bead has the assignee alice Started 9 workers.
@@ -2268,7 +2269,7 @@ These beads do not start now:
         assert_eq!(value["failed"][0]["bead"], "x.2");
         assert_eq!(
             value["skipped"][0]["reason"],
-            "cannot claim the bead: bd failed\n  x.9: session bdm-x_9, attempt 1"
+            "cannot claim\u{202e} the bead: bd\u{e0041} failed\n  x.9: session bdm-x_9, attempt 1"
         );
         assert_eq!(value["held"][0]["reason"], "no_slot");
 

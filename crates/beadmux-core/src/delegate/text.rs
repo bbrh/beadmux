@@ -36,6 +36,27 @@ pub(super) fn clean_block(text: &str) -> String {
     filter_hidden(&plain, |_, _| {}).trim().to_owned()
 }
 
+/// The number of characters of `text` that [`clean_line`] or [`clean_block`]
+/// removes or replaces. A line end CR LF and the white space at the two ends
+/// do not count.
+pub(super) fn count_removed(text: &str) -> usize {
+    let mut count = 0;
+    let text = text.replace("\r\n", "\n");
+    let mut plain = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_line_separator(c) {
+            plain.push('\n');
+            count += 1;
+        } else if c.is_control() && !matches!(c, '\n' | '\t') {
+            count += 1;
+        } else {
+            plain.push(c);
+        }
+    }
+    filter_hidden(&plain, |_, _| count += 1);
+    count
+}
+
 /// `text` for one line of an output. A space replaces each control
 /// character and each line separator, so the text stays on its line. An
 /// escape such as `\u{202e}` replaces each hidden character that
@@ -147,6 +168,17 @@ mod tests {
         assert_eq!(clean_line("🏴\u{e0067}\u{e0062}\u{e007f}"), "🏴");
         // A joiner at a line end is not between two visible characters.
         assert_eq!(clean_block("a\u{200d}\nb"), "a\nb");
+    }
+
+    #[test]
+    fn count_removed_counts_what_a_clean_text_does_not_have() {
+        assert_eq!(
+            count_removed("a\u{202e}b\u{200b}\u{e0041}\u{2028}c\u{9b}"),
+            5
+        );
+        let normal = format!(" one\r\n\ttwo {}\n", crate::hidden::NORMAL);
+        assert_eq!(count_removed(&normal), 0);
+        assert_eq!(clean_block(&normal), normal.replace('\r', "").trim());
     }
 
     #[test]
