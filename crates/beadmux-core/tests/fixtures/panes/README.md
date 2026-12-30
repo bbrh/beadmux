@@ -39,6 +39,17 @@ configuration of the user did not change:
 - `hooks_review.txt`: the review dialog of a hook that a `-c hooks.Stop=…`
   value gave.
 
+These files are captures of codex-cli 0.180.0 (Linux, 120x40), made on
+2026-12-31 with `scripts/codex-start-screens.sh`. A mock model answered. The
+paths are changed, and the lines are not wrapped again:
+
+- `start_screen_logo.txt`, `start_screen.txt`: before Codex submits the start
+  prompt, before and after the "Folder access" dialog.
+- `submitted.txt`: Codex submitted the start prompt, and the turn did not
+  start yet.
+- `running_command.txt`: the first turn runs a command.
+- `idle_after_start_prompt.txt`: after the first turn.
+
 ## OpenCode
 
 The files in `opencode/` are captures of real OpenCode 1.18.3 panes (macOS,

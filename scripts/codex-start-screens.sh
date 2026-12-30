@@ -14,6 +14,7 @@
 # OUT_DIR gets one file for each different screen: <run>-<seconds>.txt. The
 # runs are `prompt` and `no-prompt`. stdout gets one line for each screen: the
 # time, the status of `bdm ls` (a new process, so a new tracker) and the file.
+# The status is from a moment after the screen.
 #
 # The usual time is less than one minute. LIMIT (default 200) is the longest
 # time of the run `prompt` in seconds, because a slow start takes more than
@@ -80,6 +81,13 @@ codex --version; "$bdm" --version; tmux -V; uname -sr
 b() { timeout 40 "$bdm" "$@" --socket "$socket"; }
 status() { b ls --json | jq -r --arg id "$1" '[.. | objects | select(.bead_id? == $id) | .status][0]'; }
 
+# Codex shows a path below the home directory with `~`.
+neutral() {
+  local tree='(/\.bdm/worktrees/[A-Za-z0-9._-]+)?'
+  sed -E -e "s#$bdm#/usr/local/bin/bdm#g" -e "s#(~/${base##*/}|$base)/project$tree#/home/dev/repo#g" \
+    -e "s#$HOME#/home/dev#g"
+}
+
 # screens RUN BEAD SECONDS: saves each different screen until the first turn
 # ended or SECONDS passed. Digits do not count: a running turn has a clock.
 screens() {
@@ -92,7 +100,7 @@ screens() {
       at=$((SECONDS - from))
       file=$run-$(printf %03d "$at").txt
       while [ -e "$out/$file" ]; do file=${file%.txt}b.txt; done
-      sed -e "s|$base/project|/home/dev/repo|g" -e "s|$HOME|/home/dev|g" <<<"$text" >"$out/$file"
+      neutral <<<"$text" >"$out/$file"
       printf '%-10s %4s s  %-9s %s\n' "$run" "$at" "$(status "$bead")" "$file"
     fi
     case $text in

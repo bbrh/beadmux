@@ -153,9 +153,10 @@ last_lines = 15
 # Before Codex submits the start prompt, its screen matches the idle rule
 # below. With slow repository skills, this takes more than one minute
 # (docs/sandbox.md). The header is above the conversation, and each submitted
-# prompt starts with the character of the input line.
+# prompt starts with the character of the input line. The input line must be
+# empty: after an interrupt, Codex can put the prompt back into it.
 [start_screen]
-contains_all = [">_ openai codex"]
+contains_all = [">_ openai codex", "› ask codex to do anything"]
 input_prefix = "›"
 
 # Codex shows "esc to interrupt" only while a turn runs. The approval

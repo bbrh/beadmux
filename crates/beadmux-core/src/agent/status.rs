@@ -820,20 +820,6 @@ mod tests {
         );
     }
 
-    /// The Codex screen before the submission of the start prompt: the
-    /// capture of an idle pane without its conversation. It is not a capture.
-    fn codex_start_screen() -> String {
-        let idle = pane("codex/idle.txt");
-        let (header, rest) = idle.split_once("› List the files").unwrap();
-        let (_, input) = rest.split_once("› Ask Codex").unwrap();
-        format!("{header}› Ask Codex{input}")
-    }
-
-    /// The Codex screen between the submission and the turn.
-    fn codex_submitted() -> String {
-        codex_start_screen().replace("› Ask Codex", "› Work on t.1.\n\n\n› Ask Codex")
-    }
-
     fn prompted() -> StatusTracker {
         StatusTracker::new(t(0)).with_start_prompt(true)
     }
@@ -855,19 +841,27 @@ mod tests {
 
     #[test]
     fn only_a_codex_pane_without_a_conversation_is_a_start_screen() {
-        assert_eq!(sample(&codex_start_screen()), StartScreen);
+        let start = pane("codex/start_screen.txt");
+        assert_eq!(sample(&start), StartScreen);
+        assert_eq!(sample(&pane("codex/start_screen_logo.txt")), StartScreen);
+        // After an interrupt, the prompt can be in the input line again.
+        let restored = start.replace("› Ask Codex to do anything", "› You work on bead t.1.");
+        assert_ne!(restored, start);
         for text in [
-            codex_submitted(),
+            restored,
+            pane("codex/submitted.txt"),
+            pane("codex/idle_after_start_prompt.txt"),
             pane("codex/idle.txt"),
             pane("codex/idle.ans"),
             pane("codex/restricted_quoted_reply.txt"),
             // The header is not visible: the conversation is long.
-            codex_start_screen().replace(">_ OpenAI Codex", ""),
+            start.replace(">_ OpenAI Codex", ""),
         ] {
             assert_eq!(sample(&text), Captured(Some(Idle)), "{text}");
         }
-        let running = sample(&pane("codex/running.txt"));
-        assert_eq!(running, Captured(Some(Running)));
+        for name in ["codex/running.txt", "codex/running_command.txt"] {
+            assert_eq!(sample(&pane(name)), Captured(Some(Running)), "{name}");
+        }
         let dialog = sample(&pane("codex/restricted_folder.txt"));
         assert_eq!(dialog, Captured(Some(Waiting)));
         // Another agent has no start screen.
@@ -878,7 +872,8 @@ mod tests {
 
     #[test]
     fn a_start_prompt_gives_starting_until_the_first_turn() {
-        let (start, submitted) = (sample(&codex_start_screen()), sample(&codex_submitted()));
+        let capture = |name: &str| sample(&pane(&format!("codex/{name}.txt")));
+        let (start, submitted) = (capture("start_screen"), capture("submitted"));
         let mut captures: Vec<_> = (1..77).map(|at| (at, start)).collect();
         captures.extend((77..137).map(|at| (at, submitted)));
         let got = statuses(&mut prompted(), &captures);
@@ -886,7 +881,10 @@ mod tests {
 
         let mut tracker = prompted();
         statuses(&mut tracker, &captures);
-        let turn = [(137, Captured(Some(Running))), (138, submitted)];
+        let turn = [
+            (137, capture("running_command")),
+            (138, capture("idle_after_start_prompt")),
+        ];
         assert_eq!(statuses(&mut tracker, &turn), [Running, Idle]);
         // `/clear` shows the start screen again.
         assert_eq!(statuses(&mut tracker, &[(139, start)]), [Idle]);
