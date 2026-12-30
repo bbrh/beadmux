@@ -200,6 +200,20 @@ the command `bdm-machine` puts all of `bdm` for one project into one isolated
 machine: the tmux server, `bdm`, `bd` and all agents. See
 [scripts/machine/README.md](scripts/machine/README.md).
 
+## Select a project in a VM
+
+`bdm-bridge` is a separate program for the computer with your terminal. It
+shows the projects in your OrbStack machines and SSH hosts, and how many
+agents wait in each one. `Enter` opens the `bdm` in the VM of the selected
+project. The host needs no clone, no `bd` and no agent CLI.
+
+```sh
+cargo install --git https://github.com/bbrh/beadmux --locked beadmux-bridge
+```
+
+See [docs/bridge.md](docs/bridge.md). The automated tests use substitutes for
+`orb` and `ssh`. The checks on a real Mac are open.
+
 ## Configuration
 
 The global settings are in `config.toml`, in `~/.config/bdm` on Linux and in
@@ -225,6 +239,8 @@ file. See [docs/configuration.md](docs/configuration.md).
 - [docs/agents.md](docs/agents.md): Claude Code, Codex and OpenCode in `bdm`.
 - [docs/decisions.md](docs/decisions.md): the decision inbox, and when an agent must ask.
 - [docs/sandbox.md](docs/sandbox.md): the sandbox and the wrapper command.
+- [docs/bridge.md](docs/bridge.md): `bdm-bridge`, the projects in your VMs on
+  one screen.
 - [docs/history.md](docs/history.md): the conversation history: past prompts
   and replies of the project, off by default.
 - [docs/configuration.md](docs/configuration.md): the settings and `bd serve`.

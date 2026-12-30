@@ -58,10 +58,14 @@ impl World {
             ),
         );
         // The real ssh joins its arguments for the login shell of the guest.
+        // Two host names have a failure.
         world.tool(
             "ssh",
             &format!(
                 "while :; do case \"$1\" in -*) shift ;; *) break ;; esac; done\n\
+                 case \"$1\" in\n\
+                 refused) echo 'ssh: connect to host refused port 22: Connection refused' >&2; exit 255 ;;\n\
+                 silent) sleep 300; exit 255 ;;\nesac\n\
                  shift\n{guest} sh -c \"$*\""
             ),
         );

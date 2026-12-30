@@ -61,6 +61,26 @@ fn names_the_default_file_when_it_is_absent() {
     assert!(err.contains("[targets.my-project]"), "{err}");
 }
 
+#[test]
+fn the_option_replaces_the_file_of_the_variable() {
+    let home = TempDir::new().unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bdm-bridge"))
+            .args(args)
+            .current_dir(home.path())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("BDM_BRIDGE_CONFIG", "variable.toml")
+            .output()
+            .expect("start bdm-bridge");
+        stderr(&output)
+    };
+    let err = run(&[]);
+    assert!(err.contains("no configuration file variable.toml"), "{err}");
+    let err = run(&["--config", "option.toml"]);
+    assert!(err.contains("no configuration file option.toml"), "{err}");
+}
+
 /// The example in the message is a good configuration.
 #[test]
 fn a_file_without_targets_gives_an_example_that_works() {

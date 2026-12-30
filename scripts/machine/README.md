@@ -152,6 +152,17 @@ orb -m <machine>
 cd ~/src/<repository> && bdm
 ```
 
+To see the projects of all machines on one screen and to open one from there,
+use [`bdm-bridge`](../../docs/bridge.md) on the Mac. It needs one target for
+each project:
+
+```toml
+[targets.<repository>]
+transport = "orb"
+machine = "<machine>"
+directory = "~/src/<repository>"
+```
+
 ### 6. Stop the work on the Mac
 
 Stop the sessions of the project in `bdm` on the Mac. Do not start `bdm` for

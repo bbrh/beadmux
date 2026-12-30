@@ -1,5 +1,6 @@
 //! The real `bdm-bridge` in a pseudoterminal. Its `PATH` has only the fakes.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::Arc;
@@ -19,6 +20,12 @@ use crate::world::{Pty, World, assert_no_child, target};
 /// The modes that a program such as `bdm` sets.
 const GUEST_MODES: &str = r"\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[?2004h\033[?1h";
 
+/// The programs of a project. The bridge must run none of them on the host.
+/// Their stubs on its `PATH` record a run, and the guest has its own `PATH`.
+const PROJECT_TOOLS: [&str; 9] = [
+    "bdm", "bd", "git", "gh", "tmux", "claude", "codex", "opencode", "sh",
+];
+
 /// Both targets, with one waiting agent in the second.
 struct Setup {
     world: World,
@@ -33,9 +40,11 @@ impl Setup {
             r#"[{"status": "waiting"}, {"status": "running"}]"#,
         )
         .expect("write the file");
-        // The program answers each line. `die` breaks the connection.
+        // The program records its directory and arguments, then it answers each
+        // line. `die` breaks the connection.
         world.bdm(&format!(
-            "if [ \"$1\" = ls ]; then cat ls.json; exit; fi\n\
+            "echo \"$PWD|$*\" >> '{log}'\n\
+             if [ \"$1\" = ls ]; then cat ls.json; exit; fi\n\
              echo \"guest bdm in $PWD\"\n\
              while read -r line; do case $line in\n\
              size) stty size ;;\n\
@@ -43,7 +52,8 @@ impl Setup {
              fail) exit 3 ;;\n\
              die) printf '{GUEST_MODES}'; stty raw -echo; kill -9 $PPID; exit ;;\n\
              *) echo \"got <$line>\" ;;\n\
-             esac; done"
+             esac; done",
+            log = world.path("guest/log").display()
         ));
         fs::write(
             world.path("config.toml"),
@@ -51,16 +61,16 @@ impl Setup {
              [targets.beta]\ntransport = \"ssh\"\nmachine = \"vm\"\ndirectory = \"~/it's\"\n",
         )
         .expect("write the file");
-        // The bridge must run none of these on the host.
-        for project_tool in ["bdm", "bd", "git", "tmux", "sh"] {
+        for name in PROJECT_TOOLS {
             write_executable(
-                world.path("host").join(project_tool),
+                world.path("host").join(name),
                 &format!(
-                    "#!/bin/sh\necho > '{}'\n",
+                    "#!/bin/sh\necho {name} >> '{}'\n",
                     world.path("forbidden").display()
                 ),
             );
         }
+        fs::create_dir(world.path("unrelated")).expect("make the directory");
         Self { world }
     }
 
@@ -71,7 +81,7 @@ impl Setup {
         let child = Command::new(env!("CARGO_BIN_EXE_bdm-bridge"))
             .arg("--config")
             .arg(self.world.path("config.toml"))
-            .current_dir(self.world.path("guest"))
+            .current_dir(self.world.path("unrelated"))
             .env_clear()
             .env("PATH", self.world.path("host"))
             .env("HOME", self.world.path("host"))
@@ -151,8 +161,8 @@ impl Bridge<'_> {
         };
         assert_restored(&self.pty, &self.mode).await;
         assert_no_child(&self.setup.world).await;
-        let forbidden = self.setup.world.path("forbidden");
-        assert!(!forbidden.exists(), "a project tool ran on the host");
+        let ran = fs::read_to_string(self.setup.world.path("forbidden"));
+        assert!(ran.is_err(), "project tools ran on the host: {ran:?}");
         status
     }
 }
@@ -211,6 +221,107 @@ async fn enter_opens_bdm_and_its_end_returns_to_the_same_target() {
         bridge.pty.send("q");
         assert_eq!(bridge.end().await.code(), Some(0));
     }
+}
+
+/// The line of the target `name` in the list, which is above the details.
+fn row(screen: &vt100::Screen, name: &str) -> String {
+    let text = screen.contents();
+    let mut lines = text.lines();
+    let row = lines.find(|line| line.contains(&format!(" {name} ")));
+    row.unwrap_or_default().to_owned()
+}
+
+#[tokio::test]
+async fn healthy_targets_work_next_to_unavailable_ones() {
+    let setup = Setup::new();
+    let world = &setup.world;
+    let config = world.path("config.toml");
+    let mut targets = fs::read_to_string(&config).unwrap();
+    for (name, transport, machine) in [
+        ("refused", "ssh", "refused"),
+        ("silent", "ssh", "silent"),
+        ("stopped", "orb", "other"),
+    ] {
+        targets.push_str(&format!(
+            "[targets.{name}]\ntransport = \"{transport}\"\nmachine = \"{machine}\"\n\
+             directory = \"~/alpha\"\n"
+        ));
+    }
+    fs::write(&config, targets).unwrap();
+
+    let mut bridge = setup.start();
+    bridge
+        .pty
+        .wait(|screen| {
+            let silent = row(screen, "silent");
+            row(screen, "alpha").contains("no agents")
+                && row(screen, "beta").contains("1 waiting · 1 running")
+                && row(screen, "refused").contains("cannot connect")
+                && row(screen, "stopped").contains("✕ stopped  stopped")
+                // On a slow computer, the check can be at its time limit.
+                && (silent.contains("not checked yet") || silent.contains("no reply"))
+        })
+        .await;
+
+    let guest = |name| world.path("guest/home").join(name).display().to_string();
+    let (alpha, beta) = (guest("alpha"), guest("it's"));
+    bridge.overview("alpha").await;
+    bridge.pty.send("t");
+    bridge.pty.wait_text("opening a shell").await;
+    bridge.pty.send("pwd > ../shell; exit\n");
+    bridge.overview("alpha").await;
+    let shell = fs::read_to_string(world.path("guest/home/shell")).unwrap();
+    assert_eq!(shell, format!("{alpha}\n"));
+    for (name, directory) in [("alpha", &alpha), ("beta", &beta)] {
+        bridge.overview(name).await;
+        bridge.pty.send("\r");
+        bridge
+            .pty
+            .wait_text(&format!("guest bdm in {directory}"))
+            .await;
+        bridge.pty.send("bye\n");
+        bridge.overview(name).await;
+        bridge.pty.send("j");
+    }
+    for (count, key) in [(1, "\r"), (2, "t")] {
+        bridge.overview("refused").await;
+        bridge.pty.send(key);
+        bridge.pty.wait_count("Press Enter to return", count).await;
+        bridge.pty.send("\r");
+    }
+    bridge.overview("refused").await;
+    // After the failures, a healthy target still opens.
+    bridge.pty.send("k\r");
+    bridge
+        .pty
+        .wait_count(&format!("guest bdm in {beta}"), 2)
+        .await;
+    bridge.pty.send("bye\n");
+    bridge.overview("beta").await;
+    bridge.pty.send("q");
+    assert_eq!(bridge.end().await.code(), Some(0));
+
+    let log = fs::read_to_string(world.path("guest/log")).unwrap();
+    let runs: BTreeSet<&str> = log.lines().collect();
+    let expected = [&alpha, &beta].map(|path| [format!("{path}|"), format!("{path}|ls --json")]);
+    assert_eq!(
+        runs,
+        expected.as_flattened().iter().map(String::as_str).collect()
+    );
+    let calls = fs::read_to_string(world.path("host/calls")).unwrap();
+    assert!(calls.contains("run\n-m\nvm\n"));
+    assert!(
+        !calls.contains("run\n-m\nother\n"),
+        "a check of a stopped machine"
+    );
+
+    // The stubs do record a run.
+    for name in PROJECT_TOOLS {
+        let status = Command::new(world.path("host").join(name)).status();
+        assert!(status.unwrap().success());
+    }
+    let ran = fs::read_to_string(world.path("forbidden")).unwrap();
+    assert_eq!(ran.lines().collect::<Vec<_>>(), PROJECT_TOOLS);
 }
 
 #[tokio::test]
