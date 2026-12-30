@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use beadmux_beads::fake::FakeBeadsClient;
 use beadmux_beads::{BeadChanges, BeadEdit, BeadId, BeadsClient, BeadsError};
 use beadmux_core::config::PanelView;
@@ -6264,6 +6266,291 @@ fn a_setting_with_an_unknown_effort_stays_until_the_operator_selects_one() {
         assert_eq!(options.effort, effort);
         app.starting.clear();
     }
+}
+
+/// An app with profiles, and with settings of Codex that differ from them.
+fn with_profiles() -> App {
+    let mut init = testutil::init(120, 40);
+    let codex = init.agents.iter_mut().find(|a| a.id == "codex");
+    let codex = codex.expect("codex");
+    codex.model = Some("setting".to_owned());
+    codex.effort = Some("low".to_owned());
+    init.project.routing = testutil::routing(&[
+        ("deep", "codex", "model-a", "high"),
+        ("gone", "nope", "model-a", "high"),
+        ("quick", "codex", "model-b", "extra"),
+    ]);
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    app
+}
+
+fn codex_models() -> Vec<ModelEntry> {
+    vec![
+        model("model-a", "Alpha", Some(&["low", "high"])),
+        model("model-b", "Beta", Some(&["low", "extra"])),
+    ]
+}
+
+/// Opens the start window and selects the profile `name`.
+fn open_profile(app: &mut App, name: &str) -> Vec<Cmd> {
+    app.starting.clear();
+    select(app, "bdtest-k2m.1");
+    let mut cmds = press(app, 't');
+    tab_to(app, StartField::Profile);
+    while start_form(app).profile().is_none_or(|(n, _)| n != name) {
+        cmds.extend(press(app, 'l'));
+    }
+    cmds
+}
+
+fn profile_name(app: &App) -> Option<&str> {
+    start_form(app).profile().map(|(name, _)| name.as_str())
+}
+
+/// The arguments that the agent of a start with `options` gets, with the
+/// settings of [`with_profiles`].
+fn launch_argv(options: &StartOptions) -> Vec<String> {
+    use beadmux_core::agent::launch::{start_effort, start_model};
+    use beadmux_core::{AgentConfig, AgentDef, BeadBrief, LaunchMode, LaunchPlan, LaunchRequest};
+    let id = options.agent.as_deref().expect("an agent");
+    let def = AgentDef::builtin(id).expect("valid").expect("built-in");
+    let config = AgentConfig {
+        model: Some("setting".to_owned()),
+        effort: Some("low".to_owned()),
+        args: ["--model", "of-args"].map(str::to_owned).to_vec(),
+        ..AgentConfig::default()
+    };
+    let model = start_model(&def, &config, options.model.as_ref()).expect("model");
+    let effort = start_effort(&def, &config, options.effort.as_ref()).expect("effort");
+    let paths = beadmux_core::Paths::new("/cfg", "/data");
+    let plan = LaunchPlan::build(&LaunchRequest {
+        def: &def,
+        config: &config,
+        paths: &paths,
+        bead_id: "x",
+        bead: &BeadBrief::title_only("X"),
+        session_name: "bdm-x",
+        agent_session_id: None,
+        project_root: Path::new("/repo"),
+        workspace: Path::new("/repo/.beads"),
+        bdm_exe: Path::new("/bin/bdm"),
+        mode: LaunchMode::Start,
+        sandbox: None,
+        root_lock: None,
+        review: None,
+        wrapper: &[],
+        wrapper_bdm: None,
+        no_prompt: false,
+        project_prompt: None,
+        branch: None,
+        model: model.as_deref(),
+        effort: effort.as_deref(),
+        owner: None,
+        promotion: None,
+        permitted: None,
+    });
+    plan.expect("plan").argv
+}
+
+#[test]
+fn a_profile_gives_the_start_exactly_its_three_values() {
+    let mut app = with_profiles();
+    let cmds = open_profile(&mut app, "deep");
+    assert!(cmds.contains(&Cmd::LoadModels("codex".to_owned())));
+    let form = start_form(&app);
+    assert_eq!(form.agent().map(|a| a.id.as_str()), Some("codex"));
+    // The window has the model before and after the list arrives.
+    assert_eq!(model_names(&app), ["Default", "setting", "model-a"]);
+    models_loaded(&mut app, "codex", codex_models());
+    assert_eq!(model_names(&app), ["Default", "setting", "Alpha", "Beta"]);
+    assert_eq!(profile_name(&app), Some("deep"));
+
+    for (name, level) in [("deep", "high"), ("quick", "extra")] {
+        open_profile(&mut app, name);
+        let cmds = update(&mut app, key(KeyCode::Enter));
+        let (_, options) = start_options(&cmds).expect("start");
+        // `bdm start --profile` uses the same function for its options.
+        let routing = &app.project.routing;
+        let profile = routing.resolve(name).expect("a profile");
+        let codex = app.agents.iter().find(|a| a.id == "codex").expect("codex");
+        let start = profile.start(name, Some(codex.traits()), codex.models.known());
+        let start = start.expect("supported");
+        assert_eq!(start.not_checked, None);
+        assert_eq!(options.agent, Some(start.agent));
+        assert_eq!(options.model, Some(start.model));
+        assert_eq!(options.effort, Some(start.effort));
+
+        let argv = launch_argv(&options);
+        let effort = format!("model_reasoning_effort=\"{level}\"");
+        let expected = ["--model", profile.model.as_str(), "-c", effort.as_str()];
+        assert!(argv.windows(4).any(|args| args == expected), "{argv:?}");
+        assert_eq!(argv.iter().filter(|arg| *arg == "--model").count(), 1);
+        let setting = |arg: &String| arg == "setting" || arg.contains("effort=\"low\"");
+        assert!(!argv.iter().any(setting), "{argv:?}");
+    }
+
+    // A project session gets the values too.
+    press(&mut app, 'g');
+    press(&mut app, 't');
+    tab_to(&mut app, StartField::Profile);
+    press(&mut app, 'l');
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let project = |cmd: &Cmd| {
+        matches!(cmd, Cmd::StartProject { agent: Some(agent), model, effort, .. }
+            if agent == "codex" && *model == given_model("model-a")
+                && *effort == Some(EffortChoice::Level("high".to_owned())))
+    };
+    assert!(cmds.iter().any(project), "{cmds:?}");
+}
+
+#[test]
+fn a_change_after_the_choice_of_a_profile_replaces_it() {
+    let mut app = with_profiles();
+    open_profile(&mut app, "deep");
+    models_loaded(&mut app, "codex", codex_models());
+    // Another field of the window is not a value of the profile.
+    tab_to(&mut app, StartField::Directory);
+    press(&mut app, 'l');
+    assert_eq!(profile_name(&app), Some("deep"));
+
+    tab_to(&mut app, StartField::Effort);
+    press(&mut app, 'h');
+    assert_eq!(profile_name(&app), None);
+    assert_eq!(start_form(&app).left_profile(), Some("deep"));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.model, given_model("model-a"));
+    let low = EffortChoice::ModelLevel("low".to_owned());
+    assert_eq!(options.effort, Some(low));
+
+    // The model and the agent do the same.
+    open_profile(&mut app, "deep");
+    tab_to(&mut app, StartField::Model);
+    update(&mut app, key(KeyCode::Right));
+    assert_eq!(start_form(&app).left_profile(), Some("deep"));
+    tab_to(&mut app, StartField::Start);
+    press(&mut app, 'h');
+    assert_eq!(start_form(&app).left_profile(), Some("deep"));
+    assert_eq!(selected_model(&app), None, "claude has no setting");
+    // The next choice is the first profile again, then `None` gives the
+    // default agent with its settings.
+    tab_to(&mut app, StartField::Profile);
+    press(&mut app, 'l');
+    assert_eq!(profile_name(&app), Some("deep"));
+    press(&mut app, 'h');
+    let form = start_form(&app);
+    assert_eq!((form.profile_index(), form.left_profile()), (None, None));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.agent.as_deref(), Some("claude"));
+    assert_eq!((options.model, options.effort), (None, None));
+}
+
+#[test]
+fn a_profile_that_the_agent_does_not_have_does_not_start() {
+    let mut app = with_profiles();
+    app.project
+        .routing
+        .profiles
+        .extend(testutil::routing(&[("wrong", "codex", "model-b", "high")]).profiles);
+    // The start waits for the model list.
+    open_profile(&mut app, "wrong");
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert!(flash_text(&app).starts_with("bdm loads the model list"));
+    models_loaded(&mut app, "codex", codex_models());
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert!(
+        flash_text(&app).starts_with(
+            "Cannot start: the profile \"wrong\" (agent codex, model model-b, effort high) \
+             is not supported:"
+        ),
+        "{}",
+        flash_text(&app)
+    );
+    assert_eq!(start_form(&app).field, StartField::Profile);
+    update(&mut app, key(KeyCode::Esc));
+
+    open_profile(&mut app, "gone");
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert!(flash_text(&app).ends_with("no agent definition has this id"));
+    update(&mut app, key(KeyCode::Esc));
+
+    // The picked beads have the same check.
+    pick(&mut app, &["bdtest-k2m.1", "bdtest-q7d"]);
+    press(&mut app, 't');
+    tab_to(&mut app, StartField::Profile);
+    press(&mut app, 'l');
+    press(&mut app, 'l');
+    assert_eq!(profile_name(&app), Some("gone"));
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    press(&mut app, 'l');
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let quick = |cmd: &Cmd| {
+        matches!(cmd, Cmd::StartAgents { options, .. }
+            if options.model == given_model("model-b"))
+    };
+    assert!(cmds.iter().any(quick), "{cmds:?}");
+}
+
+#[test]
+fn a_missing_model_list_does_not_stop_a_profile() {
+    use beadmux_core::routing::{NotChecked, ProfileCheck};
+    let mut app = with_profiles();
+    open_profile(&mut app, "deep");
+    let check = |app: &App| start_form(app).profile_check();
+    let not_checked = |reason| Some(ProfileCheck::NotChecked(reason));
+    assert_eq!(check(&app), not_checked(NotChecked::ListLoading));
+    let failed = Msg::ModelsLoaded {
+        agent: "codex".to_owned(),
+        result: Err("exit status 1".to_owned()),
+    };
+    update(&mut app, failed);
+    assert_eq!(check(&app), not_checked(NotChecked::ListFailed));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    assert_eq!(options.model, given_model("model-a"));
+    assert_eq!(options.effort, level("high"));
+
+    // Codex can have the level, so the start gives it.
+    open_profile(&mut app, "quick");
+    let failed = Msg::ModelsLoaded {
+        agent: "codex".to_owned(),
+        result: Err("exit status 1".to_owned()),
+    };
+    update(&mut app, failed);
+    assert_eq!(
+        start_form(&app).effort(),
+        None,
+        "the window has no choice for it"
+    );
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    let (_, options) = start_options(&cmds).expect("start");
+    let argv = launch_argv(&options);
+    let extra = "model_reasoning_effort=\"extra\"".to_owned();
+    assert!(argv.contains(&extra), "{argv:?}");
+}
+
+#[test]
+fn the_profile_field_shows_only_the_profiles_of_the_project() {
+    let mut app = with_profiles();
+    app.project.routing.allowed_profiles = Some(vec!["quick".to_owned()]);
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    let names: Vec<&str> = start_form(&app)
+        .profiles
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(names, ["quick"]);
+    // A terminal has no profile.
+    press(&mut app, 'h');
+    assert!(!start_form(&app).fields().contains(&StartField::Profile));
+    update(&mut app, key(KeyCode::Esc));
+
+    app.project.routing.allowed_profiles = Some(Vec::new());
+    press(&mut app, 't');
+    assert!(!start_form(&app).fields().contains(&StartField::Profile));
 }
 
 #[test]

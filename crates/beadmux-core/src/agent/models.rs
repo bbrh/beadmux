@@ -179,7 +179,7 @@ fn is_listed_model(value: &str) -> bool {
 
 /// The effort arguments can put a level into a TOML string, so a level has
 /// no other characters.
-fn is_level(level: &str) -> bool {
+pub(crate) fn is_level(level: &str) -> bool {
     !level.is_empty()
         && level
             .bytes()

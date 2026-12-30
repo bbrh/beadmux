@@ -939,6 +939,40 @@ fn start_window_with_the_model_list() {
 }
 
 #[test]
+fn start_window_with_the_profiles() {
+    let mut init = testutil::init(80, 20);
+    init.project.routing = testutil::routing(&[
+        ("architect", "claude", "model-a", "high"),
+        ("quick", "codex", "model-b", "extra"),
+    ]);
+    let mut app = App::new(init);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    select(&mut app, "bdtest-k2m.1");
+    press(&mut app, 't');
+    models_loaded(
+        &mut app,
+        "claude",
+        vec![model("model-a", "Alpha", Some(&["low", "high"]))],
+    );
+    let none = draw(&app);
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'l');
+    let supported = draw(&app);
+    press(&mut app, 'l');
+    let not_checked = draw(&app);
+    let entry = model("model-b", "Beta", Some(&["low"]));
+    models_loaded(&mut app, "codex", vec![entry]);
+    let unsupported = draw(&app);
+    press(&mut app, 'h');
+    for _ in 0..2 {
+        update(&mut app, key(KeyCode::Tab));
+    }
+    press(&mut app, 'h');
+    let changed = draw(&app);
+    assert_snapshot!([none, supported, not_checked, unsupported, changed].join("\n"));
+}
+
+#[test]
 fn the_cursor_is_in_the_filter_of_the_model_field() {
     let mut app = loaded(80, 18);
     select(&mut app, "bdtest-k2m.1");

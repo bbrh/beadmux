@@ -7,6 +7,9 @@
 
 use beadmux_beads::BeadId;
 use beadmux_core::promote::StartValues;
+use beadmux_core::routing::{
+    AgentTraits, KnownModels, NotChecked, Profile, ProfileCheck, ProfileError, ProfileStart,
+};
 use beadmux_core::runtime::session_name_for_branch;
 use beadmux_core::terminal::TerminalDir;
 use beadmux_core::worktree::{BRANCH_MAX, branch_from_text, default_branch, is_valid_branch_name};
@@ -57,6 +60,9 @@ pub struct StartChoice {
 pub enum StartField {
     /// The agent or the terminal.
     Start,
+    /// The profile that gives the agent, the model and the effort together
+    /// (ARCHITECTURE 8.36). Only when the project has one.
+    Profile,
     /// The model of an agent that can get a model.
     Model,
     /// The effort of an agent or of a model that has effort levels.
@@ -79,6 +85,7 @@ impl StartField {
     pub fn label(self) -> &'static str {
         match self {
             Self::Start => "Start",
+            Self::Profile => "Profile",
             Self::Model => "Model",
             Self::Effort => "Effort",
             Self::Directory => "Directory",
@@ -142,6 +149,17 @@ impl<'a> ModelOption<'a> {
     }
 }
 
+/// The profile that the operator chose, and the values that it gave to the
+/// window. With other values in the window, the profile does not apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChosenProfile {
+    /// The index in [`StartForm::profiles`].
+    index: usize,
+    start: usize,
+    model: Option<String>,
+    level: Option<String>,
+}
+
 /// The state of the start window.
 #[derive(Debug, Clone)]
 pub struct StartForm {
@@ -159,6 +177,11 @@ pub struct StartForm {
     /// The index of the agent in `agents`. The index after the last agent is
     /// the terminal.
     pub start: usize,
+    /// The value of `start` that the setting `agent.default` gives.
+    start_default: usize,
+    /// The profiles that the project can use, in the order of their names.
+    pub profiles: Vec<(String, Profile)>,
+    chosen: Option<ChosenProfile>,
     /// The selected model. `None`: the default of the agent.
     pub model: Option<String>,
     /// The text filter of the model field. It is empty while another field
@@ -234,6 +257,9 @@ impl StartForm {
     /// The fields that the window shows, in their order.
     pub fn fields(&self) -> Vec<StartField> {
         let mut fields = vec![StartField::Start];
+        if !self.profiles.is_empty() && !self.terminal() {
+            fields.push(StartField::Profile);
+        }
         if self.agent().is_some_and(|agent| agent.takes_model) {
             fields.push(StartField::Model);
         }
@@ -265,16 +291,95 @@ impl StartForm {
         self.level = self.agent().and_then(|agent| agent.effort.clone());
     }
 
+    /// Selects the profile with this index, and gives its three values to the
+    /// window. `None` selects no profile: the default agent with its
+    /// settings. A profile of an unknown agent changes no other field, and
+    /// the window does not start it.
+    fn select_profile(&mut self, index: Option<usize>) {
+        let Some((index, (_, profile))) = index.and_then(|i| Some((i, self.profiles.get(i)?)))
+        else {
+            self.chosen = None;
+            self.select_start(self.start_default);
+            return;
+        };
+        if let Some(start) = self.agents.iter().position(|a| a.id == profile.agent) {
+            let value = |text: &String| Some(text.clone()).filter(|text| !text.is_empty());
+            self.start = start;
+            self.model = value(&profile.model);
+            self.level = value(&profile.effort);
+        }
+        self.chosen = Some(ChosenProfile {
+            index,
+            start: self.start,
+            model: self.model.clone(),
+            level: self.level.clone(),
+        });
+    }
+
+    /// True when the window has the values that the chosen profile gave.
+    fn keeps(&self, chosen: &ChosenProfile) -> bool {
+        (self.start, &self.model, &self.level) == (chosen.start, &chosen.model, &chosen.level)
+    }
+
+    /// The index of the profile that the start uses. `None`: no profile, or
+    /// the operator changed one of its values.
+    pub fn profile_index(&self) -> Option<usize> {
+        let chosen = self.chosen.as_ref()?;
+        self.keeps(chosen).then_some(chosen.index)
+    }
+
+    /// The profile that the start uses.
+    pub fn profile(&self) -> Option<&(String, Profile)> {
+        self.profiles.get(self.profile_index()?)
+    }
+
+    /// The name of the chosen profile that does not apply, because the
+    /// operator changed the agent, the model or the effort after it.
+    pub fn left_profile(&self) -> Option<&str> {
+        let chosen = self.chosen.as_ref().filter(|chosen| !self.keeps(chosen))?;
+        self.profiles
+            .get(chosen.index)
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// The definition and the model list of the agent of `profile`, for its
+    /// check.
+    fn profile_agent(&self, profile: &Profile) -> (Option<AgentTraits<'_>>, KnownModels<'_>) {
+        match self.agents.iter().find(|agent| agent.id == profile.agent) {
+            Some(agent) => (Some(agent.traits()), agent.models.known()),
+            None => (None, Err(NotChecked::NoModelList)),
+        }
+    }
+
+    /// The check of the profile that the start uses.
+    pub fn profile_check(&self) -> Option<ProfileCheck> {
+        let (_, profile) = self.profile()?;
+        let (agent, models) = self.profile_agent(profile);
+        Some(profile.check(agent, models))
+    }
+
+    /// The start with the profile, or why the profile cannot start.
+    fn profile_start(&self) -> Option<Result<ProfileStart, ProfileError>> {
+        let (name, profile) = self.profile()?;
+        let (agent, models) = self.profile_agent(profile);
+        Some(profile.start(name, agent, models))
+    }
+
     /// The choices of the model field: the default, the setting
-    /// `agents.<id>.model` when the list does not have it, then the list of
-    /// the agent CLI. With a filter, only the choices that match it.
+    /// `agents.<id>.model` and the model of the chosen profile when the list
+    /// does not have them, then the list of the agent CLI. With a filter, only the choices that match it.
     pub fn models(&self) -> Vec<ModelOption<'_>> {
         let Some(agent) = self.agent().filter(|agent| agent.takes_model) else {
             return Vec::new();
         };
         let entries = agent.models.entries();
-        let setting = agent.model.as_deref();
-        let setting = setting.filter(|model| entries.iter().all(|entry| entry.value != *model));
+        let missing = |model: &&str| entries.iter().all(|entry| entry.value != *model);
+        let setting = agent.model.as_deref().filter(missing);
+        let chosen = self.chosen.as_ref().filter(|p| p.start == self.start);
+        let of_profile = chosen
+            .and_then(|chosen| chosen.model.as_deref())
+            .filter(missing)
+            .filter(|model| setting != Some(*model));
         let filter: Vec<String> = self
             .filter
             .value()
@@ -282,11 +387,16 @@ impl StartForm {
             .map(str::to_lowercase)
             .collect();
         std::iter::once(ModelOption::DEFAULT)
-            .chain(setting.map(|model| ModelOption {
-                value: Some(model),
-                name: model,
-                description: None,
-            }))
+            .chain(
+                setting
+                    .into_iter()
+                    .chain(of_profile)
+                    .map(|model| ModelOption {
+                        value: Some(model),
+                        name: model,
+                        description: None,
+                    }),
+            )
             .chain(entries.iter().map(ModelOption::of))
             .filter(|option| option.matches(&filter))
             .collect()
@@ -328,7 +438,7 @@ impl StartForm {
     /// come the levels. A level that the selected model does not have gives
     /// the default. `None`: a terminal, or the setting `agents.<id>.effort`
     /// has a level that the agent does not have and the operator did not
-    /// select an effort.
+    /// select an effort, or no list has the level of the profile.
     pub fn effort(&self) -> Option<usize> {
         let agent = self.agent()?;
         let Some(level) = &self.level else {
@@ -336,6 +446,7 @@ impl StartForm {
         };
         match self.efforts().iter().position(|l| l == level) {
             Some(index) => Some(index + 1),
+            None if self.profile_index().is_some() => None,
             None if self.model_efforts().is_none() && agent.effort.as_ref() == Some(level) => None,
             None => Some(0),
         }
@@ -372,6 +483,11 @@ impl StartForm {
             StartField::Start => {
                 let count = self.agents.len() + usize::from(self.has_terminal());
                 self.select_start(cycle(self.start, count));
+            }
+            StartField::Profile => {
+                let index = self.profile_index().map_or(0, |index| index + 1);
+                let next = cycle(index, self.profiles.len() + 1);
+                self.select_profile(next.checked_sub(1));
             }
             StartField::Model => {
                 let models = self.models();
@@ -500,7 +616,8 @@ impl StartForm {
     }
 
     /// The choices of an agent start. A model, an effort, a directory or a
-    /// branch that is the default value gives `None`.
+    /// branch that is the default value gives `None`. A profile always gives
+    /// its three values, so no setting can replace one.
     fn choice(&self) -> StartChoice {
         let worktree = (self.chooses_worktree() && self.worktree != self.worktree_default)
             .then_some(self.worktree);
@@ -509,19 +626,30 @@ impl StartForm {
             .then(|| branch.to_owned());
         let values = self.values.clone().ok().filter(|_| self.has_branch());
         let values = values.unwrap_or_default();
+        let (agent, model, effort) = match self.profile_start() {
+            Some(Ok(start)) => (Some(start.agent), Some(start.model), Some(start.effort)),
+            _ => {
+                let agent = self.agent().map(|agent| agent.id.clone());
+                (agent, self.model_choice(), self.effort_choice())
+            }
+        };
         StartChoice {
             worktree,
-            agent: self.agent().map(|agent| agent.id.clone()),
+            agent,
             branch,
             no_prompt: !self.prompt && self.row() != StartRow::Project,
-            model: self.model_choice(),
-            effort: self.effort_choice(),
+            model,
+            effort,
             stage_confirmed: self.promote && values.promotion.is_some(),
             values,
             unlock: self.unlock,
         }
     }
 }
+
+/// The message for a start with a profile before the model list is there.
+const PROFILE_WAITS: &str =
+    "bdm loads the model list to check the profile. Press Enter again in a moment.";
 
 /// True for a character of a branch name that the operator can choose.
 fn is_branch_char(c: char) -> bool {
@@ -639,6 +767,14 @@ impl App {
             field: StartField::Start,
             agents,
             start,
+            start_default: start,
+            profiles: self
+                .project
+                .routing
+                .allowed()
+                .map(|(name, profile)| (name.to_owned(), profile.clone()))
+                .collect(),
+            chosen: None,
             model: None,
             filter: Input::default(),
             level: None,
@@ -748,7 +884,9 @@ impl App {
     /// a live agent, the start confirmation follows and keeps the choices.
     /// A branch that is not valid keeps the window open on the branch field.
     /// A filter without a match keeps it open on the model field, because the
-    /// window does not show the selected model.
+    /// window does not show the selected model. A profile that cannot start
+    /// keeps it open on the profile field, and so does a profile before the
+    /// model list arrives or fails.
     fn submit_start(&mut self, mut form: StartForm, cmds: &mut Vec<Cmd>) -> Option<Overlay> {
         if form.has_branch() && form.session_name().is_none() {
             let branch = form.typed_branch().to_owned();
@@ -767,6 +905,19 @@ impl App {
         if form.filter_fails() {
             let text = no_model_text(form.filter.value());
             self.flash(Level::Error, text);
+            return Some(Overlay::StartForm(Box::new(form)));
+        }
+        let refused = match form.profile_start() {
+            Some(Err(error)) => Some((Level::Error, format!("Cannot start: {error}"))),
+            // The load has a time limit, so the wait is short.
+            Some(Ok(start)) if start.not_checked == Some(NotChecked::ListLoading) => {
+                Some((Level::Info, PROFILE_WAITS.to_owned()))
+            }
+            _ => None,
+        };
+        if let Some((level, text)) = refused {
+            self.flash(level, text);
+            form.field = StartField::Profile;
             return Some(Overlay::StartForm(Box::new(form)));
         }
         if form.picked.is_some() {

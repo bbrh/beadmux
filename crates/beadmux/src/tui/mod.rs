@@ -101,6 +101,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         agent: config.agent.clone(),
         delegate: config.delegate.clone(),
         promote: config.promote.clone(),
+        routing: config.routing.clone(),
     };
     let mut app = App::new(AppInit {
         workspace: label,

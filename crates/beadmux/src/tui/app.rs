@@ -22,6 +22,7 @@ use beadmux_core::merged::host_branch;
 use beadmux_core::pr_list::{self, MergedPullRequest, OpenPullRequest};
 use beadmux_core::promote::{PromoteConfig, StartValues};
 use beadmux_core::root_pull::RootPullOffer;
+use beadmux_core::routing::{AgentTraits, KnownModels, NotChecked, RoutingConfig};
 use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
 };
@@ -877,6 +878,8 @@ pub struct ProjectInfo {
     pub delegate: DelegateConfig,
     /// The `[promote]` settings, for the bead form and the Details view.
     pub promote: PromoteConfig,
+    /// The `[routing]` settings, for the profiles of the start window (8.36).
+    pub routing: RoutingConfig,
 }
 
 /// The selected row of a section above the beads: the project section or
@@ -1228,6 +1231,15 @@ impl AgentChoice {
             })
             .collect()
     }
+
+    /// What the definition tells about the model and the effort, for the
+    /// check of a profile.
+    pub fn traits(&self) -> AgentTraits<'_> {
+        AgentTraits {
+            takes_model: self.takes_model,
+            efforts: &self.efforts,
+        }
+    }
 }
 
 /// The models of an agent in the start window. The list comes from the agent
@@ -1251,6 +1263,16 @@ impl ModelList {
         match self {
             Self::Loaded(entries) => entries,
             _ => &[],
+        }
+    }
+
+    /// The models for the check of a profile, or why there is no list.
+    pub fn known(&self) -> KnownModels<'_> {
+        match self {
+            Self::Loaded(entries) => Ok(entries),
+            Self::Unsupported => Err(NotChecked::NoModelList),
+            Self::NotLoaded | Self::Loading => Err(NotChecked::ListLoading),
+            Self::Failed(_) => Err(NotChecked::ListFailed),
         }
     }
 }

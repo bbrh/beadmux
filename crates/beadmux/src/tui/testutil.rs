@@ -9,6 +9,7 @@ use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind, TreeSort};
 use beadmux_core::config::{AgentSection, DelegateConfig, PanelView, PrScope, UiConfig};
 use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
 use beadmux_core::promote::PromoteConfig;
+use beadmux_core::routing::{Profile, RoutingConfig};
 use beadmux_core::runtime::SessionView;
 use beadmux_core::terminal::{TerminalDir, TerminalView};
 use beadmux_core::{
@@ -230,6 +231,7 @@ pub fn init(width: u16, height: u16) -> AppInit {
             agent: AgentSection::default(),
             delegate: DelegateConfig::default(),
             promote: PromoteConfig::default(),
+            routing: RoutingConfig::default(),
         },
         tools: ToolReport {
             bd: ToolState::Ok("1.0.5".to_owned()),
@@ -260,6 +262,22 @@ pub fn init(width: u16, height: u16) -> AppInit {
         window: None,
         // The Deployments tests give a link.
         deployments: None,
+    }
+}
+
+/// The section `[routing]` with these profiles: name, agent, model, effort.
+pub fn routing(profiles: &[(&str, &str, &str, &str)]) -> RoutingConfig {
+    let profiles = profiles.iter().map(|(name, agent, model, effort)| {
+        let profile = Profile {
+            agent: (*agent).to_owned(),
+            model: (*model).to_owned(),
+            effort: (*effort).to_owned(),
+        };
+        ((*name).to_owned(), profile)
+    });
+    RoutingConfig {
+        profiles: profiles.collect(),
+        ..RoutingConfig::default()
     }
 }
 
