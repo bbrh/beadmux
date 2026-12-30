@@ -1229,7 +1229,7 @@ mod tests {
         );
         assert!(codex.hooks.is_empty());
         assert_eq!(codex.epic_prompt, None);
-        assert_eq!(codex.pane_rules.len(), 3);
+        assert_eq!(codex.pane_rules.len(), 4);
         assert_eq!(
             AgentDef::builtin("opencode")
                 .unwrap()

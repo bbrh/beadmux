@@ -1623,7 +1623,7 @@ Their rules come from real pane captures
 | Status | Codex 0.170.0 | OpenCode 1.18.3 |
 | --- | --- | --- |
 | `Running` | `esc to interrupt` | `esc interrupt` |
-| `Waiting` | `would you like to run the following command?` and the other approval questions, `press enter to confirm or esc to cancel`, `answer the questions to continue`, and the start dialogs `trust this folder?`, `hooks need review` and `skip until next version` | `permission required`, `allow once`, and the update dialog |
+| `Waiting` | `would you like to run the following command?` and the other approval questions, `press enter to confirm or esc to cancel`, `answer the questions to continue`, and the start dialogs `trust this folder?`, `hooks need review` and `skip until next version`. Also `1. open restricted` together with `2. ` in the last 5 lines (0.180.0) | `permission required`, `allow once`, and the update dialog |
 | `Idle` | `? for shortcuts`, `ask codex to do anything` | `ctrl+p commands` |
 
 The `Running` rule comes first. Its text shows only while a turn runs, and
@@ -1635,6 +1635,17 @@ lines (`last_lines = 200` on the rule) and needs three texts of the dialog:
 alternate screen. Without hooks, a change of status shows at the next
 monitor tick, so it can take up to 1 second. The Claude Code fixtures, for
 example the exit screen, do not match the Codex rules.
+
+Codex shows a "Folder access" dialog with the choice "1. Open restricted" at
+each sandboxed start and resume, because `bdm` marks the working directory as
+untrusted (8.13). The dialog has no "Trust this folder?" question, so it has
+its own `Waiting` rule. The rule needs the first two choices in the last 5
+lines that are not empty (`last_lines = 5`). A reply can quote the dialog,
+but the input area below the reply fills these lines. A narrow or low pane
+wraps or cuts the key line of the dialog, so the rule does not use it. `bdm`
+does not answer the dialog: `bdm wait` gives `waiting`, and `bdm send`
+refuses the prompt. Codex can show its idle screen for some seconds before
+the dialog. During this time the status is `Idle`.
 
 Each `SessionView` also has the time of the last agent activity
 (`last_activity`): the newest of the run start, the end of the session and
