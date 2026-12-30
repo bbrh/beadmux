@@ -100,6 +100,10 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             None
         }
         Overlay::BeadForm(form) => super::form::render(app, form, area, buf),
+        Overlay::Capacity(window) => {
+            super::capacity::render(window, area, buf);
+            None
+        }
         Overlay::Decisions(inbox) => super::decisions::render(app, inbox, area, buf),
         Overlay::Queue(window) => {
             super::queue::render(app, window, area, buf);

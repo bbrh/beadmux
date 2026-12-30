@@ -46,8 +46,11 @@ Codex.
   them on the host.
 - The Bash commands cannot read the home directory. They can read the
   project, `~/.gitconfig`, `~/.config/git`, `~/.cargo` and `~/.rustup`. They
-  can also read the `bdm` program and `<data>/pool`, the files of the slot of
-  [`bdm heavy`](guide.md#heavy-commands). They cannot write these files.
+  can also read the `bdm` program, `<data>/pool`, the files of the slot of
+  [`bdm heavy`](guide.md#heavy-commands), and `<data>/capacity`, the last usage
+  limits for [`bdm capacity`](capacity.md). They cannot write these files. The other
+  directories of `bdm` stay closed, also `<data>/capacity-work` with the locks and
+  the session ids of Claude Code.
   `scripts/heavy-slot-probe.sh` checks the slot in the sandbox.
   When the `bd` program is below the home directory, for example
   `~/.local/bin/bd`, they can also read the program file and the targets of

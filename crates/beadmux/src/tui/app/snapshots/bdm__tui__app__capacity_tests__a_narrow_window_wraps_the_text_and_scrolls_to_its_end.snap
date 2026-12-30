@@ -1,0 +1,20 @@
+---
+source: crates/beadmux/src/tui/app/capacity_tests.rs
+expression: first
+---
+"╭ beads · demo · 7 open · 2 agents ────╮"
+"│ ╭ Capacity · asking Codex… ────────╮ │"
+"│ │ Sampled at 2026-12-30T10:20:00Z  │ │"
+"│ │                                  │ │"
+"│ │ Claude Code                      │ │"
+"│ │   last read 2m ago               │ │"
+"│ │   limit account                  │ │"
+"│ │     5-hour window: RESET 10m     │ │"
+"│ │     ago, the use since then is   │ │"
+"│ │     not known                    │ │"
+"│ │     7-day window: current, 2m    │ │"
+"│ │     old: 41.3% used, 58.7% left, │ │"
+"│ │     resets in 4d                 │ │"
+"├─│     (2027-01-03T14:30:00Z)       │─┤"
+"│ ╰────────────────────── ↓ 36 more ─╯ │"
+"╰──────────────────────────────────────╯"

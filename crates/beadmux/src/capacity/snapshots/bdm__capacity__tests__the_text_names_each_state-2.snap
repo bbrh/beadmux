@@ -1,0 +1,16 @@
+---
+source: crates/beadmux/src/capacity/tests.rs
+expression: plain_text(&empty())
+---
+Sampled at 2026-12-30T10:20:00Z
+
+Claude Code
+  no values: no agent gave its limits yet (never read)
+
+Codex
+  no values: the agent is not logged in (last read 1m ago)
+
+Agent sessions that work now
+  not known: bdm found no beads workspace here
+
+The limits are for the full account of each login: other projects and machines use them too. The sessions are a count, not a part of the limits.

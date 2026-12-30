@@ -1,4 +1,5 @@
 mod brief;
+mod capacity;
 mod cli;
 mod context;
 mod delegate;

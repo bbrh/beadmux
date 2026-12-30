@@ -65,6 +65,8 @@ pub struct SlotUser {
     pub session: String,
     /// The workspace of the session.
     pub project: String,
+    /// The id of the agent definition, for example `claude`.
+    pub agent: String,
 }
 
 /// The agent sessions in `panes` that use a slot, of all projects. A project
@@ -79,7 +81,7 @@ pub fn slot_users(
     let mut users: Vec<SlotUser> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for pane in panes {
-        let (Some(project), Some(_)) = (&pane.project, &pane.agent) else {
+        let (Some(project), Some(agent)) = (&pane.project, &pane.agent) else {
             continue;
         };
         // The first pane of a session is the pane of the agent.
@@ -101,6 +103,7 @@ pub fn slot_users(
             users.push(SlotUser {
                 session: pane.session_name.clone(),
                 project: project.clone(),
+                agent: agent.clone(),
             });
         }
     }
@@ -454,6 +457,7 @@ mod tests {
         SlotUser {
             session: session.to_owned(),
             project: project.to_owned(),
+            agent: "codex".to_owned(),
         }
     }
 

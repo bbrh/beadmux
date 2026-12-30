@@ -743,6 +743,30 @@ bdm slots --json
   queue when the machine is full.
 - On macOS, `bdm` does not check the memory.
 
+## The usage limits
+
+`bdm capacity` shows the usage limits of Claude Code and Codex: the used and the
+remaining part of each window, its reset time and the age of the value. In the TUI,
+press `%`:
+
+```sh
+bdm capacity
+bdm capacity --json
+```
+
+- The limits are for the full account of each login. Other projects and other
+  machines use them too.
+- Below the limits, you see how many agent sessions work in this project and on this
+  machine. This is a count, not a part of the limits.
+- `STALE`, `AGE NOT KNOWN`, `RESET` and `MISSING` tell that a value is not fresh or
+  not known. This never means that capacity is free. `LIMIT REACHED` tells that
+  nothing is left.
+- `bdm` asks Codex for new values. Claude Code gives its values while its sessions in
+  `bdm` work.
+- The command only reads. Each agent can run it.
+
+[capacity.md](capacity.md) explains each value and the JSON form.
+
 ## Heavy commands
 
 Builds and tests of several agents at the same time can overload the machine.
@@ -1457,6 +1481,7 @@ bdm queue remove <bead-id>      # Remove a bead from the queue (alias rm; an age
 bdm queue approve <bead-id>...  # Approve the entries of agents (only the operator)
 bdm queue pause                 # Pause the queue (bdm queue resume continues it; only the operator)
 bdm slots                       # Show if the machine has room for one more agent (--json)
+bdm capacity                    # Show the usage limits of Claude Code and Codex, and the agents that work (--json, --cached)
 bdm heavy -- <command>          # Run a build or a test in the one slot of the machine (exit 75: it did not run, try again later)
 bdm resources                   # Show the memory, swap, CPU and disk of the machine and the past OOM kills (--json)
 bdm beads                       # Show the number of beads of each status: ready, in progress, blocked, open, deferred, closed (--json)

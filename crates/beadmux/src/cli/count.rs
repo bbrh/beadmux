@@ -128,6 +128,7 @@ fn rule(command: &Command) -> Rule {
         | Command::PullRoot { .. }
         | Command::Hook { .. }
         | Command::StatusLine { .. }
+        | Command::Capacity { .. }
         | Command::AgentExec { .. }
         | Command::RunChecks => Never,
     }

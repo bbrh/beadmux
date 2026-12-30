@@ -111,6 +111,7 @@ fn hint_set(app: &App) -> Hints {
         }
         Some(Overlay::Decisions(_)) => keymap::DECISIONS_HINTS,
         Some(Overlay::Queue(ref window)) => return queue_hints(app, window),
+        Some(Overlay::Capacity(_)) => keymap::CAPACITY_HINTS,
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
         Some(Overlay::StartForm(ref form)) if form.field == StartField::Branch => {
             keymap::START_BRANCH_HINTS

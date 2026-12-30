@@ -163,6 +163,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "Open the queue: the beads that bdm starts next",
                 When::Always,
             ),
+            (
+                "%",
+                "Show the usage limits of Claude Code and Codex",
+                When::Always,
+            ),
         ],
     ),
     (
@@ -641,6 +646,10 @@ pub const QUEUE_APPROVE_HINTS: &[(&str, &str)] =
 
 /// The hints of the question before the removal of an entry of the queue.
 pub const QUEUE_REMOVE_HINTS: &[(&str, &str)] = &[("y", "remove"), ("n", "cancel")];
+
+/// The hints of the Capacity window (`%`).
+pub const CAPACITY_HINTS: &[(&str, &str)] =
+    &[("j k", "scroll"), ("PgUp PgDn", "page"), ("esc", "close")];
 
 /// The hints of the input line of the decision inbox.
 pub const DECISION_PROMPT_HINTS: &[(&str, &str)] = &[("⏎", "send"), ("esc", "back")];

@@ -96,8 +96,8 @@
 ## The usage limits
 
 `bdm` records how much of the usage limits of Claude Code and Codex is used. It
-sends no prompt for this, and it stores no account data. No command shows the
-values yet.
+sends no prompt for this, and it stores no account data. `bdm capacity` and the key
+`%` show the values: see [capacity.md](capacity.md).
 
 - **Claude Code** gives its limits to its status line command. Thus each Claude
   Code session of `bdm` gets the command `bdm status-line`. It records the limits

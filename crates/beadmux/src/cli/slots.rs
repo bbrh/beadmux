@@ -145,6 +145,7 @@ mod tests {
             agents: vec![SlotUser {
                 session: "bdm-x-1".to_owned(),
                 project: "/p/.beads".to_owned(),
+                agent: "claude".to_owned(),
             }],
             project: "/p/.beads".to_owned(),
             starting: 1,

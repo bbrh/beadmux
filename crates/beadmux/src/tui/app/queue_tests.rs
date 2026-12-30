@@ -60,6 +60,7 @@ fn room(used: usize) -> Room {
     let agent = |n: usize| SlotUser {
         session: format!("bdm-y-{n}"),
         project: "/other/.beads".to_owned(),
+        agent: "claude".to_owned(),
     };
     Room {
         agents: (0..used).map(agent).collect(),

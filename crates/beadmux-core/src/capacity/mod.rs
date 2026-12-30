@@ -7,6 +7,7 @@
 //! | [`status_line`] | The setting that makes Claude Code run `bdm status-line`. |
 //! | [`codex`] | The answer of `codex app-server`: parse, and the bounded probe. |
 //! | `cache` | The files. |
+//! | `report` | The snapshot with the agents that work now. |
 //!
 //! [`snapshot`] only reads the cache, so it also works where no provider and
 //! no login is available. [`refresh`] asks Codex. Nothing asks Claude Code:
@@ -18,6 +19,7 @@
 mod cache;
 pub mod claude;
 pub mod codex;
+mod report;
 pub mod status_line;
 
 use std::fmt;
@@ -25,10 +27,13 @@ use std::fmt;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::error::Result as CoreResult;
+use crate::fsutil::blocking;
 use crate::paths::Paths;
 use crate::resources::{time_text, utc_seconds};
 use cache::{CachedLimit, CachedWindow, Record, Sample};
 pub use codex::{Refresh, refresh};
+pub use report::{Report, WorkerCount, Workers};
 
 /// The version of the JSON form. A new field does not change it. A removed
 /// field or a new meaning does.
@@ -98,6 +103,15 @@ pub enum Reason {
     Malformed,
     ToolError,
     CacheUnreadable,
+    /// The agents that work: the directory has no beads workspace.
+    NoProject,
+    /// The agents that work: tmux does not work.
+    NoTmux,
+    /// The agents that work: the process cannot write the data directory, so
+    /// it cannot take the lock of the count.
+    NoAccess,
+    /// The agents that work: another error of the count.
+    CountFailed,
 }
 
 impl fmt::Display for Reason {
@@ -116,6 +130,12 @@ impl fmt::Display for Reason {
             Self::Malformed => "bdm cannot read the answer of the agent program",
             Self::ToolError => "the agent program failed",
             Self::CacheUnreadable => "bdm cannot read its stored limits",
+            Self::NoProject => "bdm found no beads workspace here",
+            Self::NoTmux => "tmux does not work",
+            Self::NoAccess => {
+                "bdm cannot write its data directory here, for example in the sandbox of an agent"
+            }
+            Self::CountFailed => "bdm cannot count the agents",
         })
     }
 }
@@ -243,6 +263,9 @@ pub struct LimitGroup {
     /// The provider said that this limit is reached. `false`: it did not say
     /// so.
     pub reported_reached: bool,
+    /// By the last sample, nothing is left: `reported_reached`, or a window
+    /// with all of its use. `false` does not mean that capacity is available.
+    pub exhausted: bool,
     /// For Codex, only the windows in its answer. Nothing is known about
     /// another window: this is no error, and no free capacity.
     pub windows: Vec<Window>,
@@ -254,6 +277,9 @@ pub struct Window {
     pub state: WindowState,
     /// `None` after a reset. A spend limit can be above 100.
     pub used_percent: Option<f64>,
+    /// 100 less `used_percent`, and not below 0. As good as `used_percent`:
+    /// look at `state`.
+    pub remaining_percent: Option<f64>,
     pub duration_minutes: Option<u64>,
     /// In the past for [`WindowState::Reset`].
     #[serde(serialize_with = "optional_utc_seconds")]
@@ -263,6 +289,21 @@ pub struct Window {
     #[serde(serialize_with = "optional_utc_seconds")]
     pub observed_at: Option<DateTime<Utc>>,
     pub age_seconds: Option<u64>,
+}
+
+impl Window {
+    /// The last value says that nothing is left. Not known after a reset.
+    pub fn exhausted(&self) -> bool {
+        self.used_percent.is_some_and(|used| used >= 100.0)
+    }
+}
+
+/// Fails when this process cannot store limits, for example in the sandbox of
+/// an agent. Then [`refresh`] cannot work, and nobody can count the agents
+/// ([`crate::slots`]): use only [`snapshot`].
+pub async fn check_writable(paths: &Paths) -> CoreResult<()> {
+    let paths = paths.clone();
+    blocking(move || cache::check_writable(&paths)).await
 }
 
 /// The stored limits of all providers at the time `now`. It starts no program
@@ -392,6 +433,7 @@ fn group(
             kind,
             state: WindowState::Missing,
             used_percent: None,
+            remaining_percent: None,
             duration_minutes: None,
             resets_at: None,
             observed_at: None,
@@ -402,6 +444,7 @@ fn group(
         id: limit.id,
         name: limit.name,
         reported_reached: limit.reached,
+        exhausted: limit.reached || windows.iter().any(Window::exhausted),
         windows,
     }
 }
@@ -418,6 +461,7 @@ fn window(cached: &CachedWindow, now: DateTime<Utc>, path: &str, missing: &mut M
     };
     if state == WindowState::Reset {
         missing.add(format!("{path}.used_percent"), Reason::WindowReset);
+        missing.add(format!("{path}.remaining_percent"), Reason::WindowReset);
     }
     if cached.duration_minutes.is_none() {
         missing.add(format!("{path}.duration_minutes"), Reason::NotGiven);
@@ -430,15 +474,22 @@ fn window(cached: &CachedWindow, now: DateTime<Utc>, path: &str, missing: &mut M
         missing.add(format!("{path}.observed_at"), Reason::UnknownAge);
         missing.add(format!("{path}.age_seconds"), Reason::UnknownAge);
     }
+    let used_percent = (state != WindowState::Reset).then_some(cached.used_percent);
     Window {
         kind: cached.kind,
         state,
-        used_percent: (state != WindowState::Reset).then_some(cached.used_percent),
+        used_percent,
+        remaining_percent: used_percent.map(remaining),
         duration_minutes: cached.duration_minutes,
         resets_at: cached.resets_at,
         observed_at,
         age_seconds: observed_at.map(|time| age(time, now)),
     }
+}
+
+/// Rounded, so that 100 - 99.7 gives 0.3.
+fn remaining(used: f64) -> f64 {
+    ((100.0 - used).max(0.0) * 1e6).round() / 1e6
 }
 
 fn age(from: DateTime<Utc>, now: DateTime<Utc>) -> u64 {

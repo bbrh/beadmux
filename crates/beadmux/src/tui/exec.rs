@@ -46,6 +46,7 @@ use super::input::{AgentInput, Batch, batches};
 use super::queue;
 use super::screen;
 use crate::brief;
+use crate::capacity;
 use crate::cli::agent::PaneSize;
 use crate::cli::{find_caller, session_caller};
 use crate::context::{AgentCli, check_agent_start, project_root_of, workspace_bd};
@@ -757,6 +758,25 @@ impl Executor {
                 });
             }
             Cmd::Queue(request) => self.run_queue(request),
+            Cmd::ReadCapacity => {
+                let (paths, runtime) = (self.delegate.paths.clone(), self.runtime.clone());
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let workers = capacity::workers(runtime.as_ref()).await;
+                    let _ = tx.send(match capacity::read(&paths, workers).await {
+                        Ok(report) => Msg::Capacity(Box::new(report)),
+                        Err(e) => Msg::ActionFailed(format!("Cannot read the usage limits: {e:#}")),
+                    });
+                });
+            }
+            Cmd::RefreshCapacity => {
+                let (paths, config) = (self.delegate.paths.clone(), self.delegate.config.clone());
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    capacity::refresh(&paths, &config).await;
+                    let _ = tx.send(Msg::CapacityRefreshed);
+                });
+            }
             Cmd::Decision(action) => {
                 let (bd, tx) = (self.bd.clone(), self.tx.clone());
                 let root = self.project_root.clone();
