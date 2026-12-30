@@ -738,7 +738,7 @@ pub(super) async fn ask(
     Ok(is_yes(&answer))
 }
 
-fn is_yes(answer: &str) -> bool {
+pub(super) fn is_yes(answer: &str) -> bool {
     matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
 }
 

@@ -15,7 +15,7 @@ use std::fs::{self, DirBuilder, Permissions};
 use std::io::ErrorKind;
 use std::ops::RangeInclusive;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::NaiveDate;
@@ -221,19 +221,27 @@ impl UsageStore {
         Ok(Some(serde_json::from_slice(&bytes).map_err(damaged)?))
     }
 
+    /// If there is something for [`UsageStore::reset`] to remove.
+    pub fn has_data(&self) -> Result<bool> {
+        for path in [self.data_file(), self.dir.join(DAMAGED_FILE)] {
+            if path.try_exists().map_err(io_err("read", &path))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Removes all counts and all measured days, also a damaged file and the
     /// file of a newer `bdm`. The measurement starts again at the next save.
     /// Returns `false` when there was no data. It does not change the setting.
     pub fn reset(&self) -> Result<bool> {
-        let exists = |path: &Path| path.try_exists().map_err(io_err("read", path));
-        if !exists(&self.dir)? {
+        if !self.dir.try_exists().map_err(io_err("read", &self.dir))? {
             return Ok(false);
         }
         let _lock = self.lock()?;
-        let (data, damaged) = (self.data_file(), self.dir.join(DAMAGED_FILE));
-        let had_data = exists(&data)? || exists(&damaged)?;
-        remove_optional(&data)?;
-        remove_optional(&damaged)?;
+        let had_data = self.has_data()?;
+        remove_optional(&self.data_file())?;
+        remove_optional(&self.dir.join(DAMAGED_FILE))?;
         self.remove_temp_files()?;
         Ok(had_data)
     }

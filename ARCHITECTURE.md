@@ -231,7 +231,7 @@ beadmux/
 │   └── beadmux/                # the binary bdm
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, slots, heavy, doctor, hook, agent-exec, run-checks; count.rs has the usage rule of each command (8.34)
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, slots, heavy, usage, doctor, hook, agent-exec, run-checks; count.rs has the usage rule of each command, and usage.rs the report (8.34)
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
 │           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
@@ -7346,7 +7346,7 @@ before `Cmd::Quit` are not lost.
 | `Success` | The exit status is 0. The options select the feature. | Most commands. |
 | `End` | The command ends without an error, with each exit status. | `doctor`. |
 | `Reported` | The code of the command records it, because the exit status does not tell the result: a cancelled question also gives 0, and the directory of the new agent selects the feature. | `start`, `attach`, `send`, `stop`, `resume`, `remove`, `paths`, `promote`, `heavy`, some commands of `queue` and `delegate`. |
-| `Never` | None. The command also does not mark the day. | The internal commands and the commands for agents. |
+| `Never` | None. The command also does not mark the day. | The internal commands, the commands for agents, `usage` and `usage reset`. |
 
 - One run of a command gives at most one use of each feature, also for some beads.
 - `cli::main` makes one `Count` before the command and calls `Count::end` after it.
@@ -7396,6 +7396,56 @@ a gap and not a zero. `bdm` does not change the file of a newer version.
 measured days and the damaged file. Both work also with the collection off. A
 change of the setting removes nothing. Nothing here uses the network, `bd`, git or
 tmux.
+
+**The report** (`cli/usage.rs`). `bdm usage [--days N] [--unused]` runs before the
+log and the tokio runtime, as `resources` does. It needs no workspace, starts no
+program, takes no lock and writes no file. It reads only the global configuration and
+the usage file. It is also permitted for an agent session and in a pipe.
+
+- The period is the last N days with today, 30 by default. N is from 1 to
+  `KEPT_DAYS`.
+- The rows come from `Feature::ALL`, so a feature without a use has a row. The order
+  is active days, uses, name.
+- `USED ON` is `active_days` of `measured_days` of the feature. So a zero always shows
+  how long `bdm` measured it, and a new feature shows its shorter time.
+- A feature with `measured_days == 0` has no row. A list below the table names it as
+  unknown. `PASSIVE` is a second list, with the reasons.
+- The head has the measured days, their first and last day and the days without a
+  measurement, at most the 5 newest gaps. Without a measured day in the period, there
+  is no table.
+- A condition of `Availability::When` is a numbered note, because many features have
+  the same one. The table has less than 100 columns.
+- `--unused` has only the features with `measured_days > 0` and no use, and without
+  the list of `PASSIVE`.
+- A damaged file and a file of a newer version give an error and the exit status 1.
+  An error of the configuration makes only the state of the collection unknown.
+- The report gives no advice to remove a feature.
+
+`bdm usage reset` asks on a terminal. Without a terminal, it needs `--yes`. The data is
+of the operator, so an agent session (`session_caller`) gets an error. This is a guard
+against a mistake and not a security limit. The reset does not change the setting. A
+TUI that is open keeps the setting of its start: it measures today again at its next
+save, with the uses that were not in the file. The command tells this.
+
+**To add a feature, a key, a mouse target or a command:**
+
+1. A new feature: add one line to `Feature` in `catalog.rs`, with the rule as its
+   comment, a new id, a name without a key, and the availability. For an action that
+   exists by another route, use the feature of this route. An element that only shows
+   goes into `PASSIVE` with the reason.
+2. An action of the TUI: call `App::used` where the action takes effect, or send
+   `Msg::ActionUsed` from the executor. Do not count in the code of the key.
+3. A key: add its row of the help to `KEYS` in `tui/app/usage_tests.rs`, or its hint to
+   `INBOX` or `HISTORY`. A mouse target: add it to `click_policy`. Use `NotCounted` with
+   a reason for a move or a cancel.
+4. A command: add it to `COMMANDS` in `catalog.rs` with its features, or with the reason
+   why it never counts. Then add its rule to `rule()` in `cli/count.rs`. With
+   `Reported`, the code of the command calls `Recorder::record`.
+5. A feature without a key goes into `ONLY_COMMANDS` in `usage_tests.rs`.
+
+The tests and the compiler name each command, key of the help and mouse target
+without a policy. A key that is not in the help is not visible to them. Two tests add
+an unknown command and an unknown key, and check that the audit finds them.
 
 ## 9. TUI
 
@@ -9290,8 +9340,9 @@ escape applies to the system prompt of a project session.
 | Unit | The agent slots (8.33): the sign for a finished agent, the count, each reason, and starts at the same time. | Temporary directories and pane values. No tmux. |
 | Unit | The usage counts (8.34): the collection off, a project file, the day boundary, a day without an action, a new feature, the limit of days, a reset, writers at the same time, a busy lock, a storage that does not work, a damaged file, a newer version, the content and the modes of the files, and the ids of the catalog. | Temporary directories and a clock that the test sets. |
 | Unit | The usage counts of the TUI (8.34, `tui/app/usage_tests.rs`, `tui/usage.rs`): the policy of each key and mouse action, one use for each action by key, mouse and batch, failed, cancelled and unavailable actions, the background, text and the input of an agent, the start by an agent, and the saves. | `update` with keys and messages, an executor that answers at once, and temporary directories. The commands of the executor use a fake `tmux` without a server. |
-| Unit | The usage counts of the commands (8.34, `cli/count.rs`): the entry and the rule of each command, and the result of each rule. | The definition of the command line, and temporary directories. |
-| Integration | The usage counts of the commands (8.34, `crates/beadmux/tests/usage.rs`): successful, failed and cancelled commands, a batch, a long attach, pipes, probes and agents, a save that fails or hangs, the same output with and without the counts, and the content of the file. | The binary on a pseudoterminal with a fake `bd`, a fake agent and a fake `tmux`. No tmux server. |
+| Unit | The usage counts of the commands (8.34, `cli/count.rs`): the entry and the rule of each command, the result of each rule, and an audit that finds a new command. | The definition of the command line, and temporary directories. |
+| Unit | The usage report (8.34, `cli/usage.rs`): ten uses on one day, three uses on three days, a measured zero, an unmeasured feature, a new feature, the order, the ends of the period, the gaps, the conditions, `--unused`, and no measured day. | Temporary directories and a fixed clock. |
+| Integration | The usage counts of the commands (8.34, `crates/beadmux/tests/usage.rs`): successful, failed and cancelled commands, a batch, a long attach, pipes, probes and agents, a save that fails or hangs, the same output with and without the counts, and the content of the file. The report and the reset: a key of the TUI and a command in one row, no change by an agent, a probe, a hook and the report, no project, no program, a fresh install, the collection off, a damaged file and a newer version. | The binary on a pseudoterminal with a fake `bd`, a fake agent and a fake `tmux`. No tmux server. |
 | Unit | The start of the queue entries (8.30, `queue_starter/tests.rs`): an agent that ends, an idle moment, starts of other processes, little memory, a pause, two TUIs, a failed start, a claim of another person, and a crash before and after the start. | A fake `tmux` script that keeps its sessions in files. No agent and no tmux server. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 | Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |

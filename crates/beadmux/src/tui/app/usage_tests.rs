@@ -329,16 +329,42 @@ fn tui_features() -> BTreeSet<Feature> {
     all
 }
 
-#[test]
-fn each_key_of_the_help_and_of_the_windows_has_a_policy() {
+/// A row of the help: its group, its keys and its condition.
+type HelpRow = (&'static str, &'static str, When);
+
+fn help_rows() -> Vec<HelpRow> {
     let mut help = Vec::new();
     for (group, rows) in HELP {
         help.extend(rows.iter().map(|(keys, _, when)| (*group, *keys, *when)));
     }
-    let policies: Vec<_> = KEYS.iter().map(|(g, k, w, _)| (*g, *k, *w)).collect();
-    for row in &help {
-        assert!(policies.contains(row), "{row:?} has no policy in KEYS");
-    }
+    help
+}
+
+fn policy_rows() -> Vec<HelpRow> {
+    KEYS.iter().map(|(g, k, w, _)| (*g, *k, *w)).collect()
+}
+
+/// The rows of `help` without a policy.
+fn without_policy(help: &[HelpRow]) -> Vec<HelpRow> {
+    let policies = policy_rows();
+    let new = help.iter().filter(|row| !policies.contains(row));
+    new.copied().collect()
+}
+
+#[test]
+fn the_audit_finds_a_new_key() {
+    let mut help = help_rows();
+    // A new key, and a known key with a new condition.
+    let new = [("Agents", "Z", When::Always), ("Beads", "c", When::Always)];
+    help.extend(new);
+    assert_eq!(without_policy(&help), new);
+}
+
+#[test]
+fn each_key_of_the_help_and_of_the_windows_has_a_policy() {
+    let (help, policies) = (help_rows(), policy_rows());
+    let new = without_policy(&help);
+    assert!(new.is_empty(), "these keys have no policy in KEYS: {new:?}");
     assert_eq!(
         policies, help,
         "KEYS has the rows of the help, in its order"

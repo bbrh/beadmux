@@ -384,8 +384,14 @@ enabled = true
 - A day starts at midnight in the time zone of the machine. The file keeps the 366
   newest days on which `bdm` measured.
 - `bdm` ignores `[usage]` in a `.bdm.toml`, with a warning.
-- After a change, restart the TUI. `enabled = false` stops the counts and keeps the
-  data. To clear the data, delete the directory `<data>/usage`.
+- `bdm` counts only your own actions, in a process with stdin, stdout and stderr on a
+  terminal and without `BDM_SESSION`. An agent, a hook, a pipe and a status probe never
+  count. See [the rules](guide.md#what-counts).
+- After a change, restart the TUI.
+- To stop, set `enabled = false`. This keeps the data, and `bdm usage` still shows it.
+- To clear the data, run `bdm usage reset`. This does not change `enabled`.
+
+[The usage report](guide.md#the-usage-report) shows the counts.
 
 ## Notifications
 

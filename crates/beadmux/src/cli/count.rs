@@ -122,7 +122,9 @@ fn rule(command: &Command) -> Rule {
         },
         Command::Slots { .. } => Success(&[Feature::MachineSlots]),
         Command::Resources { .. } => Success(&[Feature::MachineResources]),
-        Command::PullRoot { .. }
+        // A save after a reset would measure the day again.
+        Command::Usage(_)
+        | Command::PullRoot { .. }
         | Command::Hook { .. }
         | Command::AgentExec { .. }
         | Command::RunChecks => Never,
@@ -272,19 +274,41 @@ mod tests {
         extra.iter().map(call).collect()
     }
 
+    /// The commands of `cli` without a policy, and the policies without a
+    /// command.
+    fn audit(cli: &clap::Command) -> (Vec<String>, Vec<String>) {
+        let mut all = Vec::new();
+        walk(cli, "", &mut all);
+        let names: BTreeSet<String> = all.into_iter().map(|(path, _)| path).collect();
+        let known: BTreeSet<String> = COMMANDS.iter().map(|c| c.command.to_owned()).collect();
+        let only = |a: &BTreeSet<String>, b| a.difference(b).cloned().collect();
+        (only(&names, &known), only(&known, &names))
+    }
+
     #[test]
     fn each_command_has_a_policy_and_each_policy_has_a_command() {
-        let names: BTreeSet<String> = commands().into_iter().map(|(path, _)| path).collect();
-        let known: BTreeSet<String> = COMMANDS.iter().map(|c| c.command.to_owned()).collect();
-        let new: Vec<_> = names.difference(&known).collect();
+        let (new, old) = audit(&Cli::command());
         assert!(
             new.is_empty(),
             "these commands have no policy: {new:?}. Add each one to COMMANDS in \
              beadmux-core/src/usage/catalog.rs, with its features or with the reason why it \
              never counts"
         );
-        let old: Vec<_> = known.difference(&names).collect();
         assert!(old.is_empty(), "COMMANDS has unknown commands: {old:?}");
+    }
+
+    #[test]
+    fn the_audit_finds_a_new_command_and_an_old_policy() {
+        let new = |name: &'static str| clap::Command::new(name);
+        let cli = Cli::command()
+            .subcommand(new("new-command").hide(true))
+            .mut_subcommand("queue", |queue| queue.subcommand(new("new-step")));
+        let expected = ["new-command", "queue new-step"].map(str::to_owned);
+        assert_eq!(audit(&cli), (expected.to_vec(), Vec::new()));
+
+        let (new, old) = audit(&clap::Command::new("bdm"));
+        assert!(new.is_empty());
+        assert_eq!(old.len(), COMMANDS.len() - 1);
     }
 
     #[test]
