@@ -103,7 +103,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use beadmux_core::runtime::{CaptureRequest, Runtime, RuntimeOptions};
+    use beadmux_core::runtime::{CaptureRequest, CursorStyle, PaneCursor, Runtime, RuntimeOptions};
     use beadmux_core::{AgentConfig, AgentRegistry, Config, LockProgram, Paths};
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
@@ -247,7 +247,15 @@ sleep 30
                 );
             }
         }
-        assert_eq!(mirror.cursor(), state.cursor);
+        // tmux before 3.6 does not tell the style.
+        let style = state.cursor.style.or(Some(CursorStyle::Default));
+        assert_eq!(
+            mirror.cursor(),
+            PaneCursor {
+                style,
+                ..state.cursor
+            }
+        );
         assert_eq!((state.cursor.x, state.cursor.y), (2, 9));
         // The test screen has the styles that the comparison must see. Row
         // 1 is the echo of the input.

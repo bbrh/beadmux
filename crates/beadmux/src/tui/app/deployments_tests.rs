@@ -145,7 +145,10 @@ fn alt_tab() -> Msg {
 
 fn terminal(app: &App) -> Terminal<TestBackend> {
     let mut term = Terminal::new(TestBackend::new(app.screen.width, app.screen.height)).unwrap();
-    term.draw(|frame| view::render(app, frame)).unwrap();
+    term.draw(|frame| {
+        view::render(app, frame);
+    })
+    .unwrap();
     term
 }
 

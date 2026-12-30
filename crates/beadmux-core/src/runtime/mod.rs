@@ -80,7 +80,7 @@ use beadmux_tmux::{
     CaptureOpts, NewSession, NewShell, OPTION_AGENT, OPTION_BEAD, OPTION_CUSTOM_NAME,
     OPTION_PROJECT, OPTION_TERMINAL, PaneInfo, Tmux, TmuxError,
 };
-pub use beadmux_tmux::{OPTION_WORKDIR, PaneCursor, PaneMouse, PaneState};
+pub use beadmux_tmux::{CursorStyle, OPTION_WORKDIR, PaneCursor, PaneMouse, PaneState};
 use chrono::{DateTime, Utc};
 pub use mirror::{MirrorStats, PaneMirror};
 pub use models::ModelListError;

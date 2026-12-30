@@ -1139,6 +1139,7 @@ fn frames_keep_the_cursor() {
         x: 4,
         y: 2,
         visible: true,
+        style: None,
     };
     update(
         &mut app,

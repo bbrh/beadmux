@@ -14,6 +14,7 @@ mod tree;
 
 use beadmux_beads::TreeSort;
 use beadmux_core::config::PanelView;
+use beadmux_core::runtime::CursorStyle;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -27,17 +28,36 @@ use super::pr_details::{NOT_LISTED, open_count};
 use super::text;
 use super::{activity, deployments, details, hit, theme};
 
-/// Draws one frame.
-pub fn render(app: &App, frame: &mut Frame<'_>) {
-    let area = frame.area();
-    if let Some(position) = draw(app, area, frame.buffer_mut()) {
-        frame.set_cursor_position(position);
+/// The cursor of the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    pub position: Position,
+    pub style: CursorStyle,
+}
+
+/// The cursor of an input of bdm has the default style.
+impl From<Position> for Cursor {
+    fn from(position: Position) -> Self {
+        Self {
+            position,
+            style: CursorStyle::Default,
+        }
     }
 }
 
-/// Draws the screen into `buf`. Returns the cursor position, if any.
+/// Draws one frame. Returns the cursor style, which ratatui does not set.
+pub fn render(app: &App, frame: &mut Frame<'_>) -> CursorStyle {
+    let area = frame.area();
+    let Some(cursor) = draw(app, area, frame.buffer_mut()) else {
+        return CursorStyle::Default;
+    };
+    frame.set_cursor_position(cursor.position);
+    cursor.style
+}
+
+/// Draws the screen into `buf`. Returns the cursor, if any.
 /// `update` also uses it to read the selected text (9.9).
-pub fn draw(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
+pub fn draw(app: &App, area: Rect, buf: &mut Buffer) -> Option<Cursor> {
     if !layout::fits(area) {
         let message = text::DocLine::new(vec![Span::styled(
             "The terminal is too small.",
@@ -53,12 +73,12 @@ pub fn draw(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     chrome(app, &areas, buf);
     let mut cursor = None;
     if let Some(rect) = areas.tree {
-        cursor = tree::render(app, rect, buf);
+        cursor = tree::render(app, rect, buf).map(Cursor::from);
     }
     if let Some(rect) = areas.right
-        && let Some(position) = right(app, rect, buf)
+        && let Some(pane) = right(app, rect, buf)
     {
-        cursor = Some(position);
+        cursor = Some(pane);
     }
     status::render(app, areas.status, buf);
     if let Some(selection) = &app.selection
@@ -67,7 +87,7 @@ pub fn draw(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         selection.highlight(buf, top);
     }
     if let Some(position) = overlay::render(app, area, buf) {
-        cursor = Some(position);
+        cursor = Some(position.into());
     }
     cursor
 }
@@ -254,7 +274,7 @@ fn right_title(app: &App, left: u16, right: u16, y: u16, buf: &mut Buffer) {
 
 /// Draws the right panel. Returns the cursor of the agent pane while the
 /// agent has the live focus.
-fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
+fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Cursor> {
     if app.activity_selected() {
         activity::render(app, area, buf);
         return None;

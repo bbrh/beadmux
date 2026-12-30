@@ -1684,15 +1684,16 @@ this client. `-N` prevents a new server, and `ignore-size` keeps the window
 size. The client is not read-only: while a read-only client is attached,
 tmux refuses the `send-keys` of the live focus with `client is read-only`.
 The mirror gives the bytes to a `vt100` parser, which keeps a copy of the
-screen: the cells with their colors and attributes, the cursor, the
-alternate screen flag and the mouse modes.
+screen: the cells with their colors and attributes, the cursor with its
+style, the alternate screen flag and the mouse modes.
 
 - **The first screen** comes from a capture through the same client:
   `capture-pane -p -e -N` and `display-message -p` with the pane id, the
   size, the cursor, the alternate screen flag, the scroll region, the
   origin mode and the mouse modes (`#{mouse_standard_flag}`,
-  `#{mouse_button_flag}`, `#{mouse_all_flag}` and `#{mouse_sgr_flag}`), in
-  one command line. tmux sends the reply after the output
+  `#{mouse_button_flag}`, `#{mouse_all_flag}` and `#{mouse_sgr_flag}`), and
+  the cursor style (`#{cursor_shape}` and `#{cursor_blinking}`), in one
+  command line. tmux sends the reply after the output
   that it read before the command, so the output after the reply applies
   to the captured screen. The parser gets the rows, then the state.
 - **A resync** (a new capture through the client) follows a `%layout-change`
@@ -1709,6 +1710,18 @@ alternate screen flag and the mouse modes.
   `gh` saves the cursor after each draw and restores it before the next
   draw. When the mirror does not know the saved cursor (the program saved
   it before the mirror started), a restore starts a resync.
+- **The cursor style**: a program sets the shape and the blinking of the
+  cursor with DECSCUSR (`ESC [ <n> SP q`), for example nvim a bar for the
+  insert mode. The parser reads it from the output. tmux tells the style
+  only from version 3.6: before, the two formats expand to an empty text.
+  With an older tmux, the mirror keeps its style across a check and a
+  resync, and `PaneStream` gives the last known style of the pane to the
+  next mirror of the same pane. **Limit** before tmux 3.6: the first mirror
+  of a pane does not know a style that the program set before the mirror
+  started, and a mirror does not see a change that came while no mirror
+  followed the pane. The cursor is then wrong until the program sets the
+  style again. A frame of `capture-pane` has no style, so its cursor has
+  the default style.
 - **A check** compares the copy with a capture after each burst of output:
   250 ms after the last output, and at least every 3 seconds while the
   output continues. When the two differ, the capture replaces the copy, and
@@ -1733,7 +1746,7 @@ view): `PaneStream` runs `tmux capture-pane -p -e -N -t <name>`, with
 `-S -<offset>` for a scroll offset. The same tmux call runs
 `display-message -p` for the cursor, for `#{alternate_on}` (true when
 the program in the pane uses the alternate screen), for
-`#{history_size}` and for the mouse modes. A capture starts at the first history line when the
+`#{history_size}`, for the mouse modes and for the cursor style. A capture starts at the first history line when the
 history is shorter than the offset, so the history size gives the pane line
 of each captured line (9.9). A frame of a mirror has no history size.
 `ansi-to-tui` converts
@@ -1742,6 +1755,16 @@ and at once after each round of the input queue (9.4). An exited session
 gets one capture. The history view of a mirrored session gets a capture
 after each change of the copy, so it also makes no capture while the agent
 writes nothing.
+
+**The cursor of the terminal**: with the live focus, the terminal of the
+user shows the cursor of the pane at its position and with its style.
+`Term::draw` writes the style with DECSCUSR after a frame, and only when it
+changes. Without the cursor of the pane, and in the inputs of `bdm`, the
+style is the default of the terminal (`ESC [ 0 SP q`). `bdm` also writes the
+default when it gives the terminal back (exit, panic, attach, editor). When
+it takes the terminal again, it writes the default, because the other
+program can leave its own style. The next frame then writes the style of the
+pane.
 
 **The size**: when the right panel changes size, and no client is
 attached, `PaneStream` runs `tmux resize-window -t <name> -x W -y H`.

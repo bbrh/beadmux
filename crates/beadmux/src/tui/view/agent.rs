@@ -8,6 +8,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use super::Cursor;
 use crate::tui::app::{App, PROJECT_ID};
 use crate::tui::layout;
 use crate::tui::summary::{git_state, lock_state, path_state};
@@ -18,9 +19,9 @@ use crate::tui::theme;
 /// takes the room that the other parts leave.
 const MIN_TITLE: usize = 16;
 
-/// Draws the status line and the pane. Returns the position of the pane
-/// cursor while the agent has the live focus and shows its cursor.
-pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
+/// Draws the status line and the pane. Returns the pane cursor
+/// while the agent has the live focus and shows its cursor.
+pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Cursor> {
     if let Some(terminal) = app.selected_terminal() {
         return render_terminal(app, terminal, area, buf);
     }
@@ -137,7 +138,7 @@ fn render_terminal(
     terminal: &TerminalView,
     area: Rect,
     buf: &mut Buffer,
-) -> Option<Position> {
+) -> Option<Cursor> {
     let sep = || Span::styled(" · ", theme::faint());
     let mut spans = vec![
         Span::styled("$ ", theme::accent()),
@@ -187,8 +188,8 @@ fn scroll_spans(app: &App, name: &str, spans: &mut Vec<Span<'static>>) {
 }
 
 /// Draws the last frame of the pane `name` below the status line. `waiting`
-/// is the text before the first frame. Returns the position of the pane
-/// cursor during the live focus on the pane.
+/// is the text before the first frame. Returns the pane cursor
+/// during the live focus on the pane.
 fn pane(
     app: &App,
     name: &str,
@@ -196,7 +197,7 @@ fn pane(
     waiting: &str,
     area: Rect,
     buf: &mut Buffer,
-) -> Option<Position> {
+) -> Option<Cursor> {
     let body = layout::pane_area(area);
     let frame = app.frames.get(name);
     let error = app.pane_errors.get(name);
@@ -232,7 +233,10 @@ fn pane(
     let row = i64::from(cursor.y) - top;
     let y = body.y.checked_add(u16::try_from(row).ok()?)?;
     let x = body.x.checked_add(cursor.x)?;
-    (y < body.bottom() && x < body.right()).then_some(Position::new(x, y))
+    (y < body.bottom() && x < body.right()).then_some(Cursor {
+        position: Position::new(x, y),
+        style: cursor.style.unwrap_or_default(),
+    })
 }
 
 /// The Agent view of the project section without a project session.

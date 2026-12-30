@@ -19,6 +19,9 @@
 //! (see [`SavedCursor`]). A restore of a saved cursor that the mirror does
 //! not know also starts a resync. During a resync, the copy is not correct,
 //! so the mirror gives no change until the capture.
+//!
+//! tmux tells the cursor style only from version 3.6. With an older tmux, the
+//! mirror keeps the style of the output across the captures.
 
 use std::fmt::Write as _;
 use std::num::NonZeroU16;
@@ -27,7 +30,7 @@ use std::time::Duration;
 use beadmux_tmux::{ControlClient, ControlEvent, PaneMouse, ScreenCapture};
 use tokio::time::Instant;
 
-use super::PaneCursor;
+use super::{CursorStyle, PaneCursor};
 use crate::Result;
 use crate::error::CoreError;
 
@@ -71,6 +74,8 @@ pub struct PaneMirror {
     pane: String,
     /// The open capture requests, in order.
     requests: Vec<Request>,
+    /// The captures tell the cursor style.
+    captures_style: bool,
     /// The time of the first output since the last check.
     dirty_since: Option<Instant>,
     /// The time of the last output.
@@ -107,6 +112,7 @@ impl PaneMirror {
             saved: SavedCursor::default(),
             client,
             requests: Vec::new(),
+            captures_style: capture.state.cursor.style.is_some(),
             dirty_since: None,
             last_output: Instant::now(),
             stats: MirrorStats::default(),
@@ -116,6 +122,20 @@ impl PaneMirror {
     /// The session of the mirror.
     pub fn session(&self) -> &str {
         self.client.session()
+    }
+
+    /// The pane id, for example `%3`.
+    pub fn pane(&self) -> &str {
+        &self.pane
+    }
+
+    /// Sets the cursor style that an earlier mirror of the pane saw. Call it
+    /// before [`changed`](Self::changed). It has no effect when tmux tells
+    /// the style.
+    pub fn restore_cursor_style(&mut self, style: CursorStyle) {
+        if !self.captures_style {
+            self.parser.process(decscusr(style).as_bytes());
+        }
     }
 
     /// The current screen.
@@ -131,6 +151,7 @@ impl PaneMirror {
             x,
             y,
             visible: !screen.hide_cursor(),
+            style: Some(screen_cursor_style(screen)),
         }
     }
 
@@ -239,7 +260,10 @@ impl PaneMirror {
     /// Replaces the screen with a capture. Returns true when the screen
     /// changed.
     fn apply(&mut self, request: Request, capture: &ScreenCapture) -> bool {
-        let fresh = parser_from(capture);
+        let mut fresh = parser_from(capture);
+        if capture.state.pane_id == self.pane {
+            keep_cursor_style(self.parser.screen(), capture, &mut fresh);
+        }
         self.pane.clone_from(&capture.state.pane_id);
         // The capture has all output before its reply.
         self.dirty_since = None;
@@ -429,6 +453,9 @@ pub(crate) fn parser_from(capture: &ScreenCapture) -> vt100::Parser {
     if !state.cursor.visible {
         out.push_str("\x1b[?25l");
     }
+    if let Some(style) = state.cursor.style {
+        out.push_str(decscusr(style));
+    }
     if let Some(mode) = state.mouse.tracking {
         let _ = write!(out, "\x1b[?{mode}h");
     }
@@ -437,6 +464,40 @@ pub(crate) fn parser_from(capture: &ScreenCapture) -> vt100::Parser {
     }
     parser.process(out.as_bytes());
     parser
+}
+
+/// Gives the cursor style of `old` to `fresh`, the parser from `capture`,
+/// when the capture does not tell the style.
+fn keep_cursor_style(old: &vt100::Screen, capture: &ScreenCapture, fresh: &mut vt100::Parser) {
+    if capture.state.cursor.style.is_none() {
+        fresh.process(decscusr(screen_cursor_style(old)).as_bytes());
+    }
+}
+
+/// The cursor style of a parser screen.
+fn screen_cursor_style(screen: &vt100::Screen) -> CursorStyle {
+    match screen.cursor_style() {
+        vt100::CursorStyle::Default => CursorStyle::Default,
+        vt100::CursorStyle::BlinkBlock => CursorStyle::BlinkingBlock,
+        vt100::CursorStyle::SteadyBlock => CursorStyle::SteadyBlock,
+        vt100::CursorStyle::BlinkUnderline => CursorStyle::BlinkingUnderline,
+        vt100::CursorStyle::SteadyUnderline => CursorStyle::SteadyUnderline,
+        vt100::CursorStyle::BlinkVerticalBar => CursorStyle::BlinkingBar,
+        vt100::CursorStyle::SteadyVerticalBar => CursorStyle::SteadyBar,
+    }
+}
+
+/// The DECSCUSR sequence that sets `style`.
+fn decscusr(style: CursorStyle) -> &'static str {
+    match style {
+        CursorStyle::Default => "\x1b[0 q",
+        CursorStyle::BlinkingBlock => "\x1b[1 q",
+        CursorStyle::SteadyBlock => "\x1b[2 q",
+        CursorStyle::BlinkingUnderline => "\x1b[3 q",
+        CursorStyle::SteadyUnderline => "\x1b[4 q",
+        CursorStyle::BlinkingBar => "\x1b[5 q",
+        CursorStyle::SteadyBar => "\x1b[6 q",
+    }
 }
 
 /// The mouse modes of a parser screen.
@@ -461,6 +522,7 @@ fn same_screen(a: &vt100::Screen, b: &vt100::Screen) -> bool {
     if a.size() != b.size()
         || a.cursor_position() != b.cursor_position()
         || a.hide_cursor() != b.hide_cursor()
+        || a.cursor_style() != b.cursor_style()
         || a.alternate_screen() != b.alternate_screen()
     {
         return false;
@@ -509,6 +571,7 @@ mod tests {
                     x: 2,
                     y: 1,
                     visible: true,
+                    style: None,
                 },
                 alternate: false,
                 scroll_region: (0, height - 1),
@@ -546,6 +609,7 @@ mod tests {
             x: 0,
             y: 2,
             visible: false,
+            style: None,
         };
         let mut parser = parser_from(&capture);
         assert!(parser.screen().alternate_screen());
@@ -574,6 +638,7 @@ mod tests {
             x,
             y,
             visible: !screen.hide_cursor(),
+            style: None,
         };
         capture
     }
@@ -696,6 +761,40 @@ mod tests {
         assert!(!screen_mouse(parser.screen()).reads_sgr());
         parser.process(b"\x1b[?1003h");
         assert_eq!(screen_mouse(parser.screen()).tracking, Some(1003));
+    }
+
+    #[test]
+    fn the_cursor_style_follows_the_output_and_stays_after_a_capture() {
+        let mut parser = parser_from(&capture("a\n", 4, 2));
+        let style = |parser: &vt100::Parser| screen_cursor_style(parser.screen());
+        assert_eq!(style(&parser), CursorStyle::Default);
+        for (output, expected) in [
+            (&b"\x1b[1 q"[..], CursorStyle::BlinkingBlock),
+            (b"\x1b[2 q", CursorStyle::SteadyBlock),
+            (b"\x1b[3 q", CursorStyle::BlinkingUnderline),
+            (b"\x1b[4 q", CursorStyle::SteadyUnderline),
+            (b"\x1b[5 q", CursorStyle::BlinkingBar),
+            (b"\x1b[ q", CursorStyle::Default),
+            (b"\x1b[6 q", CursorStyle::SteadyBar),
+        ] {
+            parser.process(output);
+            assert_eq!(style(&parser), expected);
+        }
+
+        // tmux before 3.6 does not tell the style: it stays.
+        let mut capture = capture_of(&parser);
+        let mut fresh = parser_from(&capture);
+        assert_eq!(style(&fresh), CursorStyle::Default);
+        keep_cursor_style(parser.screen(), &capture, &mut fresh);
+        assert_eq!(style(&fresh), CursorStyle::SteadyBar);
+        assert!(same_screen(parser.screen(), fresh.screen()));
+
+        // A later tmux tells the style: the capture is right.
+        capture.state.cursor.style = Some(CursorStyle::SteadyBlock);
+        let mut fresh = parser_from(&capture);
+        keep_cursor_style(parser.screen(), &capture, &mut fresh);
+        assert_eq!(style(&fresh), CursorStyle::SteadyBlock);
+        assert!(!same_screen(parser.screen(), fresh.screen()));
     }
 
     #[test]

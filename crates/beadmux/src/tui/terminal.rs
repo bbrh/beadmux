@@ -1,5 +1,5 @@
 //! The terminal: raw mode, the alternate screen, the keyboard enhancement,
-//! the mouse capture, the terminal title, the panic hook, and the suspend
+//! the mouse capture, the cursor style, the terminal title, the panic hook, and the suspend
 //! and resume around an attach or the editor.
 
 use std::ffi::OsString;
@@ -8,7 +8,8 @@ use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use beadmux_core::notify;
-use crossterm::cursor::{Hide, Show};
+use beadmux_core::runtime::CursorStyle;
+use crossterm::cursor::{Hide, SetCursorStyle, Show};
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
     EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
@@ -32,6 +33,8 @@ static HOOK: Once = Once::new();
 static ENHANCED: AtomicBool = AtomicBool::new(false);
 /// True while the terminal reports the mouse to bdm.
 static MOUSE: AtomicBool = AtomicBool::new(false);
+/// True while the cursor of the terminal has a style from bdm.
+static CURSOR_STYLE: AtomicBool = AtomicBool::new(false);
 /// True while the title of the user is on the title stack of the terminal.
 static TITLE: AtomicBool = AtomicBool::new(false);
 
@@ -81,12 +84,17 @@ fn restore() -> io::Result<()> {
     leave(&mut stdout()).and(popped).and(raw)
 }
 
-/// Writes the end of the TUI mode: the mouse capture, the bracketed paste,
-/// the focus reports, the alternate screen and the terminal title. The pop gives back the title
-/// of the user only once for each push.
+/// Writes the end of the TUI mode: the mouse capture, the cursor style, the
+/// bracketed paste, the focus reports, the alternate screen and the terminal
+/// title. The pop gives back the title of the user only once for each push.
 fn leave(out: &mut impl Write) -> io::Result<()> {
     let mouse = if MOUSE.swap(false, Ordering::SeqCst) {
         execute!(out, DisableMouseCapture)
+    } else {
+        Ok(())
+    };
+    let cursor = if CURSOR_STYLE.swap(false, Ordering::SeqCst) {
+        execute!(out, SetCursorStyle::DefaultUserShape)
     } else {
         Ok(())
     };
@@ -102,7 +110,7 @@ fn leave(out: &mut impl Write) -> io::Result<()> {
     } else {
         Ok(())
     };
-    screen.and(mouse).and(title)
+    screen.and(mouse).and(cursor).and(title)
 }
 
 fn pop_enhancement() -> io::Result<()> {
@@ -140,6 +148,35 @@ fn enter(out: &mut impl Write, mouse: bool, project: &str) -> io::Result<()> {
         execute!(out, EnableMouseCapture)?;
     }
     Ok(())
+}
+
+/// Writes the cursor style when it is not `current`, the last written style.
+fn write_cursor_style(
+    out: &mut impl Write,
+    current: &mut CursorStyle,
+    style: CursorStyle,
+) -> io::Result<()> {
+    if *current == style {
+        return Ok(());
+    }
+    // Before the write: a panic between the two also resets the style.
+    CURSOR_STYLE.store(true, Ordering::SeqCst);
+    execute!(out, terminal_style(style))?;
+    CURSOR_STYLE.store(style != CursorStyle::Default, Ordering::SeqCst);
+    *current = style;
+    Ok(())
+}
+
+fn terminal_style(style: CursorStyle) -> SetCursorStyle {
+    match style {
+        CursorStyle::Default => SetCursorStyle::DefaultUserShape,
+        CursorStyle::BlinkingBlock => SetCursorStyle::BlinkingBlock,
+        CursorStyle::SteadyBlock => SetCursorStyle::SteadyBlock,
+        CursorStyle::BlinkingUnderline => SetCursorStyle::BlinkingUnderScore,
+        CursorStyle::SteadyUnderline => SetCursorStyle::SteadyUnderScore,
+        CursorStyle::BlinkingBar => SetCursorStyle::BlinkingBar,
+        CursorStyle::SteadyBar => SetCursorStyle::SteadyBar,
+    }
 }
 
 /// The keyboard enhancement flags of the kitty protocol that bdm pushes.
@@ -191,6 +228,8 @@ pub struct Term {
     can_enhance: bool,
     /// The mode of the flags that bdm pushed last.
     key_mode: KeyMode,
+    /// The cursor style that bdm wrote last.
+    cursor_style: CursorStyle,
     /// The setting `ui.mouse`: a resume turns the mouse capture on again.
     mouse: bool,
     /// The project name for the terminal title: a resume sets the title
@@ -211,6 +250,7 @@ impl Term {
                 active: true,
                 can_enhance: supports_keyboard_enhancement().unwrap_or(false),
                 key_mode: KeyMode::Plain,
+                cursor_style: CursorStyle::Default,
                 mouse,
                 project: project.to_owned(),
             }),
@@ -226,8 +266,10 @@ impl Term {
     }
 
     pub fn draw(&mut self, app: &App) -> io::Result<()> {
-        self.terminal.draw(|frame| view::render(app, frame))?;
-        Ok(())
+        let mut style = CursorStyle::Default;
+        self.terminal
+            .draw(|frame| style = view::render(app, frame))?;
+        write_cursor_style(&mut stdout(), &mut self.cursor_style, style)
     }
 
     /// Changes the keyboard enhancement flags. A terminal without the kitty
@@ -290,7 +332,14 @@ impl Term {
     pub fn resume(&mut self) -> io::Result<()> {
         setup(self.mouse, &self.project)?;
         self.active = true;
-        execute!(stdout(), Clear(ClearType::All))?;
+        // The other program can leave its own cursor style. The next draw
+        // writes the style of the pane again.
+        execute!(
+            stdout(),
+            SetCursorStyle::DefaultUserShape,
+            Clear(ClearType::All)
+        )?;
+        self.cursor_style = CursorStyle::Default;
         self.terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
         Ok(())
     }
@@ -320,7 +369,7 @@ mod tests {
             .any(|mode| text.contains(&format!("\x1b[?{mode}")))
     }
 
-    /// The only test that uses [`MOUSE`] and [`TITLE`].
+    /// The only test that uses [`MOUSE`], [`CURSOR_STYLE`] and [`TITLE`].
     #[test]
     fn enter_and_leave_write_balanced_sequences() {
         let session = |mouse: bool| {
@@ -394,6 +443,31 @@ mod tests {
             ],
             "{text:?}"
         );
+
+        // The cursor style: one write for each change, and a reset at the
+        // end only when the style is not the default.
+        let mut out = Vec::new();
+        let mut current = CursorStyle::Default;
+        for style in [
+            CursorStyle::Default,
+            CursorStyle::SteadyBar,
+            CursorStyle::SteadyBar,
+            CursorStyle::SteadyBlock,
+            CursorStyle::Default,
+        ] {
+            write_cursor_style(&mut out, &mut current, style).unwrap();
+        }
+        assert_eq!(String::from_utf8(out).unwrap(), "\x1b[6 q\x1b[2 q\x1b[0 q");
+        let mut out = Vec::new();
+        leave(&mut out).unwrap();
+        assert!(!String::from_utf8(out).unwrap().contains(" q"));
+        let mut out = Vec::new();
+        write_cursor_style(&mut out, &mut current, CursorStyle::SteadyBar).unwrap();
+        leave(&mut out).unwrap();
+        leave(&mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("\x1b[6 q\x1b[0 q"), "{text:?}");
+        assert_eq!(text.matches(" q").count(), 2, "{text:?}");
 
         // A directory name with ESC and BEL gives one OSC sequence.
         let mut out = Vec::new();
