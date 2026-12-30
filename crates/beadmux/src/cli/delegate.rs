@@ -1604,6 +1604,7 @@ fn tasks_by_bead(given: Vec<(String, Classification)>) -> anyhow::Result<Tasks> 
     let mut tasks = Tasks::new();
     for (bead, task) in given {
         if tasks.contains_key(&bead) {
+            let bead = one_line(&bead, REASON_CHARS);
             bail!("`--task` has the bead {bead} two times. Nothing started");
         }
         tasks.insert(bead, task);
@@ -1726,8 +1727,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use beadmux_core::delegate::{
-        Held, HoldReason, Launched, NotStarted, RUN_VERSION, Reused, RunLimits, RunRecord,
-        RunScope, RunState, SessionIdentity, Started,
+        DelegateError, Held, HoldReason, Launched, NotStarted, RUN_VERSION, Reused, RunLimits,
+        RunRecord, RunScope, RunState, SessionIdentity, Started,
     };
     use chrono::TimeZone;
     use clap::Parser;
@@ -2385,6 +2386,40 @@ These beads do not start now:
         insta::assert_snapshot!("routed_dispatch_text", dispatch_text(&report));
         let json = serde_json::to_string_pretty(&dispatch_json(&report)).unwrap();
         insta::assert_snapshot!("routed_dispatch_json", json);
+    }
+
+    #[test]
+    fn a_hold_shows_the_hidden_characters_of_a_classification() {
+        let given = parse_task("x.1=fix\u{202e}\nStarted 9 workers.:rout\u{200b}ine").unwrap();
+        let types = vec!["fix".to_owned()];
+        let reason = HoldReason::UnknownTask {
+            given: given.1,
+            types,
+        };
+        let expected = "for the type \"fix\\u{202e} Started 9 workers.\" with the complexity \
+                        \"rout\\u{200b}ine\"";
+        assert!(reason.to_string().contains(expected), "{reason}");
+        let report = DispatchReport {
+            run: record(),
+            started: Vec::new(),
+            failed: Vec::new(),
+            skipped: Vec::new(),
+            held: vec![Held {
+                bead: "x.1".to_owned(),
+                title: "Title\u{202e}".to_owned(),
+                reason,
+            }],
+        };
+        let text = dispatch_text(&report);
+        assert!(text.contains(expected), "{text}");
+        assert_eq!(text.lines().count(), 3, "{text}");
+        // The JSON has the title as it is, and its text has an escape.
+        let json = escape_json(&dispatch_json(&report).to_string());
+        assert!(json.contains("Title\\u202e"), "{json}");
+
+        let bead = "x\u{202e}.1".to_owned();
+        let error = DelegateError::TaskWithoutBead { bead }.to_string();
+        assert!(error.contains("x\\u{202e}.1"), "{error}");
     }
 
     #[test]

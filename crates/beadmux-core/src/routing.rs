@@ -25,6 +25,7 @@ use crate::agent::def::AgentDef;
 use crate::agent::launch::{EffortChoice, ModelChoice};
 use crate::agent::models::{ModelEntry, is_level, is_valid_model};
 use crate::capacity::Provider;
+use crate::delegate::one_line;
 use crate::runtime::ModelListError;
 #[cfg(test)]
 pub(crate) use recommend::tests as samples;
@@ -240,7 +241,8 @@ pub enum ApprovalError {
 fn left_out_text(left_out: &BTreeMap<String, String>) -> String {
     let lines = left_out.iter();
     lines
-        .map(|(name, reason)| format!("\n  {name}: {reason}"))
+        // An agent definition can give a part of the reason.
+        .map(|(name, reason)| format!("\n  {name}: {}", one_line(reason, usize::MAX)))
         .collect()
 }
 
@@ -248,6 +250,11 @@ fn known_text(names: &[String]) -> String {
     if names.is_empty() {
         "no profile is available".to_owned()
     } else {
+        // A project file can give the names.
+        let names: Vec<String> = names
+            .iter()
+            .map(|name| one_line(name, usize::MAX))
+            .collect();
         format!("the profiles are {}", names.join(", "))
     }
 }

@@ -8019,7 +8019,10 @@ The result is a `Recommendation`. Its `outcome` is `Recommended`, `Pinned` or `H
 The error is only for a pin that `RoutingConfig::resolve` refuses. `Display` of
 `Rejection`, `HoldReason`, `Advice` and `Gap` has all texts, and `Serialize` gives the
 JSON form. `recommend::view` in the binary makes the lines for the command and for the
-start window, so the reasons agree.
+start window, so the reasons agree. The task can come from an agent, and a project file
+can give names of profiles. Thus each line, each warning and each list of names goes
+through `one_line` (8.21): it stays on its line, and an escape shows each hidden
+character. `--json` uses `escape_json`.
 
 - **The candidates.** `RoutingConfig::list` gives the list of the type and the
   complexity, else the list of the type. An empty list does not fall back. No other

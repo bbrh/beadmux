@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use beadmux_core::Paths;
 use beadmux_core::capacity::{Reason, check_writable};
 use beadmux_core::decisions::escape_json;
+use beadmux_core::delegate::one_line;
 use beadmux_core::routing::{Complexity, Recommendation, Request, Task, recommend};
 use chrono::Utc;
 use clap::ValueEnum;
@@ -55,7 +56,8 @@ pub async fn run(options: &LoadOptions, args: RecommendArgs) -> anyhow::Result<E
     } else {
         let ctx = AppContext::load(options).await?;
         for warning in ctx.warnings.iter().filter(|w| w.contains("`routing.")) {
-            eprintln!("warning: {warning}");
+            // A project file can give a part of the warning.
+            eprintln!("warning: {}", one_line(warning, usize::MAX));
         }
         answer(&ctx, &args, writable).await?
     };
