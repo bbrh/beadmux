@@ -5,12 +5,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use beadmux_bridge::clock;
 use beadmux_bridge::config::{GuestDirectory, Machine, Target, TransportKind};
 use beadmux_bridge::overview::{
-    CHECK_INTERVAL, CheckError, CheckState, MAX_CHECKS, Overview, TargetState,
+    CHECK_INTERVAL, CheckError, CheckState, Condition, MAX_CHECKS, Overview, TargetState,
 };
 use beadmux_bridge::resources::Resources;
-use beadmux_bridge::summary::{AgentCounts, InvalidReply};
+use beadmux_bridge::summary::{Agents, InvalidReply};
 use beadmux_bridge::transport::{GuestProgram, OpenError, StatusError, StatusLimits, Transport};
 use tokio::time::{Instant, sleep, timeout};
 
@@ -138,7 +139,11 @@ fn open_on(targets: &[(&str, TransportKind, &str, &str)]) -> (Arc<Fake>, Overvie
         })
         .collect();
     let fake = Arc::new(Fake::default());
-    let overview = Overview::new(targets, Arc::clone(&fake) as Arc<dyn Transport>);
+    let overview = Overview::new(
+        targets,
+        Arc::clone(&fake) as Arc<dyn Transport>,
+        clock::host(),
+    );
     (fake, overview)
 }
 
@@ -150,7 +155,7 @@ fn waiting(number: usize) -> Reply {
 /// The number of waiting agents when the row is current.
 fn current(overview: &Overview, row: usize) -> Option<usize> {
     match overview.rows()[row].state() {
-        TargetState::Current(counted) => Some(counted.value.waiting),
+        TargetState::Current(counted) => Some(counted.value.all().waiting),
         _ => None,
     }
 }
@@ -170,7 +175,6 @@ async fn a_hung_target_does_not_delay_the_others() {
     let (fake, mut overview) = open(&["hung", "slow", "fast"]);
     fake.reply("slow", 2 * SECOND, waiting(1));
     fake.reply("fast", SECOND, waiting(2));
-    assert!(overview.rows().iter().all(|row| row.is_checking()));
 
     // The replies come in a different order than the requests.
     let start = Instant::now();
@@ -183,8 +187,7 @@ async fn a_hung_target_does_not_delay_the_others() {
     assert_eq!(start.elapsed(), 2 * SECOND);
     assert_eq!(current(&overview, 1), Some(1));
     assert_eq!(overview.rows()[0].state(), &TargetState::NotChecked);
-    assert!(overview.rows()[0].is_checking());
-    assert!(!overview.rows()[1].is_checking());
+    assert_eq!(fake.active(), 1);
 
     overview.changed().await;
     assert_eq!(start.elapsed(), StatusLimits::default().timeout);
@@ -241,7 +244,7 @@ async fn a_failure_keeps_the_last_good_counts_and_recovers() {
     let TargetState::Current(good) = *overview.rows()[0].state() else {
         panic!("the first check is good");
     };
-    assert_eq!(good.value.waiting, 3);
+    assert_eq!(good.value.all().waiting, 3);
 
     let errors = failures.into_iter().map(CheckError::from);
     for error in errors.chain([InvalidReply::Agents.into()]) {
@@ -260,7 +263,7 @@ async fn a_failure_keeps_the_last_good_counts_and_recovers() {
     let TargetState::Current(empty) = overview.rows()[0].state() else {
         panic!("the last check is good");
     };
-    assert_eq!(empty.value, AgentCounts::default());
+    assert_eq!(empty.value, Agents::default());
 }
 
 #[tokio::test(start_paused = true)]
@@ -296,7 +299,6 @@ async fn repeated_refreshes_make_one_check() {
     let start = Instant::now();
     overview.refresh();
     overview.refresh();
-    assert!(overview.rows()[0].is_checking());
     overview.changed().await;
     assert_eq!(start.elapsed(), SECOND);
     assert_eq!(current(&overview, 0), Some(2));
@@ -334,7 +336,7 @@ async fn suspend_cancels_the_checks_and_resume_starts_new_ones() {
     let TargetState::Stale(counted) = overview.rows()[0].state() else {
         panic!("the counts are stale");
     };
-    assert_eq!(counted.value.waiting, 1);
+    assert_eq!(counted.value.all().waiting, 1);
 
     // No check starts, and the reply of the cancelled check has no effect.
     overview.refresh();
@@ -345,7 +347,6 @@ async fn suspend_cancels_the_checks_and_resume_starts_new_ones() {
     fake.reply("good", 2 * SECOND, waiting(2));
     fake.reply("slow", SECOND, waiting(8));
     overview.resume();
-    assert!(overview.rows().iter().all(|row| row.is_checking()));
     let start = Instant::now();
     overview.changed().await;
     assert_eq!(current(&overview, 1), Some(8));
@@ -520,4 +521,126 @@ async fn a_new_oom_kill_shows_once_and_also_after_a_guest() {
     run(&mut overview, CHECK_INTERVAL + SECOND).await;
     assert_eq!(fake.started("orb one"), 4);
     assert_eq!(new(&overview), Some(1));
+}
+
+/// Runs the checks until `time` after `start`.
+async fn run_to(overview: &mut Overview, start: Instant, time: u64) {
+    run(overview, start + Duration::from_secs(time) - Instant::now()).await;
+}
+
+const LIMITS: [(u64, Condition<'static>); 6] = [
+    (0, Condition::Fresh),
+    (29, Condition::Fresh),
+    (30, Condition::Slow),
+    (59, Condition::Slow),
+    (60, Condition::Unresponsive),
+    (600, Condition::Unresponsive),
+];
+
+#[tokio::test(start_paused = true)]
+async fn silence_is_slow_after_30_and_unresponsive_after_60_seconds() {
+    let (fake, mut overview) = open_on(&[
+        ("lost", TransportKind::Orb, "one", "/a"),
+        ("never", TransportKind::Orb, "two", "/b"),
+    ]);
+    let refused = || {
+        Err(StatusError::Unavailable {
+            reason: "no network".to_owned(),
+        })
+    };
+    // The first check is good. Then the checks have no reply, in both forms.
+    fake.reply("lost", Duration::ZERO, waiting(1));
+    fake.reply("lost", Duration::ZERO, refused());
+    fake.reply("orb one", Duration::ZERO, sample(&[1], 0));
+    fake.reply("never", Duration::ZERO, refused());
+    let start = Instant::now();
+    for (time, condition) in LIMITS {
+        run_to(&mut overview, start, time).await;
+        let (rows, machines) = (overview.rows(), overview.machines());
+        let (lost, never) = (rows[0].reading(), rows[1].reading());
+        assert_eq!(lost.condition, condition, "{time}");
+        assert_eq!(never.condition, condition, "{time}");
+        assert_eq!(machines[0].reading().condition, condition, "{time}");
+        assert_eq!(machines[1].reading().condition, condition, "{time}");
+        // The old values stay, and they are current until the last limit.
+        assert_eq!(lost.last_good.expect("a value").value.all().waiting, 1);
+        assert_eq!(lost.is_current, time < 60, "{time}");
+        assert!(never.last_good.is_none() && !never.is_current);
+    }
+
+    // One good check is sufficient.
+    fake.reply("lost", Duration::ZERO, waiting(2));
+    overview.refresh();
+    run(&mut overview, CHECK_INTERVAL).await;
+    let lost = overview.rows()[0].reading();
+    assert!(lost.is_current && lost.condition == Condition::Fresh);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_healthy_target_with_slow_replies_is_never_slow() {
+    let (fake, mut overview) = open(&["a"]);
+    for _ in 0..20 {
+        fake.reply("a", Duration::from_millis(9_900), waiting(1));
+    }
+    run(&mut overview, 10 * SECOND).await;
+    for _ in 0..200 {
+        run(&mut overview, SECOND).await;
+        let reading = overview.rows()[0].reading();
+        assert!(reading.is_current && reading.condition == Condition::Fresh);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_definite_failure_shows_at_once() {
+    let errors = [
+        Err(StatusError::Stopped),
+        Err(StatusError::CommandFailed {
+            code: Some(1),
+            reason: "exit code 1".to_owned(),
+        }),
+        Err(StatusError::OutputTooLarge),
+        Ok(b"{".to_vec()),
+    ];
+    for error in errors {
+        let (fake, mut overview) = open(&["a"]);
+        fake.reply("a", Duration::ZERO, waiting(1));
+        fake.reply("a", Duration::ZERO, error);
+        run(&mut overview, CHECK_INTERVAL + SECOND).await;
+        let reading = overview.rows()[0].reading();
+        assert!(matches!(reading.condition, Condition::Failed(_)));
+        assert!(!reading.is_current && reading.last_good.is_some());
+        // Then the checks have no reply: the last good check is old.
+        run(&mut overview, 60 * SECOND).await;
+        let condition = overview.rows()[0].reading().condition;
+        assert_eq!(condition, Condition::Unresponsive);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_time_starts_again_after_a_guest() {
+    let (fake, mut overview) = open(&["good", "lost", "never"]);
+    fake.reply("good", Duration::ZERO, waiting(1));
+    fake.reply("lost", Duration::ZERO, waiting(1));
+    run(&mut overview, 70 * SECOND).await;
+    overview.suspend();
+    run(&mut overview, 500 * SECOND).await;
+    overview.resume();
+    let start = Instant::now();
+    fake.reply("good", SECOND, waiting(2));
+    for (time, condition) in LIMITS {
+        run_to(&mut overview, start, time).await;
+        let rows = overview.rows();
+        for row in &rows[1..] {
+            let reading = row.reading();
+            assert_eq!(reading.condition, condition, "{time}");
+            // Also a failed check does not make the old counts current.
+            assert!(!reading.is_current, "{time}");
+        }
+        let good = rows[0].reading();
+        match time {
+            0 => assert!(!good.is_current && good.condition == Condition::Fresh),
+            29 => assert!(good.is_current),
+            _ => {}
+        }
+    }
 }

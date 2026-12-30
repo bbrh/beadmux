@@ -13,14 +13,22 @@ use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use tokio::time::{Instant, sleep_until};
 
+use crate::clock::{Clock, Moment};
 use crate::config::{GuestDirectory, Machine, Target};
 use crate::resources::{Disk, NewKills, OomWatch, Resources};
-use crate::summary::{AgentCounts, InvalidReply};
+use crate::summary::{Agents, InvalidReply};
 use crate::transport::{StatusError, StatusLimits, Transport};
 
 /// The time from the end of a check to the next check of the same target or
 /// machine.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(15);
+
+/// The time without a good check after which a source is slow. A check starts
+/// each 15 seconds and ends after 10 seconds, so one check is missed or late.
+pub const SLOW: Duration = Duration::from_secs(30);
+
+/// The time without a good check after which a source is unresponsive.
+pub const UNRESPONSIVE: Duration = Duration::from_secs(60);
 
 /// The maximum number of checks of one kind at the same time. When this number
 /// of targets hang, the other targets wait until one of these checks has its
@@ -43,12 +51,23 @@ pub enum CheckError {
     NoResources,
 }
 
+impl CheckError {
+    /// The check got no answer, so the next one can be good. Each other error
+    /// is a definite reason.
+    fn is_silence(&self) -> bool {
+        matches!(
+            self,
+            Self::Status(StatusError::TimedOut | StatusError::Unavailable { .. })
+        )
+    }
+}
+
 /// The value of a good check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Good<T> {
     pub value: T,
     /// The end of the check.
-    pub at: Instant,
+    pub at: Moment,
 }
 
 /// The result of the checks of one source.
@@ -70,7 +89,38 @@ pub enum CheckState<T> {
 
 /// The agents of one target. All counts are zero when the project has no live
 /// agents.
-pub type TargetState = CheckState<AgentCounts>;
+pub type TargetState = CheckState<Agents>;
+
+/// What the checks of a source tell now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Condition<'a> {
+    /// The last good check, or the start of the checks, is not long ago.
+    Fresh,
+    /// No good check since [`SLOW`].
+    Slow,
+    /// No good check since [`UNRESPONSIVE`].
+    Unresponsive,
+    /// The last check failed with a definite reason.
+    Failed(&'a CheckError),
+}
+
+/// A source for the screen.
+#[derive(Debug)]
+pub struct Reading<'a, T> {
+    pub condition: Condition<'a>,
+    /// The last good check, also when it is old.
+    pub last_good: Option<&'a Good<T>>,
+    /// `last_good` tells the state now. A value from before a guest had the
+    /// terminal is not current until the next good check.
+    pub is_current: bool,
+}
+
+impl<T> Reading<'_, T> {
+    /// The source answers, perhaps slowly.
+    pub fn is_answering(&self) -> bool {
+        matches!(self.condition, Condition::Fresh | Condition::Slow)
+    }
+}
 
 impl<T> CheckState<T> {
     /// The last good check, also when it is old.
@@ -88,6 +138,9 @@ impl<T> CheckState<T> {
 struct Source<T> {
     state: CheckState<T>,
     check: Check,
+    /// The start of the checks: the start of the overview or the last return
+    /// from a guest.
+    since: Instant,
 }
 
 /// The next check of a source. There is never more than one.
@@ -103,19 +156,35 @@ impl<T> Source<T> {
         Self {
             state: CheckState::NotChecked,
             check: Check::Due(now),
+            since: now,
         }
     }
 
-    fn is_checking(&self) -> bool {
-        match self.check {
-            Check::Due(at) => at <= Instant::now(),
-            Check::Running => true,
-        }
+    fn reading(&self) -> Reading<'_, T> {
+        let last_good = self.state.last_good();
+        let since = last_good.map_or(self.since, |good| good.at.at.max(self.since));
+        let condition = match &self.state {
+            CheckState::Failed { error, .. } if !error.is_silence() => Condition::Failed(error),
+            _ if since.elapsed() >= UNRESPONSIVE => Condition::Unresponsive,
+            _ if since.elapsed() >= SLOW => Condition::Slow,
+            _ => Condition::Fresh,
+        };
+        let mut reading = Reading {
+            condition,
+            last_good,
+            is_current: false,
+        };
+        reading.is_current = reading.is_answering()
+            && match &self.state {
+                CheckState::Current(_) => true,
+                CheckState::Failed { .. } => last_good.is_some_and(|good| good.at.at >= self.since),
+                CheckState::NotChecked | CheckState::Stale(_) => false,
+            };
+        reading
     }
 
-    fn finish(&mut self, result: Result<T, CheckError>) {
-        let now = Instant::now();
-        self.check = Check::Due(now + CHECK_INTERVAL);
+    fn finish(&mut self, result: Result<T, CheckError>, now: Moment) {
+        self.check = Check::Due(now.at + CHECK_INTERVAL);
         let old = std::mem::replace(&mut self.state, CheckState::NotChecked);
         self.state = match result {
             Ok(value) => CheckState::Current(Good { value, at: now }),
@@ -145,6 +214,11 @@ impl<T> Source<T> {
             state => state,
         };
     }
+
+    fn resume(&mut self, now: Instant) {
+        self.since = now;
+        self.refresh(now);
+    }
 }
 
 /// The oldest due time in `sources` and its index, when a check can start.
@@ -167,7 +241,7 @@ pub struct Row {
     /// The index of its machine, and of its directory there.
     machine: usize,
     directory: usize,
-    agents: Source<AgentCounts>,
+    agents: Source<Agents>,
 }
 
 impl Row {
@@ -179,9 +253,8 @@ impl Row {
         &self.agents.state
     }
 
-    /// A check runs, or it waits for a free place.
-    pub fn is_checking(&self) -> bool {
-        self.agents.is_checking()
+    pub fn reading(&self) -> Reading<'_, Agents> {
+        self.agents.reading()
     }
 
     /// The index of the machine in [`Overview::machines`].
@@ -216,9 +289,8 @@ impl MachineRow {
         &self.resources.state
     }
 
-    /// As [`Row::is_checking`], for the resources.
-    pub fn is_checking(&self) -> bool {
-        self.resources.is_checking()
+    pub fn reading(&self) -> Reading<'_, Resources> {
+        self.resources.reading()
     }
 
     /// The OOM kills that occurred while this overview was open.
@@ -226,17 +298,17 @@ impl MachineRow {
         self.oom.new_kills()
     }
 
-    fn finish(&mut self, result: Result<Resources, CheckError>) {
+    fn finish(&mut self, result: Result<Resources, CheckError>, now: Moment) {
         if let Ok(sample) = &result {
-            self.oom.observe(sample.past.as_ref(), Instant::now());
+            self.oom.observe(sample.past.as_ref(), now);
         }
-        self.resources.finish(result);
+        self.resources.finish(result, now);
     }
 }
 
 /// The end of a check, with the index of its row or machine.
 enum Ended {
-    Agents(usize, Result<AgentCounts, CheckError>),
+    Agents(usize, Result<Agents, CheckError>),
     Resources(usize, Box<Result<Resources, CheckError>>),
 }
 
@@ -250,12 +322,13 @@ pub struct Overview {
     machines: Vec<MachineRow>,
     probes: FuturesUnordered<BoxFuture<'static, Ended>>,
     suspended: bool,
+    clock: Clock,
 }
 
 impl Overview {
     /// Opens the overview. Each target and each machine is due for its first
     /// check.
-    pub fn new(targets: Vec<Target>, transport: Arc<dyn Transport>) -> Self {
+    pub fn new(targets: Vec<Target>, transport: Arc<dyn Transport>, clock: Clock) -> Self {
         let now = Instant::now();
         let mut machines: Vec<MachineRow> = Vec::new();
         let mut rows: Vec<Row> = Vec::new();
@@ -290,6 +363,7 @@ impl Overview {
             machines,
             probes: FuturesUnordered::new(),
             suspended: false,
+            clock,
         }
     }
 
@@ -315,9 +389,10 @@ impl Overview {
             let next = self.start_due();
             tokio::select! {
                 Some(ended) = self.probes.next() => {
+                    let now = Moment::now(&self.clock);
                     match ended {
-                        Ended::Agents(index, result) => self.rows[index].agents.finish(result),
-                        Ended::Resources(index, result) => self.machines[index].finish(*result),
+                        Ended::Agents(index, result) => self.rows[index].agents.finish(result, now),
+                        Ended::Resources(index, result) => self.machines[index].finish(*result, now),
                     }
                     return;
                 }
@@ -361,10 +436,17 @@ impl Overview {
     }
 
     /// Continues after [`Overview::suspend`]. Each target and each machine is
-    /// due now.
+    /// due now. The time without a good check starts again, because there were
+    /// no checks.
     pub fn resume(&mut self) {
         self.suspended = false;
-        self.refresh();
+        let now = Instant::now();
+        for row in &mut self.rows {
+            row.agents.resume(now);
+        }
+        for machine in &mut self.machines {
+            machine.resources.resume(now);
+        }
     }
 
     /// Starts the checks that are due and have a free place. Returns the time
@@ -396,7 +478,7 @@ impl Overview {
         let transport = Arc::clone(&self.transport);
         self.probes.push(Box::pin(async move {
             let result = match transport.status(&target, StatusLimits::default()).await {
-                Ok(reply) => AgentCounts::parse(&reply).map_err(CheckError::from),
+                Ok(reply) => Agents::parse(&reply).map_err(CheckError::from),
                 Err(err) => Err(err.into()),
             };
             Ended::Agents(index, result)

@@ -29,7 +29,8 @@ const PROJECT_TOOLS: [&str; 9] = [
 /// A reply of `bdm resources --json`.
 const RESOURCES: &str = include_str!("../fixtures/resources.json");
 
-/// Both targets, with one waiting agent in the second.
+/// Both targets. The second has a project session that runs and a bead agent
+/// that waits.
 struct Setup {
     world: World,
 }
@@ -41,7 +42,8 @@ impl Setup {
         fs::write(world.mkdir("alpha").join("ls.json"), "[]").expect("write the file");
         fs::write(
             world.mkdir("it's").join("ls.json"),
-            r#"[{"status": "waiting"}, {"status": "running"}]"#,
+            r#"[{"status": "waiting", "bead_id": "x-1", "review": null},
+                {"status": "running", "bead_id": null, "review": null}]"#,
         )
         .expect("write the file");
         // The program records its directory and arguments, then it answers each
@@ -143,10 +145,28 @@ impl Bridge<'_> {
 
     /// Goes to the target `beta` when its count is known.
     async fn select_beta(&self) {
-        self.pty.wait_text("1 waiting · 1 running").await;
+        self.pty.wait(has_counts).await;
         self.overview("alpha").await;
         self.pty.send("j");
         self.overview("beta").await;
+    }
+
+    /// The number of checks of a target until now.
+    fn checks(&self) -> usize {
+        let log = fs::read_to_string(self.setup.world.path("guest/log")).unwrap_or_default();
+        log.lines().filter(|line| line.contains("|ls ")).count()
+    }
+
+    /// Waits until both targets had a good check after `checks` checks.
+    async fn checked_after(&self, checks: usize) {
+        self.pty
+            .wait(|screen| {
+                self.checks() >= checks + 2
+                    && has_counts(screen)
+                    && row(screen, "alpha").contains("no agents")
+                    && !screen.contents().contains("last")
+            })
+            .await;
     }
 
     fn signal(&self, signal: Signal) {
@@ -215,13 +235,14 @@ async fn enter_opens_bdm_and_its_end_returns_to_the_same_target() {
             bridge.pty.send("size\n");
             bridge.pty.wait_text(&format!("{rows} {cols}")).await;
 
+            let checks = bridge.checks();
             // The guest does not read this q, and the overview must not.
             bridge.pty.send("bye\nq");
             bridge.overview(name).await;
             // A late reply of the terminal, and pasted text.
             bridge.pty.send("\x1bP>|q t\x1b\\\x1b[200~q\r\x1b[201~");
             bridge.pty.send("r");
-            bridge.pty.wait_text("0s ago").await;
+            bridge.checked_after(checks).await;
             assert!(!bridge.pty.screen().contents().contains('✕'));
         }
         bridge.pty.send("q");
@@ -232,6 +253,13 @@ async fn enter_opens_bdm_and_its_end_returns_to_the_same_target() {
 /// The line of the target `name` in the list. A target starts at column 6.
 fn row(screen: &vt100::Screen, name: &str) -> String {
     line_at(screen, 6, name)
+}
+
+/// The row of `beta` has its counts in ROOT and WORKERS.
+fn has_counts(screen: &vt100::Screen) -> bool {
+    let row = row(screen, "beta");
+    let cells: Vec<_> = row.split_whitespace().collect();
+    cells.windows(3).any(|cells| cells == ["beta", "●1", "◆1"])
 }
 
 /// The line of a machine, for example `ssh vm`, above its targets.
@@ -272,18 +300,22 @@ async fn healthy_targets_work_next_to_unavailable_ones() {
     bridge
         .pty
         .wait(|screen| {
-            let silent = row(screen, "silent");
+            // On a slow computer, more than 30 seconds can go by.
+            let is_silent = |row: &str| {
+                ["not checked yet", "slow", "unresponsive"]
+                    .iter()
+                    .any(|text| row.contains(text))
+            };
             row(screen, "alpha").contains("no agents")
-                && row(screen, "beta").contains("1 waiting · 1 running")
-                && row(screen, "refused").contains("cannot connect")
+                && has_counts(screen)
+                && is_silent(&row(screen, "refused"))
                 && row(screen, "stopped").contains("✕ stopped  stopped")
                 && machine_row(screen, "orb vm").contains("5.9 GiB headroom")
                 && machine_row(screen, "ssh vm").contains("5.9 GiB headroom")
-                && machine_row(screen, "ssh refused").contains("✕ ssh refused · cannot connect")
+                && is_silent(&machine_row(screen, "ssh refused"))
                 && machine_row(screen, "orb other").contains("✕ orb other · stopped")
                 && !machine_row(screen, "ssh silent").contains("headroom")
-                // On a slow computer, the check can be at its time limit.
-                && (silent.contains("not checked yet") || silent.contains("no reply"))
+                && is_silent(&row(screen, "silent"))
         })
         .await;
 
@@ -314,6 +346,8 @@ async fn healthy_targets_work_next_to_unavailable_ones() {
         bridge.pty.send("\r");
     }
     bridge.overview("refused").await;
+    // The lines below the list have the reason at once.
+    bridge.pty.wait_text("Check failed: cannot connect").await;
     // After the failures, a healthy target still opens.
     bridge.pty.send("k\r");
     bridge
@@ -384,6 +418,7 @@ async fn a_broken_connection_returns_to_a_good_terminal() {
     bridge.select_beta().await;
     bridge.pty.send("\r");
     bridge.pty.wait_text("guest bdm in").await;
+    let checks = bridge.checks();
     bridge.pty.send("die\n");
     bridge.pty.wait_count("Press Enter to return", 1).await;
     let screen = bridge.pty.screen();
@@ -395,7 +430,7 @@ async fn a_broken_connection_returns_to_a_good_terminal() {
     bridge.pty.wait_text("✕ beta: cannot connect: ").await;
 
     // The failure stays during a check and ends with the next action.
-    bridge.pty.wait_text("0s ago").await;
+    bridge.checked_after(checks).await;
     bridge.pty.wait_text("✕ beta: cannot connect: ").await;
     bridge.pty.send("k");
     bridge.overview("alpha").await;
@@ -446,7 +481,10 @@ async fn a_failed_launch_shows_the_reason_and_runs_nothing_on_the_host() {
         .pty
         .wait_text("the host refused the connection")
         .await;
-    bridge.pty.wait_text("cannot connect · last: ").await;
+    bridge
+        .pty
+        .wait(|screen| row(screen, "beta").contains("last: ◆1 ●1"))
+        .await;
 
     fs::remove_file(setup.world.path("host/ssh")).unwrap();
     bridge.pty.send("\r");
@@ -548,7 +586,7 @@ async fn the_resources_follow_the_machine_and_a_new_oom_kill_shows() {
         .pty
         .wait(|screen| machine_row(screen, "ssh vm").contains("resources not available"))
         .await;
-    bridge.pty.wait_text("1 waiting · 1 running").await;
+    bridge.pty.wait(has_counts).await;
     bridge.overview("beta").await;
     bridge.pty.send("q");
     assert_eq!(bridge.end().await.code(), Some(0));

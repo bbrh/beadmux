@@ -3,9 +3,10 @@
 
 use std::time::Duration;
 
+use beadmux_bridge::clock::{Moment, host};
 use beadmux_bridge::resources::{Disk, OomWatch, Past, RECENT, Resources, Scope};
 use beadmux_bridge::summary::InvalidReply;
-use tokio::time::{Instant, advance};
+use tokio::time::advance;
 
 const RESOURCES: &str = include_str!("fixtures/resources.json");
 const GIB: u64 = 1 << 30;
@@ -123,7 +124,7 @@ async fn watch(watch: &mut OomWatch, samples: &[Option<Past>]) -> Vec<u64> {
     let mut counts = Vec::new();
     for sample in samples {
         advance(Duration::from_secs(15)).await;
-        watch.observe(sample.as_ref(), Instant::now());
+        watch.observe(sample.as_ref(), Moment::now(&host()));
         counts.push(watch.new_kills().map_or(0, |new| new.count));
     }
     counts

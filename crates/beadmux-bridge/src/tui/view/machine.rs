@@ -4,8 +4,8 @@
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::{ACCENT, AMBER, DIM, RED, Text, age, dim, fit, short, truncate};
-use crate::overview::{CheckState, MachineRow, Row};
+use super::{ACCENT, AMBER, DIM, RED, SLOW, Text, UNRESPONSIVE, dim, fit, short, truncate};
+use crate::overview::{CheckState, Condition, MachineRow, Reading, Row};
 use crate::resources::{Memory, Resources, Scope};
 
 const MIB: u64 = 1 << 20;
@@ -21,51 +21,54 @@ fn recent_kills(machine: &MachineRow) -> Option<u64> {
     Some(new.count)
 }
 
-/// The number of machines with recent OOM kills, and with little memory. A
-/// failed check does not tell the memory now.
+/// The last sample shows little memory. A machine that does not answer does
+/// not tell its memory now.
+fn is_low(reading: &Reading<'_, Resources>) -> bool {
+    let memory = reading
+        .last_good
+        .and_then(|good| good.value.memory.as_ref());
+    reading.is_answering() && memory.is_some_and(Memory::is_low)
+}
+
+/// The number of machines with recent OOM kills, and with little memory.
 pub(super) fn warnings(machines: &[MachineRow]) -> (usize, usize) {
     let killed = machines.iter().filter(|m| recent_kills(m).is_some());
-    let low = machines.iter().filter(|machine| {
-        let good = match machine.resources() {
-            CheckState::Current(good) | CheckState::Stale(good) => good,
-            CheckState::NotChecked | CheckState::Failed { .. } => return false,
-        };
-        good.value.memory.as_ref().is_some_and(Memory::is_low)
-    });
+    let low = machines.iter().filter(|m| is_low(&m.reading()));
     (killed.count(), low.count())
 }
 
 /// The line above the targets of a machine. The most important values are
 /// first: a narrow screen drops the last.
 pub(super) fn line(machine: &MachineRow, width: usize) -> Line<'static> {
-    let state = machine.resources();
-    let current = matches!(state, CheckState::Current(_));
-    let good = state.last_good();
+    let reading = machine.reading();
     let mut parts: Vec<Text> = Vec::new();
-    if let CheckState::Failed { error, .. } = state {
-        parts.push(vec![Span::styled(short(error), Style::new().fg(RED))]);
+    let red = Style::new().fg(RED);
+    match reading.condition {
+        Condition::Fresh => {}
+        Condition::Slow => parts.push(vec![Span::styled(SLOW, Style::new().fg(AMBER))]),
+        Condition::Unresponsive => parts.push(vec![Span::styled(UNRESPONSIVE, red)]),
+        Condition::Failed(error) => parts.push(vec![Span::styled(short(error), red)]),
     }
     let kills = recent_kills(machine);
     if let Some(count) = kills {
         parts.push(vec![Span::styled(format!("{count} new OOM"), alert())]);
     }
-    match good {
-        Some(good) => parts.extend(values(&good.value, age(good.at.elapsed()), current)),
+    match reading.last_good {
+        Some(good) => parts.extend(values(&good.value, reading.is_current)),
         None if parts.is_empty() => {
             parts.push(vec![Span::styled("not checked yet", dim())]);
         }
         None => {}
     }
 
-    let low = good.is_some_and(|good| good.value.memory.as_ref().is_some_and(Memory::is_low));
-    let (mark, style) = if kills.is_some() || (low && !matches!(state, CheckState::Failed { .. })) {
+    let (mark, style) = if kills.is_some() || is_low(&reading) {
         ("! ", alert())
+    } else if !reading.is_answering() {
+        ("✕ ", red)
+    } else if reading.last_good.is_none() {
+        ("· ", dim())
     } else {
-        match state {
-            CheckState::Failed { .. } => ("✕ ", Style::new().fg(RED)),
-            CheckState::NotChecked => ("· ", dim()),
-            CheckState::Current(_) | CheckState::Stale(_) => ("  ", dim()),
-        }
+        ("  ", dim())
     };
     let name = truncate(&machine.machine().to_string(), (width / 3).max(8));
     let mut line = vec![
@@ -87,7 +90,7 @@ pub(super) fn line(machine: &MachineRow, width: usize) -> Line<'static> {
 
 /// The values of one sample. Values that are not current have no colors and
 /// a mark.
-fn values(sample: &Resources, age: String, current: bool) -> Vec<Text> {
+fn values(sample: &Resources, current: bool) -> Vec<Text> {
     let mut parts = Vec::new();
     let last = if current { "" } else { "last: " };
     match &sample.memory {
@@ -110,7 +113,6 @@ fn values(sample: &Resources, age: String, current: bool) -> Vec<Text> {
         }
         None => parts.push(plain(format!("{last}memory not available"))),
     }
-    parts.push(plain(age));
     if let Some(load) = &sample.load {
         let load = load.avg_1m;
         parts.push(plain(match (&sample.allowance, sample.system_is_shared) {
@@ -133,12 +135,11 @@ fn plain(text: String) -> Text {
 }
 
 /// The free space for the row of a target. An old value shows only below the
-/// list, where it has its age.
+/// list, where it has its time.
 pub(super) fn disk_free(row: &Row, machine: &MachineRow) -> String {
-    let disk = match machine.resources() {
-        CheckState::Current(good) => row.disk(&good.value),
-        _ => None,
-    };
+    let reading = machine.reading();
+    let good = reading.last_good.filter(|_| reading.is_current);
+    let disk = good.and_then(|good| row.disk(&good.value));
     disk.map_or_else(String::new, |disk| bytes(disk.available_bytes))
 }
 
@@ -147,11 +148,6 @@ pub(super) fn disk_free(row: &Row, machine: &MachineRow) -> String {
 pub(super) fn details(row: &Row, machine: &MachineRow) -> Vec<(String, Style)> {
     let state = machine.resources();
     let name = machine.machine();
-    let checking = if machine.is_checking() {
-        " · checking…"
-    } else {
-        ""
-    };
     let mut lines = Vec::new();
     if let CheckState::Failed { error, .. } = state {
         lines.push((
@@ -161,11 +157,13 @@ pub(super) fn details(row: &Row, machine: &MachineRow) -> Vec<(String, Style)> {
     }
     if let Some(new) = machine.new_kills() {
         let style = if new.is_recent() { alert() } else { dim() };
-        let seen = age(new.seen.elapsed());
-        lines.push((format!("OOM kills: {} new, seen {seen}", new.count), style));
+        lines.push((
+            format!("OOM kills: {} new, seen {}", new.count, new.seen),
+            style,
+        ));
     }
     let Some(good) = state.last_good() else {
-        lines.push((format!("No sample of {name} yet{checking}"), dim()));
+        lines.push((format!("No sample of {name} yet"), dim()));
         return lines;
     };
     let sample = &good.value;
@@ -173,13 +171,7 @@ pub(super) fn details(row: &Row, machine: &MachineRow) -> Vec<(String, Style)> {
         CheckState::Current(_) => "",
         _ => "last ",
     };
-    lines.push((
-        format!(
-            "Machine {name}, {old}sample {}{checking}",
-            age(good.at.elapsed())
-        ),
-        dim(),
-    ));
+    lines.push((format!("Machine {name}, {old}sample {}", good.at), dim()));
     let shared = sample.system_is_shared;
     lines.extend(
         [
