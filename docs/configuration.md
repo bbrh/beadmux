@@ -155,7 +155,7 @@ commit or push. See [ARCHITECTURE.md](../ARCHITECTURE.md) 8.17.
 The setting `agents.<id>.project_system_prompt` is the system prompt of a
 project session (`P`, `bdm start --project`). The default text
 (`PROJECT_SYSTEM_PROMPT`) tells the agent that it runs in a project session
-of `bdm`, and gives one line for each command of the helper sessions:
+of `bdm`, and gives the commands for the helper sessions:
 
 - `bdm prs --json`
 - `bdm review <number> --agent <id> --json` and
@@ -171,6 +171,10 @@ The text also tells the agent not to do the work of a bead itself:
   project root.
 - For work that changes files, the agent creates or selects a bead and runs
   `bdm start <bead id>`. A yes to "start the work" means `bdm start`.
+- The agent links a new bead to the bead that the work comes from
+  (`--deps discovered-from:<origin id>`). Work that an open epic needs to be
+  complete becomes a child of the epic (`--parent <epic id>`). Optional or
+  unrelated work does not. A new request without an origin gets no link.
 - The two exceptions are the steps of `/bdm:harvest` and your direct request
   to change files in the project root, which needs an unlocked session.
 - The coordinator of a delegated run follows its instructions file for beads
