@@ -3579,13 +3579,25 @@ async fn pane_mirror_follows_the_output_a_resize_and_the_end_of_the_session() {
 
     send_line(&runtime, &name, "hello").await;
     wait_mirror(&mut mirror, "got: hello").await;
+    // The line feed can come in a later output than the text.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while mirror.cursor().y != 3 {
+        tokio::time::timeout_at(deadline, mirror.changed())
+            .await
+            .unwrap_or_else(|_| panic!("no line feed: {:?}", mirror.cursor()))
+            .expect("a change of the mirror");
+    }
     let cursor = mirror.cursor();
     assert_eq!((cursor.x, cursor.y, cursor.visible), (0, 3, true));
     assert!(mirror.stats().outputs > 0);
 
     // A check after the output finds no difference, and gives no change.
     let quiet = tokio::time::timeout(Duration::from_millis(800), mirror.changed()).await;
-    assert!(quiet.is_err(), "a change without output: {quiet:?}");
+    assert!(
+        quiet.is_err(),
+        "a change without output: {quiet:?}, {:?}",
+        mirror.stats()
+    );
     assert!(mirror.stats().checks >= 1, "{:?}", mirror.stats());
     assert_eq!(mirror.stats().mismatches, 0);
 
@@ -3669,19 +3681,30 @@ async fn pane_mirror_check_replaces_a_wrong_screen() {
 /// line starts the prompt: a save of the cursor and the first draw. Each
 /// next line draws the prompt again: a restore of the saved cursor, an erase
 /// of the last draw, the new draw, a save and a move up.
+///
+/// A terminal can give one draw in more than one output, mostly at a line
+/// end. The pause makes this split in each draw. The last sequence moves the
+/// cursor to [`SELECT_CURSOR`], so a test can see the end of the draw.
 const SELECT_AGENT: &str = r#"
 stty -echo
 echo "fake agent ready"
 draw() {
   printf '\033\070\033[0G\033[2K'
   [ -z "$2" ] || printf '\033[1A\033[0G\033[2K\033[1A\033[0G\033[2K'
-  printf '? Pick one\r\n> %s\r\n\033\067\033[1A\033[0G' "$1"
+  printf '? Pick one\r\n> %s' "$1"
+  sleep 0.1
+  printf '\r\n\033\067\033[1A\033[3G'
 }
 IFS= read -r line
 printf '\033\067'
 draw "$line"
 while IFS= read -r line; do draw "$line" again; done
 "#;
+
+/// The column and the row of the cursor at the end of a draw of
+/// [`SELECT_AGENT`]. No earlier part of a draw that shows the option has
+/// the cursor there.
+const SELECT_CURSOR: (u16, u16) = (2, 2);
 
 /// The lines of the screen of the mirror, without the trailing spaces and
 /// the empty lines at the end. A capture keeps the trailing spaces.
@@ -3699,7 +3722,8 @@ fn mirror_lines(mirror: &beadmux_core::runtime::PaneMirror) -> Vec<String> {
 }
 
 /// Selects `option` in the prompt of [`SELECT_AGENT`], and checks each
-/// screen of the mirror until the prompt shows the option.
+/// screen of the mirror until the end of the draw. The option alone does not
+/// show the end: the rest of the draw is then a change that comes later.
 async fn select_in_mirror(
     runtime: &Runtime,
     name: &str,
@@ -3709,10 +3733,20 @@ async fn select_in_mirror(
     send_line(runtime, name, option).await;
     let selected = format!("> {option}");
     let deadline = tokio::time::Instant::now() + WAIT;
-    while !mirror_lines(mirror).contains(&selected) {
+    let drawn = |mirror: &beadmux_core::runtime::PaneMirror| {
+        let cursor = mirror.cursor();
+        mirror_lines(mirror).contains(&selected) && (cursor.x, cursor.y) == SELECT_CURSOR
+    };
+    while !drawn(mirror) {
         tokio::time::timeout_at(deadline, mirror.changed())
             .await
-            .unwrap_or_else(|_| panic!("no {selected:?} in {:?}", mirror_lines(mirror)))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "no end of the draw of {selected:?} in {:?}, {:?}",
+                    mirror_lines(mirror),
+                    mirror.cursor()
+                )
+            })
             .expect("a change of the mirror");
         let lines = mirror_lines(mirror);
         assert_eq!(
@@ -3742,11 +3776,19 @@ async fn pane_mirror_keeps_the_saved_cursor_of_a_prompt() {
     // A check replaces the parser after each draw, and finds no difference.
     for option in ["squash", "rebase"] {
         let quiet = tokio::time::timeout(Duration::from_millis(800), mirror.changed()).await;
-        assert!(quiet.is_err(), "a change without output: {quiet:?}");
+        assert!(
+            quiet.is_err(),
+            "a change without output: {quiet:?}, {:?}",
+            mirror.stats()
+        );
         select_in_mirror(&runtime, &name, &mut mirror, option).await;
     }
     let quiet = tokio::time::timeout(Duration::from_millis(800), mirror.changed()).await;
-    assert!(quiet.is_err(), "a change without output: {quiet:?}");
+    assert!(
+        quiet.is_err(),
+        "a change without output: {quiet:?}, {:?}",
+        mirror.stats()
+    );
     assert!(mirror.stats().checks >= 2, "{:?}", mirror.stats());
     assert_eq!(mirror.stats().mismatches, 0);
 
