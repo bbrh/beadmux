@@ -101,6 +101,32 @@ pub(crate) fn filter_hidden(text: &str, mut replace: impl FnMut(&mut String, cha
     out
 }
 
+/// `text` for the review of the operator: an escape such as `\u{202e}`
+/// replaces each character that the screen does not show as it is. These are
+/// the hidden characters that [`filter_hidden`] does not keep, the line
+/// separators and the control characters other than the line break and the
+/// tab. The line end CR LF becomes a line break. All other text stays.
+pub fn show_hidden(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    let visible = filter_hidden(&text, |out, c| out.extend(c.escape_unicode()));
+    let mut out = String::with_capacity(visible.len());
+    for c in visible.chars() {
+        if is_line_separator(c) || (c.is_control() && !matches!(c, '\n' | '\t')) {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Text of a person that each filter keeps as it is, for the tests of the
+/// callers: accents, emoji with a joiner and a selector, right-to-left text
+/// and a joiner in a word.
+#[cfg(test)]
+pub(crate) const NORMAL: &str =
+    "é ü ñ 👩\u{200d}💻 🏳\u{fe0f}\u{200d}🌈 ❤\u{fe0f} שלום עולם مرحبا می\u{200c}خواهم";
+
 /// One or more characters of each group that is not safe in untrusted
 /// text, for the tests of the callers.
 #[cfg(test)]
@@ -127,6 +153,26 @@ pub(crate) const SAMPLES: [char; 17] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn show_hidden_escapes_each_character_that_the_screen_does_not_show() {
+        for c in SAMPLES
+            .into_iter()
+            .filter(|c| !matches!(c, '\u{200c}' | '\u{200d}'))
+        {
+            let expected = format!("a{}b", c.escape_unicode());
+            assert_eq!(show_hidden(&format!("a{c}b")), expected);
+        }
+        // A joiner that is not a part of visible text, and control characters.
+        assert_eq!(show_hidden("a\u{200d} b"), "a\\u{200d} b");
+        assert_eq!(
+            show_hidden("a\u{1b}[2J\u{9b}31mb\rc\u{7}"),
+            "a\\u{1b}[2J\\u{9b}31mb\\u{d}c\\u{7}"
+        );
+        let normal = format!("  one\n\n\t{NORMAL}\n");
+        assert_eq!(show_hidden(&normal), normal);
+        assert_eq!(show_hidden("a\r\nb"), "a\nb");
+    }
 
     #[test]
     fn strip_hidden_leaves_no_hidden_character() {

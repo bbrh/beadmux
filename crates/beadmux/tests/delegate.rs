@@ -951,6 +951,43 @@ fn the_operator_adopts_the_worker_of_an_interrupted_launch() {
 }
 
 #[test]
+fn the_proposal_output_shows_what_an_accept_does_not_write() {
+    let fx = Fixture::without_server();
+    run_record(&fx, RunMode::Plan);
+    coordinator_record(&fx);
+    // A direction mark, a tag character and a C1 control sequence are in the
+    // file. The emoji has a joiner.
+    let file = "[[bead]]\nkey = \"a\"\ntitle = \"Fix\u{202e} the 👩\u{200d}💻 view\"\n\
+                description = \"\"\"\nOne.\u{e0041}\n\tTwo \u{9b}31m שלום.\"\"\"\n";
+    let propose = ["delegate", "propose", "--file", "-"];
+    let warning = "Warning: the proposal file has hidden characters: 3\n";
+    let output = fx.bdm_from_with_input(COORDINATOR, &propose, file);
+    let text = stdout_of(&output, &propose);
+    assert!(text.contains(warning), "{text}");
+
+    let shown = fx.bdm_ok(&["delegate", "proposal"]);
+    let escaped = file
+        .replace('\u{202e}', "\\u{202e}")
+        .replace('\u{e0041}', "\\u{e0041}")
+        .replace('\u{9b}', "\\u{9b}");
+    assert!(shown.starts_with(&escaped), "{shown}");
+    let title = "Fix the 👩\u{200d}💻 view";
+    let row = format!("  a [make] P2 task: {title}\n");
+    assert!(shown.contains(warning) && shown.contains(&row), "{shown}");
+
+    let applied = fx.bdm_ok(&["delegate", "apply", "--yes"]);
+    assert!(
+        applied.starts_with(warning) && applied.contains(&row),
+        "{applied}"
+    );
+    let writes = fx.writes().join("\n");
+    assert!(
+        writes.contains(&format!("--title={title} --type")),
+        "{writes}"
+    );
+}
+
+#[test]
 fn the_operator_reads_and_accepts_a_proposal_of_a_plan_run() {
     let fx = Fixture::without_server();
     assert_eq!(

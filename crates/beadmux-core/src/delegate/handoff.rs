@@ -2,13 +2,15 @@
 //! the run touched, and what the operator must do.
 //!
 //! The titles and the notes come from `bd` and from agents, so the report
-//! shows them on one line and without control characters.
+//! shows them on one line, without control characters and with an escape for
+//! each hidden character.
 
 use std::fmt::Write as _;
 
 use super::dispatch::{RunStatus, WorkerStatus};
 use super::run::{BeadState, RunAgent, RunMode, RunRecord, RunState};
 use super::select::HoldReason;
+use super::text::printable;
 
 /// The longest note that the report shows, in characters.
 const NOTE_CHARS: usize = 300;
@@ -256,14 +258,10 @@ fn worker_part(text: &mut String, worker: &WorkerStatus) {
     }
 }
 
-/// `text` on one line: each control character becomes a space, and a text
-/// with more than `limit` characters ends with `...`.
+/// `text` on one line: each control character becomes a space, and an escape
+/// such as `\u{202e}` replaces each hidden character. A text with more than `limit` characters ends with `...`.
 pub fn one_line(text: &str, limit: usize) -> String {
-    let clean: String = text
-        .trim()
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
+    let clean = printable(text.trim());
     if clean.chars().count() <= limit {
         return clean;
     }
@@ -283,6 +281,7 @@ mod tests {
     use crate::delegate::outcome::WorkerOutcome;
     use crate::delegate::run::{BeadEntry, RUN_VERSION, RunLimits, RunScope};
     use crate::delegate::select::{Held, HoldReason, Selection, Start};
+    use crate::hidden::NORMAL;
     use crate::session::model::AgentStatus;
 
     fn now() -> DateTime<Utc> {
@@ -451,6 +450,19 @@ Beads that do not start now: 2
 Beads that need the operator: x.2, x.4
 ";
         assert!(text.ends_with(end), "{text}");
+    }
+
+    #[test]
+    fn one_line_shows_a_hidden_character_as_an_escape() {
+        assert_eq!(
+            one_line(" a\u{202e}b\u{200b}c\u{e0041}\u{2028}d\ne ", 100),
+            "a\\u{202e}b\\u{200b}c\\u{e0041} d e"
+        );
+        assert_eq!(one_line(NORMAL, 100), NORMAL);
+        let mut status = implement_status();
+        status.run.goal = "Do\u{202e} it.".to_owned();
+        let text = report(&status);
+        assert!(text.contains("Goal: Do\\u{202e} it.\n"), "{text}");
     }
 
     #[test]

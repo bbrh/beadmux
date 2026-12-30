@@ -64,7 +64,7 @@ use crate::agent::launch::{expand_placeholders, shell_quote};
 use crate::config::CheckConfig;
 use crate::error::{CoreError, Result};
 use crate::expected::Permitted;
-use crate::hidden::{is_hidden, is_line_separator};
+use crate::hidden::{filter_hidden, is_hidden, is_line_separator};
 use crate::promote::SessionPromotion;
 use crate::session::model::BranchReview;
 
@@ -462,18 +462,21 @@ pub(crate) fn clean_line(text: &str) -> String {
 }
 
 /// Keeps the line breaks and the tabs of untrusted bead text. It removes
-/// `\r` and replaces the other control characters with spaces.
+/// `\r` and the hidden characters that are not a part of visible text
+/// ([`filter_hidden`]). A line separator becomes a line break, and a space
+/// replaces each other control character.
 fn clean_block(text: &str) -> String {
-    text.chars()
+    let plain: String = text
+        .chars()
         .filter(|&c| c != '\r')
-        .map(|c| {
-            if c.is_control() && c != '\n' && c != '\t' {
-                ' '
-            } else {
-                c
-            }
+        .map(|c| match c {
+            '\n' | '\t' => c,
+            c if is_line_separator(c) => '\n',
+            c if c.is_control() => ' ',
+            c => c,
         })
-        .collect()
+        .collect();
+    filter_hidden(&plain, |_, _| {})
 }
 
 fn claim_text(id: &str, claimed: bool) -> String {
@@ -669,6 +672,37 @@ Add only the files of the work (`git add <file>...`). Do not push. Do not merge 
 
 When the work is complete, commit the changes, then run `bd close bdtest-hkd.2` with a short reason."
         );
+    }
+
+    #[test]
+    fn a_hidden_character_of_the_bead_content_does_not_reach_the_prompt() {
+        let render = |text: &str| {
+            let content = BeadContent {
+                description: text.to_owned(),
+                design: text.to_owned(),
+                acceptance_criteria: text.to_owned(),
+                notes: text.to_owned(),
+                comment_count: 0,
+            };
+            let brief = brief(Some(content), true);
+            render_prompt("{content}", "x.1", "bead/x.1", &brief)
+        };
+        for c in crate::hidden::SAMPLES {
+            // The spaces keep a joiner from its place in visible text.
+            let prompt = render(&format!("one {c} two"));
+            assert!(!prompt.contains(c), "{c:?}");
+            let clean = if is_line_separator(c) {
+                "one \n two"
+            } else {
+                "one  two"
+            };
+            assert_eq!(prompt.matches(clean).count(), 4, "{c:?}");
+        }
+        // The normal text of a person stays as it is.
+        let normal = format!("one\n\n\t- {}\n  two", crate::hidden::NORMAL);
+        assert_eq!(render(&normal).matches(&normal).count(), 4);
+        // A field of hidden characters only gives no section.
+        assert!(render("\u{200b}\u{e0041}").contains("The bead has no description"));
     }
 
     #[test]
