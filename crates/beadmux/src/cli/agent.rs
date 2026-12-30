@@ -248,7 +248,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         return Ok(code);
     }
     let worktree = view.session.worktree.is_some();
-    ctx.usage.record(start_feature(&args.target, worktree));
+    record_start(&ctx.usage, args, worktree);
     if args.json {
         return print_json(runtime, view);
     }
@@ -268,6 +268,14 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     }
     println!("Attach with: bdm attach {}", view.session.name);
     Ok(ExitCode::SUCCESS)
+}
+
+/// Counts a start. A start with a profile has a feature more.
+fn record_start(usage: &Recorder, args: &StartArgs, worktree: bool) {
+    usage.record(start_feature(&args.target, worktree));
+    if args.profile.is_some() {
+        usage.record(Feature::AgentStartProfile);
+    }
 }
 
 /// The feature of a start, as in the TUI: the directory of the new agent
@@ -417,7 +425,7 @@ async fn start_project(
     if let Some(code) = check_started(runtime, &view.session.name).await? {
         return Ok(code);
     }
-    usage.record(start_feature(&args.target, false));
+    record_start(usage, args, false);
     if args.unlock {
         usage.record(Feature::SessionUnlock);
     }

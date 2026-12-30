@@ -343,6 +343,59 @@ fn a_delegated_run_counts_after_the_confirmation() {
     fx.counts(&["delegate", "recover"], "", &[]);
 }
 
+/// The limits, the recommendation, and the starts with profiles. No agent of
+/// the machine runs: each command is the fake agent, and `--cached` asks no
+/// provider.
+#[test]
+fn the_capacity_and_the_profiles_count_after_a_success() {
+    let fx = Fixture::new(true);
+    let config = fx.base.join("config/config.toml");
+    let mut text = std::fs::read_to_string(&config).expect("config");
+    let agent = fx.base.join("bin/agent").display().to_string();
+    text.push_str(&format!(
+        "[agents.codex]\ncommand = \"{agent}\"\n\
+         [routing.profiles]\n\
+         deep = {{ agent = \"claude\", model = \"model-a\", effort = \"high\" }}\n\
+         [routing.preferred]\nfix = [\"deep\"]\n"
+    ));
+    std::fs::write(&config, text).expect("config");
+
+    fx.counts(&["capacity", "--cached"], "", &["machine.capacity"]);
+    let recommend = ["recommend", "--cached", "--complexity", "routine", "--type"];
+    let with = |more: &[&'static str]| [&recommend[..], more].concat();
+    // Without a value of the limits, the answer is a hold.
+    fx.counts(&with(&["fix"]), "", &["routing.recommend"]);
+    fx.counts(&with(&["fix", "--profile", "nope"]), "", &[]);
+
+    let start = ["start", "t-1", "--no-worktree", "--profile"];
+    fx.counts(&[&start[..], &["nope"]].concat(), "", &[]);
+    fx.counts(
+        &[&start[..], &["deep"]].concat(),
+        "",
+        &["agent.start-in-root", "agent.start-profile"],
+    );
+    fx.counts(
+        &["start", "--project", "--profile", "deep"],
+        "",
+        &["agent.start-profile", "agent.start-project"],
+    );
+
+    let run = ["delegate", "implement", "--bead", "t-2", "--route-workers"];
+    fx.counts(&run, "n\n", &[]);
+    fx.counts(
+        &run,
+        "y\n",
+        &["delegate.implement", "delegate.route-workers"],
+    );
+    // A second run is an error.
+    fx.counts(&run, "y\n", &[]);
+
+    // The status line of Claude Code never counts, also at a terminal.
+    let before = fx.file();
+    fx.typed(&["status-line"], "{}\n\u{4}");
+    assert_eq!(fx.file(), before);
+}
+
 #[test]
 fn an_attach_counts_while_it_runs() {
     let fx = Fixture::new(true);

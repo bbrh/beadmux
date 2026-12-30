@@ -66,6 +66,18 @@ const HISTORY: Availability = Availability::When("history.enabled is true");
 const DELEGATE: Availability =
     Availability::When("tmux is installed, and delegate.enabled is not false");
 
+const PROFILES: Availability =
+    Availability::When("tmux is installed, and the global configuration file has a profile");
+const LISTS: Availability =
+    Availability::When("the global configuration file has a list of profiles for a type of task");
+const RECOMMENDS: Availability = Availability::When(
+    "the global configuration file has a list of profiles, and routing.mode is \"recommend\"",
+);
+const ROUTES: Availability = Availability::When(
+    "tmux is installed, delegate.enabled is not false, and the global configuration file has a \
+     list of profiles",
+);
+
 macro_rules! features {
     ($($(#[doc = $rule:literal])+ $feature:ident($id:literal, $name:literal, $when:expr),)+) => {
         /// An action of the operator that `bdm` can count. Equivalent keys,
@@ -179,6 +191,15 @@ features! {
     AgentStartNext("agent.start-next", "Start an agent on the next ready bead", TMUX),
     /// A project session starts.
     AgentStartProject("agent.start-project", "Start a project session", TMUX),
+    /// An agent, also a review agent, starts with the values of a named profile, from the start
+    /// window or with `bdm start --profile`. The start counts also. A profile does not count after
+    /// the operator changed one of its values in the window.
+    AgentStartProfile("agent.start-profile", "Start an agent with a profile", PROFILES),
+    /// `bdm recommend` gives its answer, or the start window shows the first answer for a task that
+    /// the operator selects. This is one use for each window. A hold is also an answer.
+    RoutingRecommend("routing.recommend", "Get a recommendation of a profile", LISTS),
+    /// The operator puts the recommended profile into the start window. The start does not matter.
+    RoutingAccept("routing.accept", "Use the recommended profile", RECOMMENDS),
     /// A review agent starts on a pull request.
     ReviewPullRequest("review.pull-request", "Review a pull request", TMUX),
     /// A review agent starts on a branch without a pull request.
@@ -293,6 +314,8 @@ features! {
     DelegatePlan("delegate.plan", "Start a plan run", DELEGATE),
     /// An implement run starts.
     DelegateImplement("delegate.implement", "Start an implement run", DELEGATE),
+    /// An implement run starts that selects a profile for each bead. The start counts also.
+    DelegateRouteWorkers("delegate.route-workers", "Let a run select a profile for each bead", ROUTES),
     /// A deliver run starts.
     DelegateDeliver("delegate.deliver", "Start a deliver run", DELEGATE),
     /// The operator pauses the run.
@@ -344,6 +367,8 @@ features! {
     // The machine.
     /// `bdm slots` runs.
     MachineSlots("machine.slots", "Show the agent slots", ALWAYS),
+    /// The Capacity window opens, or `bdm capacity` runs.
+    MachineCapacity("machine.capacity", "Show the usage limits of Claude Code and Codex", ALWAYS),
     /// The operator runs a command in the slot for heavy commands. Its exit status does not matter.
     MachineHeavy("machine.heavy", "Run a heavy command in the slot", ALWAYS),
     /// `bdm resources` runs.
@@ -448,6 +473,7 @@ commands! {
         Feature::AgentStartInRoot,
         Feature::AgentStartNext,
         Feature::AgentStartProject,
+        Feature::AgentStartProfile,
         Feature::SessionUnlock,
     ]),
     "review" => Policy::Counts(&[Feature::ReviewPullRequest, Feature::ReviewBranch]),
@@ -487,7 +513,10 @@ commands! {
     "doctor" => Policy::Counts(&[Feature::MachineDoctor]),
     "delegate" => Policy::NotCounted("It only groups its subcommands."),
     "delegate plan" => Policy::Counts(&[Feature::DelegatePlan]),
-    "delegate implement" => Policy::Counts(&[Feature::DelegateImplement]),
+    "delegate implement" => Policy::Counts(&[
+        Feature::DelegateImplement,
+        Feature::DelegateRouteWorkers,
+    ]),
     "delegate deliver" => Policy::Counts(&[Feature::DelegateDeliver]),
     "delegate status" => Policy::Counts(&[Feature::DelegateShow]),
     "delegate pause" => Policy::Counts(&[Feature::DelegatePause]),
@@ -528,12 +557,15 @@ commands! {
     "queue pause" => Policy::Counts(&[Feature::QueuePause]),
     "queue resume" => Policy::Counts(&[Feature::QueueResume]),
     "slots" => Policy::Counts(&[Feature::MachineSlots]),
+    "capacity" => Policy::Counts(&[Feature::MachineCapacity]),
+    "recommend" => Policy::Counts(&[Feature::RoutingRecommend]),
     "heavy" => Policy::Counts(&[Feature::MachineHeavy]),
     "resources" => Policy::Counts(&[Feature::MachineResources]),
     "beads" => Policy::Counts(&[Feature::BeadCounts]),
     "usage" => Policy::NotCounted("The report about the counts does not change them."),
     "usage reset" => Policy::NotCounted("A use after the reset would measure the day again."),
     "hook" => INTERNAL,
+    "status-line" => Policy::NotCounted("Claude Code runs it for its status line."),
     "agent-exec" => INTERNAL,
     "run-checks" => INTERNAL,
 }

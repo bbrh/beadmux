@@ -16,7 +16,8 @@ use beadmux_core::delegate::RunMode;
 use beadmux_core::runtime::SessionView;
 use beadmux_core::usage::Feature;
 
-use super::{App, BeadAction, Cmd, DelegateCmd, DelegateMsg, PROJECT_ID};
+use super::start::StartChoice;
+use super::{App, BeadAction, Cmd, DelegateCmd, DelegateMsg, Overlay, PROJECT_ID};
 use crate::delegate::recovery::RecoveryRequest;
 use crate::tui::history::{Event, Request};
 use crate::tui::mark::AgentMark;
@@ -33,8 +34,10 @@ pub(super) struct Uses {
     start_commands: u64,
     /// The features of the next successful resume, by the session name.
     resumes: HashMap<String, &'static [Feature]>,
-    /// The commands of the Delegate window, by their number.
-    delegate: HashMap<u64, Feature>,
+    /// The new start uses a profile, until its command is there.
+    profile: bool,
+    /// The features of the commands of the Delegate window, by their number.
+    delegate: HashMap<u64, &'static [Feature]>,
     /// `R` waits for the beads.
     reload: bool,
     /// The number of the list request of a search in the history.
@@ -55,35 +58,47 @@ struct Start {
     feature: Option<Feature>,
     /// The start asks for a project session without its lock.
     unlock: bool,
+    /// The start uses a named profile.
+    profile: bool,
 }
 
-/// The feature of a command of the Delegate window. `None`: it only reads.
-fn delegate_feature(cmd: &DelegateCmd) -> Option<Feature> {
-    let feature = match cmd {
+/// The features of the start of a run. `routes`: the run selects a profile for
+/// each bead.
+fn run_features(mode: RunMode, routes: bool) -> &'static [Feature] {
+    match mode {
+        RunMode::Plan => &[Feature::DelegatePlan],
+        RunMode::Implement if routes => {
+            &[Feature::DelegateImplement, Feature::DelegateRouteWorkers]
+        }
+        RunMode::Implement => &[Feature::DelegateImplement],
+        RunMode::Deliver => &[Feature::DelegateDeliver],
+    }
+}
+
+/// The features of a command of the Delegate window. Empty: it only reads.
+fn delegate_features(cmd: &DelegateCmd) -> &'static [Feature] {
+    match cmd {
         DelegateCmd::Open
         | DelegateCmd::Plan(_)
         | DelegateCmd::Preview
-        | DelegateCmd::PlanRecovery(_) => return None,
-        DelegateCmd::Start { request, .. } => match request.mode {
-            RunMode::Plan => Feature::DelegatePlan,
-            RunMode::Implement => Feature::DelegateImplement,
-            RunMode::Deliver => Feature::DelegateDeliver,
-        },
-        DelegateCmd::StartPlan { .. } => Feature::DelegateDeliver,
-        DelegateCmd::Pause => Feature::DelegatePause,
-        DelegateCmd::Resume => Feature::DelegateResume,
-        DelegateCmd::Handoff => Feature::DelegateHandoff,
-        DelegateCmd::Takeover(_) => Feature::DelegateTakeover,
-        DelegateCmd::Apply(_) => Feature::DelegateApply,
-        DelegateCmd::Reject(_) => Feature::DelegateReject,
+        | DelegateCmd::PlanRecovery(_) => &[],
+        DelegateCmd::Start { request, .. } => run_features(request.mode, request.route_workers),
+        DelegateCmd::StartPlan { plan, .. } => {
+            run_features(plan.new.mode, plan.new.routing.is_some())
+        }
+        DelegateCmd::Pause => &[Feature::DelegatePause],
+        DelegateCmd::Resume => &[Feature::DelegateResume],
+        DelegateCmd::Handoff => &[Feature::DelegateHandoff],
+        DelegateCmd::Takeover(_) => &[Feature::DelegateTakeover],
+        DelegateCmd::Apply(_) => &[Feature::DelegateApply],
+        DelegateCmd::Reject(_) => &[Feature::DelegateReject],
         DelegateCmd::Recover { plan, .. } => match plan.request() {
-            RecoveryRequest::ReplaceCoordinator => Feature::DelegateReplaceCoordinator,
-            RecoveryRequest::Restart(_) => Feature::DelegateRestart,
-            RecoveryRequest::Adopt(_) => Feature::DelegateAdopt,
-            RecoveryRequest::Settle(_) => Feature::DelegateSettle,
+            RecoveryRequest::ReplaceCoordinator => &[Feature::DelegateReplaceCoordinator],
+            RecoveryRequest::Restart(_) => &[Feature::DelegateRestart],
+            RecoveryRequest::Adopt(_) => &[Feature::DelegateAdopt],
+            RecoveryRequest::Settle(_) => &[Feature::DelegateSettle],
         },
-    };
-    Some(feature)
+    }
 }
 
 impl App {
@@ -100,20 +115,26 @@ impl App {
     /// Remembers the requests in the new commands `cmds` whose results count.
     /// `next`: the commands come from the ready beads of `S`.
     pub(super) fn expect_uses(&mut self, cmds: &[Cmd], next: bool) {
+        let profile = std::mem::take(&mut self.uses.profile);
         for cmd in cmds {
             match cmd {
                 Cmd::StartAgent { bead, .. } => {
                     let feature = next.then_some(Feature::AgentStartNext);
-                    self.expect_start([bead], feature, false);
+                    self.expect_start([bead], feature, false, profile);
                 }
                 Cmd::StartAgents { beads, .. } => {
-                    self.expect_start(beads.iter().map(|(id, _)| id), None, false);
+                    self.expect_start(beads.iter().map(|(id, _)| id), None, false, profile);
                 }
                 Cmd::StartReview { key, .. } => {
-                    self.expect_start([key], Some(Feature::ReviewPullRequest), false);
+                    self.expect_start([key], Some(Feature::ReviewPullRequest), false, profile);
                 }
                 Cmd::StartProject { unlock, .. } => {
-                    self.expect_start([&PROJECT_ID], Some(Feature::AgentStartProject), *unlock);
+                    self.expect_start(
+                        [&PROJECT_ID],
+                        Some(Feature::AgentStartProject),
+                        *unlock,
+                        profile,
+                    );
                 }
                 Cmd::ResumeAgent { name, .. } => {
                     self.uses
@@ -131,8 +152,9 @@ impl App {
                     self.uses.resumes.insert(name.clone(), features);
                 }
                 Cmd::Delegate(request, cmd) => {
-                    if let Some(feature) = delegate_feature(cmd) {
-                        self.uses.delegate.insert(*request, feature);
+                    let features = delegate_features(cmd);
+                    if !features.is_empty() {
+                        self.uses.delegate.insert(*request, features);
                     }
                 }
                 _ => {}
@@ -145,6 +167,7 @@ impl App {
         keys: impl IntoIterator<Item = &'a BeadId>,
         feature: Option<Feature>,
         unlock: bool,
+        profile: bool,
     ) {
         self.uses.start_commands += 1;
         let command = self.uses.start_commands;
@@ -153,6 +176,7 @@ impl App {
                 command,
                 feature,
                 unlock,
+                profile,
             };
             self.uses.starts.insert(key.clone(), start);
         }
@@ -177,9 +201,34 @@ impl App {
             (None, Some(_)) => Feature::AgentStart,
             (None, None) => Feature::AgentStartInRoot,
         });
+        if start.profile {
+            self.used(Feature::AgentStartProfile);
+        }
         if start.unlock {
             self.used(Feature::SessionUnlock);
         }
+    }
+
+    /// The operator confirmed a start with `choice`. Call it before the
+    /// command of the start.
+    pub(super) fn expect_profile(&mut self, choice: &StartChoice) {
+        self.uses.profile = choice.profile;
+    }
+
+    /// The start window shows an answer for a task. The later answers of the
+    /// same window do not count.
+    pub(super) fn used_recommendation(&mut self) {
+        let Some(Overlay::StartForm(form)) = &mut self.overlay else {
+            return;
+        };
+        let waits = form.task.as_ref().is_some_and(|task| !task.counted);
+        if !waits || form.recommendation().is_none() {
+            return;
+        }
+        if let Some(task) = &mut form.task {
+            task.counted = true;
+        }
+        self.used(Feature::RoutingRecommend);
     }
 
     /// `R` asked for the data.
@@ -279,9 +328,9 @@ impl App {
     /// The answer `msg` to the command `request` of the Delegate window. The
     /// window can be closed.
     pub(super) fn used_delegate(&mut self, request: u64, msg: &DelegateMsg) {
-        let feature = self.uses.delegate.remove(&request);
-        if let (Some(feature), DelegateMsg::Done { .. }) = (feature, msg) {
-            self.used(feature);
+        let features = self.uses.delegate.remove(&request);
+        if let (Some(features), DelegateMsg::Done { .. }) = (features, msg) {
+            self.uses.done.extend(features);
         }
     }
 

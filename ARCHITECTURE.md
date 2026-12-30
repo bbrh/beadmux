@@ -7588,6 +7588,13 @@ comment of each feature is its rule: which result counts as one use.
   window and `bdm start <bead>` are both `agent.start`.
 - An action counts one time when it takes effect, also for some beads. A
   cancelled or refused action does not count.
+- An action can give two features when an option is of interest too. A start with a
+  profile (8.36) is also `agent.start-profile`, and a routed run (8.38) is also
+  `delegate.route-workers`.
+- The Capacity window and `bdm capacity` (8.35) are both `machine.capacity`.
+  `bdm recommend` and the first answer of a start window for a task (8.37) are both
+  `routing.recommend`. A hold is an answer, so it counts. The key `a` in the window
+  is `routing.accept`, and only when it selects a profile.
 - `Availability::When` has a condition that can be absent for a full period, for
   example `gh` or a setting. The store does not record the condition, so a report
   must show it next to a zero.
@@ -7646,7 +7653,8 @@ before `Cmd::Quit` are not lost.
   burst, each 5 minutes and at the exit. The exit waits at most 500 ms for the task.
   The file work runs on a blocking thread, and its result goes only to the log.
 - `tui/app/usage_tests.rs` has the policy of each row of the help, of each hint of
-  the decision inbox and of the history list, and of each mouse target. A new key
+  the decision inbox, of the history list, of the Capacity window and of the task in
+  the start window, and of each mouse target. A new key
   or target without a policy fails the test or the compile. Another test presses the
   keys and checks that each feature of the TUI gets a use.
 
@@ -7657,7 +7665,7 @@ before `Cmd::Quit` are not lost.
 | `Success` | The exit status is 0. The options select the feature. | Most commands. |
 | `End` | The command ends without an error, with each exit status. | `doctor`. |
 | `Reported` | The code of the command records it, because the exit status does not tell the result: a cancelled question also gives 0, and the directory of the new agent selects the feature. | `start`, `attach`, `send`, `stop`, `resume`, `remove`, `paths`, `promote`, `heavy`, some commands of `queue` and `delegate`. |
-| `Never` | None. The command also does not mark the day. | The internal commands, the commands for agents, `usage` and `usage reset`. |
+| `Never` | None. The command also does not mark the day. | The internal commands, also `status-line` (8.35), the commands for agents, `usage` and `usage reset`. |
 
 - One run of a command gives at most one use of each feature, also for some beads.
 - `cli::main` makes one `Count` before the command and calls `Count::end` after it.

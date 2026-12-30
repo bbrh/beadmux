@@ -4,25 +4,32 @@
 use std::collections::BTreeSet;
 
 use beadmux_beads::fake::bead;
+use beadmux_core::capacity::Report;
 use beadmux_core::delegate::{RunMode, RunState};
 use beadmux_core::deployments::{DeploymentState, Environment};
 use beadmux_core::diff::split;
 use beadmux_core::expected::SessionPaths;
 use beadmux_core::history::{Author, Conversation, Entry, Link, Loaded, Place, Provider};
 use beadmux_core::queue::{Adder, QueueEntry, QueueRecord};
+use beadmux_core::routing::RoutingMode;
 use beadmux_core::usage::Policy;
 use beadmux_core::{LockState, Review, WorktreeCounts};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::*;
+use crate::capacity::tests::full;
 use crate::delegate::fixtures::{
     deliver_options, deliver_plan, deliver_status, implement_status, plan_status, reconciliation,
     recovery_plan,
 };
+use crate::recommend::tests::{fix_routing, one_free};
 use crate::tui::decisions::fixture;
 use crate::tui::history::{Browser, Event, ListEnd, Request, Row, Setting};
-use crate::tui::keymap::{DECISIONS_HINTS, EXIT_KEY as EXIT, FULL_SCREEN_KEY as FULL, HELP, When};
+use crate::tui::keymap::{
+    CAPACITY_HINTS, DECISIONS_HINTS, EXIT_KEY as EXIT, FULL_SCREEN_KEY as FULL, HELP,
+    START_TASK_HINTS, When,
+};
 use crate::tui::queue;
 use crate::tui::testutil::{self, beads, clock, ctrl, extra_session, key, loaded, session};
 use Feature::*;
@@ -59,6 +66,7 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
     ("View", "d", When::Diff, counts(&[DiffShow])),
     ("View", "i", When::Always, counts(&[DecisionsOpen])),
     ("View", "Q", When::Always, counts(&[QueueList])),
+    ("View", "%", When::Always, counts(&[MachineCapacity])),
     ("Diff view", "j k  ↓ ↑", When::DiffOpen, MOVE),
     ("Diff view", "g G", When::DiffOpen, MOVE),
     ("Diff view", "[ ]", When::DiffOpen, counts(&[DiffFile])),
@@ -104,6 +112,9 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
             AgentStart,
             AgentStartInRoot,
             AgentStartProject,
+            AgentStartProfile,
+            RoutingRecommend,
+            RoutingAccept,
             SessionUnlock,
             TerminalStart,
         ]),
@@ -112,7 +123,13 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
         "Agents",
         "t",
         When::StartPicked,
-        counts(&[AgentStart, AgentStartInRoot]),
+        counts(&[
+            AgentStart,
+            AgentStartInRoot,
+            AgentStartProfile,
+            RoutingRecommend,
+            RoutingAccept,
+        ]),
     ),
     (
         "Agents",
@@ -130,6 +147,7 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
             DelegateShow,
             DelegatePlan,
             DelegateImplement,
+            DelegateRouteWorkers,
             DelegateDeliver,
             DelegatePause,
             DelegateResume,
@@ -284,6 +302,28 @@ const HISTORY: &[(&str, Policy)] = &[
     ("esc", BACK),
 ];
 
+/// The policy of each key in the hints of the Capacity window.
+const CAPACITY: &[(&str, Policy)] = &[("j k", MOVE), ("PgUp PgDn", MOVE), ("esc", BACK)];
+
+/// The policy of each key in the hints of the task in the start window.
+const START_TASK: &[(&str, Policy)] = &[
+    ("←→", counts(&[RoutingRecommend])),
+    ("a", counts(&[RoutingAccept])),
+    ("tab ↑↓", MOVE),
+    (
+        "⏎",
+        counts(&[
+            AgentStart,
+            AgentStartInRoot,
+            AgentStartProject,
+            AgentStartProfile,
+            ReviewPullRequest,
+            SessionUnlock,
+        ]),
+    ),
+    ("esc", BACK),
+];
+
 /// The policy of a left click on `target`. A new target does not compile
 /// without a policy.
 fn click_policy(target: &Target) -> Policy {
@@ -336,7 +376,8 @@ const ONLY_COMMANDS: &[Feature] = &[
 /// The features of the policies of the TUI.
 fn tui_features() -> BTreeSet<Feature> {
     let keys = KEYS.iter().map(|(.., policy)| policy);
-    let windows = INBOX.iter().chain(HISTORY).map(|(_, policy)| policy);
+    let windows = [INBOX, HISTORY, CAPACITY, START_TASK];
+    let windows = windows.into_iter().flatten().map(|(_, policy)| policy);
     let mut all: BTreeSet<Feature> = OTHER_ROUTES.iter().copied().collect();
     for policy in keys.chain(windows) {
         if let Policy::Counts(features) = policy {
@@ -395,6 +436,8 @@ fn each_key_of_the_help_and_of_the_windows_has_a_policy() {
     };
     assert_eq!(known(INBOX), keys(DECISIONS_HINTS));
     assert_eq!(known(HISTORY), keys(Browser::default().hints()));
+    assert_eq!(known(CAPACITY), keys(CAPACITY_HINTS));
+    assert_eq!(known(START_TASK), keys(START_TASK_HINTS));
 }
 
 #[test]
@@ -1020,6 +1063,88 @@ fn starts() -> BTreeSet<Feature> {
     tui.seen
 }
 
+/// The TUI with profiles and lists, and with the task in the start window.
+fn with_routing() -> Tui {
+    let mut init = testutil::init(120, 40);
+    init.project.routing = fix_routing();
+    init.project.routing.mode = RoutingMode::Recommend;
+    let mut tui = Tui::new(App::new(init));
+    tui.send(Msg::BeadsLoaded(Ok(beads())));
+    tui.select("bdtest-k2m.1");
+    tui
+}
+
+/// Selects the task `fix` in the open start window, and gives `report`.
+fn select_task(tui: &mut Tui, report: Report) {
+    tui.send(key(KeyCode::Tab));
+    tui.keys("l");
+    for id in ["claude", "codex"] {
+        let models = ["model-a", "model-b", "model-c"];
+        let models = models.map(|name| testutil::model(name, name, Some(&["low", "high"])));
+        testutil::models_loaded(&mut tui.app, id, models.to_vec());
+    }
+    tui.used(&[]);
+    tui.send(Msg::Capacity(Box::new(report)));
+}
+
+fn profiles() -> BTreeSet<Feature> {
+    let mut tui = with_routing();
+    tui.keys("t");
+    tui.used(&[]);
+    select_task(&mut tui, one_free());
+    tui.used(&[RoutingRecommend]);
+    // The next answers of the same window are not new uses.
+    tui.send(Msg::Capacity(Box::new(one_free())));
+    tui.send(key(KeyCode::Tab));
+    tui.keys("l");
+    tui.used(&[]);
+    tui.keys("a");
+    tui.used(&[RoutingAccept]);
+    tui.fails = true;
+    tui.enter();
+    tui.used(&[]);
+    tui.esc();
+    tui.fails = false;
+    // The failed profile start adds nothing to a later start without one.
+    tui.keys("w");
+    tui.used(&[AgentStartInRoot]);
+
+    // The operator confirms one more agent, now with the profile.
+    tui.keys("t");
+    select_task(&mut tui, one_free());
+    tui.keys("a");
+    tui.enter();
+    tui.used(&[RoutingRecommend, RoutingAccept]);
+    tui.keys("y");
+    tui.used(&[AgentStart, AgentStartProfile]);
+    tui.seen
+}
+
+/// The operator changes a value of the profile, or gets no profile.
+#[test]
+fn a_start_without_the_values_of_a_profile_does_not_count_a_profile() {
+    let mut tui = with_routing();
+    tui.keys("t");
+    select_task(&mut tui, full());
+    // A hold is an answer, and `a` has no effect.
+    tui.used(&[RoutingRecommend]);
+    tui.keys("a");
+    tui.used(&[]);
+    tui.send(Msg::Capacity(Box::new(one_free())));
+    tui.keys("a");
+    tui.used(&[RoutingAccept]);
+    // The other agent.
+    tui.send(key(KeyCode::BackTab));
+    while !matches!(&tui.app.overlay, Some(Overlay::StartForm(form)) if form.field == StartField::Start)
+    {
+        tui.send(key(KeyCode::BackTab));
+    }
+    tui.keys("l");
+    tui.enter();
+    let uses = tui.app.take_uses();
+    assert!(!uses.contains(&AgentStartProfile), "{uses:?}");
+}
+
 fn session_actions() -> BTreeSet<Feature> {
     let mut init = testutil::init(120, 30);
     init.window = Some(WindowMode::Command(vec!["term".to_owned()]));
@@ -1137,6 +1262,11 @@ fn panels() -> BTreeSet<Feature> {
     tui.used(&[ReviewPullRequest]);
 
     tui.app = loaded(120, 30);
+    tui.keys("%");
+    tui.used(&[MachineCapacity]);
+    tui.keys("jkGg%");
+    assert!(tui.app.overlay.is_none());
+    tui.used(&[]);
     tui.app.select_activity();
     tui.keys("v");
     tui.used(&[ActivityView]);
@@ -1505,6 +1635,7 @@ async fn each_feature_of_the_tui_has_a_real_route() {
     let mut seen = tree();
     seen.extend(bead_actions());
     seen.extend(starts());
+    seen.extend(profiles());
     seen.extend(session_actions());
     seen.extend(panels());
     seen.extend(inbox().await);
@@ -1515,7 +1646,13 @@ async fn each_feature_of_the_tui_has_a_real_route() {
     // `run` counts the open of the screen when it has the terminal. The
     // fixture has no run for these two recovery actions, so the next test has
     // them.
-    seen.extend([ScreenOpen, DelegateAdopt, DelegateSettle]);
+    // The confirmed run has a test of its own too.
+    seen.extend([
+        ScreenOpen,
+        DelegateAdopt,
+        DelegateSettle,
+        DelegateRouteWorkers,
+    ]);
     let missing: Vec<_> = tui_features().difference(&seen).copied().collect();
     assert_eq!(missing, []);
     let more: Vec<_> = seen.difference(&tui_features()).copied().collect();
@@ -1752,6 +1889,40 @@ fn text_and_the_input_of_an_agent_do_not_count() {
     tui.send(paste());
     assert!(tui.app.focus.is_some());
     tui.used(&[]);
+}
+
+/// The operator confirms a routed run and a deliver run with the same command.
+#[test]
+fn a_confirmed_run_has_the_features_of_its_mode() {
+    for (mode, routes, features) in [
+        (RunMode::Deliver, false, &[DelegateDeliver][..]),
+        (RunMode::Implement, false, &[DelegateImplement]),
+        (
+            RunMode::Implement,
+            true,
+            &[DelegateImplement, DelegateRouteWorkers],
+        ),
+    ] {
+        let mut plan = deliver_plan(false, |_| {});
+        plan.new.mode = mode;
+        plan.new.routing = routes.then(fix_routing);
+        let (plan, size) = (Box::new(plan), (80, 24));
+        let start = DelegateCmd::StartPlan { plan, size };
+        let cmds = [Cmd::Delegate(1, start)];
+        let mut app = loaded(110, 30);
+        app.expect_uses(&cmds, false);
+        let failed = DelegateMsg::Failed(FAILED.to_owned());
+        update(&mut app, Msg::Delegate(1, failed));
+        assert_eq!(app.take_uses(), []);
+        app.expect_uses(&cmds, false);
+        let done = DelegateMsg::Done {
+            text: String::new(),
+            run: None,
+            deliver: None,
+        };
+        update(&mut app, Msg::Delegate(1, done));
+        assert_eq!(app.take_uses(), features);
+    }
 }
 
 #[test]

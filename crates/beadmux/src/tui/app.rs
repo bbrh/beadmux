@@ -3303,6 +3303,7 @@ impl App {
                 choice,
             } => match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                    self.expect_profile(&choice);
                     let options = self.start_options(choice, true);
                     self.push_start(bead, title, options, cmds);
                     None
@@ -3992,6 +3993,7 @@ impl App {
             });
             return;
         }
+        self.expect_profile(&choice);
         let options = self.start_options(choice, false);
         self.push_start(id, title, options, cmds);
     }
@@ -5291,6 +5293,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::CapacityRefreshed => app.on_capacity_refreshed(),
     }
     app.expect_uses(&cmds, next);
+    app.used_recommendation();
     app.sync(&mut cmds);
     app.sync_recent(input);
     app.dirty |= changed;
