@@ -10,7 +10,7 @@ expression: draw(&app)
 "│ ▾ ○ P1 bdtest-hkd    Epic: au│ Quit bdm? y/n                                │                              │"
 "│     ◐ P2 bdtest-hkd.2  Sessio│ The 2 live agents continue to run in tmux.   │                              │"
 "│     ○ P2 bdtest-hkd.1  Login ╰──────────────────────────────────────────────╯                              │"
-"│     ⊘ P3 bdtest-hkd.3  Logout button      │                                                                │"
+"│     ⊘ P3 bdtest-hkd.3  Logout button   5h │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
 "│ y quit  n cancel                                                                              bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

@@ -231,6 +231,36 @@ fn narrow_layout_tree_and_right_panel() {
     assert_snapshot!(format!("{tree}\n{agent}"));
 }
 
+/// The end of each bead row, without the frame: the last 5 columns.
+fn row_ends(width: u16) -> Vec<String> {
+    let app = loaded(width, 20);
+    draw(&app)
+        .lines()
+        .filter(|line| line.contains("bdtest-"))
+        .filter_map(|line| line.strip_suffix(" │\""))
+        .map(|line| {
+            let chars: Vec<char> = line.chars().collect();
+            chars[chars.len() - 5..].iter().collect()
+        })
+        .collect()
+}
+
+#[test]
+fn a_narrow_tree_hides_the_ages_on_all_rows() {
+    // At 45 columns each title keeps 12 columns or its full width.
+    let ends = row_ends(45);
+    let ages = [" 2d", "<1m", " 4m", " 5h", "12d", "45m", "30d"];
+    assert!(ends.len() >= ages.len(), "{ends:?}");
+    for (end, age) in ends.iter().zip(ages) {
+        assert!(end.ends_with(&format!(" {age}")), "{end:?} has no {age:?}");
+    }
+    let ends = row_ends(44);
+    assert!(ends.len() >= ages.len(), "{ends:?}");
+    for (end, age) in ends.iter().zip(ages) {
+        assert!(!end.ends_with(age), "{end:?} shows {age:?}");
+    }
+}
+
 #[test]
 fn full_screen_mode_of_the_tree_panel_and_of_the_focused_agent() {
     let mut app = loaded(110, 14);
@@ -1313,7 +1343,11 @@ fn a_starting_agent_marks_the_bead_row_at_once() {
     let y = (0..buf.area.height)
         .find(|&y| tree_line(buf, y).contains("bdtest-k2m.1"))
         .unwrap();
-    assert!(tree_line(buf, y).ends_with('◌'), "{}", tree_line(buf, y));
+    assert!(
+        tree_line(buf, y).ends_with("◌ 45m"),
+        "{}",
+        tree_line(buf, y)
+    );
     let x = (1..44)
         .rev()
         .find(|&x| buf[(x, y)].symbol() == "◌")
@@ -1321,7 +1355,7 @@ fn a_starting_agent_marks_the_bead_row_at_once() {
     assert_eq!(buf[(x, y)].fg, theme::TEAL);
     // The parent counts the starting agent.
     assert!(
-        tree_line(buf, y - 1).ends_with("◌1"),
+        tree_line(buf, y - 1).ends_with("◌1 12d"),
         "{}",
         tree_line(buf, y - 1)
     );

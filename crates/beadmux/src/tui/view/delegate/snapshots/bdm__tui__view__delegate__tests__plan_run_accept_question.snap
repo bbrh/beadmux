@@ -7,7 +7,7 @@ expression: draw(&app)
 "│   + Start in the project root             │ created 1970-01-01 00:00  updated 2026-12-02 10:04             │"
 "│ ◷ Activity                                │                                                                │"
 "│ ───────────────────────────────────────── │ Loading the dependencies and comments…                         │"
-"│ ▾ ○ P1 bdtest-hkd    Epic: auth     ◆1 ●1 │                                                                │"
+"│ ▾ ○ P1 bdtest-hkd    Epic: auth ◆1 ●1  2d │                                                                │"
 "│ ╭ Delegated run run-0123abcd ────────────────────────────────────────────────────────────────────────────╮ │"
 "│ │ Beads: 2 (2 to make)                                                                                   │ │"
 "│ │   parser [make] P2 task: Parse the list                                                                │ │"

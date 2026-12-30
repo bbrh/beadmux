@@ -1,4 +1,4 @@
-//! The last change of a bead, as the tree shows it: `bd 5m` or `ag 2h`.
+//! The age of the last change of a bead, as the tree shows it: `5m` or `2h`.
 
 use std::collections::HashMap;
 
@@ -9,48 +9,15 @@ use chrono::{DateTime, Utc};
 use super::mark::AgentMark;
 use super::text;
 
-/// What changed last.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Source {
-    /// The bead record: its `updated_at` time.
-    Bead,
-    /// An agent session on the bead: its last activity.
-    Agent,
-}
-
-impl Source {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Bead => "bd",
-            Self::Agent => "ag",
-        }
-    }
-}
-
-/// The source and the age of the last change of one bead.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LastUpdate {
-    pub source: Source,
-    /// The age in whole minutes, hours or days, for example `5m`.
-    pub age: String,
-}
-
-impl LastUpdate {
-    /// The display width of `<source> <age>`.
-    pub fn width(&self) -> usize {
-        text::width(self.source.as_str()) + 1 + text::width(&self.age)
-    }
-}
-
-/// The last change of the bead of each row. A row without a bead in the
-/// tree gets `None`. When the bead record and an agent session changed at
-/// the same time, the bead record wins.
+/// The age of the last change of the bead of each row, in whole minutes,
+/// hours or days. The newer of the bead record and the activity of its agent
+/// sessions counts. A row without a bead in the tree gets `None`.
 pub fn last_updates(
     tree: &BeadTree<AgentMark>,
     rows: &[TreeRow<AgentMark>],
     sessions: &[SessionView],
     now: DateTime<Utc>,
-) -> Vec<Option<LastUpdate>> {
+) -> Vec<Option<String>> {
     let mut agents: HashMap<&str, DateTime<Utc>> = HashMap::new();
     // A review agent does not change the bead.
     for view in sessions.iter().filter(|view| !view.session.is_review()) {
@@ -62,14 +29,10 @@ pub fn last_updates(
     rows.iter()
         .map(|row| {
             let bead = tree.bead(&row.id)?;
-            let (source, at) = match agents.get(row.id.as_str()) {
-                Some(&agent) if agent > bead.updated_at => (Source::Agent, agent),
-                _ => (Source::Bead, bead.updated_at),
-            };
-            Some(LastUpdate {
-                source,
-                age: text::coarse_age(now - at),
-            })
+            let at = agents
+                .get(row.id.as_str())
+                .map_or(bead.updated_at, |&agent| agent.max(bead.updated_at));
+            Some(text::coarse_age(now - at))
         })
         .collect()
 }
@@ -109,7 +72,7 @@ mod tests {
         let rows = tree.rows(&TreeState::new());
         last_updates(&tree, &rows, sessions, clock())
             .into_iter()
-            .map(|u| u.map_or_else(String::new, |u| format!("{} {}", u.source.as_str(), u.age)))
+            .map(Option::unwrap_or_default)
             .collect()
     }
 
@@ -121,16 +84,14 @@ mod tests {
             activity("a", 90),
             // An agent older than the bead record of b.
             activity("b", 25 * 60),
-            // The same time as the bead record of c: the bead record wins.
-            activity("c", 10),
             // A project session has no bead row.
             activity("", 0),
         ];
-        assert_eq!(labels(&sessions), ["ag 3m", "bd 10m", "bd 10m", "bd 10m"]);
+        assert_eq!(labels(&sessions), ["3m", "10m", "10m", "10m"]);
     }
 
     #[test]
     fn a_bead_without_an_agent_shows_the_bead_record() {
-        assert_eq!(labels(&[]), ["bd 10m"; 4]);
+        assert_eq!(labels(&[]), ["10m"; 4]);
     }
 }

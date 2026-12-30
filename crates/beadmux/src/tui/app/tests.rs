@@ -1522,11 +1522,11 @@ fn a_tick_draws_when_an_age_in_the_tree_changes() {
     select(&mut app, "bdtest-hkd.3");
     assert_eq!(app.age_label(), None);
     app.take_dirty();
-    // The bead record of bdtest-hkd.2 changed at the clock time: `bd <1m`.
+    // The bead record of bdtest-hkd.2 changed at the clock time: `<1m`.
     update(&mut app, Msg::Tick(clock() + TimeDelta::seconds(30)));
     assert!(!app.take_dirty(), "no age changed");
     update(&mut app, Msg::Tick(clock() + TimeDelta::seconds(60)));
-    assert!(app.take_dirty(), "`bd <1m` changed to `bd 1m`");
+    assert!(app.take_dirty(), "`<1m` changed to `1m`");
 }
 
 fn bead_cmds(cmds: &[Cmd]) -> Vec<BeadAction> {

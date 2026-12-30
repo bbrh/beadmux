@@ -16,7 +16,6 @@ use ratatui::text::{Line, Span};
 use crate::tui::app::{App, Overlay, PROJECT_ID, PrItem, ProjectRow};
 use crate::tui::deployments;
 use crate::tui::hit::{self, TreeLine};
-use crate::tui::last_update::LastUpdate;
 use crate::tui::mark::AgentMark;
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
@@ -146,7 +145,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         let (line, band) = match *line {
             TreeLine::Bead(i) => {
                 let line = parts[i].take().map_or_else(Line::default, |parts| {
-                    parts.line(updates[i].as_ref(), column, width)
+                    parts.line(updates[i].as_deref(), column, width)
                 });
                 (line, selected == Some(&rows[i].id))
             }
@@ -737,13 +736,13 @@ impl RowParts {
 
     /// Lays out the row: the left part and the title, then on the right the
     /// marks and the update column. A column of 0 hides the update.
-    fn line(self, update: Option<&LastUpdate>, column: usize, width: usize) -> Line<'static> {
+    fn line(self, update: Option<&str>, column: usize, width: usize) -> Line<'static> {
         let mut right = self.marks;
         if let Some(update) = update.filter(|_| column > 0) {
             if !right.is_empty() {
                 right.push(Span::raw(" "));
             }
-            right.extend(update_spans(update, column, self.dimmed));
+            right.push(update_span(update, column, self.dimmed));
         }
         let right_width = spans_width(&right);
         let sep = usize::from(right_width > 0);
@@ -762,18 +761,14 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(Span::width).sum()
 }
 
-/// The width of the update column: the widest label. It is 0, and the tree
+/// The width of the update column: the widest age. It is 0, and the tree
 /// hides the column, when a title would get less than [`MIN_TITLE`] columns,
 /// or less than its full width when it is shorter.
-fn update_column(
-    parts: &[Option<RowParts>],
-    updates: &[Option<LastUpdate>],
-    width: usize,
-) -> usize {
+fn update_column(parts: &[Option<RowParts>], updates: &[Option<String>], width: usize) -> usize {
     let column = updates
         .iter()
         .flatten()
-        .map(LastUpdate::width)
+        .map(|age| text::width(age))
         .max()
         .unwrap_or(0);
     let fits = parts.iter().flatten().all(|parts| {
@@ -783,16 +778,11 @@ fn update_column(
     if fits { column } else { 0 }
 }
 
-/// The update label in a column of `column` columns: the source at the
-/// left, then the age right-aligned, for example `bd  5m` or `ag 12m`.
-fn update_spans(update: &LastUpdate, column: usize, dimmed: bool) -> Vec<Span<'static>> {
-    let age_style = if dimmed { theme::faint() } else { theme::dim() };
-    let gap = 1 + column.saturating_sub(update.width());
-    vec![
-        Span::styled(update.source.as_str(), theme::faint()),
-        Span::raw(" ".repeat(gap)),
-        Span::styled(update.age.clone(), age_style),
-    ]
+/// The age, right-aligned in a column of `column` columns.
+fn update_span(age: &str, column: usize, dimmed: bool) -> Span<'static> {
+    let style = if dimmed { theme::faint() } else { theme::dim() };
+    let gap = column.saturating_sub(text::width(age));
+    Span::styled(format!("{}{age}", " ".repeat(gap)), style)
 }
 
 /// The agent glyph of the bead and the roll-up counts of its subtree, for

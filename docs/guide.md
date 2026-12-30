@@ -67,10 +67,10 @@ session, `±` tells that the project root changed during the session. `▌` at t
   - **Agent**: the live terminal output of the agent on the bead.
 - The tree updates when an agent or a person changes beads.
 - The time of the last change of each bead, at the right side of its row.
-  `bd 5m` shows a change of the bead record. `ag 2h` shows the last hook
-  event of an agent session on the bead. The newer change wins. The age is
-  in minutes, hours or days. When the tree panel is too narrow for the
-  titles, the tree hides the times.
+  It is the age of the newer of two changes: the last change of the bead
+  record, and the last hook event of an agent session on the bead. The age
+  is in minutes, hours or days, for example `5m` or `2h`. When the tree
+  panel is too narrow for the titles, the tree hides the times.
 
 ## Agents
 
