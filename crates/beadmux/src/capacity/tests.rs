@@ -44,6 +44,10 @@ pub(crate) fn report(claude: &str, codex: &str, workers: Result<Workers, Reason>
     Report::read(&paths, workers, now())
 }
 
+fn text_of(report: &Report) -> String {
+    plain_text(&view(report))
+}
+
 pub(crate) fn full() -> Report {
     let workers = Workers {
         project: count(3, 1, &[("claude", 2)]),
@@ -59,8 +63,8 @@ pub(crate) fn empty() -> Report {
 
 #[test]
 fn the_text_names_each_state() {
-    insta::assert_snapshot!(plain_text(&full()));
-    insta::assert_snapshot!(plain_text(&empty()));
+    insta::assert_snapshot!(text_of(&full()));
+    insta::assert_snapshot!(text_of(&empty()));
 }
 
 #[test]
@@ -69,7 +73,7 @@ fn one_provider_can_fail_while_the_other_one_shows() {
         r#""kind": "seven_day","#,
         r#""kind": "seven_day", "undated": true,"#,
     );
-    let text = plain_text(&report(&undated, "not json", Err(Reason::NoAccess)));
+    let text = text_of(&report(&undated, "not json", Err(Reason::NoAccess)));
     for part in [
         "7-day window: AGE NOT KNOWN, can be old: 41.3% used, 58.7% left, resets in 4d",
         "no values: bdm cannot read its stored limits (never read)",
@@ -89,7 +93,7 @@ fn an_exhausted_or_missing_value_never_looks_like_capacity() {
             r#""ordinary_usage_allowed": false"#,
         )
         .replace("100.0", "99.96");
-    let text = plain_text(&report("", &blocked, workers()));
+    let text = text_of(&report("", &blocked, workers()));
     assert!(text.contains("LIMIT REACHED: the provider permits no more use of the plan"));
     assert!(
         text.contains("STALE, 2h5m old: 100% used, 0% left"),
@@ -98,7 +102,7 @@ fn an_exhausted_or_missing_value_never_looks_like_capacity() {
     // Claude Code gave only one of its windows.
     let one = CLAUDE.replace("five_hour", "spend");
     let one = one.replace("-600", "600").replace("-7200", "-60");
-    let text = plain_text(&report(&one, "", workers()));
+    let text = text_of(&report(&one, "", workers()));
     assert!(
         text.contains("spend limit: current, 1m old: 90% used, 10% left"),
         "{text}"
@@ -112,7 +116,7 @@ fn an_exhausted_or_missing_value_never_looks_like_capacity() {
 #[test]
 fn a_name_of_a_provider_cannot_change_the_terminal() {
     let codex = CODEX.replace("Small model", "a\\u001b[31m\\nb");
-    let text = plain_text(&report("", &codex, Err(Reason::NoTmux)));
+    let text = text_of(&report("", &codex, Err(Reason::NoTmux)));
     assert!(
         !text.contains('\u{1b}') && text.contains("(codex_small)"),
         "{text}"

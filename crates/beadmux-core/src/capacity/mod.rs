@@ -296,6 +296,30 @@ impl Window {
     pub fn exhausted(&self) -> bool {
         self.used_percent.is_some_and(|used| used >= 100.0)
     }
+
+    /// The name for the operator, for example `5-hour window`.
+    pub fn name(&self) -> String {
+        let length = |minutes: u64| match minutes {
+            m if m > 0 && m % 1440 == 0 => format!("{}-day window", m / 1440),
+            m if m > 0 && m % 60 == 0 => format!("{}-hour window", m / 60),
+            m => format!("{m}-minute window"),
+        };
+        match (self.kind, self.duration_minutes) {
+            (WindowKind::FiveHour, _) => length(300),
+            (WindowKind::SevenDay, _) => length(10080),
+            (WindowKind::Spend, _) => "spend limit".to_owned(),
+            (_, Some(minutes)) => length(minutes),
+            (WindowKind::Primary, None) => "primary window".to_owned(),
+            (WindowKind::Secondary, None) => "secondary window".to_owned(),
+        }
+    }
+}
+
+/// A remaining part with one decimal. It goes down, so the text never shows too
+/// much capacity.
+pub fn left_text(percent: f64) -> String {
+    // The margin keeps 23.4 from 23.399999999999999.
+    format!("{}%", (percent * 10.0 + 1e-6).floor() / 10.0)
 }
 
 /// Fails when this process cannot store limits, for example in the sandbox of

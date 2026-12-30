@@ -72,6 +72,17 @@ quiet_secs = 180        # an agent without output for this time uses no slot (1 
 [usage]                 # the local counts of the features that you use; only the global file sets this section
 enabled = false         # true: bdm counts your actions, only on this machine
 
+[routing]               # the recommendation of a profile, see routing.md; only the global file sets it
+mode = "off"            # "recommend": the start window shows a recommendation for a task that you select; no mode starts an agent
+reserve_percent = 15    # the part of each usage window that a recommendation leaves (0 to 99)
+worker_margin_percent = 2  # added to the reserve for each agent of the same provider that works (0 to 99)
+
+[routing.preferred]     # the profiles for a type of task, the best one first; the types are your names
+# implementation = ["developer", "architect"]
+
+# [routing.preferred_by_complexity.implementation]  # a list for one complexity: routine or complex
+# routine = ["quick", "developer"]
+
 [routing.profiles]      # the names for bdm start --profile and the start window, see The profiles below; only the global file sets it
 # quick = { agent = "codex", model = "<model>", effort = "medium" }
 
@@ -468,7 +479,8 @@ profile, each start works as before.
   Only a start with this profile fails. The other profiles and starts work.
 - A resume uses the model and the effort of the start, also after a change of
   the profile.
-- The usage limits have no effect on a profile.
+- The usage limits have no effect on a start with a profile. `bdm recommend` can
+  tell which profile fits a task now: see [routing.md](routing.md).
 
 **The check.** Before the claim of the bead, `bdm` asks the agent CLI for its
 model list and compares the model and the effort. A combination that is not

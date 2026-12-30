@@ -83,7 +83,7 @@ use beadmux_tmux::{
 pub use beadmux_tmux::{CursorStyle, OPTION_WORKDIR, PaneCursor, PaneMouse, PaneState};
 use chrono::{DateTime, Utc};
 pub use mirror::{MirrorStats, PaneMirror};
-pub use models::ModelListError;
+pub use models::{ModelListError, agent_models};
 use tokio::sync::{Mutex, Notify, watch};
 use uuid::Uuid;
 pub use wait::{IDLE_SETTLE, WaitEnd, WaitState};

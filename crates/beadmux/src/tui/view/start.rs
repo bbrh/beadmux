@@ -5,20 +5,23 @@
 //! rows around the selected model. Below the effort field, a line tells when
 //! the setting has a level that the agent does not have. Below the profile
 //! field, a line gives the agent, the model and the effort of the profile, and
-//! a line the result of its check. For the picked
+//! a line the result of its check. Below the fields of the task, the lines give
+//! the recommended profile and the reasons. For the picked
 //! beads, the title gives their number, and the window has no terminal and
 //! no branch field.
 
 use beadmux_core::promote::{NONE, StartValues};
-use beadmux_core::routing::ProfileCheck;
+use beadmux_core::routing::{Complexity, ProfileCheck};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
+use super::capacity::tone_style;
 use super::form::radio;
-use super::overlay::{dialog, input_span};
+use super::overlay::{dialog, input_span, mark_hidden};
 use crate::promotion::route_of;
+use crate::recommend;
 use crate::tui::app::{
     ModelList, ModelOption, StartField, StartForm, StartRow, label, no_model_text,
 };
@@ -32,6 +35,10 @@ const WIDTH: u16 = 76;
 const POINTER: usize = 2;
 /// The most rows with model choices while the model field is active.
 const MODEL_ROWS: usize = 4;
+/// The note of the task until the limits are there.
+const READING: &str = "reading the usage limits…";
+/// The last line of a recommendation while Codex has a question.
+const ASKING: &str = "asking Codex for new limits…";
 /// The note of the model field until the list is there.
 const LOADING: &str = "loading the model list…";
 
@@ -51,7 +58,8 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
         StartField::Prompt,
         StartField::Files,
     ]
-    .iter()
+    .into_iter()
+    .chain(form.fields())
     .map(|f| text::width(f.label()))
     .max()
     .unwrap_or(0)
@@ -79,6 +87,8 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
                 let names = form.agents.iter().map(|a| a.name.clone()).chain(terminal);
                 radio(names, |i| i == form.start, field)
             }
+            StartField::Task => task(form, field),
+            StartField::Complexity => complexity(form, field),
             StartField::Profile => profiles(form, field),
             StartField::Model => models(form, active, field),
             StartField::Effort => efforts(form, field),
@@ -144,10 +154,58 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
         (None, _) => format!(" Start on {} ", label(&form.bead)),
     };
     let inner = dialog(area, buf, &title, theme::ACCENT_BRIGHT, WIDTH, &lines);
+    if form.task.is_some() {
+        // The reasons can be longer than the screen.
+        let below = lines.len().saturating_sub(usize::from(inner.height));
+        mark_hidden(inner, buf, 0, below);
+    }
     let (row, column) = cursor?;
     let row = u16::try_from(row).ok().filter(|r| *r < inner.height)?;
     let column = u16::try_from(column).ok().filter(|c| *c < inner.width)?;
     Some(Position::new(inner.x + column, inner.y + row))
+}
+
+/// The rows of the task field: `None` and the types.
+fn task(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
+    let Some(task) = &form.task else {
+        return Vec::new();
+    };
+    let names = std::iter::once("None".to_owned()).chain(task.types.iter().cloned());
+    let selected = task.kind.map_or(0, |index| index + 1);
+    radio(names, |i| i == selected, field)
+}
+
+/// The rows of the complexity field, then the recommendation. All its lines
+/// show while a field of the task is active, else only the first one.
+fn complexity(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
+    let Some(task) = &form.task else {
+        return Vec::new();
+    };
+    let names = Complexity::ALL.iter().map(ToString::to_string);
+    let selected = |i: usize| Complexity::ALL.get(i) == Some(&task.complexity);
+    let mut rows = radio(names, selected, field);
+    let Some(answer) = form.recommendation() else {
+        rows.push(note(READING, theme::dim(), field));
+        return rows;
+    };
+    if !matches!(form.field, StartField::Task | StartField::Complexity) {
+        let title = recommend::title(&answer);
+        rows.push(note(&title.text, tone_style(title.tone), field));
+        return rows;
+    }
+    let docs: Vec<DocLine> = recommend::view(&answer)
+        .into_iter()
+        .map(|line| {
+            let text = format!("{}{}", " ".repeat(line.indent), line.text);
+            DocLine::new(vec![Span::styled(text, tone_style(line.tone))]).indented(line.indent)
+        })
+        .collect();
+    let lines = text::wrap(&docs, field).into_iter();
+    rows.extend(lines.map(|line| line.spans));
+    if task.refreshing() {
+        rows.push(note(ASKING, theme::dim(), field));
+    }
+    rows
 }
 
 /// The rows of the profile field: `None` and the names. Below, a line gives

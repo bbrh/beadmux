@@ -11,8 +11,10 @@ use std::time::Duration;
 
 use super::Runtime;
 use super::agent_cli::agent_output;
-use crate::agent::def::ModelsDef;
+use crate::agent::def::{AgentRegistry, ModelsDef};
 use crate::agent::models::ModelEntry;
+use crate::config::Config;
+use crate::paths::Paths;
 
 /// The time limit of one model list command.
 const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -58,19 +60,29 @@ impl Runtime {
         agent: &str,
     ) -> std::result::Result<Vec<ModelEntry>, ModelListError> {
         let inner = &self.inner;
-        let def = inner.agents.get(agent);
-        let Some((def, models)) = def.and_then(|def| Some((def, def.models.as_ref()?))) else {
-            return Err(ModelListError::NotSupported(agent.to_owned()));
-        };
-        let config = inner.config.agent_config(agent);
-        let command = config.command.as_ref().unwrap_or(&def.command);
-        let listed = list_models(command, models, inner.paths.data_dir(), MODELS_TIMEOUT).await;
-        match &listed {
-            Ok(models) => tracing::debug!(agent, count = models.len(), "model list"),
-            Err(err) => tracing::warn!(agent, %err, "no model list"),
-        }
-        listed
+        agent_models(&inner.agents, &inner.config, &inner.paths, agent).await
     }
+}
+
+/// [`Runtime::list_models`] without a runtime, so also without tmux.
+pub async fn agent_models(
+    agents: &AgentRegistry,
+    config: &Config,
+    paths: &Paths,
+    agent: &str,
+) -> std::result::Result<Vec<ModelEntry>, ModelListError> {
+    let def = agents.get(agent);
+    let Some((def, models)) = def.and_then(|def| Some((def, def.models.as_ref()?))) else {
+        return Err(ModelListError::NotSupported(agent.to_owned()));
+    };
+    let config = config.agent_config(agent);
+    let command = config.command.as_ref().unwrap_or(&def.command);
+    let listed = list_models(command, models, paths.data_dir(), MODELS_TIMEOUT).await;
+    match &listed {
+        Ok(models) => tracing::debug!(agent, count = models.len(), "model list"),
+        Err(err) => tracing::warn!(agent, %err, "no model list"),
+    }
+    listed
 }
 
 /// Runs the model list command of `def` in `dir`.

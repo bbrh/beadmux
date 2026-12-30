@@ -8,10 +8,15 @@
 //! combination. `bdm start --profile` and the start window use the same
 //! functions.
 //!
+//! [`recommend`] selects a profile from the lists of the operator for a type of
+//! task and a complexity (ARCHITECTURE 8.37).
+//!
 //! A profile never holds a sandbox, permission, command, argument or
 //! environment setting: a definition with another field is not valid.
 
-use std::collections::BTreeMap;
+mod recommend;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -20,14 +25,51 @@ use crate::agent::def::AgentDef;
 use crate::agent::launch::{EffortChoice, ModelChoice};
 use crate::agent::models::{ModelEntry, is_level, is_valid_model};
 use crate::runtime::ModelListError;
+pub use recommend::{
+    Advice, Choice, Complexity, Gap, HoldReason, Needed, NextReset, Outcome, Recommendation,
+    Rejected, Rejection, Request, Settings, Task, Tightest, WindowCause, recommend,
+};
 
 const NAME_MAX: usize = 64;
 const FIELDS: [&str; 3] = ["agent", "model", "effort"];
+/// The largest `reserve_percent` and `worker_margin_percent`.
+pub(crate) const PERCENT_MAX: u8 = 99;
+/// The value for a percentage that is not valid: no window has more than this,
+/// so no profile qualifies.
+pub(crate) const PERCENT_HOLD: u8 = 100;
 
-/// The `[routing]` section.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// If the start window recommends a profile. No mode starts an agent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoutingMode {
+    /// Only `bdm recommend` gives an answer.
+    #[default]
+    Off,
+    /// The start window also shows the recommendation for a task that the
+    /// operator selects.
+    Recommend,
+}
+
+/// The names of the profiles in the order of the operator.
+type Names = Vec<String>;
+
+/// The `[routing]` section. Only the global file sets the fields, except
+/// `allowed_profiles`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoutingConfig {
+    pub mode: RoutingMode,
+    /// The part of each window that a recommendation leaves, in percent.
+    pub reserve_percent: u8,
+    /// This is added to the reserve for each agent of the same provider that
+    /// works, in percent. It is a safety margin, and not a measured use.
+    pub worker_margin_percent: u8,
+    /// The profiles for each type of task, the preferred one first. The names
+    /// of the types are free.
+    pub preferred: BTreeMap<String, Names>,
+    /// The lists for a type and a complexity. They replace the list of the
+    /// type.
+    pub preferred_by_complexity: BTreeMap<String, BTreeMap<Complexity, Names>>,
     /// The profiles by name. Only the global file sets them. The loader
     /// keeps only the valid ones.
     pub profiles: BTreeMap<String, Profile>,
@@ -39,6 +81,56 @@ pub struct RoutingConfig {
     /// a key of a file.
     #[serde(skip)]
     pub invalid: BTreeMap<String, ProfileProblem>,
+}
+
+impl Default for RoutingConfig {
+    fn default() -> Self {
+        Self {
+            mode: RoutingMode::Off,
+            reserve_percent: 15,
+            worker_margin_percent: 2,
+            preferred: BTreeMap::new(),
+            preferred_by_complexity: BTreeMap::new(),
+            profiles: BTreeMap::new(),
+            allowed_profiles: None,
+            invalid: BTreeMap::new(),
+        }
+    }
+}
+
+/// Why a setting for the recommendation is not valid. No problem gives a wider
+/// choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum RoutingProblem {
+    #[error("it is not \"off\" or \"recommend\", so the mode is off")]
+    Mode,
+    #[error("it is not a whole number from 0 to {PERCENT_MAX}, so no profile qualifies")]
+    Percent,
+    #[error("it is not a table, so its lists have no effect")]
+    NotATable,
+    #[error("it is not a table with the lists routine and complex, so they are empty")]
+    NoComplexities,
+    #[error(
+        "the type is not 1 to {NAME_MAX} ASCII letters, digits, `-`, `_` and `.`, or it starts \
+         with `-`, so it has no list"
+    )]
+    TaskType,
+    #[error("the complexity is not routine or complex, so a missing list of the type is empty")]
+    Complexity,
+    #[error("it is not a list of profile names, so the list is empty")]
+    NotAList,
+    #[error("the file does not define this profile, so nothing recommends it")]
+    UnknownProfile,
+}
+
+/// The list that has the candidates of a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListSource {
+    /// `routing.preferred_by_complexity.<type>.<complexity>`.
+    Complexity,
+    /// `routing.preferred.<type>`.
+    Type,
 }
 
 /// One profile. The three fields are one choice: a start uses all of them,
@@ -129,7 +221,8 @@ pub enum ProfileCheck {
 }
 
 /// Why an agent does not have a combination.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
 pub enum Unsupported {
     #[error("no agent definition has this id")]
     UnknownAgent,
@@ -150,7 +243,8 @@ pub enum Unsupported {
 }
 
 /// Why `bdm` cannot check a combination.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
 pub enum NotChecked {
     #[error("the agent has no model list")]
     NoModelList,
@@ -219,6 +313,42 @@ impl RoutingConfig {
         allowed.is_none_or(|names| names.iter().any(|allowed| allowed == name))
     }
 
+    /// The types of task with a list, in the order of their names.
+    pub fn task_types(&self) -> BTreeSet<&str> {
+        let types = self.preferred.keys();
+        types
+            .chain(self.preferred_by_complexity.keys())
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// The names of the candidates for `task`: the list for its type and
+    /// complexity, else the list of its type.
+    pub fn list(&self, task: &Task) -> Option<(ListSource, &[String])> {
+        let by_complexity = self.preferred_by_complexity.get(&task.kind);
+        if let Some(names) = by_complexity.and_then(|lists| lists.get(&task.complexity)) {
+            return Some((ListSource::Complexity, names));
+        }
+        let names = self.preferred.get(&task.kind)?;
+        Some((ListSource::Type, names))
+    }
+
+    /// The agents of the profiles that [`recommend`] can examine. It checks a
+    /// profile with the model list of its agent.
+    pub fn candidate_agents(&self, task: &Task, pin: Option<&str>) -> BTreeSet<&str> {
+        let names = match pin {
+            Some(name) => vec![name],
+            None => {
+                let list = self.list(task).map_or(&[][..], |(_, names)| names);
+                list.iter().map(String::as_str).collect()
+            }
+        };
+        names
+            .into_iter()
+            .filter_map(|name| Some(self.resolve(name).ok()?.agent.as_str()))
+            .collect()
+    }
+
     /// The profile `name`, when a start in this project can use it.
     pub fn resolve(&self, name: &str) -> Result<&Profile, ProfileError> {
         let names = || self.allowed().map(|(name, _)| name.to_owned()).collect();
@@ -245,6 +375,12 @@ impl RoutingConfig {
     }
 }
 
+/// True for the name of a profile or of a type of task.
+pub(crate) fn is_name(name: &str) -> bool {
+    let safe = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
+    (1..=NAME_MAX).contains(&name.len()) && !name.starts_with('-') && name.bytes().all(safe)
+}
+
 /// The levels that a profile can have, and where they come from.
 enum Levels<'a> {
     /// The model list gives them for the model.
@@ -263,9 +399,7 @@ impl Profile {
         value: &toml::Value,
     ) -> Result<Self, (ProfileProblem, Option<String>)> {
         let plain = |problem| (problem, None);
-        let safe = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
-        let length = 1..=NAME_MAX;
-        if !length.contains(&name.len()) || name.starts_with('-') || !name.bytes().all(safe) {
+        if !is_name(name) {
             return Err(plain(ProfileProblem::Name));
         }
         let table = value

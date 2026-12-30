@@ -1,5 +1,6 @@
 //! The Capacity window (`%`, ARCHITECTURE 8.35): its state, its loads and its
-//! keys. The loads run only while the window is open.
+//! keys. The loads run only while the window is open, or while the start window
+//! shows a recommendation (8.37).
 
 use beadmux_core::capacity::Report;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -21,13 +22,25 @@ pub struct CapacityWindow {
     pub report: Option<Report>,
     /// The first visible line.
     pub scroll: usize,
-    read: Load,
-    refresh: Load,
+    loads: CapacityLoads,
 }
 
 impl CapacityWindow {
     /// True while Codex has a question for its limits.
     pub fn refreshing(&self) -> bool {
+        self.loads.refreshing()
+    }
+}
+
+/// The loads of a window that shows the limits.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct CapacityLoads {
+    read: Load,
+    refresh: Load,
+}
+
+impl CapacityLoads {
+    pub(super) fn refreshing(&self) -> bool {
         self.refresh.runs
     }
 }
@@ -63,16 +76,30 @@ impl App {
         self.overlay = Some(Overlay::Capacity(Box::default()));
     }
 
-    /// Reads the limits and asks Codex while the window is open.
+    /// The loads of the open window that can show the limits.
+    fn capacity_loads(&mut self) -> Option<&mut CapacityLoads> {
+        match &mut self.overlay {
+            Some(Overlay::Capacity(window)) => Some(&mut window.loads),
+            Some(Overlay::StartForm(form)) => form.task.as_mut().map(|task| &mut task.loads),
+            _ => None,
+        }
+    }
+
+    /// Reads the limits and asks Codex while a window needs them.
     pub(super) fn sync_capacity(&mut self, cmds: &mut Vec<Cmd>) {
         let now = self.clock;
-        let Some(Overlay::Capacity(window)) = &mut self.overlay else {
+        if let Some(Overlay::StartForm(form)) = &self.overlay
+            && form.task.as_ref().is_none_or(|task| task.kind.is_none())
+        {
+            return;
+        }
+        let Some(loads) = self.capacity_loads() else {
             return;
         };
-        if window.read.start(now, READ_INTERVAL) {
+        if loads.read.start(now, READ_INTERVAL) {
             cmds.push(Cmd::ReadCapacity);
         }
-        if window.refresh.start(now, REFRESH_INTERVAL) {
+        if loads.refresh.start(now, REFRESH_INTERVAL) {
             cmds.push(Cmd::RefreshCapacity);
         }
     }
@@ -80,19 +107,29 @@ impl App {
     /// The result of a read. A closed window ignores it.
     pub(super) fn on_capacity(&mut self, report: Report) {
         let (now, screen) = (self.clock, self.screen);
-        if let Some(Overlay::Capacity(window)) = &mut self.overlay {
-            window.scroll = window.scroll.min(max_scroll(&report, screen));
-            window.report = Some(report);
-            window.read.end(now);
+        if let Some(loads) = self.capacity_loads() {
+            loads.read.end(now);
+        }
+        match &mut self.overlay {
+            Some(Overlay::Capacity(window)) => {
+                window.scroll = window.scroll.min(max_scroll(&report, screen));
+                window.report = Some(report);
+            }
+            Some(Overlay::StartForm(form)) => {
+                if let Some(task) = &mut form.task {
+                    task.report = Some(report);
+                }
+            }
+            _ => {}
         }
     }
 
     /// Codex answered, or it gave no answer. The next read shows the result.
     pub(super) fn on_capacity_refreshed(&mut self) {
         let now = self.clock;
-        if let Some(Overlay::Capacity(window)) = &mut self.overlay {
-            window.refresh.end(now);
-            window.read.ended = None;
+        if let Some(loads) = self.capacity_loads() {
+            loads.refresh.end(now);
+            loads.read.ended = None;
         }
     }
 
