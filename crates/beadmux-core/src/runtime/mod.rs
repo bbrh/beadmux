@@ -1118,7 +1118,7 @@ impl Runtime {
     /// Counts the agents under the count lock, which the result holds. The
     /// pane list comes after the lock: a start that released its reservation
     /// is then in the list.
-    async fn count_slots(&self, run_starts: usize) -> Result<(Slots, std::fs::File, Room)> {
+    async fn count_slots(&self, run_starts: usize) -> Result<(Slots, crate::Flock, Room)> {
         let inner = &self.inner;
         let slots = Slots::new(&inner.paths, &inner.options.workspace);
         let locked = slots.clone();

@@ -13,7 +13,6 @@
 //! lock of this process, so a crash loses no slot. The entry stays in the
 //! record until the agent runs, so a crash loses no bead.
 
-use std::fs::File;
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -21,7 +20,7 @@ use beadmux_beads::{Bead, BeadId};
 use beadmux_core::queue::{QueueEntry, QueueError, QueueStore, wait_reasons};
 use beadmux_core::runtime::{Runtime, StartOptions};
 use beadmux_core::slots::StartSlot;
-use beadmux_core::{AgentSession, CoreError};
+use beadmux_core::{AgentSession, CoreError, Flock};
 use chrono::Utc;
 
 use crate::brief;
@@ -77,7 +76,7 @@ pub struct Starter {
     /// The pane size of a new agent.
     size: (u16, u16),
     /// The lock of the process that starts entries.
-    lock: Option<File>,
+    lock: Option<Flock>,
 }
 
 impl Starter {

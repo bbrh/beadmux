@@ -154,6 +154,10 @@ again after its release uses `beadmux_testutil::until_free` or
 `until_free_async`. They try again for at most 10 seconds, so a lock that stays
 still fails the test.
 
+The running program starts children too. Thus the slot, queue, pull and run
+locks use the guard `Flock` (`crates/beadmux-core/src/flock.rs`): its drop
+unlocks the file explicitly and does not wait for the copies of a new child.
+
 ```
 beadmux/
 ├── Cargo.toml                  # workspace, all dependency versions
@@ -205,6 +209,7 @@ beadmux/
 │   │       ├── decisions/      # the decision records: format (record.rs), operations (service.rs), the `bd` calls (backend.rs), a fake for tests (memory.rs) (8.22)
 │   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report, and the deliver run in deliver/ (8.21)
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons, the begin and the end of a start (8.30)
+│   │       ├── flock.rs        # the guard of an `flock` lock: its drop unlocks the file
 │   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
@@ -4805,8 +4810,7 @@ The binary has these parts:
   and renames it. The session store does the same (10.1).
 - A step with more than one write also holds `step.lock` from its start
   to its end (`RunStore::lock_steps`). Thus two processes never dispatch
-  the same run at the same time. The drop of the lock unlocks the file: a
-  child process can have a copy of the descriptor for a short time.
+  the same run at the same time. The guard is a `Flock` (5).
 
 The fields of `RunRecord`:
 
@@ -7190,6 +7194,8 @@ measurements and the reasons.
 `<data>/pool/heavy-<n>` (`crates/beadmux-core/src/heavy.rs`). The command and
 its children inherit the open file. The kernel releases the lock when the last
 of them ends, also after a crash. Thus no record of the slots needs a repair.
+`bdm` unlocks a slot explicitly only when no command started in it: an unlock
+also applies to the copies of the children.
 Read access is sufficient for the lock. A sandboxed agent gets only read access
 (8.13), so it cannot replace a file.
 

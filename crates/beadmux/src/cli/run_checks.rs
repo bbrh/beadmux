@@ -223,13 +223,13 @@ fn tree_problem(worktree: &Path, commit: &str) -> Option<String> {
 /// Runs the command of `check` in `worktree` and waits for its end, at most
 /// for its time limit. The time limit starts when the command has the slot.
 fn run_check(check: &CheckConfig, worktree: &Path, slots: &SlotSource<'_>) -> CheckEntry {
-    let slot = match slots.wait(check) {
+    let mut slot = match slots.wait(check) {
         Ok(slot) => slot,
         Err(reason) => return entry(check, CheckExit::NotRun { reason }),
     };
     let started = Instant::now();
     let limit = Duration::from_secs(u64::from(check.timeout_secs));
-    let (exit, output) = match start(&check.command, worktree, slot.as_ref()) {
+    let (exit, output) = match start(&check.command, worktree, slot.as_mut()) {
         Ok((child, output)) => {
             let exit = wait(child, started + limit);
             (exit, Some(output))
@@ -293,7 +293,11 @@ impl Output {
 
 /// Starts `command` in its own process group, with stdout and stderr in one
 /// pipe. No shell reads the arguments.
-fn start(command: &[String], worktree: &Path, slot: Option<&Slot>) -> io::Result<(Child, Output)> {
+fn start(
+    command: &[String],
+    worktree: &Path,
+    slot: Option<&mut Slot>,
+) -> io::Result<(Child, Output)> {
     let Some((program, args)) = command.split_first() else {
         return Err(io::Error::other("the command is empty"));
     };

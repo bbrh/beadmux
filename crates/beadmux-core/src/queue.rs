@@ -13,7 +13,7 @@
 //! Nothing here starts an agent. The TUI does it, with the functions for a start
 //! ([`QueueStore::begin_start`]).
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 
 use beadmux_beads::{Bead, BeadStatus};
@@ -26,6 +26,7 @@ use crate::delegate::select::blockers;
 use crate::delegate::{DelegateError, StepCaller};
 use crate::error::io_err;
 use crate::expected::SessionPaths;
+use crate::flock::Flock;
 use crate::paths::Paths;
 use crate::promote::SessionPromotion;
 use crate::slots::Full;
@@ -644,8 +645,8 @@ impl QueueStore {
     }
 
     /// Takes the lock of the one process that starts the entries of this
-    /// queue. `None`: another process has it. Close of the file releases it.
-    pub fn try_starter(&self) -> Result<Option<File>> {
+    /// queue. `None`: another process has it. Drop releases it.
+    pub fn try_starter(&self) -> Result<Option<Flock>> {
         let path = self.dir.join(STARTER_LOCK);
         std::fs::create_dir_all(&self.dir)
             .map_err(io_err("create directory", &self.dir))
@@ -657,7 +658,7 @@ impl QueueStore {
             .map_err(io_err("open", &path))
             .map_err(DelegateError::from)?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
+            Ok(()) => Ok(Some(Flock::new(file))),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => {
                 Err(DelegateError::from(io_err("lock", &path)(error)).into())

@@ -22,6 +22,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use crate::agent::hook::{HookRecord, HookStatus, read_hook_record};
 use crate::config::QueueConfig;
 use crate::error::{Result, io_err};
+use crate::flock::Flock;
 use crate::memory::FreeMemory;
 use crate::paths::{Paths, workspace_hash};
 use crate::session::model::is_valid_session_name;
@@ -268,15 +269,15 @@ pub struct StartSlot(Arc<Reserved>);
 
 #[derive(Debug)]
 struct Reserved {
-    /// The locked file. `None`: `bdm` could not reserve, and the start
+    /// The reservation. `None`: `bdm` could not reserve, and the start
     /// continues without it.
-    _file: Option<File>,
+    _lock: Option<Flock>,
     over: Option<Full>,
 }
 
 impl StartSlot {
-    fn new(file: Option<File>, over: Option<Full>) -> Self {
-        Self(Arc::new(Reserved { _file: file, over }))
+    fn new(lock: Option<Flock>, over: Option<Full>) -> Self {
+        Self(Arc::new(Reserved { _lock: lock, over }))
     }
 
     /// The warning of a start above the recommended number, or with little
@@ -315,13 +316,13 @@ impl Slots {
     /// Waits for the lock that orders the counts. A count and the reservation
     /// after it need one lock, so two starts never take the last slot. The
     /// function blocks the thread.
-    pub(crate) fn lock_count(&self) -> Result<File> {
+    pub(crate) fn lock_count(&self) -> Result<Flock> {
         std::fs::create_dir_all(&self.dir).map_err(io_err("create directory", &self.dir))?;
         let path = self.dir.join(COUNT_LOCK);
         let file = open(&path)?;
         loop {
             match file.lock() {
-                Ok(()) => return Ok(file),
+                Ok(()) => return Ok(Flock::new(file)),
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(error) => return Err(io_err("lock", &path)(error)),
             }
@@ -349,12 +350,12 @@ impl Slots {
     }
 
     /// Reserves a slot. The caller holds the count lock.
-    pub(crate) fn reserve(&self) -> Result<File> {
+    pub(crate) fn reserve(&self) -> Result<Flock> {
         let mut number = 0_usize;
         loop {
             let path = self.dir.join(format!("{}{number}", self.prefix));
-            if let Some(file) = try_lock(&path)? {
-                return Ok(file);
+            if let Some(lock) = try_lock(&path)? {
+                return Ok(lock);
             }
             number += 1;
         }
@@ -371,10 +372,10 @@ fn open(path: &Path) -> Result<File> {
 }
 
 /// Takes the lock of `path`. `None`: another start holds it.
-fn try_lock(path: &Path) -> Result<Option<File>> {
+fn try_lock(path: &Path) -> Result<Option<Flock>> {
     let file = open(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(Flock::new(file))),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(io_err("lock", path)(error)),
     }

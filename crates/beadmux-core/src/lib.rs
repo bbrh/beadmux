@@ -22,6 +22,7 @@ pub mod deployments;
 pub mod diff;
 pub mod error;
 pub mod expected;
+mod flock;
 mod fsutil;
 pub mod heavy;
 mod hidden;
@@ -66,6 +67,7 @@ pub use config::{
     ConfigWarningKind, DelegateConfig, HeavyConfig, QueueConfig, UsageConfig,
 };
 pub use error::{CoreError, Result};
+pub use flock::Flock;
 pub use hidden::strip_hidden;
 pub use journal_mark::JournalMarkFile;
 pub use paths::Paths;
