@@ -14,11 +14,15 @@ pub struct AgentCounts {
     pub unknown: usize,
 }
 
-/// The reply is not the JSON of `bdm ls --json`. The error has no details,
-/// because they can contain text of the guest.
+/// The reply is not the JSON of the command. The error has no details, because
+/// they can contain text of the guest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the reply is not the JSON of `bdm ls --json`")]
-pub struct InvalidReply;
+pub enum InvalidReply {
+    #[error("the reply is not the JSON of `bdm ls --json`")]
+    Agents,
+    #[error("the reply is not the JSON of `bdm resources --json` that this bdm-bridge knows")]
+    Resources,
+}
 
 /// One session. All other fields stay in the reply.
 #[derive(Deserialize)]
@@ -41,7 +45,8 @@ enum Status {
 impl AgentCounts {
     /// Counts the sessions in `reply`, the output of `bdm ls --json`.
     pub fn parse(reply: &[u8]) -> Result<Self, InvalidReply> {
-        let sessions: Vec<Session> = serde_json::from_slice(reply).map_err(|_| InvalidReply)?;
+        let sessions: Vec<Session> =
+            serde_json::from_slice(reply).map_err(|_| InvalidReply::Agents)?;
         let mut counts = Self::default();
         for session in sessions {
             let count = match session.status {

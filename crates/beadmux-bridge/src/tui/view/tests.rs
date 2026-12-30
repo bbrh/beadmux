@@ -9,12 +9,17 @@ use ratatui::backend::TestBackend;
 use tokio::time::{advance, timeout};
 
 use super::*;
-use crate::config::{Target, TransportKind};
-use crate::overview::Overview;
+use crate::config::{GuestDirectory, Machine, Target, TransportKind};
 use crate::transport::{GuestProgram, OpenError, StatusLimits, Transport};
 
-/// The first word of the directory of a target gives its reply.
+const RESOURCES: &str = include_str!("../../../tests/fixtures/resources.json");
+
+/// The first word of the directory of a target gives its reply, and the name
+/// of a machine gives its resources.
 struct Fake;
+
+/// The headroom of a machine that is near its limit.
+const LITTLE: &str = "419430400";
 
 #[async_trait]
 impl Transport for Fake {
@@ -38,6 +43,34 @@ impl Transport for Fake {
             }),
             _ => std::future::pending().await,
         }
+    }
+
+    async fn resources(
+        &self,
+        machine: &Machine,
+        directories: &[GuestDirectory],
+        _: StatusLimits,
+    ) -> Result<Vec<u8>, StatusError> {
+        let sample = match machine.name.as_str() {
+            "bdd" => RESOURCES.to_owned(),
+            // A usual VM, and a slice with a smaller limit than its memory.
+            "vm" => RESOURCES
+                .replace("\"system_is_shared\": true", "\"system_is_shared\": false")
+                .replace("6367760384", LITTLE)
+                .replacen("\"path\": \"/\"", "\"path\": \"/secret.slice\"", 1),
+            "mac" => r#"{"version": 1, "system_is_shared": false, "memory": null, "swap": null,
+                "cpu": {"allowance": {"cpus": 8}, "load": null}, "disk": null, "past": null}"#
+                .to_owned(),
+            "old-machine" => return Err(StatusError::Stopped),
+            "older" => {
+                return Err(StatusError::CommandFailed {
+                    code: Some(2),
+                    reason: "`bdm resources --json` had exit code 2".to_owned(),
+                });
+            }
+            _ => std::future::pending().await,
+        };
+        Ok(sample.repeat(directories.len()).into_bytes())
     }
 
     async fn open(&self, _: &Target, _: GuestProgram) -> Result<(), OpenError> {
@@ -80,7 +113,7 @@ fn screen(
 ) -> Terminal<TestBackend> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("a terminal");
     terminal
-        .draw(|frame| render(overview.rows(), selector, frame))
+        .draw(|frame| render(overview, selector, frame))
         .expect("draw");
     terminal
 }
@@ -95,6 +128,16 @@ fn select(selected: usize) -> Selector {
 fn text(overview: &Overview, selector: &Selector, size: (u16, u16)) -> String {
     screen(overview, selector, size).backend().to_string()
 }
+
+/// Machines in each state, with one target each.
+const MACHINES: &[(&str, &str, &str)] = &[
+    ("app", "bdd", "/empty/app"),
+    ("ios", "mac", "/empty/ios"),
+    ("legacy", "old-machine", "/stopped/legacy"),
+    ("past", "older", "/empty/past"),
+    ("small", "vm", "/empty/small"),
+    ("wait", "hung", "/empty/wait"),
+];
 
 const MIXED: &[(&str, &str, &str)] = &[
     ("api", "vm", "/waiting/projects/api"),
@@ -124,6 +167,47 @@ async fn shows_each_state() {
         ),
     };
     assert_snapshot!("after_a_failed_open", text(&overview, &selector, (100, 20)));
+}
+
+/// The line of a machine.
+fn line_of<'a>(text: &'a str, machine: &str) -> &'a str {
+    let mut lines = text.lines();
+    let line = lines.find(|line| line.contains(&format!(" {machine} · ")));
+    line.unwrap_or_else(|| panic!("no {machine}:\n{text}"))
+}
+
+#[tokio::test(start_paused = true)]
+async fn shows_the_resources_of_each_machine() {
+    let mut overview = overview(MACHINES).await;
+    advance(Duration::from_secs(5)).await;
+    assert_snapshot!("machines_120", text(&overview, &select(4), (120, 30)));
+    assert_snapshot!("machines_80", text(&overview, &select(0), (80, 30)));
+    assert_snapshot!("machines_28", text(&overview, &select(4), (28, 30)));
+
+    // A machine without a value never looks healthy.
+    let wide = text(&overview, &select(0), (120, 30));
+    for (machine, words) in [
+        ("ssh vm", "! ssh vm · LOW 400 MiB headroom"),
+        ("orb mac", "orb mac · memory not available"),
+        ("orb old-machine", "✕ orb old-machine · stopped"),
+        ("orb older", "✕ orb older · resources not available"),
+        ("orb hung", "· orb hung · not checked yet"),
+    ] {
+        let line = line_of(&wide, machine);
+        assert!(line.contains(words), "{line}");
+        assert!(!line.contains(" GiB headroom"), "{line}");
+    }
+
+    // After a guest, the values are not current.
+    overview.suspend();
+    advance(Duration::from_secs(400)).await;
+    let stale = text(&overview, &select(0), (120, 30));
+    let line = line_of(&stale, "orb bdd");
+    assert!(line.contains("last: 5.9 GiB headroom"), "{line}");
+    assert!(line.contains("6m ago"), "{line}");
+    assert!(stale.contains("last sample 6m ago"), "{stale}");
+    // The path of a cgroup and of a disk are text of the guest.
+    assert!(!stale.contains("secret"), "{stale}");
 }
 
 #[tokio::test(start_paused = true)]

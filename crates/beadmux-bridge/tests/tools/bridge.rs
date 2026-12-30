@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use beadmux_bridge::config::Target;
+use beadmux_bridge::config::{GuestDirectory, Machine, Target};
 use beadmux_bridge::transport::{GuestProgram, OpenError, StatusError, StatusLimits, Transport};
 use beadmux_bridge::tui;
 use beadmux_testutil::write_executable;
@@ -26,6 +26,9 @@ const PROJECT_TOOLS: [&str; 9] = [
     "bdm", "bd", "git", "gh", "tmux", "claude", "codex", "opencode", "sh",
 ];
 
+/// A reply of `bdm resources --json`.
+const RESOURCES: &str = include_str!("../fixtures/resources.json");
+
 /// Both targets, with one waiting agent in the second.
 struct Setup {
     world: World,
@@ -34,6 +37,7 @@ struct Setup {
 impl Setup {
     fn new() -> Self {
         let world = World::new();
+        fs::write(world.path("guest/resources.json"), RESOURCES).expect("write the file");
         fs::write(world.mkdir("alpha").join("ls.json"), "[]").expect("write the file");
         fs::write(
             world.mkdir("it's").join("ls.json"),
@@ -45,6 +49,7 @@ impl Setup {
         world.bdm(&format!(
             "echo \"$PWD|$*\" >> '{log}'\n\
              if [ \"$1\" = ls ]; then cat ls.json; exit; fi\n\
+             if [ \"$1\" = resources ]; then cat '{resources}'; exit; fi\n\
              echo \"guest bdm in $PWD\"\n\
              while read -r line; do case $line in\n\
              size) stty size ;;\n\
@@ -53,7 +58,8 @@ impl Setup {
              die) printf '{GUEST_MODES}'; stty raw -echo; kill -9 $PPID; exit ;;\n\
              *) echo \"got <$line>\" ;;\n\
              esac; done",
-            log = world.path("guest/log").display()
+            log = world.path("guest/log").display(),
+            resources = world.path("guest/resources.json").display()
         ));
         fs::write(
             world.path("config.toml"),
@@ -223,11 +229,22 @@ async fn enter_opens_bdm_and_its_end_returns_to_the_same_target() {
     }
 }
 
-/// The line of the target `name` in the list, which is above the details.
+/// The line of the target `name` in the list. A target starts at column 6.
 fn row(screen: &vt100::Screen, name: &str) -> String {
+    line_at(screen, 6, name)
+}
+
+/// The line of a machine, for example `ssh vm`, above its targets.
+fn machine_row(screen: &vt100::Screen, name: &str) -> String {
+    line_at(screen, 4, name)
+}
+
+fn line_at(screen: &vt100::Screen, column: usize, name: &str) -> String {
     let text = screen.contents();
-    let mut lines = text.lines();
-    let row = lines.find(|line| line.contains(&format!(" {name} ")));
+    let row = text.lines().find(|line| {
+        let start: String = line.chars().skip(column).collect();
+        start.starts_with(&format!("{name} "))
+    });
     row.unwrap_or_default().to_owned()
 }
 
@@ -250,6 +267,8 @@ async fn healthy_targets_work_next_to_unavailable_ones() {
     fs::write(&config, targets).unwrap();
 
     let mut bridge = setup.start();
+    // All machines and targets fit.
+    bridge.pty.resize(40, 100);
     bridge
         .pty
         .wait(|screen| {
@@ -258,6 +277,11 @@ async fn healthy_targets_work_next_to_unavailable_ones() {
                 && row(screen, "beta").contains("1 waiting · 1 running")
                 && row(screen, "refused").contains("cannot connect")
                 && row(screen, "stopped").contains("✕ stopped  stopped")
+                && machine_row(screen, "orb vm").contains("5.9 GiB headroom")
+                && machine_row(screen, "ssh vm").contains("5.9 GiB headroom")
+                && machine_row(screen, "ssh refused").contains("✕ ssh refused · cannot connect")
+                && machine_row(screen, "orb other").contains("✕ orb other · stopped")
+                && !machine_row(screen, "ssh silent").contains("headroom")
                 // On a slow computer, the check can be at its time limit.
                 && (silent.contains("not checked yet") || silent.contains("no reply"))
         })
@@ -303,7 +327,13 @@ async fn healthy_targets_work_next_to_unavailable_ones() {
 
     let log = fs::read_to_string(world.path("guest/log")).unwrap();
     let runs: BTreeSet<&str> = log.lines().collect();
-    let expected = [&alpha, &beta].map(|path| [format!("{path}|"), format!("{path}|ls --json")]);
+    let expected = [&alpha, &beta].map(|path| {
+        [
+            format!("{path}|"),
+            format!("{path}|ls --json"),
+            format!("/|resources --json -C {path}"),
+        ]
+    });
     assert_eq!(
         runs,
         expected.as_flattened().iter().map(String::as_str).collect()
@@ -473,6 +503,57 @@ async fn the_overview_follows_the_size_of_the_terminal() {
     assert_eq!(bridge.end().await.code(), Some(0));
 }
 
+#[tokio::test]
+async fn the_resources_follow_the_machine_and_a_new_oom_kill_shows() {
+    let setup = Setup::new();
+    let world = &setup.world;
+    let mut bridge = setup.start();
+    bridge.select_beta().await;
+    for machine in ["orb vm", "ssh vm"] {
+        bridge
+            .pty
+            .wait(|screen| {
+                let line = machine_row(screen, machine);
+                line.contains("5.9 GiB headroom") && line.contains("RAM 5.8/8.0 GiB")
+            })
+            .await;
+    }
+    // The two kills of the first sample are old.
+    bridge
+        .pty
+        .wait_text("OOM kills since the start of the counters: 2")
+        .await;
+    assert!(!bridge.pty.screen().contents().contains("new"));
+
+    let more = RESOURCES
+        .replace("\"oom_kills\": 2", "\"oom_kills\": 3")
+        .replace("6367760384", "104857600");
+    let next = world.path("guest/next.json");
+    fs::write(&next, more).unwrap();
+    fs::rename(&next, world.path("guest/resources.json")).unwrap();
+    bridge.pty.send("r");
+    bridge
+        .pty
+        .wait(|screen| {
+            let line = machine_row(screen, "ssh vm");
+            line.contains("1 new OOM") && line.contains("LOW 100 MiB headroom")
+        })
+        .await;
+    bridge.overview("beta").await;
+
+    // An older bdm has no such command. The agents and the selection stay.
+    world.bdm("if [ \"$1\" = ls ]; then cat ls.json; exit; fi; exit 2");
+    bridge.pty.send("r");
+    bridge
+        .pty
+        .wait(|screen| machine_row(screen, "ssh vm").contains("resources not available"))
+        .await;
+    bridge.pty.wait_text("1 waiting · 1 running").await;
+    bridge.overview("beta").await;
+    bridge.pty.send("q");
+    assert_eq!(bridge.end().await.code(), Some(0));
+}
+
 /// A defect in a check.
 struct Defect;
 
@@ -480,6 +561,15 @@ struct Defect;
 impl Transport for Defect {
     async fn status(&self, _: &Target, _: StatusLimits) -> Result<Vec<u8>, StatusError> {
         panic!("a defect in a check");
+    }
+
+    async fn resources(
+        &self,
+        _: &Machine,
+        _: &[GuestDirectory],
+        _: StatusLimits,
+    ) -> Result<Vec<u8>, StatusError> {
+        std::future::pending().await
     }
 
     async fn open(&self, _: &Target, _: GuestProgram) -> Result<(), OpenError> {

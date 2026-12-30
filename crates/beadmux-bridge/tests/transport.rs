@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use beadmux_bridge::config::{Target, load};
+use beadmux_bridge::config::{GuestDirectory, Machine, Target, load};
 use beadmux_bridge::transport::{GuestProgram, OpenError, StatusError, StatusLimits, Transport};
 
 /// Replies to the target `up`. Each other target gives no reply.
@@ -20,6 +20,15 @@ impl Transport for Fake {
         tokio::time::timeout(limits.timeout, std::future::pending())
             .await
             .map_err(|_| StatusError::TimedOut)
+    }
+
+    async fn resources(
+        &self,
+        _: &Machine,
+        _: &[GuestDirectory],
+        _: StatusLimits,
+    ) -> Result<Vec<u8>, StatusError> {
+        unreachable!("the test asks for no resources")
     }
 
     async fn open(&self, target: &Target, program: GuestProgram) -> Result<(), OpenError> {

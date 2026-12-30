@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "sampled_at": "2026-12-30T20:20:14Z",
+  "os": "linux",
+  "system_is_shared": true,
+  "memory": {
+    "scope": { "kind": "cgroup", "path": "/" },
+    "limit_bytes": 8589934592,
+    "used_bytes": 6262231040,
+    "reclaimable_bytes": 4040056832,
+    "headroom_bytes": 6367760384,
+    "effective_limit": { "bytes": 8589934592, "scope": { "kind": "cgroup", "path": "/" } },
+    "pressure": null,
+    "levels": [
+      {
+        "cgroup": "/init.scope",
+        "limit": "unlimited",
+        "limit_bytes": null,
+        "high_bytes": null,
+        "used_bytes": 6260637696,
+        "reclaimable_bytes": 4039401472,
+        "headroom_bytes": null,
+        "peak_bytes": 8590053376,
+        "oom_kills": 0
+      },
+      {
+        "cgroup": "/",
+        "limit": "set",
+        "limit_bytes": 8589934592,
+        "high_bytes": null,
+        "used_bytes": 6262231040,
+        "reclaimable_bytes": 4040056832,
+        "headroom_bytes": 6367760384,
+        "peak_bytes": 8589934592,
+        "oom_kills": 2
+      }
+    ]
+  },
+  "swap": {
+    "scope": { "kind": "cgroup", "path": "/" },
+    "limit_bytes": 4294967296,
+    "used_bytes": 1509789696,
+    "free_bytes": 2785177600
+  },
+  "cpu": {
+    "allowance": { "scope": { "kind": "process" }, "cpus": 6.0 },
+    "load": { "scope": { "kind": "system" }, "avg_1m": 3.22, "avg_5m": 6.24, "avg_15m": 12.48 },
+    "pressure": null
+  },
+  "disk": {
+    "path": "/home/me/secret-project",
+    "total_bytes": 209312546816,
+    "available_bytes": 31933050880,
+    "quota_bytes": null
+  },
+  "past": {
+    "scope": { "kind": "cgroup", "path": "/" },
+    "counters_id": "bb0598fe-8fad-492b-921f-5963af634921:36368",
+    "peak_memory_bytes": 8589934592,
+    "oom_kills": 2
+  },
+  "unavailable": [
+    { "metric": "memory.pressure", "reason": "the kernel gives no pressure file (PSI)" },
+    { "metric": "cpu.pressure", "reason": "the kernel gives no pressure file (PSI)" },
+    { "metric": "disk.quota_bytes", "reason": "bdm cannot read a disk quota of the machine, which can be smaller" }
+  ]
+}

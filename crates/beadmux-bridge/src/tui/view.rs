@@ -1,5 +1,8 @@
-//! Draws the overview. The colors, the frame and the marks of the agents are
+//! Draws the overview: each machine with its resources, and its targets below
+//! it. The colors, the frame and the marks of the agents are
 //! those of the TUI of `bdm`.
+
+mod machine;
 
 use std::time::Duration;
 
@@ -11,7 +14,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Widget};
 
 use super::Selector;
-use crate::overview::{CheckError, Counted, Row, TargetState};
+use crate::overview::{CheckError, MachineRow, Overview, Row, TargetState};
 use crate::summary::AgentCounts;
 use crate::transport::StatusError;
 
@@ -43,14 +46,14 @@ const GAP: usize = 2;
 const MARKS: usize = 4;
 /// The width of `checking…` and of the longest age.
 const CHECKED: usize = 9;
-const TRANSPORT: usize = 3;
-const MAX_MACHINE: usize = 16;
+/// The width of `DISK FREE` and of `1023.9 GiB`.
+const DISK: usize = 10;
 /// A directory with less space shows only below the list.
 const MIN_DIRECTORY: usize = 8;
 
 type Text = Vec<Span<'static>>;
 
-pub(super) fn render(rows: &[Row], selector: &Selector, frame: &mut Frame<'_>) {
+pub(super) fn render(overview: &Overview, selector: &Selector, frame: &mut Frame<'_>) {
     let area = frame.area();
     let buf = frame.buffer_mut();
     if area.width < MIN_SIZE.0 || area.height < MIN_SIZE.1 {
@@ -68,7 +71,7 @@ pub(super) fn render(rows: &[Row], selector: &Selector, frame: &mut Frame<'_>) {
     buf.set_line(
         area.x + 1,
         area.y,
-        &fit(title(rows), title_width),
+        &fit(title(overview), title_width),
         area.width,
     );
 
@@ -85,7 +88,7 @@ pub(super) fn render(rows: &[Row], selector: &Selector, frame: &mut Frame<'_>) {
     } else {
         free / 2
     };
-    let details = details(rows, selector, width, max_details);
+    let details = details(overview, selector, width, (max_details, free / 2));
     let mut y = hints - 1 - height(details.len());
     let list = Rect {
         height: y - 1 - inner.y,
@@ -96,7 +99,7 @@ pub(super) fn render(rows: &[Row], selector: &Selector, frame: &mut Frame<'_>) {
         buf.set_line(inner.x, y, &line, inner.width);
         y += 1;
     }
-    draw_list(rows, selector.selected, list, buf);
+    draw_list(overview, selector.selected, list, buf);
 }
 
 fn dim() -> Style {
@@ -113,13 +116,14 @@ fn rule(area: Rect, y: u16, buf: &mut Buffer) {
     buf.set_string(area.x, y, line, Style::new().fg(BORDER));
 }
 
-fn title(rows: &[Row]) -> Text {
+fn title(overview: &Overview) -> Text {
+    let rows = overview.rows();
     // A failed check does not tell how many agents wait now.
     let waiting: usize = rows
         .iter()
         .filter_map(|row| match row.state() {
             TargetState::Current(counted) | TargetState::Stale(counted) => {
-                Some(counted.counts.waiting)
+                Some(counted.value.waiting)
             }
             TargetState::NotChecked | TargetState::Failed { .. } => None,
         })
@@ -137,12 +141,17 @@ fn title(rows: &[Row]) -> Text {
         spans.push(Span::styled(" · ", dim()));
         spans.push(Span::styled(format!("{waiting} waiting"), waiting_style()));
     }
-    if failed > 0 {
-        spans.push(Span::styled(" · ", dim()));
-        spans.push(Span::styled(
-            format!("{failed} failed"),
-            Style::new().fg(RED),
-        ));
+    let red = Style::new().fg(RED);
+    let (killed, low) = machine::warnings(overview.machines());
+    for (count, what, style) in [
+        (killed, "new OOM", red.bold()),
+        (low, "low memory", waiting_style()),
+        (failed, "failed", red),
+    ] {
+        if count > 0 {
+            spans.push(Span::styled(" · ", dim()));
+            spans.push(Span::styled(format!("{count} {what}"), style));
+        }
     }
     spans.push(Span::raw(" "));
     spans
@@ -173,18 +182,18 @@ struct Columns {
     name: usize,
     agents: usize,
     checked: usize,
-    transport: usize,
-    machine: usize,
+    disk: usize,
     directory: usize,
 }
 
 impl Columns {
     fn new(rows: &[Row], width: usize) -> Self {
-        let longest = |text: fn(&Row) -> &str| {
-            let widths = rows.iter().map(|row| Span::raw(text(row)).width());
-            widths.max().unwrap_or(0)
-        };
-        let name = longest(|row| row.target().name.as_str())
+        let names = rows
+            .iter()
+            .map(|row| Span::raw(row.target().name.as_str()).width());
+        let name = names
+            .max()
+            .unwrap_or(0)
             .max("PROJECT".len())
             .min((width / 5).max(8));
         let mut free = width - MARKS - name - GAP;
@@ -201,27 +210,22 @@ impl Columns {
             free -= taken + GAP;
             taken
         };
-        let machine = longest(|row| row.target().machine.as_str())
-            .max("MACHINE".len())
-            .min(MAX_MACHINE);
         Self {
             name,
             agents,
             checked: take(CHECKED, CHECKED),
-            transport: take(TRANSPORT, TRANSPORT),
-            machine: take(machine, machine),
+            disk: take(DISK, DISK),
             directory: take(usize::MAX, MIN_DIRECTORY),
         }
     }
 
     /// Joins the cells of one row to a line with the full width.
-    fn line(&self, marks: Text, cells: [Text; 6]) -> Text {
+    fn line(&self, marks: Text, cells: [Text; 5]) -> Text {
         let widths = [
             self.name,
             self.agents,
             self.checked,
-            self.transport,
-            self.machine,
+            self.disk,
             self.directory,
         ];
         let mut spans = marks;
@@ -241,19 +245,33 @@ impl Columns {
     }
 }
 
-fn draw_list(rows: &[Row], selected: usize, area: Rect, buf: &mut Buffer) {
+/// One line of the list.
+enum Item<'a> {
+    Machine(&'a MachineRow),
+    /// A target with its index and its machine.
+    Target(usize, &'a Row, &'a MachineRow),
+}
+
+/// The machines, each with its targets below it.
+fn items(overview: &Overview) -> Vec<Item<'_>> {
+    let mut items = Vec::new();
+    let mut last = None;
+    for (index, row) in overview.rows().iter().enumerate() {
+        let machine = &overview.machines()[row.machine()];
+        if last.replace(row.machine()) != Some(row.machine()) {
+            items.push(Item::Machine(machine));
+        }
+        items.push(Item::Target(index, row, machine));
+    }
+    items
+}
+
+fn draw_list(overview: &Overview, selected: usize, area: Rect, buf: &mut Buffer) {
     let width = usize::from(area.width);
-    let columns = Columns::new(rows, width);
+    let columns = Columns::new(overview.rows(), width);
     let mut y = area.y;
     if area.height > 3 {
-        let heads = [
-            "PROJECT",
-            "AGENTS",
-            "CHECKED",
-            "VIA",
-            "MACHINE",
-            "DIRECTORY",
-        ];
+        let heads = ["PROJECT", "AGENTS", "CHECKED", "DISK FREE", "DIRECTORY"];
         let cells = heads.map(|head| vec![Span::styled(head, dim())]);
         let marks = vec![Span::raw(" ".repeat(MARKS))];
         buf.set_line(
@@ -264,29 +282,47 @@ fn draw_list(rows: &[Row], selected: usize, area: Rect, buf: &mut Buffer) {
         );
         y += 1;
     }
+    let items = items(overview);
     let visible = usize::from(area.bottom() - y);
+    let at = items
+        .iter()
+        .position(|item| matches!(item, Item::Target(index, ..) if *index == selected))
+        .unwrap_or(0);
     // The selected row is in the middle, except near an end of the list.
-    let first = selected
+    let first = at
         .saturating_sub(visible / 2)
-        .min(rows.len().saturating_sub(visible));
-    for (index, row) in rows.iter().enumerate().skip(first).take(visible) {
-        let line = Line::from(row_line(row, index == selected, &columns));
-        buf.set_line(area.x, y, &line, area.width);
-        if index == selected {
-            let line = Rect::new(area.x, y, area.width, 1);
-            buf.set_style(line, Style::new().bg(SELECTION_BG));
+        .min(items.len().saturating_sub(visible));
+    for item in items.iter().skip(first).take(visible) {
+        match item {
+            Item::Machine(machine) => {
+                buf.set_line(area.x, y, &machine::line(machine, width), area.width);
+            }
+            Item::Target(index, row, machine) => {
+                let line = Line::from(row_line(row, machine, *index == selected, &columns));
+                buf.set_line(area.x, y, &line, area.width);
+                if *index == selected {
+                    let line = Rect::new(area.x, y, area.width, 1);
+                    buf.set_style(line, Style::new().bg(SELECTION_BG));
+                }
+            }
         }
         y += 1;
     }
-    let below = rows.len().saturating_sub(first + visible);
-    if first + below > 0 {
-        let more = Line::styled(format!(" ↑ {first} · ↓ {below} more "), dim());
+    // The number of targets, because only a target can have the selection.
+    let targets = |items: &[Item<'_>]| {
+        let targets = items.iter().filter(|i| matches!(i, Item::Target(..)));
+        targets.count()
+    };
+    let above = targets(&items[..first]);
+    let below = targets(&items[(first + visible).min(items.len())..]);
+    if above + below > 0 {
+        let more = Line::styled(format!(" ↑ {above} · ↓ {below} more "), dim());
         let x = area.right().saturating_sub(height(more.width()));
         buf.set_line(x, area.bottom(), &more, area.width);
     }
 }
 
-fn row_line(row: &Row, selected: bool, columns: &Columns) -> Text {
+fn row_line(row: &Row, machine: &MachineRow, selected: bool, columns: &Columns) -> Text {
     let target = row.target();
     let (mark, style) = mark(row.state());
     let (pointer, name) = if selected {
@@ -297,7 +333,8 @@ fn row_line(row: &Row, selected: bool, columns: &Columns) -> Text {
     let checked = if row.is_checking() {
         "checking…".to_owned()
     } else {
-        last_good(row.state()).map_or_else(String::new, |counted| age(counted.at.elapsed()))
+        let good = row.state().last_good();
+        good.map_or_else(String::new, |counted| age(counted.at.elapsed()))
     };
     columns.line(
         vec![
@@ -308,8 +345,7 @@ fn row_line(row: &Row, selected: bool, columns: &Columns) -> Text {
             vec![Span::styled(target.name.to_string(), name)],
             agents(row.state()),
             vec![Span::styled(checked, dim())],
-            vec![Span::styled(target.transport.to_string(), dim())],
-            vec![Span::styled(target.machine.to_string(), dim())],
+            vec![Span::styled(machine::disk_free(row, machine), dim())],
             vec![Span::styled(target.directory.to_string(), dim())],
         ],
     )
@@ -324,7 +360,7 @@ fn mark(state: &TargetState) -> (char, Style) {
     let counts = match state {
         TargetState::NotChecked => return ('·', dim()),
         TargetState::Failed { .. } => return ('✕', Style::new().fg(RED)),
-        TargetState::Current(counted) | TargetState::Stale(counted) => counted.counts,
+        TargetState::Current(counted) | TargetState::Stale(counted) => counted.value,
     };
     // Waiting, running, starting, idle and unknown, as in `parts`.
     let marks = ['◆', '●', '◌', '○', '?'];
@@ -371,13 +407,13 @@ fn count_text(counts: &AgentCounts, old: bool) -> Text {
 fn agents(state: &TargetState) -> Text {
     match state {
         TargetState::NotChecked => vec![Span::styled("not checked yet", dim())],
-        TargetState::Current(counted) => count_text(&counted.counts, false),
-        TargetState::Stale(counted) => count_text(&counted.counts, true),
+        TargetState::Current(counted) => count_text(&counted.value, false),
+        TargetState::Stale(counted) => count_text(&counted.value, true),
         TargetState::Failed { error, last_good } => {
             let mut spans = vec![Span::styled(short(error), Style::new().fg(RED))];
             if let Some(counted) = last_good {
                 spans.push(Span::styled(" · ", dim()));
-                spans.extend(count_text(&counted.counts, true));
+                spans.extend(count_text(&counted.value, true));
             }
             spans
         }
@@ -393,15 +429,7 @@ fn short(error: &CheckError) -> &'static str {
         CheckError::Status(StatusError::TimedOut) => "no reply",
         CheckError::Status(StatusError::OutputTooLarge) => "reply too large",
         CheckError::InvalidReply(_) => "bad reply",
-    }
-}
-
-/// The last good check.
-fn last_good(state: &TargetState) -> Option<Counted> {
-    match state {
-        TargetState::NotChecked => None,
-        TargetState::Current(counted) | TargetState::Stale(counted) => Some(*counted),
-        TargetState::Failed { last_good, .. } => *last_good,
+        CheckError::NoResources => "resources not available",
     }
 }
 
@@ -415,15 +443,22 @@ fn age(time: Duration) -> String {
     }
 }
 
-/// The lines below the list: the last failure, then the selected target with
-/// all its values. They have three lines or more, when `max` permits it.
-fn details(rows: &[Row], selector: &Selector, width: usize, max: usize) -> Vec<Line<'static>> {
+/// The lines below the list: the last failure, then the selected target and
+/// its machine with all their values. They have three lines or more, when
+/// `max` permits it. The machine has only the space until the second limit.
+fn details(
+    overview: &Overview,
+    selector: &Selector,
+    width: usize,
+    (max, max_with_machine): (usize, usize),
+) -> Vec<Line<'static>> {
     let error = Style::new().fg(RED);
     let mut texts = Vec::new();
+    let mut machine = Vec::new();
     if let Some(failure) = &selector.failure {
         texts.push((format!("✕ {failure}"), error));
     }
-    match rows.get(selector.selected) {
+    match overview.rows().get(selector.selected) {
         Some(row) => {
             let target = row.target();
             texts.push((
@@ -437,9 +472,19 @@ fn details(rows: &[Row], selector: &Selector, width: usize, max: usize) -> Vec<L
                 texts.push((format!("Check failed: {reason}"), error));
             }
             texts.push((check_text(row), dim()));
+            machine = machine::details(row, &overview.machines()[row.machine()]);
         }
         None => texts.push(("The configuration has no targets.".to_owned(), dim())),
     }
+    let mut lines = wrap_lines(&texts, width, max);
+    let space = max_with_machine.saturating_sub(lines.len());
+    lines.extend(wrap_lines(&machine, width, space));
+    lines.resize(lines.len().max(max.min(3)), Line::default());
+    lines
+}
+
+/// Breaks `texts` into at most `max` lines. A cut end has the mark `…`.
+fn wrap_lines(texts: &[(String, Style)], width: usize, max: usize) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = texts
         .iter()
         .flat_map(|(text, style)| {
@@ -455,17 +500,16 @@ fn details(rows: &[Row], selector: &Selector, width: usize, max: usize) -> Vec<L
             *last = Line::styled(text, last.style);
         }
     }
-    lines.resize(lines.len().max(max.min(3)), Line::default());
     lines
 }
 
 /// The time and all counts of the last good check.
 fn check_text(row: &Row) -> String {
-    let mut text = match last_good(row.state()) {
+    let mut text = match row.state().last_good() {
         Some(counted) => format!(
             "Last good check {}: {}",
             age(counted.at.elapsed()),
-            Line::from(count_text(&counted.counts, false))
+            Line::from(count_text(&counted.value, false))
         ),
         None => "No good check yet".to_owned(),
     };

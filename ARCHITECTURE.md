@@ -9349,7 +9349,7 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm heavy` (8.31, `crates/beadmux/tests/heavy.rs`): two projects, a busy slot, too little memory, a killed owner, signals, exit codes, a nested command and a project file with limits. | The binary with commands that only sleep. The need is larger than the memory of each machine. |
 | Unit | The resources (8.32): an unlimited leaf below a limited parent, nested limits, the use of other processes, a normal VM, no usable cgroups, missing pressure files, new counters, a system without `/proc`, and the JSON and the text. | A file tree in place of `/proc` and `/sys`, and snapshots. |
 | Integration | `bdm resources` (8.32, `crates/beadmux/tests/resources.rs`): a live sample without a workspace, a `PATH` and a write, and the same missing values in the two forms. | The binary reads the machine that runs the tests. On macOS, the memory must be unavailable. |
-| Unit | `bdm-bridge` (18): the targets, the counts, the checks of the overview, the keys and the screen. | A fake `Transport` with the tokio clock paused, and snapshots. |
+| Unit | `bdm-bridge` (18): the targets, the counts, the resources, the checks of the overview, the keys and the screen. | A fake `Transport` with the tokio clock paused, and snapshots. |
 | Integration | `bdm-bridge` (18): both transports, and the binary in a pseudoterminal from an unrelated directory, with healthy targets next to unavailable ones. | A fake `orb` and a fake `ssh` that run the command in a temporary guest with a fake `bdm`. Stubs of `bdm`, `bd`, `git`, `gh`, `tmux`, the agent CLIs and `sh` on the `PATH` of the host record each run, and no run is permitted. The live checks are in `docs/bridge.md`. |
 
 The tests never start the real `claude`, `vercel`, `orb` or `ssh`, and never
@@ -9649,17 +9649,19 @@ limits and the open live checks.
 ```
         host                                   guest
  terminal ── bdm-bridge ──┬── orb run ──┬── bdm ls --json      (a check)
-                          └── ssh ──────┼── bdm ── tmux server (Enter)
+                          └── ssh ──────┼── bdm resources --json (a check)
+                                        ├── bdm ── tmux server (Enter)
                                         └── the login shell    (t)
 ```
 
 - **Independent of `bdm`.** The bridge does not use `beadmux-core`, does not
   look for a workspace and does not read a repository. `bdm` and its crates
-  know nothing about VMs. The interface is the command `bdm` and the field
-  `status` of `bdm ls --json`. A new status counts as `unknown`.
-- **No project command on the host.** The trait `Transport` has only two
-  operations: `status`, and `open` for `bdm` or a shell. `HostTools` starts
-  only `orb` and `ssh`. There is no local fallback.
+  know nothing about VMs. The interface is the command `bdm`, the field
+  `status` of `bdm ls --json` and version 1 of `bdm resources --json` (8.32). A
+  new status counts as `unknown`.
+- **No project command on the host.** The trait `Transport` has only three
+  operations: `status`, `resources`, and `open` for `bdm` or a shell.
+  `HostTools` starts only `orb` and `ssh`. There is no local fallback.
 - **The directory is data.** `guest.rs` has fixed scripts. The directory is an
   argument of `sh` in the guest, and only the guest expands `~/`. The script
   stops when `cd` fails. Its exit codes tell a missing directory (97), a
@@ -9673,6 +9675,16 @@ limits and the open live checks.
   has at most one check, and at most 8 run at the same time. The next check
   starts 15 seconds after the last one. A failure keeps the last good counts
   and marks them as old.
+- **One query for each machine.** `Overview` groups the targets by `Machine`
+  (transport and name). A `MachineRow` has its own check and its own 8 places,
+  so it never delays a target. One connection runs `bdm resources` for each
+  directory: the values of the machine come from one sample, and each target
+  has the disk of its directory. `Source<T>` and `CheckState<T>` are the check
+  and the state of one source, so a machine can get a second source.
+- **New OOM kills are a difference.** `OomWatch` (`resources.rs`) compares only
+  counters with the same scope and the same `counters_id`. Each other sample is
+  a new base. The bridge shows no sum over machines, because they can share a
+  host.
 - **One owner of the terminal.** Before `open`, the bridge cancels the checks
   and restores the original mode and the normal screen. It reads no input
   until the guest program ends. Then it ends each terminal mode that a lost

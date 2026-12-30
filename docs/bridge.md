@@ -1,8 +1,9 @@
 # bdm-bridge
 
 `bdm-bridge` shows the projects in your VMs on one screen, and the number of
-agents that wait in each project. Select a project to open the `bdm` in its
-VM. When you quit that `bdm`, you are back at the list of projects.
+agents that wait in each project. It also shows the memory, CPU, swap and disk
+of each machine. Select a project to open the `bdm` in its VM. When you quit
+that `bdm`, you are back at the list of projects.
 
 > The automated tests use substitutes for `orb` and `ssh`. No check with a
 > real OrbStack machine or a real SSH host is recorded. See
@@ -90,8 +91,10 @@ directory = "/srv/projects/docs"
 ```
 
 The three values are necessary, and no other key is permitted. Each target
-has its own row, also when two targets have the same machine. The rows are in
-the order of the target names.
+has its own row, also when two targets have the same machine. The targets of
+one machine are together below a line for the machine. The machines are in the
+order of their first target name, and the targets of a machine are in the order
+of their names.
 
 `directory` starts with `/` or `~/`. The guest expands `~/`, not the host.
 Other shell syntax, for example `$HOME`, is literal text.
@@ -197,6 +200,65 @@ column CHECKED gives the age of the last good check, or `checking…`. The lines
 below the list give all values of the selected target and the full reason of
 a failure.
 
+## The machines
+
+The line above the targets of a machine shows its resources:
+
+```
+! orb bdd · 1 new OOM · LOW 400 MiB headroom · RAM 7.8/8.0 GiB · 5s ago · load 3.2 (shared) · swap 1.4/4.0 GiB
+```
+
+A narrow screen drops the last values. The lines below the list show all values
+of the machine of the selected target, with their scopes, when they have
+sufficient space.
+
+A machine is one pair of `transport` and `machine`. `bdm-bridge` asks each
+machine one time, and not one time for each target. The query runs
+`bdm resources --json -C <directory>` for each different directory of the
+targets in one connection. [resources.md](resources.md) explains the values.
+
+| Value | Meaning and scope |
+| --- | --- |
+| `headroom` | An estimate of the memory that the machine can still use. It is of the level with the smallest headroom: the machine, a cgroup in it, or the kernel. |
+| `LOW` | The headroom is below 1.5 GiB or below 10% of the limit. 1.5 GiB is the free memory that the queue of `bdm` needs by default to start an agent. |
+| `RAM` | The memory in use, with the file cache, and the limit of the same level. Thus `RAM` can be near the limit while the headroom is large. The details also show the smallest limit when it is at a different level. |
+| `load` | The average of 1 minute and the permitted CPUs. `(shared)`: the load includes other machines on the same kernel, for example of OrbStack. Then do not compare it with the permitted CPUs. |
+| `swap` | The swap in use and its limit. It is not a part of the headroom. |
+| `DISK FREE` | The free space on the file system of the directory of this target. It is in the row of the target, because two directories can have different file systems. A disk limit of the machine can be smaller. |
+| `5s ago` | The time since `bdm-bridge` got the sample. |
+
+`bdm-bridge` shows no sum. OrbStack machines share the memory and the CPUs of
+the host, so the sum of their limits is not the capacity of the host.
+
+**OOM kills.** `1 new OOM` tells that the kernel stopped one process, because
+the memory was full, between two samples of this `bdm-bridge`. The kills before
+the first sample are only in the details, as the count since the start of the
+counters. The mark stays for 30 minutes after the last new kill. After that,
+only the details show it. While a guest is open there are no samples, but the
+first sample after it finds the new kills. When the machine starts again, its
+counters start again: the first sample is then a new base, and its kills are not
+new. `bdm-bridge` keeps nothing after its end.
+
+**Refresh.** A machine has the same times and limits as a target: a check 15
+seconds after the last one, after each return from a guest and with `r`, and at
+most 10 seconds for a check. At most 8 machines are checked at the same time.
+These checks do not use the places of the targets, so a machine that hangs does
+not delay the agents.
+
+**Without a current sample:**
+
+| Mark | Text | Meaning |
+| --- | --- | --- |
+| `!` | | The memory is low, or there are new OOM kills. The title shows the number of such machines. |
+| `·` | `not checked yet` | The first check has no result. |
+| `✕` | `stopped` | The machine is stopped. A check does not start it. |
+| `✕` | `resources not available` | The `bdm` of the machine is too old for `bdm resources`. |
+| `✕` | `cannot connect`, `no reply`, … | As for a target. |
+| none | `memory not available` | The guest gives no memory values, for example on macOS. |
+
+`last:` marks the values of an old sample, and they have no colors. `DISK FREE`
+is empty without a current sample.
+
 ## Troubleshooting
 
 | Message | Action |
@@ -213,6 +275,7 @@ a failure.
 | `ssh could not connect or lost the connection` | Run `ssh <machine>` in a terminal to see the message of ssh. An OpenSSH older than 8.7 also gives this text. |
 | `cannot go to the directory …` | Examine `directory`. It must exist in the guest. |
 | `no bdm on the PATH of the machine …` | Install `bdm` in the guest, or add its directory to `~/.zshenv` or `~/.profile` there. |
+| `the bdm of the machine has no command bdm resources` | Update `bdm` in the guest. |
 | `bdm ls --json had exit code …` | Press `t` and run `bdm ls --json` in the guest to see its message. |
 | `the reply is not the JSON …` | Update `bdm` in the guest. For SSH, a `~/.zshenv` or `~/.bashrc` that prints text is also a cause. |
 | `no reply in the time limit` | Press `t` and run `time bdm ls --json` in the guest. |
@@ -229,9 +292,15 @@ a failure.
   `bdm-machine` makes isolated machines.
 - At most 8 checks run at the same time. If 8 targets hang, the others wait
   until a check is at its time limit.
-- Each check runs `bdm ls --json`, which reads the git state of the worktrees
-  and can call `gh` in the guest. This occurs each 15 seconds while the
-  overview is open.
+- The same VM with two transports or two SSH aliases is two machines, with two
+  queries.
+- An SSH alias that connects to a different computer each time gives samples of
+  different machines. New OOM kills are then not found.
+- A directory on a file system that hangs, for example a lost network mount,
+  stops the sample of its machine.
+- Each check of a target runs `bdm ls --json`, which reads the git state of the
+  worktrees and can call `gh` in the guest. This occurs each 15 seconds while
+  the overview is open.
 - The ages do not include the time in which the host sleeps, for example on
   macOS. After a sleep, an age can be too small until the next check.
 - After a network failure during `bdm`, `ssh` ends after approximately 45
@@ -253,6 +322,10 @@ for `ssh` runs the command in a temporary directory with a substitute for
   special characters, the login shell, a missing directory, a missing `bdm`,
   the exit codes, the limits of time and output, and the end of all child
   processes.
+- The resources: one query for several projects on one machine, independent
+  machines, a machine near its limit, a stopped, an older and a hanging machine,
+  a guest without memory values, old samples and narrow screens. OOM kills are
+  new only after an increase, also after a restart of the counters.
 - The states: a stopped machine gets no command, a target that hangs does not
   delay the others, and a failure keeps the last counts.
 - The program in a pseudoterminal, from an unrelated directory: `Enter`, `t`,
@@ -349,5 +422,6 @@ The connection and the terminal:
 | 21 | Install `fish` in one guest and make it the login shell (`sudo chsh -s "$(command -v fish)" "$USER"`), then do checks 7, 12 and 13 there. | As with the usual shell. | not run |
 | 22 | Do checks 8, 14 and 19 in Terminal.app and in one more terminal, for example Ghostty or iTerm2. Quit with `q`. | The title, the cursor, the text selection with the mouse and the text before the start are as before. | not run |
 | 23 | Use a target whose directory has a space and a `'`, and a target whose absolute directory also exists on the Mac. | The counts and `pwd` are those of the guest. | not run |
+| 24 | Put two targets on `bridgetest`. Run `orb -m bridgetest bdm resources`. | One line `orb bridgetest` with both targets below it, and the values of the command. | not run |
 
 After the checks, run `orb delete bridgetest` and remove `~/bridgetest.toml`.

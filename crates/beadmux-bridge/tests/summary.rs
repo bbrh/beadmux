@@ -64,9 +64,9 @@ fn a_malformed_reply_is_an_error() {
     ] {
         assert_eq!(
             AgentCounts::parse(reply.as_bytes()),
-            Err(InvalidReply),
+            Err(InvalidReply::Agents),
             "{reply}"
         );
     }
-    assert_eq!(AgentCounts::parse(b"[\xff]"), Err(InvalidReply));
+    assert_eq!(AgentCounts::parse(b"[\xff]"), Err(InvalidReply::Agents));
 }
