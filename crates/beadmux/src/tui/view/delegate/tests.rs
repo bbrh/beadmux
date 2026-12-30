@@ -21,7 +21,11 @@ use crate::tui::view::render;
 fn draw(app: &App) -> String {
     let backend = TestBackend::new(app.screen.width, app.screen.height);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|frame| render(app, frame)).unwrap();
+    terminal
+        .draw(|frame| {
+            render(app, frame);
+        })
+        .unwrap();
     terminal.backend().to_string()
 }
 

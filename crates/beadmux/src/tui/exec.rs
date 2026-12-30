@@ -20,7 +20,7 @@ use beadmux_core::promoter::RUN_TIMEOUT;
 use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::root_pull::RootPullFiles;
 use beadmux_core::runtime::{
-    CaptureRequest, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
+    CaptureRequest, CursorStyle, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
 use beadmux_core::terminal::{self, TerminalDir, TerminalView};
 use beadmux_core::vercel;
@@ -1605,6 +1605,9 @@ async fn pane_stream(
     // capture-pane for MIRROR_RETRY, or until the target changes to another
     // session or the session exits.
     let mut failed: Option<(String, Instant)> = None;
+    // The pane id and the last cursor style of each session with a mirror. A
+    // new mirror does not know the style before tmux 3.6.
+    let mut styles: HashMap<String, (String, CursorStyle)> = HashMap::new();
     // A notification also asks for a resize, for example after an attach.
     let mut notified = false;
     loop {
@@ -1658,7 +1661,14 @@ async fn pane_stream(
         }
         if follow && mirror.is_none() {
             match runtime.mirror_pane(&target.name).await {
-                Ok(new) => mirror = Some(new),
+                Ok(mut new) => {
+                    if let Some((pane, style)) = styles.get(&target.name)
+                        && pane == new.pane()
+                    {
+                        new.restore_cursor_style(*style);
+                    }
+                    mirror = Some(new);
+                }
                 Err(e) => {
                     tracing::info!(session = %target.name, error = %e, "pane stream: capture-pane replaces the control mode");
                     failed = Some((target.name.clone(), Instant::now()));
@@ -1697,7 +1707,12 @@ async fn pane_stream(
         }
 
         let wake = match &mut mirror {
-            Some(mirror) => wait_mirror(mirror, &mut targets, interval, sent_at).await,
+            Some(mirror) => {
+                let wake = wait_mirror(mirror, &mut targets, interval, sent_at).await;
+                let style = mirror.cursor().style.unwrap_or_default();
+                styles.insert(target.name.clone(), (mirror.pane().to_owned(), style));
+                wake
+            }
             None if target.live => tokio::select! {
                 () = tokio::time::sleep(interval) => Wake::Timer,
                 () = capture_now.notified() => Wake::Timer,
@@ -1710,6 +1725,8 @@ async fn pane_stream(
             Wake::MirrorFailed(e) => {
                 tracing::info!(session = %target.name, error = %e, "pane stream: capture-pane replaces the control mode");
                 mirror = None;
+                // A new session can have the same name and pane id.
+                styles.remove(&target.name);
                 failed = Some((target.name.clone(), Instant::now()));
             }
             Wake::Target(Err(_)) => return,

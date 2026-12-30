@@ -19,7 +19,7 @@ pub use client::Tmux;
 pub use control::{ControlClient, ControlEvent, ScreenCapture};
 pub use error::TmuxError;
 pub use model::{
-    CaptureOpts, FIELD_SEPARATOR, NewSession, NewShell, OPTION_AGENT, OPTION_BEAD,
+    CaptureOpts, CursorStyle, FIELD_SEPARATOR, NewSession, NewShell, OPTION_AGENT, OPTION_BEAD,
     OPTION_CUSTOM_NAME, OPTION_PROJECT, OPTION_TERMINAL, OPTION_WORKDIR, PaneCursor, PaneInfo,
     PaneMouse, PaneState, ScreenState, TmuxVersion, is_valid_session_name, session_name_for,
 };

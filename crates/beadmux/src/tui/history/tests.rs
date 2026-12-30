@@ -135,7 +135,9 @@ fn draw(app: &App) -> String {
     let mut terminal =
         Terminal::new(TestBackend::new(app.screen.width, app.screen.height)).unwrap();
     terminal
-        .draw(|frame| crate::tui::view::render(app, frame))
+        .draw(|frame| {
+            crate::tui::view::render(app, frame);
+        })
         .unwrap();
     terminal.backend().to_string()
 }

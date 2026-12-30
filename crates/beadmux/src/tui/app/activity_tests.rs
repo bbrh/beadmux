@@ -177,7 +177,11 @@ fn clicks_use_the_scrolled_rows_and_skip_the_headings() {
     click(&mut app, right.x, right.y + 2);
     assert_eq!(item(&app), "bdtest-k2m.1");
     let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-    terminal.draw(|frame| view::render(&app, frame)).unwrap();
+    terminal
+        .draw(|frame| {
+            view::render(&app, frame);
+        })
+        .unwrap();
     let buffer = terminal.backend().buffer();
     assert_eq!(buffer[(right.x, right.y + 2)].bg, theme::SELECTION_BG);
     assert_eq!(buffer[(119, 3)].fg, theme::ACCENT);

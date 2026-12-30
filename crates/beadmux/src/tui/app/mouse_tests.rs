@@ -130,7 +130,11 @@ fn wheel(app: &mut App, up: bool, at: (u16, u16)) -> Vec<Cmd> {
 fn screen(app: &App) -> Buffer {
     let backend = TestBackend::new(app.screen.width, app.screen.height);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|frame| view::render(app, frame)).unwrap();
+    terminal
+        .draw(|frame| {
+            view::render(app, frame);
+        })
+        .unwrap();
     terminal.backend().buffer().clone()
 }
 

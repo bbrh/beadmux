@@ -52,7 +52,9 @@ fn draw(app: &App) -> Terminal<TestBackend> {
     let backend = TestBackend::new(app.screen.width, app.screen.height);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal
-        .draw(|frame| crate::tui::view::render(app, frame))
+        .draw(|frame| {
+            crate::tui::view::render(app, frame);
+        })
         .unwrap();
     terminal
 }

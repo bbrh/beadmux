@@ -14,7 +14,7 @@ use beadmux_core::config::{DEFAULT_PROMPT, PROJECT_SYSTEM_PROMPT};
 use beadmux_core::expected::{PathState, SessionPaths};
 use beadmux_core::promote::{RouteStep, SessionPromotion, Via};
 use beadmux_core::runtime::{
-    BranchOutcome, CaptureRequest, EarlierWork, OPTION_AGENT_SESSION, OPTION_BRANCH,
+    BranchOutcome, CaptureRequest, CursorStyle, EarlierWork, OPTION_AGENT_SESSION, OPTION_BRANCH,
     OPTION_WORKDIR, OPTION_WORKTREE, Runtime, RuntimeOptions, StartOptions, StartWarning,
 };
 use beadmux_core::terminal::{TerminalView, WindowMode};
@@ -3667,6 +3667,52 @@ async fn pane_mirror_follows_the_output_a_resize_and_the_end_of_the_session() {
     wait_status(&runtime, &name, |s| matches!(s, AgentStatus::Exited { .. })).await;
     let err = runtime.mirror_pane(&name).await.err();
     assert!(matches!(err, Some(CoreError::SessionNotLive(_))), "{err:?}");
+}
+
+/// Writes the cursor style (DECSCUSR) of each input line.
+const CURSOR_AGENT: &str = r#"
+echo "fake agent ready"
+while IFS= read -r line; do printf '\033[%s qstyle %s\r\n' "$line" "$line"; done
+"#;
+
+#[tokio::test]
+async fn pane_mirror_keeps_the_cursor_style_after_a_check_and_a_resync() {
+    let env = TestEnv::new(CURSOR_AGENT);
+    let runtime = env.open().await;
+    let view = runtime
+        .start_project_session((40, 10), false)
+        .await
+        .expect("start");
+    let name = view.session.name.clone();
+    wait_pane(&runtime, &name, "fake agent ready").await;
+    let mut mirror = runtime.mirror_pane(&name).await.expect("mirror");
+    assert_eq!(mirror.cursor().style, Some(CursorStyle::Default));
+    send_line(&runtime, &name, "6").await;
+    wait_mirror(&mut mirror, "style 6").await;
+    assert_eq!(mirror.cursor().style, Some(CursorStyle::SteadyBar));
+
+    // The time of a check.
+    let checks = mirror.stats().checks;
+    while let Ok(changed) = tokio::time::timeout(Duration::from_millis(800), mirror.changed()).await
+    {
+        changed.expect("a change of the mirror");
+    }
+    assert!(mirror.stats().checks > checks);
+    assert_eq!(mirror.cursor().style, Some(CursorStyle::SteadyBar));
+
+    runtime.resize(&name, 50, 12).await.expect("resize");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while mirror.screen().size().1.get() != 50 {
+        tokio::time::timeout_at(deadline, mirror.changed())
+            .await
+            .expect("a resync in time")
+            .expect("a change of the mirror");
+    }
+    assert_eq!(mirror.cursor().style, Some(CursorStyle::SteadyBar));
+
+    send_line(&runtime, &name, "0").await;
+    wait_mirror(&mut mirror, "style 0").await;
+    assert_eq!(mirror.cursor().style, Some(CursorStyle::Default));
 }
 
 /// Turns off the automatic wrap and writes past the last column for each

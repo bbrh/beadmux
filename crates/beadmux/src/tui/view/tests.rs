@@ -5,7 +5,7 @@ use beadmux_beads::{BeadId, Comment};
 use beadmux_core::config::PrScope;
 use beadmux_core::expected::SessionPaths;
 use beadmux_core::promote::{Stage, Via};
-use beadmux_core::runtime::PaneCursor;
+use beadmux_core::runtime::{CursorStyle, PaneCursor};
 use beadmux_core::{AgentStatus, LockState};
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
@@ -27,7 +27,11 @@ use crate::tui::theme;
 fn terminal(app: &App) -> Terminal<TestBackend> {
     let mut terminal =
         Terminal::new(TestBackend::new(app.screen.width, app.screen.height)).unwrap();
-    terminal.draw(|frame| render(app, frame)).unwrap();
+    terminal
+        .draw(|frame| {
+            render(app, frame);
+        })
+        .unwrap();
     terminal
 }
 
@@ -182,6 +186,7 @@ fn focused_agent_view_with_the_pane_cursor() {
                 x: 7,
                 y: 4,
                 visible: true,
+                style: None,
             }),
             alternate: false,
             history: None,
@@ -198,6 +203,49 @@ fn focused_agent_view_with_the_pane_cursor() {
     assert_eq!(buf[(44, 0)].fg, theme::ACCENT, "the separator is live");
     assert_eq!(buf[(109, 5)].fg, theme::ACCENT, "the right border is live");
     assert_eq!(buf[(0, 5)].fg, theme::BORDER, "the tree border is not");
+}
+
+#[test]
+fn the_cursor_style_of_the_pane_shows_only_with_its_cursor() {
+    let mut app = loaded(110, 20);
+    select(&mut app, "bdtest-hkd.2");
+    update(&mut app, key(KeyCode::Enter));
+    let frame = |visible, style| Msg::PaneFrame {
+        name: "bdm-bdtest-hkd_2".to_owned(),
+        scrollback: 0,
+        text: to_text(PANE),
+        cursor: Some(PaneCursor {
+            x: 7,
+            y: 4,
+            visible,
+            style,
+        }),
+        alternate: false,
+        history: None,
+        mouse: false,
+    };
+    let style = |app: &App| {
+        let mut style = None;
+        let backend = TestBackend::new(app.screen.width, app.screen.height);
+        Terminal::new(backend)
+            .unwrap()
+            .draw(|frame| style = Some(render(app, frame)))
+            .unwrap();
+        style.unwrap()
+    };
+    update(&mut app, frame(true, Some(CursorStyle::SteadyBar)));
+    assert_eq!(style(&app), CursorStyle::SteadyBar);
+    update(&mut app, frame(false, Some(CursorStyle::SteadyBar)));
+    assert_eq!(style(&app), CursorStyle::Default, "a hidden cursor");
+    update(&mut app, frame(true, None));
+    assert_eq!(style(&app), CursorStyle::Default, "an unknown style");
+    update(&mut app, frame(true, Some(CursorStyle::SteadyBar)));
+    // The end of the live focus, then the input of the filter.
+    update(&mut app, ctrl('q'));
+    assert_eq!(app.focus, None);
+    assert_eq!(style(&app), CursorStyle::Default, "no live focus");
+    press(&mut app, '/');
+    assert_eq!(style(&app), CursorStyle::Default, "an input of bdm");
 }
 
 #[test]

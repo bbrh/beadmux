@@ -322,6 +322,20 @@ pub struct CaptureOpts {
     pub end: Option<i32>,
 }
 
+/// The shape and the blinking of a cursor (DECSCUSR).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CursorStyle {
+    /// The style that the user set in the terminal.
+    #[default]
+    Default,
+    BlinkingBlock,
+    SteadyBlock,
+    BlinkingUnderline,
+    SteadyUnderline,
+    BlinkingBar,
+    SteadyBar,
+}
+
 /// The cursor of a pane.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PaneCursor {
@@ -331,6 +345,8 @@ pub struct PaneCursor {
     pub y: u16,
     /// False when the program in the pane hides the cursor.
     pub visible: bool,
+    /// `None` when tmux does not tell the style (before tmux 3.6).
+    pub style: Option<CursorStyle>,
 }
 
 /// The mouse modes that the program in a pane turned on.
@@ -364,6 +380,21 @@ fn parse_mouse(standard: &str, button: &str, all: &str, sgr: &str) -> PaneMouse 
     }
 }
 
+/// The cursor style from the tmux formats `cursor_shape` and
+/// `cursor_blinking`. They are empty before tmux 3.6.
+fn parse_cursor_style(shape: &str, blinking: &str) -> Option<CursorStyle> {
+    match (shape, blinking == "1") {
+        ("default", _) => Some(CursorStyle::Default),
+        ("block", true) => Some(CursorStyle::BlinkingBlock),
+        ("block", false) => Some(CursorStyle::SteadyBlock),
+        ("underline", true) => Some(CursorStyle::BlinkingUnderline),
+        ("underline", false) => Some(CursorStyle::SteadyUnderline),
+        ("bar", true) => Some(CursorStyle::BlinkingBar),
+        ("bar", false) => Some(CursorStyle::SteadyBar),
+        _ => None,
+    }
+}
+
 /// The state of a pane at a capture.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PaneState {
@@ -379,12 +410,13 @@ pub struct PaneState {
 /// The `display-message` format for [`PaneState`].
 pub(crate) const STATE_FORMAT: &str = concat!(
     "#{cursor_x} #{cursor_y} #{cursor_flag} #{alternate_on} #{history_size} ",
-    "#{mouse_standard_flag} #{mouse_button_flag} #{mouse_all_flag} #{mouse_sgr_flag}",
+    "#{mouse_standard_flag} #{mouse_button_flag} #{mouse_all_flag} #{mouse_sgr_flag} ",
+    "#{cursor_shape} #{cursor_blinking}",
 );
 
 /// Parses the expanded [`STATE_FORMAT`].
 pub(crate) fn parse_state(line: &str) -> Option<PaneState> {
-    // An unknown flag in an old tmux expands to an empty last field.
+    // An unknown format in an old tmux expands to an empty field.
     let fields: Vec<&str> = line.trim_end_matches(['\r', '\n']).split(' ').collect();
     let [
         x,
@@ -396,6 +428,8 @@ pub(crate) fn parse_state(line: &str) -> Option<PaneState> {
         button,
         all,
         sgr,
+        shape,
+        blinking,
     ] = fields.as_slice()
     else {
         return None;
@@ -405,6 +439,7 @@ pub(crate) fn parse_state(line: &str) -> Option<PaneState> {
             x: x.parse().ok()?,
             y: y.parse().ok()?,
             visible: *visible == "1",
+            style: parse_cursor_style(shape, blinking),
         },
         alternate: *alternate == "1",
         history: history.parse().ok()?,
@@ -437,7 +472,8 @@ pub(crate) const SCREEN_FORMAT: &str = concat!(
     "#{session_name}|~|#{pane_id}|~|#{pane_width}|~|#{pane_height}|~|",
     "#{cursor_x}|~|#{cursor_y}|~|#{cursor_flag}|~|#{alternate_on}|~|",
     "#{scroll_region_upper}|~|#{scroll_region_lower}|~|#{origin_flag}|~|#{pane_dead}|~|",
-    "#{mouse_standard_flag}|~|#{mouse_button_flag}|~|#{mouse_all_flag}|~|#{mouse_sgr_flag}",
+    "#{mouse_standard_flag}|~|#{mouse_button_flag}|~|#{mouse_all_flag}|~|#{mouse_sgr_flag}|~|",
+    "#{cursor_shape}|~|#{cursor_blinking}",
 );
 
 /// Parses the expanded [`SCREEN_FORMAT`] of the session `name`.
@@ -460,6 +496,8 @@ pub(crate) fn parse_screen_state(line: &str, name: &str) -> Option<ScreenState> 
         button,
         all,
         sgr,
+        shape,
+        blinking,
     ] = fields.as_slice()
     else {
         return None;
@@ -476,6 +514,7 @@ pub(crate) fn parse_screen_state(line: &str, name: &str) -> Option<ScreenState> 
             x: x.parse().ok()?,
             y: y.parse().ok()?,
             visible: flag(visible),
+            style: parse_cursor_style(shape, blinking),
         },
         alternate: flag(alternate),
         scroll_region: (upper.parse().ok()?, lower.parse().ok()?),
@@ -561,26 +600,28 @@ mod tests {
     #[test]
     fn parse_states() {
         assert_eq!(
-            parse_state("3 7 1 0 120 0 0 0 0\n"),
+            parse_state("3 7 1 0 120 0 0 0 0  \n"),
             Some(PaneState {
                 cursor: PaneCursor {
                     x: 3,
                     y: 7,
-                    visible: true
+                    visible: true,
+                    style: None,
                 },
                 alternate: false,
                 history: 120,
                 mouse: PaneMouse::default(),
             })
         );
-        let state = parse_state("0 0 0 1 0 0 1 0 1").expect("state");
+        let state = parse_state("0 0 0 1 0 0 1 0 1 bar 0").expect("state");
         assert_eq!(
             state,
             PaneState {
                 cursor: PaneCursor {
                     x: 0,
                     y: 0,
-                    visible: false
+                    visible: false,
+                    style: Some(CursorStyle::SteadyBar),
                 },
                 alternate: true,
                 history: 0,
@@ -591,19 +632,19 @@ mod tests {
             }
         );
         assert!(state.mouse.reads_sgr());
-        let old = parse_state("1 2 1 1 0 1 0  1").expect("an empty flag");
+        let old = parse_state("1 2 1 1 0 1 0  1  ").expect("an empty flag");
         assert_eq!(old.mouse.tracking, Some(1000));
-        let x10 = parse_state("1 2 1 1 0 1 0 0 0").expect("state");
+        let x10 = parse_state("1 2 1 1 0 1 0 0 0  ").expect("state");
         assert!(!x10.mouse.reads_sgr(), "no SGR encoding");
-        let off = parse_state("1 2 1 1 0 0 0 0 1").expect("state");
+        let off = parse_state("1 2 1 1 0 0 0 0 1  ").expect("state");
         assert!(!off.mouse.reads_sgr(), "no tracking mode");
         for line in [
             "",
-            "1 2 1 0 0 0 0 0",
-            "a 2 1 0 0 0 0 0 0",
-            "1 2 1 0 4 0 0 0 0 5",
-            "-1 2 1 0 0 0 0 0 0",
-            "1 2 1 0 -3 0 0 0 0",
+            "1 2 1 0 0 0 0 0 0",
+            "a 2 1 0 0 0 0 0 0  ",
+            "1 2 1 0 4 0 0 0 0   5",
+            "-1 2 1 0 0 0 0 0 0  ",
+            "1 2 1 0 -3 0 0 0 0  ",
         ] {
             assert_eq!(parse_state(line), None, "{line:?}");
         }
@@ -647,8 +688,8 @@ mod tests {
         let count = LIST_PANES_FORMAT.matches(FIELD_SEPARATOR).count();
         assert_eq!(count, LIST_PANES_FIELDS - 1);
         assert!(!LIST_PANES_FORMAT.contains('\t'));
-        assert_eq!(SCREEN_FORMAT.matches(FIELD_SEPARATOR).count(), 15);
-        assert_eq!(STATE_FORMAT.matches(' ').count(), 8);
+        assert_eq!(SCREEN_FORMAT.matches(FIELD_SEPARATOR).count(), 17);
+        assert_eq!(STATE_FORMAT.matches(' ').count(), 10);
         assert_eq!(LIST_TITLES_FORMAT.matches(FIELD_SEPARATOR).count(), 3);
         assert_eq!(LIST_DATA_FORMAT.matches(FIELD_SEPARATOR).count(), 4);
         assert_eq!(LIST_COMMANDS_FORMAT.matches(FIELD_SEPARATOR).count(), 2);
@@ -797,8 +838,29 @@ mod tests {
     }
 
     #[test]
+    fn cursor_styles_come_from_the_shape_and_the_blinking() {
+        use CursorStyle::{BlinkingBar, BlinkingUnderline, Default, SteadyBlock, SteadyUnderline};
+        for (shape, blinking, style) in [
+            ("default", "0", Some(Default)),
+            ("default", "1", Some(Default)),
+            ("block", "0", Some(SteadyBlock)),
+            ("underline", "0", Some(SteadyUnderline)),
+            ("underline", "1", Some(BlinkingUnderline)),
+            ("bar", "1", Some(BlinkingBar)),
+            ("", "", None),
+        ] {
+            assert_eq!(parse_cursor_style(shape, blinking), style, "{shape:?}");
+        }
+        // tmux 3.5a: the formats of the style are empty.
+        let old = "s|~|%4|~|80|~|24|~|3|~|7|~|1|~|0|~|0|~|23|~|0|~|0|~|0|~|0|~|1|~|1|~||~|";
+        let state = parse_screen_state(old, "s").expect("state");
+        assert_eq!(state.cursor.style, None);
+    }
+
+    #[test]
     fn parse_screen_states() {
-        let line = "bdm-x|~|%4|~|80|~|24|~|3|~|7|~|1|~|0|~|0|~|23|~|0|~|0|~|0|~|0|~|1|~|1\n";
+        let line =
+            "bdm-x|~|%4|~|80|~|24|~|3|~|7|~|1|~|0|~|0|~|23|~|0|~|0|~|0|~|0|~|1|~|1|~|block|~|1\n";
         let state = parse_screen_state(line, "bdm-x").expect("state");
         assert_eq!(
             state,
@@ -809,7 +871,8 @@ mod tests {
                 cursor: PaneCursor {
                     x: 3,
                     y: 7,
-                    visible: true
+                    visible: true,
+                    style: Some(CursorStyle::BlinkingBlock),
                 },
                 alternate: false,
                 scroll_region: (0, 23),
