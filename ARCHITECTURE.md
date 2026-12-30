@@ -1734,9 +1734,12 @@ when all these conditions are true:
 - There is a proof that the turn did not end yet. One of these is
   sufficient:
   - The screen shows no conversation. It contains all texts of
-    `contains_all` (the header `>_ OpenAI Codex`), and exactly one line
-    starts with `input_prefix` (`›`). Codex puts this character before the
-    input line and before each submitted prompt.
+    `contains_all` (the header `>_ OpenAI Codex` and the empty input line
+    `› Ask Codex to do anything`), and exactly one line starts with
+    `input_prefix` (`›`). Codex puts this character before the input line
+    and before each submitted prompt. The input line must be empty, because
+    the program has the text `Your message is back in the composer.`: a
+    prompt of an interrupted turn can be in the input line again.
   - The tracker follows the run from its start: its first capture came at
     most 3 seconds after the start, and no two captures have more than 10
     seconds between them.
@@ -1755,11 +1758,27 @@ Without a proof, the status is `Idle`. A new process (`bdm ls`, `bdm wait`,
   captures, or a new tracker sees the empty screen after `/clear` or `/new`
   in the first 5 minutes.
 
-The header text comes from the captures of Codex 0.170.0 and from the strings
-of the program of Codex 0.180.0. No capture of the screen before the
-submission is in the fixtures. `scripts/codex-start-screens.sh` makes these
-captures without a login and without a model. When the header is not on this
-screen, only a tracker that follows the run shows `Starting`.
+The screen between the submission and the turn is no proof. In the captures
+of Codex 0.180.0, it has the submitted prompt and no line below it, and the
+screen after the turn has the lines `▸ Worked for 3s` and `• …`. But these two
+captures do not show each end of a turn:
+
+- An interrupted turn has another text (`■ Conversation interrupted`), or its
+  prompt goes back to the input line. An error has its own text too. No
+  capture shows these screens, so nobody checked that each of them keeps a
+  visible line below the prompt.
+- A wrong `Starting` stops `bdm send` and holds `bdm wait` for up to 5
+  minutes. A wrong `Idle` ends with the start of the turn, 3 seconds later in
+  the captures and 60 seconds later in the slow trial.
+- A long start prompt moves the header out of a small pane. Then this proof
+  would not work.
+
+Thus a new tracker keeps `Idle` there.
+
+The captures of the start are from `scripts/codex-start-screens.sh`. It needs
+no login and no model. Run it again when Codex changes its start screen. When
+the header is not on this screen, only a tracker that follows the run shows
+`Starting`.
 
 Each `SessionView` also has the time of the last agent activity
 (`last_activity`): the newest of the run start, the end of the session and
