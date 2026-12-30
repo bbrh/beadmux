@@ -147,13 +147,50 @@ same() { # same ID OUT
 }
 thread() { jq -r 'select(.type == "thread.started").thread_id' "$1"; }
 rollout() { find "${CODEX_HOME:-$HOME/.codex}/sessions" -name "*$1.jsonl"; }
-# The restrictions of each turn, as a hash of the full permission profile.
+# The restrictions of each turn, and each profile entry that is different
+# from the first turn. It names only paths of the fixture and of CODEX_HOME.
 limits() {
-  jq -c 'select(.type == "turn_context").payload | [.approval_policy, .model, .effort, .permission_profile]' "$1" |
-    while read -r line; do
-      echo "$line" | jq -r '"\(.[0]) \(.[1]) \(.[2]) network=\(.[3].network) deny=\([.[3].file_system.entries[] | select(.access == "deny")] | length)"' | tr '\n' ' '
-      echo "profile=$(echo "$line" | jq -cS '.[3]' | cksum | cut -d' ' -f1)"
-    done
+  python3 - "$1" "$base" "${CODEX_HOME:-$HOME/.codex}" <<'END'
+import json, re, sys
+rollout, base, home = sys.argv[1:]
+
+def mask(text):
+    for path, name in ((home, "CODEX_HOME"), (base, "FIXTURE")):
+        if text == path or text.startswith(path + "/"):
+            return name + text[len(path):]
+    return "(a path outside the fixture)" if text.startswith("/") else text
+
+def entries(profile):
+    found = set()
+    for entry in profile["file_system"]["entries"]:
+        path = entry["path"]
+        found.add((entry["access"], path.get("path") or json.dumps(path, sort_keys=True)))
+    return found
+
+def rest(turn):
+    profile = json.loads(json.dumps(turn["permission_profile"]))
+    del profile["file_system"]["entries"]
+    return [profile, turn["approval_policy"], turn["model"], turn.get("effort"), turn["cwd"]]
+
+# Codex makes a helper directory with a random name for each process.
+helper = re.compile(re.escape(home) + r"/tmp/arg0[^/]*/codex-arg0[^/]+")
+lines = [json.loads(line) for line in open(rollout)]
+turns = [line["payload"] for line in lines if line["type"] == "turn_context"]
+first = entries(turns[0]["permission_profile"])
+for number, turn in enumerate(turns, 1):
+    now = entries(turn["permission_profile"])
+    count = {kind: sum(entry[0] == kind for entry in now) for kind in ("read", "write", "deny")}
+    print(f"turn {number}: {turn['approval_policy']} {turn['model']} {turn.get('effort')} "
+          f"network={turn['permission_profile']['network']} {count}")
+    if number == 1:
+        continue
+    for sign, group in (("-", first - now), ("+", now - first)):
+        for access, path in sorted(group):
+            print(f"  {sign} {access} {mask(path)}")
+    left = [entry for entry in first ^ now if not (entry[0] == "read" and helper.fullmatch(entry[1]))]
+    print(f"  other settings equal: {rest(turn) == rest(turns[0])}; "
+          f"different entries without the helper directory: {len(left)}")
+END
 }
 
 say "controls on the host (each must be allowed)"
@@ -171,6 +208,7 @@ if [ "$mode" = mock ]; then
   broken=$(bead "Broken" "FAIL")
   dialog=$(bead "Dialog" "RUN bash ./in-sandbox.sh 1")
   start "$hang" codex-exec
+  hang_at=$SECONDS
   start "$cancel" codex-exec
   start "$work" codex-exec
   start "$broken" codex-exec
@@ -213,6 +251,10 @@ if [ "$mode" = mock ]; then
 
   say "status of a turn without an end"
   status "$hang"
+  while [ "$((SECONDS - hang_at))" -lt 35 ]; do sleep 1; done
+  echo "$((SECONDS - hang_at)) s after its start:"
+  status "$hang"
+  pane "$hang" | grep -c 'turn.completed\|turn.failed' | sed 's/^/end events in its pane: /'
   records=$work
 else
   say "the plan of bdm (interactive start without a prompt)"
