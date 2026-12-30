@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use serde::Deserialize;
-use tokio::time::Instant;
 
+use crate::clock::Moment;
 use crate::summary::InvalidReply;
 
 /// The version of the JSON form that the bridge knows.
@@ -158,7 +158,7 @@ impl Memory {
 pub struct NewKills {
     pub count: u64,
     /// The time of the sample that showed the last of them.
-    pub seen: Instant,
+    pub seen: Moment,
 }
 
 impl NewKills {
@@ -183,7 +183,7 @@ impl OomWatch {
     /// Compares a sample with the one before it. Only counters with the same
     /// scope and the same id have a difference. The first sample, and the
     /// first sample after a restart of the counters, have only old kills.
-    pub fn observe(&mut self, past: Option<&Past>, now: Instant) {
+    pub fn observe(&mut self, past: Option<&Past>, now: Moment) {
         // A sample without a counter keeps the base for the next one.
         let Some((past, kills)) = past.and_then(|past| Some((past, past.oom_kills?))) else {
             return;

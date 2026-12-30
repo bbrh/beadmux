@@ -1,0 +1,28 @@
+---
+source: crates/beadmux-bridge/src/tui/view/tests.rs
+expression: gone
+---
+"╭ bdm-bridge · 4 targets · 2 waiting · 3 unresponsive ─────────────────────────────────────────────╮"
+"│     PROJECT  ROOT           WORKERS                DISK FREE   DIRECTORY                         │"
+"│ ✕ orb fading · unresponsive · last: 5.9 GiB headroom · RAM 5.8/8.0 GiB · load 3.2 (shared)       │"
+"│ › ✕ app      unresponsive · last: ●1 ○2                        /fading/app                       │"
+"│   ✕ empty    unresponsive · last: no agents                    /quiet/empty                      │"
+"│   orb bdd · 5.9 GiB headroom · RAM 5.8/8.0 GiB · load 3.2 (shared) · swap 1.4/4.0 GiB            │"
+"│   ◆ healthy  ●2 ○1          ◆2 ●8 ○3               29.7 GiB    /waiting/healthy                  │"
+"│ ✕ orb hung · unresponsive                                                                        │"
+"│   ✕ never    unresponsive                                      /silent/never                     │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"├──────────────────────────────────────────────────────────────────────────────────────────────────┤"
+"│ app · orb · fading · /fading/app                                                                 │"
+"│ Check failed: no reply in the time limit                                                         │"
+"│ Last good check 14:32:05 · project sessions: 1 running · bead agents: 2 idle                     │"
+"│ Resources of orb fading not available: no reply in the time limit                                │"
+"│ Machine orb fading, last sample 14:32:05                                                         │"
+"│ Memory: about 5.9 GiB headroom, 5.8 GiB used with cache, limit 8.0 GiB (machine)                 │"
+"│ Swap: 1.4/4.0 GiB used (machine) · CPU: load 3.2 (kernel, shared with other machines), 6 CPUs    │"
+"│ allowed                                                                                          │"
+"│ Disk: 29.7/194.9 GiB free on the file system of /fading/app …                                    │"
+"├──────────────────────────────────────────────────────────────────────────────────────────────────┤"
+"│ ⏎ bdm  t shell  q quit  r refresh  ↑↓/jk select                                                  │"
+"╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"

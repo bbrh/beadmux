@@ -179,33 +179,63 @@ after a failure, so that you can read the messages.
 each return from a guest. A check runs `bdm ls --json` in the guest and has a
 limit of 10 seconds. A slow target does not delay the other targets.
 
+| Column | Content |
+| --- | --- |
+| `ROOT` | The project sessions: the agents in the project root, without a bead. An idle project session is usual. |
+| `WORKERS` | All other agents: the bead agents and the review agents. An idle bead agent has finished its work. |
+| `DISK FREE` | See [the machines](#the-machines). |
+| `DIRECTORY` | The directory of the target. |
+
+`ROOT` and `WORKERS` show the number of agents in each state, for example
+`◆2 ●8 ○3`. A state without agents does not show, and a column without agents
+is empty. The states have this order:
+
+| Glyph | State | Meaning |
+| --- | --- | --- |
+| `◆` | waiting | The agent waits for you. The title shows the sum of all targets. |
+| `●` | running | The agent works. |
+| `◌` | starting | The agent starts. |
+| `○` | idle | The agent is idle. |
+| `?` | unknown | `bdm` does not know the state of the agent, or the state is new for this `bdm-bridge`. |
+
+The mark at the left of a target is the first glyph of all its agents. A text
+can replace the counts:
+
 | Mark | Text | Meaning |
 | --- | --- | --- |
-| `◆` | `2 waiting` | Agents wait for you. The title shows the sum of all targets. |
-| `●` | `1 running` | Agents work, and no agent waits. |
-| `◌` | `1 starting` | Agents start. |
-| `○` | `1 idle` | Agents are idle. |
-| `?` | `1 unknown` | `bdm` does not know the state of the agents, or the state is new for this `bdm-bridge`. |
 | none | `no agents` | The check was good, and no agent is live. |
 | `·` | `not checked yet` | The first check has no result. |
+| as before | `slow` | No good check for 30 seconds: one check is missed or late. The counts stay, before `slow`. |
+| `✕` | `unresponsive` | No good check for 60 seconds: two checks or more are missed. The title shows the number of such targets. |
 | `✕` | `stopped` | The OrbStack machine or OrbStack is stopped. |
-| `✕` | `cannot connect` | There is no connection. |
 | `✕` | `command failed` | The connection is good, but the directory or `bdm` is absent, or `bdm` failed. |
-| `✕` | `no reply` | The check was longer than 10 seconds. |
 | `✕` | `bad reply`, `reply too large` | The output is not the JSON of `bdm ls --json`, or it is larger than 1 MiB. |
 
-The mark shows the first state in this order: waiting, running, starting,
-idle, unknown. `last:` marks counts that are not from a current check. The
-column CHECKED gives the age of the last good check, or `checking…`. The lines
-below the list give all values of the selected target and the full reason of
-a failure.
+The last three rows have a definite reason, so they show at once. The title
+counts them as `failed`. A check without a reply in 10 seconds and a check
+without a connection do not change the row before 30 seconds, because the next
+check can be good. The lines below the list show their reason at once.
+
+`last:` marks counts that are not from a current check. They have no colors, and
+they are the sum of `ROOT` and `WORKERS`. After the return from a guest, all
+counts have this mark until the next good check, and the 30 and 60 seconds start
+again. For a target without a good check, they start with `bdm-bridge`.
+
+The lines below the list give all values of the selected target: the project
+sessions, the bead agents and the review agents in words, the time of day of the
+last good check, and the full reason of a failure. There is no age and no mark
+for a check that runs, so the screen of steady targets does not move. Only this
+time of day changes, with each good check.
+
+A narrow screen drops `DIRECTORY` first, then `DISK FREE`, then `ROOT`. The mark
+and the title still include the project sessions.
 
 ## The machines
 
 The line above the targets of a machine shows its resources:
 
 ```
-! orb bdd · 1 new OOM · LOW 400 MiB headroom · RAM 7.8/8.0 GiB · 5s ago · load 3.2 (shared) · swap 1.4/4.0 GiB
+! orb bdd · 1 new OOM · LOW 400 MiB headroom · RAM 7.8/8.0 GiB · load 3.2 (shared) · swap 1.4/4.0 GiB
 ```
 
 A narrow screen drops the last values. The lines below the list show all values
@@ -225,7 +255,6 @@ targets in one connection. [resources.md](resources.md) explains the values.
 | `load` | The average of 1 minute and the permitted CPUs. `(shared)`: the load includes other machines on the same kernel, for example of OrbStack. Then do not compare it with the permitted CPUs. |
 | `swap` | The swap in use and its limit. It is not a part of the headroom. |
 | `DISK FREE` | The free space on the file system of the directory of this target. It is in the row of the target, because two directories can have different file systems. A disk limit of the machine can be smaller. |
-| `5s ago` | The time since `bdm-bridge` got the sample. |
 
 `bdm-bridge` shows no sum. OrbStack machines share the memory and the CPUs of
 the host, so the sum of their limits is not the capacity of the host.
@@ -253,11 +282,12 @@ not delay the agents.
 | `·` | `not checked yet` | The first check has no result. |
 | `✕` | `stopped` | The machine is stopped. A check does not start it. |
 | `✕` | `resources not available` | The `bdm` of the machine is too old for `bdm resources`. |
-| `✕` | `cannot connect`, `no reply`, … | As for a target. |
+| | `slow`, `unresponsive`, `command failed`, … | As for a target, with the same times. |
 | none | `memory not available` | The guest gives no memory values, for example on macOS. |
 
 `last:` marks the values of an old sample, and they have no colors. `DISK FREE`
-is empty without a current sample.
+is empty without a current sample. The details show the time of day of the last
+sample and of the last new OOM kill.
 
 ## Troubleshooting
 
@@ -291,7 +321,8 @@ is empty without a current sample.
   `machine.<machine>.forward_ssh_agent`, and on in other machines.
   `bdm-machine` makes isolated machines.
 - At most 8 checks run at the same time. If 8 targets hang, the others wait
-  until a check is at its time limit.
+  until a check is at its time limit. They can then be `slow` without a fault of
+  their own.
 - The same VM with two transports or two SSH aliases is two machines, with two
   queries.
 - An SSH alias that connects to a different computer each time gives samples of
@@ -301,8 +332,12 @@ is empty without a current sample.
 - Each check of a target runs `bdm ls --json`, which reads the git state of the
   worktrees and can call `gh` in the guest. This occurs each 15 seconds while
   the overview is open.
-- The ages do not include the time in which the host sleeps, for example on
-  macOS. After a sleep, an age can be too small until the next check.
+- The 30 and 60 seconds do not include the time in which the host sleeps, for
+  example on macOS. After a sleep, old counts can look current until the next
+  check.
+- The time of the last good check has no date.
+- An older `bdm` without the fields `bead_id` and `review` in `bdm ls --json`
+  gives no project sessions: all its agents are in `WORKERS`.
 - After a network failure during `bdm`, `ssh` ends after approximately 45
   seconds.
 - There is no search for targets, no change of the targets on the screen and
@@ -327,7 +362,10 @@ for `ssh` runs the command in a temporary directory with a substitute for
   a guest without memory values, old samples and narrow screens. OOM kills are
   new only after an increase, also after a restart of the counters.
 - The states: a stopped machine gets no command, a target that hangs does not
-  delay the others, and a failure keeps the last counts.
+  delay the others, and a failure keeps the last counts. `slow` and
+  `unresponsive` at 29, 30, 59 and 60 seconds, also after a guest, with a clock
+  of the test. Two frames of steady targets are equal.
+- The kinds of the sessions, also without the fields that tell the kind.
 - The program in a pseudoterminal, from an unrelated directory: `Enter`, `t`,
   the input, a resize, the return to the same row, a broken connection, a
   failed launch, a signal and the restored terminal.
@@ -395,7 +433,7 @@ The overview:
 
 | No. | Check | Expected | Result |
 | --- | --- | --- | --- |
-| 7 | Start `bdm-bridge`. | `orb` and `ssh` show their counts. `offline` shows `cannot connect` and does not delay them. | not run |
+| 7 | Start `bdm-bridge`. | `orb` and `ssh` show their counts. `offline` shows `not checked yet`, `slow` after 30 seconds and `unresponsive` after 60 seconds, and does not delay them. Its details show `cannot connect` at once. | not run |
 | 8 | Press `j`, `k`, `↑`, `↓`. Change the size of the window. | The selection moves at once. The frame fits the window. | not run |
 | 9 | Run `orb stop bridgetest` in a second terminal. Press `r`, and wait one minute. Run `orb list`. | The row shows `stopped`. The machine stays stopped. | not run |
 | 10 | Quit OrbStack. Press `r`, and wait one minute. | The row shows `stopped`. OrbStack does not start. | not run |
@@ -407,7 +445,7 @@ Do checks 12 to 17 two times, for `orb` and for `ssh`:
 | --- | --- | --- | --- | --- |
 | 12 | Press `t`. Run `pwd`, `stty size`, `sleep 60` with `Ctrl-c`, then `exit 3`. | The directory of the target, the size of the window, and `Ctrl-c` stops only `sleep`. `exit 3` returns to the same row without an error. | not run | not run |
 | 13 | Press `Enter`. In `bdm`, press `P`, then type a prompt that makes the agent ask for a permission. Change the size of the window. | The input, the colors and the new size are correct. | not run | not run |
-| 14 | Keep the dialog open. Press `Ctrl-q`, then `q` and `y`. | The overview shows the same row, then `◆` and `1 waiting`. No strange text shows, and no key acts by itself. | not run | not run |
+| 14 | Keep the dialog open. Press `Ctrl-q`, then `q` and `y`. | The overview shows the same row, then `◆1` in `ROOT` and `1 waiting` in the title. No strange text shows, and no key acts by itself. | not run | not run |
 | 15 | Press `t` and run `tmux -L bdm list-sessions -F '#{session_name} #{session_created}'`. Leave the shell, press `Enter`, answer the dialog, quit `bdm`, and run the command again. | The two lists are equal. The agent continues after the answer. | not run | not run |
 | 16 | Quit `bdm-bridge` with `q`, then start it again and press `Enter`. | The same agent session is there. | not run | not run |
 | 17 | Set `directory = "~/absent"`, start `bdm-bridge` again and press `Enter`. | `cannot go to the directory ~/absent`. `Enter` returns to the overview. Set the correct directory again. | not run | not run |
@@ -423,5 +461,9 @@ The connection and the terminal:
 | 22 | Do checks 8, 14 and 19 in Terminal.app and in one more terminal, for example Ghostty or iTerm2. Quit with `q`. | The title, the cursor, the text selection with the mouse and the text before the start are as before. | not run |
 | 23 | Use a target whose directory has a space and a `'`, and a target whose absolute directory also exists on the Mac. | The counts and `pwd` are those of the guest. | not run |
 | 24 | Put two targets on `bridgetest`. Run `orb -m bridgetest bdm resources`. | One line `orb bridgetest` with both targets below it, and the values of the command. | not run |
+| 25 | Look at the overview for one minute with healthy targets. | Nothing moves. Only the times of day below the list change, each 15 to 25 seconds. | not run |
+| 26 | Start a project session (`P`), a bead agent and `bdm review` on `orb`. | `ROOT` has one agent and `WORKERS` has two. The details show the three kinds. | not run |
+| 27 | With the overview open, turn off the network of the Mac for 90 seconds, then on. | The rows of `ssh` and its machine show `slow` after 15 to 30 seconds, then `unresponsive` with `last:` and gray counts. The title counts the target. After the next good check, the row is as before. | not run |
+| 28 | Open `orb` for more than one minute, then quit `bdm`. | The rows show `last:` for a moment, and no healthy target shows `slow` or `unresponsive`. | not run |
 
 After the checks, run `orb delete bridgetest` and remove `~/bridgetest.toml`.

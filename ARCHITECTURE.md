@@ -226,6 +226,7 @@ beadmux/
 │   ├── beadmux-testutil/       # helpers for the tests
 │   ├── beadmux-bridge/         # the binary bdm-bridge (section 18)
 │   │   └── src/
+│   │       ├── clock.rs        # the time of day of an event
 │   │       ├── config.rs       # the targets
 │   │       ├── transport.rs    # trait Transport: the status request and the interactive programs
 │   │       ├── tools.rs        # HostTools: the calls of `orb` and `ssh`
@@ -9974,9 +9975,14 @@ limits and the open live checks.
 
 - **Independent of `bdm`.** The bridge does not use `beadmux-core`, does not
   look for a workspace and does not read a repository. `bdm` and its crates
-  know nothing about VMs. The interface is the command `bdm`, the field
-  `status` of `bdm ls --json` and version 1 of `bdm resources --json` (8.32). A
-  new status counts as `unknown`.
+  know nothing about VMs. The interface is the command `bdm`, the
+  fields `status`, `bead_id` and `review` of `bdm ls --json`, and version 1 of
+  `bdm resources --json` (8.32). A new status counts as `unknown`. A session with
+  `null` in `bead_id` and in `review` is a project session, and each other
+  session is a worker, also without one of the fields. Two optional fields
+  correct this rule: a session with a value in `review_branch` (the review of a
+  branch) or in `checks_run` (a validation) also has no bead, but it is a
+  worker.
 - **No project command on the host.** The trait `Transport` has only three
   operations: `status`, `resources`, and `open` for `bdm` or a shell.
   `HostTools` starts only `orb` and `ssh`. There is no local fallback.
@@ -9991,8 +9997,15 @@ limits and the open live checks.
   because `orb run` can start a stopped machine.
 - **The checks belong to the event loop.** `Overview` has no task. Each target
   has at most one check, and at most 8 run at the same time. The next check
-  starts 15 seconds after the last one. A failure keeps the last good counts
-  and marks them as old.
+  starts 15 seconds after the last one. A failure keeps the last good counts.
+- **Freshness is a state.** A target or a machine is slow after 30 seconds
+  without a good check, and unresponsive after 60 seconds (`Source::reading`). A
+  check starts each 15 seconds and ends in 10, so a healthy source is never
+  older than 25 seconds. No reply and no connection change the row only with
+  this time. Each other failure has a definite reason and shows at once. The
+  time starts again after a guest, because there were no checks. The screen
+  shows a time of day (`Moment`) and never an age, so steady targets give equal
+  frames.
 - **One query for each machine.** `Overview` groups the targets by `Machine`
   (transport and name). A `MachineRow` has its own check and its own 8 places,
   so it never delays a target. One connection runs `bdm resources` for each

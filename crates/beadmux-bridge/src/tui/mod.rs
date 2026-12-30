@@ -13,14 +13,15 @@ use tokio::time::{MissedTickBehavior, interval, sleep};
 
 use self::input::{Input, Key};
 use self::terminal::Screen;
+use crate::clock;
 use crate::config::Target;
 use crate::overview::Overview;
 use crate::transport::{GuestProgram, Transport};
 
 pub use self::terminal::available;
 
-/// The time between two draws when nothing else happens. The ages and the
-/// mark of a periodic check change without an event.
+/// The time between two draws when nothing else happens. A target gets slow or
+/// unresponsive, and an OOM kill gets old, without an event.
 const TICK: Duration = Duration::from_secs(1);
 
 /// The time after a guest in which the input is not for the overview. The
@@ -124,7 +125,7 @@ impl Signals {
 pub async fn run(targets: Vec<Target>, transport: Arc<dyn Transport>) -> io::Result<End> {
     let mut signals = Signals::listen()?;
     let mut resized = signal(SignalKind::window_change())?;
-    let mut overview = Overview::new(targets, Arc::clone(&transport));
+    let mut overview = Overview::new(targets, Arc::clone(&transport), clock::host());
     let mut selector = Selector::default();
     let mut screen = Screen::enter()?;
     let mut input = Input::open()?;

@@ -3,16 +3,16 @@ source: crates/beadmux-bridge/src/tui/view/tests.rs
 expression: "text(&overview, &select(0), (100, 14))"
 ---
 "╭ bdm-bridge · 2 targets · 2 waiting · 1 low memory ───────────────────────────────────────────────╮"
-"│     PROJECT              AGENTS                        CHECKED    DISK FREE   DIRECTORY          │"
+"│     PROJECT              ROOT           WORKERS                DISK FREE   DIRECTORY             │"
 "│ · orb a-machine-with-a-very-long-… · not checked yet                                             │"
-"│ › ◆ a-very-long-projec…  2 waiting · 1 running · 1 i…  0s ago                 /waiting/one/two/… │"
-"│ ! ssh vm · LOW 400 MiB headroom · RAM 5.8/8.0 GiB · 0s ago · load 3.2/6 CPUs · swap 1.4/4.0 GiB  │"
-"│   ● 日本語のプロジェク…  1 running · 1 starting · 1 …  0s ago     29.7 GiB    /running/日本語/…  │" Hidden by multi-width symbols: [(7, " "), (9, " "), (11, " "), (13, " "), (15, " "), (17, " "), (19, " "), (21, " "), (23, " "), (90, " "), (92, " "), (94, " ")]
+"│ › ◆ a-very-long-projec…  ●2 ○1          ◆2 ●8 ○3                           /waiting/one/two/thr… │"
+"│ ! ssh vm · LOW 400 MiB headroom · RAM 5.8/8.0 GiB · load 3.2/6 CPUs · swap 1.4/4.0 GiB           │"
+"│   ● 日本語のプロジェク…  ●1 ○1                                 29.7 GiB    /running/日本語/プロ… │" Hidden by multi-width symbols: [(7, " "), (9, " "), (11, " "), (13, " "), (15, " "), (17, " "), (19, " "), (21, " "), (23, " "), (87, " "), (89, " "), (91, " "), (94, " "), (96, " ")]
 "├──────────────────────────────────────────────────────────────────────────────────────────────────┤"
 "│ a-very-long-project-name-without-an-end · orb · a-machine-with-a-very-long-name ·                │"
 "│ /waiting/one/two/three/four/five/six/seven/eight/nine/ten/eleven/twelve/thirteen/fourteen        │"
-"│ Last good check 0s ago: 2 waiting · 1 running · 1 idle                                           │"
-"│ No sample of orb a-machine-with-a-very-long-name yet · checking…                                 │"
+"│ Last good check 14:32:05 · project sessions: 2 running, 1 idle · bead agents: 1 waiting, 8       │"
+"│ running, 3 idle · review agents: 1 waiting                                                       │"
 "├──────────────────────────────────────────────────────────────────────────────────────────────────┤"
 "│ ⏎ bdm  t shell  q quit  r refresh  ↑↓/jk select                                                  │"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"

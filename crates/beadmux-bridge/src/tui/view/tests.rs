@@ -1,40 +1,82 @@
 //! The screen for real states of an overview with a fake transport.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::{NaiveTime, TimeDelta};
 use insta::assert_snapshot;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use tokio::time::{advance, timeout};
+use tokio::time::{Instant, advance, sleep, timeout};
 
 use super::*;
+use crate::clock::Clock;
 use crate::config::{GuestDirectory, Machine, Target, TransportKind};
 use crate::transport::{GuestProgram, OpenError, StatusLimits, Transport};
 
 const RESOURCES: &str = include_str!("../../../tests/fixtures/resources.json");
 
 /// The first word of the directory of a target gives its reply, and the name
-/// of a machine gives its resources.
-struct Fake;
+/// of a machine gives its resources. The sources in the set had their first
+/// request.
+#[derive(Default)]
+struct Fake(Mutex<HashSet<String>>);
+
+impl Fake {
+    /// The first request has a reply, and each later one has none.
+    async fn first_only(&self, source: String, limits: StatusLimits) -> Result<(), StatusError> {
+        let is_first = self.0.lock().expect("no panic").insert(source);
+        if is_first {
+            return Ok(());
+        }
+        sleep(limits.timeout).await;
+        Err(StatusError::TimedOut)
+    }
+}
+
+const PROJECT: &str = r#""bead_id": null, "review": null"#;
+const BEAD: &str = r#""bead_id": "x-1", "review": null"#;
+const REVIEW: &str = r#""bead_id": null, "review": 7"#;
 
 /// The headroom of a machine that is near its limit.
 const LITTLE: &str = "419430400";
 
 #[async_trait]
 impl Transport for Fake {
-    async fn status(&self, target: &Target, _: StatusLimits) -> Result<Vec<u8>, StatusError> {
-        let reply = |statuses: &[&str]| {
-            let rows: Vec<_> = statuses
+    async fn status(&self, target: &Target, limits: StatusLimits) -> Result<Vec<u8>, StatusError> {
+        let reply = |sessions: &[(usize, &str, &str)]| {
+            let rows: Vec<_> = sessions
                 .iter()
-                .map(|status| format!(r#"{{"status": "{status}"}}"#))
+                .flat_map(|(count, status, kind)| {
+                    vec![format!(r#"{{"status": "{status}", {kind}}}"#); *count]
+                })
                 .collect();
             Ok(format!("[{}]", rows.join(",")).into_bytes())
         };
         match target.directory.as_str().split('/').nth(1) {
-            Some("waiting") => reply(&["waiting", "running", "waiting", "idle"]),
-            Some("running") => reply(&["running", "starting", "new"]),
-            Some("empty") => reply(&["exited"]),
+            Some("waiting") => reply(&[
+                (2, "running", PROJECT),
+                (1, "idle", PROJECT),
+                (1, "waiting", BEAD),
+                (8, "running", BEAD),
+                (3, "idle", BEAD),
+                (1, "waiting", REVIEW),
+            ]),
+            Some("running") => reply(&[(1, "running", PROJECT), (1, "idle", PROJECT)]),
+            Some("workers") => {
+                reply(&[(2, "idle", BEAD), (1, "starting", BEAD), (1, "new", REVIEW)])
+            }
+            Some("empty") => reply(&[(1, "exited", PROJECT)]),
+            Some("fading") => {
+                self.first_only(target.name.to_string(), limits).await?;
+                reply(&[(1, "running", PROJECT), (2, "idle", BEAD)])
+            }
+            Some("quiet") => {
+                self.first_only(target.name.to_string(), limits).await?;
+                reply(&[])
+            }
             Some("bad") => Ok(b"no JSON".to_vec()),
             Some("stopped") => Err(StatusError::Stopped),
             Some("offline") => Err(StatusError::Unavailable {
@@ -49,10 +91,14 @@ impl Transport for Fake {
         &self,
         machine: &Machine,
         directories: &[GuestDirectory],
-        _: StatusLimits,
+        limits: StatusLimits,
     ) -> Result<Vec<u8>, StatusError> {
         let sample = match machine.name.as_str() {
             "bdd" => RESOURCES.to_owned(),
+            "fading" => {
+                self.first_only(machine.to_string(), limits).await?;
+                RESOURCES.to_owned()
+            }
             // A usual VM, and a slice with a smaller limit than its memory.
             "vm" => RESOURCES
                 .replace("\"system_is_shared\": true", "\"system_is_shared\": false")
@@ -78,6 +124,13 @@ impl Transport for Fake {
     }
 }
 
+/// A clock of the host that starts at 14:32:05 and follows the paused time.
+fn test_clock() -> Clock {
+    let start = Instant::now();
+    let time = NaiveTime::from_hms_opt(14, 32, 5).expect("a time");
+    Box::new(move || time + TimeDelta::from_std(start.elapsed()).expect("a short time"))
+}
+
 /// An overview of `(name, machine, directory)` after the first replies.
 async fn overview(targets: &[(&str, &str, &str)]) -> Overview {
     let targets = targets
@@ -93,7 +146,7 @@ async fn overview(targets: &[(&str, &str, &str)]) -> Overview {
             directory: (*directory).to_owned().try_into().expect("a good value"),
         })
         .collect();
-    let mut overview = Overview::new(targets, Arc::new(Fake));
+    let mut overview = Overview::new(targets, Arc::new(Fake::default()), test_clock());
     settle(&mut overview).await;
     overview
 }
@@ -147,6 +200,7 @@ const MIXED: &[(&str, &str, &str)] = &[
     ("mobile", "vm", "/offline/mobile"),
     ("tools", "bdd", "/bad/tools"),
     ("web", "bdd", "/slow/web"),
+    ("workers", "bdd", "/workers"),
 ];
 
 #[tokio::test(start_paused = true)]
@@ -201,11 +255,11 @@ async fn shows_the_resources_of_each_machine() {
     // After a guest, the values are not current.
     overview.suspend();
     advance(Duration::from_secs(400)).await;
+    overview.resume();
     let stale = text(&overview, &select(0), (120, 30));
     let line = line_of(&stale, "orb bdd");
     assert!(line.contains("last: 5.9 GiB headroom"), "{line}");
-    assert!(line.contains("6m ago"), "{line}");
-    assert!(stale.contains("last sample 6m ago"), "{stale}");
+    assert!(stale.contains("last sample 14:32:05"), "{stale}");
     // The path of a cgroup and of a disk are text of the guest.
     assert!(!stale.contains("secret"), "{stale}");
 }
@@ -217,7 +271,7 @@ async fn waiting_agents_have_text_and_color() {
     let buffer = terminal.backend().buffer();
     let line = |y| -> String { (0..100).map(|x| buffer[(x, y)].symbol()).collect() };
     let row = (0..20).find(|y| line(*y).contains("api")).expect("the row");
-    let at = line(row).find("2 waiting").expect("the text");
+    let at = line(row).find("◆2").expect("the text");
     let x = u16::try_from(line(row)[..at].chars().count()).unwrap();
     assert_eq!(buffer[(x, row)].fg, AMBER);
     assert!(buffer[(x, row)].modifier.contains(Modifier::BOLD));
@@ -229,7 +283,7 @@ async fn a_failed_or_missing_check_never_shows_zero_agents() {
     let overview = overview(MIXED).await;
     for size in [(100, 20), (40, 20), (28, 20)] {
         let text = text(&overview, &select(0), size);
-        let zero: Vec<_> = text.lines().filter(|l| l.contains("no age")).collect();
+        let zero: Vec<_> = text.lines().filter(|l| l.contains("no ag")).collect();
         assert_eq!(zero.len(), 1, "{text}");
         assert!(zero[0].contains("docs"), "{text}");
     }
@@ -285,7 +339,9 @@ async fn each_size_has_a_screen() {
                 if width >= MIN_SIZE.0 && height >= MIN_SIZE.1 {
                     assert!(text.contains('›'), "{text}");
                     assert!(text.contains("⏎ bdm  t shell  q quit"), "{text}");
-                    let wanted = selector.selected != 0 || text.contains("◆ api      2 waiting");
+                    let wanted = selector.selected != 0
+                        || text.contains("◆ api      ◆2 ●8 ○3")
+                        || text.contains("◆ api      ●2 ○1");
                     assert!(wanted, "{text}");
                     let failed = text.contains("✕ mobile: ");
                     assert_eq!(failed, selector.failure.is_some(), "{text}");
@@ -310,15 +366,140 @@ fn wraps_text_at_spaces_and_in_long_words() {
     assert_eq!(wrap("", 4), [""]);
 }
 
-#[test]
-fn an_age_has_one_unit() {
-    for (seconds, text) in [
-        (0, "0s ago"),
-        (59, "59s ago"),
-        (60, "1m ago"),
-        (7300, "2h ago"),
-        (200_000, "2d ago"),
-    ] {
-        assert_eq!(age(Duration::from_secs(seconds)), text);
+/// Targets and machines whose first check is good or silent, and then no
+/// check has a reply.
+const SILENT: &[(&str, &str, &str)] = &[
+    ("app", "fading", "/fading/app"),
+    ("empty", "fading", "/quiet/empty"),
+    ("healthy", "bdd", "/waiting/healthy"),
+    ("never", "hung", "/silent/never"),
+];
+
+/// Runs the checks for `seconds`, as an event loop does.
+async fn run(overview: &mut Overview, seconds: u64) {
+    let _ = timeout(Duration::from_secs(seconds), async {
+        loop {
+            overview.changed().await;
+        }
+    })
+    .await;
+}
+
+/// The line of a target.
+fn row_of<'a>(text: &'a str, name: &str) -> &'a str {
+    let is_row = |line: &&str| {
+        let start: String = line.chars().skip(7).collect();
+        start.starts_with(&format!("{name} "))
+    };
+    let row = text.lines().find(is_row);
+    row.unwrap_or_else(|| panic!("no {name}:\n{text}"))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_target_gets_slow_and_then_unresponsive() {
+    let mut overview = overview(SILENT).await;
+    // `overview` used one millisecond.
+    run(&mut overview, 29).await;
+    let fresh = text(&overview, &select(0), (100, 24));
+    for word in [SLOW, UNRESPONSIVE, "last: ", "cannot", "✕"] {
+        assert!(!fresh.contains(word), "{word}\n{fresh}");
     }
+    assert!(fresh.contains("Check failed: no reply"), "{fresh}");
+    assert!(row_of(&fresh, "never").contains("not checked yet"));
+
+    run(&mut overview, 1).await;
+    let slow = text(&overview, &select(0), (100, 24));
+    assert_snapshot!("slow_100", slow);
+    assert_snapshot!("slow_40", text(&overview, &select(0), (40, 24)));
+    // The counts do not move.
+    let start = |text: &str| -> String { row_of(text, "app").chars().take(33).collect() };
+    assert_eq!(start(&slow), start(&fresh));
+
+    run(&mut overview, 29).await;
+    let text_59 = text(&overview, &select(0), (100, 24));
+    assert!(!text_59.contains(UNRESPONSIVE), "{text_59}");
+
+    run(&mut overview, 1).await;
+    let gone = text(&overview, &select(0), (100, 24));
+    assert!(gone.lines().next().unwrap().contains("3 unresponsive"));
+    assert_snapshot!("unresponsive_100", gone);
+    assert_snapshot!("unresponsive_80", text(&overview, &select(3), (80, 24)));
+    assert_snapshot!("unresponsive_28", text(&overview, &select(0), (28, 24)));
+
+    // After a guest, nothing is unresponsive at first.
+    overview.suspend();
+    advance(Duration::from_secs(500)).await;
+    overview.resume();
+    let back = text(&overview, &select(0), (100, 24));
+    assert!(!back.contains(UNRESPONSIVE) && !back.contains(SLOW));
+    assert!(row_of(&back, "app").contains("last: ●1 ○2"), "{back}");
+    run(&mut overview, 31).await;
+    let slow = text(&overview, &select(0), (100, 24));
+    let row = row_of(&slow, "app");
+    assert!(row.contains("slow · last: ●1 ○2"), "{slow}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn old_counts_have_no_colors() {
+    let mut overview = overview(SILENT).await;
+    let color = |overview: &Overview, wanted: &str| {
+        let terminal = screen(overview, &select(3), (100, 24));
+        let buffer = terminal.backend().buffer();
+        let is_app = |y: &u16| buffer[(6, *y)].symbol() == "a" && buffer[(7, *y)].symbol() == "p";
+        let y = (2..24).find(is_app).expect("the row");
+        let x = (10..99).find(|x| buffer[(*x, y)].symbol() == wanted);
+        let x = x.unwrap_or_else(|| panic!("no {wanted}:\n{}", terminal.backend()));
+        buffer[(x, y)].fg
+    };
+    assert_eq!(color(&overview, "●"), GREEN);
+    run(&mut overview, 45).await;
+    assert_eq!(color(&overview, "●"), GREEN);
+    run(&mut overview, 30).await;
+    assert_eq!(color(&overview, "●"), DIM);
+}
+
+#[tokio::test(start_paused = true)]
+async fn steady_targets_do_not_change_the_screen() {
+    let targets = [MIXED, MACHINES].concat();
+    let mut overview = overview(&targets).await;
+    let size = (120, 50);
+    for selected in 0..targets.len() {
+        let first = screen(&overview, &select(selected), size);
+        advance(Duration::from_secs(1)).await;
+        let next = screen(&overview, &select(selected), size);
+        assert_eq!(first.backend().buffer(), next.backend().buffer());
+    }
+
+    // The next checks change only the clock times below the list. The silent
+    // targets of these lists get slow, so they are not steady.
+    let steady = [MIXED[0], MIXED[1], MIXED[2], MIXED[3], MIXED[5]];
+    overview = self::overview(&steady).await;
+    let mask = |text: String| text.replace("14:32:05", "TIME").replace("14:32:20", "TIME");
+    let first = text(&overview, &select(0), size);
+    assert!(first.contains("14:32:05"), "{first}");
+    for _ in 0..20 {
+        run(&mut overview, 1).await;
+        let next = text(&overview, &select(0), size);
+        assert_eq!(mask(first.clone()), mask(next));
+    }
+    assert!(text(&overview, &select(0), size).contains("14:32:20"));
+}
+
+/// A narrow screen drops DIRECTORY, DISK FREE and then ROOT.
+#[tokio::test(start_paused = true)]
+async fn the_workers_are_the_last_column_of_a_narrow_screen() {
+    let overview = overview(MIXED).await;
+    let mut last = 0;
+    for width in 28..120 {
+        let text = text(&overview, &select(0), (width, 24));
+        let heads = ["WORKERS", "ROOT", "DISK FREE", "DIRECTORY"];
+        let shown: Vec<_> = heads.iter().map(|head| text.contains(head)).collect();
+        let count = shown.iter().filter(|shown| **shown).count();
+        assert!(shown[..count].iter().all(|shown| *shown), "{text}");
+        assert!(count >= last.max(1), "{text}");
+        last = count;
+    }
+    assert_eq!(last, 4);
+    assert_snapshot!("mixed_28", text(&overview, &select(0), (28, 24)));
+    assert_snapshot!("mixed_40", text(&overview, &select(0), (40, 24)));
 }

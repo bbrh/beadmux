@@ -4,8 +4,6 @@
 
 mod machine;
 
-use std::time::Duration;
-
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -14,8 +12,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Widget};
 
 use super::Selector;
-use crate::overview::{CheckError, MachineRow, Overview, Row, TargetState};
-use crate::summary::AgentCounts;
+use crate::overview::{CheckError, CheckState, Condition, MachineRow, Overview, Reading, Row};
+use crate::summary::{AgentCounts, Agents};
 use crate::transport::StatusError;
 
 const ACCENT: Color = Color::Indexed(172);
@@ -27,8 +25,8 @@ const RED: Color = Color::Indexed(167);
 const TEAL: Color = Color::Indexed(73);
 const SELECTION_BG: Color = Color::Indexed(236);
 
-/// The smallest screen with the overview: it has space for `2 waiting` and for
-/// the first three keys.
+/// The smallest screen with the overview: it has space for the counts of the
+/// workers and for the first three keys.
 const MIN_SIZE: (u16, u16) = (28, 8);
 
 /// The keys, with the most important first: a narrow screen drops the last.
@@ -44,8 +42,14 @@ const HINTS: &[(&str, &str)] = &[
 const GAP: usize = 2;
 /// The selection mark and the state mark, each with a space.
 const MARKS: usize = 4;
-/// The width of `checking…` and of the longest age.
-const CHECKED: usize = 9;
+/// The least width of the two columns of the agents: `●2 ○1` and `◆2 ●8 ○3`.
+const MIN_ROOT: usize = 5;
+const MIN_WORKERS: usize = 8;
+/// The width of both columns with `unresponsive · last: no agents`.
+const AGENTS: usize = 30;
+/// The text of a target or a machine without a good check for some time.
+const SLOW: &str = "slow";
+const UNRESPONSIVE: &str = "unresponsive";
 /// The width of `DISK FREE` and of `1023.9 GiB`.
 const DISK: usize = 10;
 /// A directory with less space shows only below the list.
@@ -118,20 +122,18 @@ fn rule(area: Rect, y: u16, buf: &mut Buffer) {
 
 fn title(overview: &Overview) -> Text {
     let rows = overview.rows();
-    // A failed check does not tell how many agents wait now.
-    let waiting: usize = rows
-        .iter()
-        .filter_map(|row| match row.state() {
-            TargetState::Current(counted) | TargetState::Stale(counted) => {
-                Some(counted.value.waiting)
+    let (mut waiting, mut unresponsive, mut failed) = (0, 0, 0);
+    for row in rows {
+        let reading = row.reading();
+        match reading.condition {
+            // These do not tell how many agents wait now.
+            Condition::Unresponsive => unresponsive += 1,
+            Condition::Failed(_) => failed += 1,
+            Condition::Fresh | Condition::Slow => {
+                waiting += reading.last_good.map_or(0, |good| good.value.all().waiting);
             }
-            TargetState::NotChecked | TargetState::Failed { .. } => None,
-        })
-        .sum();
-    let failed = rows
-        .iter()
-        .filter(|row| matches!(row.state(), TargetState::Failed { .. }))
-        .count();
+        }
+    }
     let noun = if rows.len() == 1 { "target" } else { "targets" };
     let mut spans = vec![
         Span::styled(" bdm-bridge", Style::new().fg(ACCENT).bold()),
@@ -146,6 +148,7 @@ fn title(overview: &Overview) -> Text {
     for (count, what, style) in [
         (killed, "new OOM", red.bold()),
         (low, "low memory", waiting_style()),
+        (unresponsive, UNRESPONSIVE, red),
         (failed, "failed", red),
     ] {
         if count > 0 {
@@ -180,8 +183,8 @@ fn key_hints(width: usize) -> Text {
 /// screen and the configuration, so a refresh moves nothing.
 struct Columns {
     name: usize,
-    agents: usize,
-    checked: usize,
+    root: usize,
+    workers: usize,
     disk: usize,
     directory: usize,
 }
@@ -197,8 +200,17 @@ impl Columns {
             .max("PROJECT".len())
             .min((width / 5).max(8));
         let mut free = width - MARKS - name - GAP;
-        let agents = free.min((width * 3 / 10).clamp(20, 40));
+        // The agents need one column at least. ROOT is the first of the two
+        // that a narrow screen drops: an idle worker has finished its work, but
+        // an idle project session is usual.
+        let agents = free.min((width * 2 / 5).clamp(AGENTS, 36));
         free -= agents;
+        let (root, workers) = if agents < MIN_ROOT + GAP + MIN_WORKERS {
+            (0, agents)
+        } else {
+            let root = ((agents - GAP) * 2 / 5).max(MIN_ROOT);
+            (root, agents - GAP - root)
+        };
         // Each column shows only when the columns before it do.
         let mut take = |wanted: usize, least: usize| {
             let space = free.saturating_sub(GAP);
@@ -212,22 +224,35 @@ impl Columns {
         };
         Self {
             name,
-            agents,
-            checked: take(CHECKED, CHECKED),
+            root,
+            workers,
             disk: take(DISK, DISK),
             directory: take(usize::MAX, MIN_DIRECTORY),
         }
     }
 
+    /// The width of ROOT and WORKERS together.
+    fn agents(&self) -> usize {
+        match self.root {
+            0 => self.workers,
+            root => root + GAP + self.workers,
+        }
+    }
+
+    /// Joins the cells of ROOT and WORKERS to one cell.
+    fn join_agents(&self, root: Text, workers: Text) -> Text {
+        if self.root == 0 {
+            return workers;
+        }
+        let mut spans = padded(root, self.root);
+        spans.push(Span::raw(" ".repeat(GAP)));
+        spans.extend(workers);
+        spans
+    }
+
     /// Joins the cells of one row to a line with the full width.
-    fn line(&self, marks: Text, cells: [Text; 5]) -> Text {
-        let widths = [
-            self.name,
-            self.agents,
-            self.checked,
-            self.disk,
-            self.directory,
-        ];
+    fn line(&self, marks: Text, cells: [Text; 4]) -> Text {
+        let widths = [self.name, self.agents(), self.disk, self.directory];
         let mut spans = marks;
         for (index, (cell, width)) in cells.into_iter().zip(widths).enumerate() {
             if width == 0 {
@@ -236,13 +261,19 @@ impl Columns {
             if index > 0 {
                 spans.push(Span::raw(" ".repeat(GAP)));
             }
-            let cell = fit(cell, width);
-            let padding = width - cell.width();
-            spans.extend(cell.spans);
-            spans.push(Span::raw(" ".repeat(padding)));
+            spans.extend(padded(cell, width));
         }
         spans
     }
+}
+
+/// `spans` with exactly `width` columns.
+fn padded(spans: Text, width: usize) -> Text {
+    let line = fit(spans, width);
+    let padding = width - line.width();
+    let mut spans = line.spans;
+    spans.push(Span::raw(" ".repeat(padding)));
+    spans
 }
 
 /// One line of the list.
@@ -271,8 +302,13 @@ fn draw_list(overview: &Overview, selected: usize, area: Rect, buf: &mut Buffer)
     let columns = Columns::new(overview.rows(), width);
     let mut y = area.y;
     if area.height > 3 {
-        let heads = ["PROJECT", "AGENTS", "CHECKED", "DISK FREE", "DIRECTORY"];
-        let cells = heads.map(|head| vec![Span::styled(head, dim())]);
+        let head = |text| vec![Span::styled(text, dim())];
+        let cells = [
+            head("PROJECT"),
+            columns.join_agents(head("ROOT"), head("WORKERS")),
+            head("DISK FREE"),
+            head("DIRECTORY"),
+        ];
         let marks = vec![Span::raw(" ".repeat(MARKS))];
         buf.set_line(
             area.x,
@@ -324,17 +360,12 @@ fn draw_list(overview: &Overview, selected: usize, area: Rect, buf: &mut Buffer)
 
 fn row_line(row: &Row, machine: &MachineRow, selected: bool, columns: &Columns) -> Text {
     let target = row.target();
-    let (mark, style) = mark(row.state());
+    let reading = row.reading();
+    let (mark, style) = mark(&reading);
     let (pointer, name) = if selected {
         ("› ", Style::new().fg(AMBER).bold())
     } else {
         ("  ", Style::new())
-    };
-    let checked = if row.is_checking() {
-        "checking…".to_owned()
-    } else {
-        let good = row.state().last_good();
-        good.map_or_else(String::new, |counted| age(counted.at.elapsed()))
     };
     columns.line(
         vec![
@@ -343,8 +374,7 @@ fn row_line(row: &Row, machine: &MachineRow, selected: bool, columns: &Columns) 
         ],
         [
             vec![Span::styled(target.name.to_string(), name)],
-            agents(row.state()),
-            vec![Span::styled(checked, dim())],
+            agents(&reading, columns),
             vec![Span::styled(machine::disk_free(row, machine), dim())],
             vec![Span::styled(target.directory.to_string(), dim())],
         ],
@@ -356,68 +386,110 @@ fn waiting_style() -> Style {
 }
 
 /// The mark of the most important state of a target.
-fn mark(state: &TargetState) -> (char, Style) {
-    let counts = match state {
-        TargetState::NotChecked => return ('·', dim()),
-        TargetState::Failed { .. } => return ('✕', Style::new().fg(RED)),
-        TargetState::Current(counted) | TargetState::Stale(counted) => counted.value,
+fn mark(reading: &Reading<'_, Agents>) -> (char, Style) {
+    if !reading.is_answering() {
+        return ('✕', Style::new().fg(RED));
+    }
+    let Some(good) = reading.last_good else {
+        return ('·', dim());
     };
-    // Waiting, running, starting, idle and unknown, as in `parts`.
-    let marks = ['◆', '●', '◌', '○', '?'];
-    parts(&counts)
-        .into_iter()
-        .zip(marks)
-        .find(|((count, ..), _)| *count > 0)
-        .map_or((' ', dim()), |((_, _, style), mark)| (mark, style))
+    let states = states(&good.value.all());
+    let first = states.into_iter().find(|state| state.count > 0);
+    first.map_or((' ', dim()), |state| (state.glyph, state.style))
 }
 
-fn parts(counts: &AgentCounts) -> [(usize, &'static str, Style); 5] {
+/// The number of agents in one state.
+struct State {
+    count: usize,
+    glyph: char,
+    label: &'static str,
+    style: Style,
+}
+
+/// The states with the most important first. This is the only list of the
+/// glyphs.
+fn states(counts: &AgentCounts) -> [State; 5] {
     [
-        (counts.waiting, "waiting", waiting_style()),
-        (counts.running, "running", Style::new().fg(GREEN)),
-        (counts.starting, "starting", Style::new().fg(TEAL)),
-        (counts.idle, "idle", Style::new().fg(TEAL)),
-        (counts.unknown, "unknown", dim()),
+        (counts.waiting, '◆', "waiting", waiting_style()),
+        (counts.running, '●', "running", Style::new().fg(GREEN)),
+        (counts.starting, '◌', "starting", Style::new().fg(TEAL)),
+        (counts.idle, '○', "idle", Style::new().fg(TEAL)),
+        (counts.unknown, '?', "unknown", dim()),
     ]
+    .map(|(count, glyph, label, style)| State {
+        count,
+        glyph,
+        label,
+        style,
+    })
 }
 
-/// The counts that are not zero. `old` marks counts that are not from the
-/// last check: they have no colors.
-fn count_text(counts: &AgentCounts, old: bool) -> Text {
+/// The counts that are not zero, for example `◆2 ●8 ○3`.
+fn glyphs(counts: &AgentCounts) -> Text {
     let mut spans = Vec::new();
-    for (count, label, style) in parts(counts) {
-        if count > 0 {
-            if !spans.is_empty() {
-                spans.push(Span::styled(" · ", dim()));
-            }
-            let style = if old { dim() } else { style };
-            spans.push(Span::styled(format!("{count} {label}"), style));
+    for state in states(counts).into_iter().filter(|state| state.count > 0) {
+        if !spans.is_empty() {
+            spans.push(Span::raw(" "));
         }
-    }
-    if spans.is_empty() {
-        spans.push(Span::styled("no agents", dim()));
-    }
-    if old {
-        spans.insert(0, Span::styled("last: ", dim()));
+        let text = format!("{}{}", state.glyph, state.count);
+        spans.push(Span::styled(text, state.style));
     }
     spans
 }
 
-/// The state of the agents of a target in one line.
-fn agents(state: &TargetState) -> Text {
-    match state {
-        TargetState::NotChecked => vec![Span::styled("not checked yet", dim())],
-        TargetState::Current(counted) => count_text(&counted.value, false),
-        TargetState::Stale(counted) => count_text(&counted.value, true),
-        TargetState::Failed { error, last_good } => {
-            let mut spans = vec![Span::styled(short(error), Style::new().fg(RED))];
-            if let Some(counted) = last_good {
-                spans.push(Span::styled(" · ", dim()));
-                spans.extend(count_text(&counted.value, true));
+/// The counts that are not zero, for example `2 waiting, 8 running`.
+fn words(counts: &AgentCounts) -> String {
+    let states = states(counts).into_iter().filter(|state| state.count > 0);
+    let words: Vec<_> = states
+        .map(|state| format!("{} {}", state.count, state.label))
+        .collect();
+    words.join(", ")
+}
+
+/// The agents of a target for the columns ROOT and WORKERS.
+fn agents(reading: &Reading<'_, Agents>, columns: &Columns) -> Text {
+    let red = Style::new().fg(RED);
+    let slow = Span::styled(SLOW, Style::new().fg(AMBER));
+    let state = match reading.condition {
+        Condition::Fresh => None,
+        Condition::Slow => Some(slow.clone()),
+        Condition::Unresponsive => Some(Span::styled(UNRESPONSIVE, red)),
+        Condition::Failed(error) => Some(Span::styled(short(error), red)),
+    };
+    let Some(good) = reading.last_good else {
+        return vec![state.unwrap_or_else(|| Span::styled("not checked yet", dim()))];
+    };
+    let all = good.value.all();
+    let none = all == AgentCounts::default();
+    if reading.is_current && !none {
+        let mut workers = glyphs(&good.value.workers());
+        if state.is_some() {
+            // The counts stay at their position, and a cut keeps `slow`.
+            let space = columns.workers.saturating_sub(SLOW.len() + 1);
+            workers = fit(workers, space).spans;
+            if !workers.is_empty() {
+                workers.push(Span::raw(" "));
             }
-            spans
+            workers.push(slow);
         }
+        return columns.join_agents(glyphs(&good.value.project), workers);
     }
+    let mut spans: Text = state.into_iter().collect();
+    if !spans.is_empty() {
+        spans.push(Span::styled(" · ", dim()));
+    }
+    if !reading.is_current {
+        spans.push(Span::styled("last: ", dim()));
+    }
+    if none {
+        spans.push(Span::styled("no agents", dim()));
+    } else {
+        // Old counts have no colors. Both columns are one sum here, because
+        // the text before it uses the space.
+        let old = glyphs(&all).into_iter();
+        spans.extend(old.map(|span| span.style(dim())));
+    }
+    spans
 }
 
 /// A failure in a few words. The details below the list have all of it.
@@ -430,16 +502,6 @@ fn short(error: &CheckError) -> &'static str {
         CheckError::Status(StatusError::OutputTooLarge) => "reply too large",
         CheckError::InvalidReply(_) => "bad reply",
         CheckError::NoResources => "resources not available",
-    }
-}
-
-fn age(time: Duration) -> String {
-    let seconds = time.as_secs();
-    match seconds {
-        0..60 => format!("{seconds}s ago"),
-        60..3600 => format!("{}m ago", seconds / 60),
-        3600..86400 => format!("{}h ago", seconds / 3600),
-        _ => format!("{}d ago", seconds / 86400),
     }
 }
 
@@ -468,7 +530,7 @@ fn details(
                 ),
                 Style::new(),
             ));
-            if let TargetState::Failed { error: reason, .. } = row.state() {
+            if let CheckState::Failed { error: reason, .. } = row.state() {
                 texts.push((format!("Check failed: {reason}"), error));
             }
             texts.push((check_text(row), dim()));
@@ -505,18 +567,24 @@ fn wrap_lines(texts: &[(String, Style)], width: usize, max: usize) -> Vec<Line<'
 
 /// The time and all counts of the last good check.
 fn check_text(row: &Row) -> String {
-    let mut text = match row.state().last_good() {
-        Some(counted) => format!(
-            "Last good check {}: {}",
-            age(counted.at.elapsed()),
-            Line::from(count_text(&counted.value, false))
-        ),
-        None => "No good check yet".to_owned(),
+    let Some(good) = row.state().last_good() else {
+        return "No good check yet".to_owned();
     };
-    if row.is_checking() {
-        text.push_str(" · checking…");
-    }
-    text
+    let kinds: Vec<_> = [
+        ("project sessions", &good.value.project),
+        ("bead agents", &good.value.beads),
+        ("review agents", &good.value.reviews),
+    ]
+    .into_iter()
+    .filter(|(_, counts)| **counts != AgentCounts::default())
+    .map(|(kind, counts)| format!("{kind}: {}", words(counts)))
+    .collect();
+    let agents = if kinds.is_empty() {
+        "no agents".to_owned()
+    } else {
+        kinds.join(" · ")
+    };
+    format!("Last good check {} · {agents}", good.at)
 }
 
 /// Cuts `spans` to `width` columns. A cut line ends with `…`.
