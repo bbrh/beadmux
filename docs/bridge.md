@@ -1,0 +1,353 @@
+# bdm-bridge
+
+`bdm-bridge` shows the projects in your VMs on one screen, and the number of
+agents that wait in each project. Select a project to open the `bdm` in its
+VM. When you quit that `bdm`, you are back at the list of projects.
+
+> The automated tests use substitutes for `orb` and `ssh`. No check with a
+> real OrbStack machine or a real SSH host is recorded. See
+> [Validation](#validation).
+
+## The host and the guest
+
+The host is the computer with your terminal, for example a Mac. A guest is
+a VM with a project.
+
+| Side | Content |
+| --- | --- |
+| Host | `bdm-bridge`, its configuration file, and `orb` or `ssh`. |
+| Guest | The clone, `bdm`, `bd` and its database, git, `gh`, tmux, the hooks, the worktrees, the logins of the project, the builds and all agents, also the project agents. |
+
+The host needs no clone of a project, no `bd`, no `bdm` and no agent CLI.
+`bdm-bridge` never runs a project command on the host, also not after a
+failed connection. The agents run in the tmux server of the guest, so they
+continue to run when you close `bdm`, the connection or `bdm-bridge`.
+
+`bdm-bridge` does not make machines, copy data or make backups. For an
+OrbStack machine, [`bdm-machine`](../scripts/machine/README.md) does this
+work.
+
+## Install
+
+You need on the host:
+
+- macOS or Linux.
+- Rust 1.90 or later and a C linker, to build the program. On macOS, the
+  Command Line Tools of Xcode have the linker (`xcode-select --install`).
+- For OrbStack targets: OrbStack, with `orb` on the `PATH`. The command
+  `orb list --format json` must work. The first version with it is not known
+  here.
+- For SSH targets: OpenSSH 8.7 or later (`ssh -V`).
+
+```sh
+cargo install --git https://github.com/bbrh/beadmux --locked beadmux-bridge
+bdm-bridge --version
+```
+
+Cargo downloads the source into its own directory. You do not need a clone.
+The package `beadmux-bridge` installs only the program `bdm-bridge`. Run the
+same command to update it.
+
+You need in each guest:
+
+- `bdm` and its [requirements](../README.md#install). Run `bdm doctor` in the
+  project directory of the guest.
+- The project directory with its beads workspace.
+- `bdm` on the `PATH` of the login shell of the user. `bdm-bridge` also looks
+  in `~/.local/bin` and `~/.cargo/bin`.
+
+`bdm-bridge` starts `bdm` from a login shell that is not interactive. Thus
+`~/.zprofile`, `~/.zshenv` and `~/.profile` apply, but `~/.zshrc` does not.
+Put variables for `bdm` and the agents in one of the first three files.
+
+## Configuration
+
+Write one table for each project in `config.toml`:
+
+| Host | File |
+| --- | --- |
+| macOS | `~/Library/Application Support/bdm-bridge/config.toml` |
+| Linux | `~/.config/bdm-bridge/config.toml`, or `bdm-bridge/config.toml` in `XDG_CONFIG_HOME` |
+
+`BDM_BRIDGE_CONFIG=<file>` selects a different file, and `--config <file>`
+wins over the variable. `bdm-bridge` reads the file only at its start.
+
+```toml
+[targets.beadmux]
+transport = "orb"               # an OrbStack machine
+machine = "bdd"                 # its name in `orb list`
+directory = "~/src/beadmux"     # the project in the machine
+
+[targets.api]
+transport = "ssh"               # OpenSSH
+machine = "devbox"              # a Host alias of ~/.ssh/config
+directory = "/srv/projects/api"
+
+[targets.docs]                  # a second project on the same VM
+transport = "ssh"
+machine = "devbox"
+directory = "/srv/projects/docs"
+```
+
+The three values are necessary, and no other key is permitted. Each target
+has its own row, also when two targets have the same machine. The rows are in
+the order of the target names.
+
+`directory` starts with `/` or `~/`. The guest expands `~/`, not the host.
+Other shell syntax, for example `$HOME`, is literal text.
+
+### A machine of bdm-machine
+
+`bdm-machine` clones each project to `~/src/<repository>` and records the
+names in `~/.config/bdm-machine/<machine>.conf`. `bdm-machine list` shows
+them. An older version recorded one path that is relative to the home
+directory. For the machine `bdd`:
+
+| In `bdd.conf` | In the target |
+| --- | --- |
+| `projects=beadmux` | `machine = "bdd"` and `directory = "~/src/beadmux"` |
+| `project=src/beadmux` (older version) | `machine = "bdd"` and `directory = "~/src/beadmux"` |
+
+`bdm-bridge` does not read the files of `bdm-machine`. Write each target by
+hand.
+
+### An SSH alias
+
+`machine` is a host name or an alias. `user@host`, a port and an option are
+not permitted. Put them in `~/.ssh/config`:
+
+```
+Host devbox
+    HostName devbox.example.com
+    User me
+    Port 2222
+    IdentityFile ~/.ssh/devbox
+```
+
+## The login of the connection
+
+- **OrbStack**: `orb` uses your OrbStack. There is no login.
+- **SSH**: a status check never asks a question. The key must work without
+  one: load it into the ssh agent, or use a key without a passphrase. For a
+  new host, run `ssh <machine>` one time in a terminal and examine the host
+  key. `Enter` and `t` can ask, because they own the terminal.
+
+This test must print `ok` and ask nothing:
+
+```sh
+ssh -o BatchMode=yes devbox echo ok
+```
+
+For ssh, `bdm-bridge` turns off the forwarding of the ssh agent, of X11, of
+ports and of GSSAPI credentials, also when `~/.ssh/config` turns it on. It
+also ignores `RemoteCommand` and `LocalCommand`. An existing shared connection
+(`ControlPath`) is used, but `bdm-bridge` does not start one.
+
+`orb` and `ssh` get only these variables of the host: `HOME`, `PATH`, `USER`,
+`LOGNAME`, `SHELL`, `TMPDIR`, `TERM`, `COLORTERM`, `LANG` and `LC_*`. `ssh`
+also gets `SSH_AUTH_SOCK`, for the login only. Thus a token in your shell does
+not go to the guest. But a `ProxyCommand` that needs a different variable,
+for example `AWS_PROFILE`, fails. Set the variable in the `ProxyCommand`
+itself.
+
+## Keys
+
+Start `bdm-bridge` in any directory.
+
+| Key | Action |
+| --- | --- |
+| `↑` `↓` or `k` `j` | Select a target |
+| `Enter` | Open the `bdm` of the target |
+| `t` | Open a login shell in the directory of the target |
+| `r` | Check all targets now |
+| `q` or `Ctrl-c` | Quit. The agents continue to run |
+
+While `bdm` or the shell is open, all keys go to it. Quit `bdm` with `q`, or
+leave the shell with `exit`, to return to the same row. Answer the dialogs of
+the agents in the `bdm` of the guest.
+
+If the open fails, the messages of `orb` or `ssh` stay on the screen. Press
+`Enter` to return to the overview. This extra `Enter` is always necessary
+after a failure, so that you can read the messages.
+
+## States
+
+`bdm-bridge` checks each target 15 seconds after its last check, and after
+each return from a guest. A check runs `bdm ls --json` in the guest and has a
+limit of 10 seconds. A slow target does not delay the other targets.
+
+| Mark | Text | Meaning |
+| --- | --- | --- |
+| `◆` | `2 waiting` | Agents wait for you. The title shows the sum of all targets. |
+| `●` | `1 running` | Agents work, and no agent waits. |
+| `◌` | `1 starting` | Agents start. |
+| `○` | `1 idle` | Agents are idle. |
+| `?` | `1 unknown` | `bdm` does not know the state of the agents, or the state is new for this `bdm-bridge`. |
+| none | `no agents` | The check was good, and no agent is live. |
+| `·` | `not checked yet` | The first check has no result. |
+| `✕` | `stopped` | The OrbStack machine or OrbStack is stopped. |
+| `✕` | `cannot connect` | There is no connection. |
+| `✕` | `command failed` | The connection is good, but the directory or `bdm` is absent, or `bdm` failed. |
+| `✕` | `no reply` | The check was longer than 10 seconds. |
+| `✕` | `bad reply`, `reply too large` | The output is not the JSON of `bdm ls --json`, or it is larger than 1 MiB. |
+
+The mark shows the first state in this order: waiting, running, starting,
+idle, unknown. `last:` marks counts that are not from a current check. The
+column CHECKED gives the age of the last good check, or `checking…`. The lines
+below the list give all values of the selected target and the full reason of
+a failure.
+
+## Troubleshooting
+
+| Message | Action |
+| --- | --- |
+| `no configuration file …` | Make the file at the path in the message. |
+| `the overview needs a terminal …` | Start `bdm-bridge` without a pipe or a redirection. |
+| `the program orb is not on this host`, or `ssh` | Install OrbStack or OpenSSH, and examine the `PATH`. |
+| `the machine is stopped` | Run `orb start <machine>`. `Enter` or `t` can also start it. |
+| `OrbStack has no machine …` | Compare `machine` with `orb list`. |
+| `the reply of orb list --format json has a new format` | Update OrbStack. If the message stays, this `bdm-bridge` does not know the format. |
+| `the host key is not accepted` | Run `ssh <machine>` in a terminal and examine the key. |
+| `the login was rejected` | Load the key into the ssh agent. Then use the test in [the login](#the-login-of-the-connection). |
+| `ssh cannot find the host …` | Examine the alias in `~/.ssh/config`. |
+| `ssh could not connect or lost the connection` | Run `ssh <machine>` in a terminal to see the message of ssh. An OpenSSH older than 8.7 also gives this text. |
+| `cannot go to the directory …` | Examine `directory`. It must exist in the guest. |
+| `no bdm on the PATH of the machine …` | Install `bdm` in the guest, or add its directory to `~/.zshenv` or `~/.profile` there. |
+| `bdm ls --json had exit code …` | Press `t` and run `bdm ls --json` in the guest to see its message. |
+| `the reply is not the JSON …` | Update `bdm` in the guest. For SSH, a `~/.zshenv` or `~/.bashrc` that prints text is also a cause. |
+| `no reply in the time limit` | Press `t` and run `time bdm ls --json` in the guest. |
+
+## Limits
+
+- `Enter` or `t` on a stopped OrbStack machine can start it. A check does not
+  start it. But a machine that stops between `orb list` and `orb run` of one
+  check starts again.
+- `orb run` has no known option against the forwarding of the ssh agent. By
+  [the documentation](https://docs.orbstack.dev/machines/isolated) of OrbStack,
+  it is off by default in an isolated machine, with the setting
+  `machine.<machine>.forward_ssh_agent`, and on in other machines.
+  `bdm-machine` makes isolated machines.
+- At most 8 checks run at the same time. If 8 targets hang, the others wait
+  until a check is at its time limit.
+- Each check runs `bdm ls --json`, which reads the git state of the worktrees
+  and can call `gh` in the guest. This occurs each 15 seconds while the
+  overview is open.
+- The ages do not include the time in which the host sleeps, for example on
+  macOS. After a sleep, an age can be too small until the next check.
+- After a network failure during `bdm`, `ssh` ends after approximately 45
+  seconds.
+- There is no search for targets, no change of the targets on the screen and
+  no answer to a dialog from the overview.
+
+## Validation
+
+### Automated tests
+
+`cargo test -p beadmux-bridge` runs these checks. A substitute for `orb` and
+for `ssh` runs the command in a temporary directory with a substitute for
+`bdm`. No test uses a VM, a network, tmux or a real agent.
+
+- The configuration: good and bad values, two directories on one machine, the
+  option and the variable.
+- For both transports: the arguments, the variables, the directory with
+  special characters, the login shell, a missing directory, a missing `bdm`,
+  the exit codes, the limits of time and output, and the end of all child
+  processes.
+- The states: a stopped machine gets no command, a target that hangs does not
+  delay the others, and a failure keeps the last counts.
+- The program in a pseudoterminal, from an unrelated directory: `Enter`, `t`,
+  the input, a resize, the return to the same row, a broken connection, a
+  failed launch, a signal and the restored terminal.
+- Healthy targets next to a refused, a silent and a stopped target. `bdm`,
+  `bd`, `git`, `gh`, `tmux`, `claude`, `codex`, `opencode` and `sh` on the
+  `PATH` of the host record each run. No run occurs, also after a failure.
+
+These tests do not show that OrbStack behaves as `bdm-bridge` expects. The
+calls of `orb` come from its public documentation and from other projects.
+
+### Live checks
+
+**No live check ran yet.** Do them on a Mac. Write `passed` or `failed`, the
+date and the versions (`sw_vers`, `orb version`, `ssh -V`) in the column
+Result.
+
+Set up:
+
+1. Make the isolated machine `bridgetest` with a test project:
+
+   ```sh
+   bdm-machine new bridgetest
+   bdm-machine project bridgetest <git url>
+   orb -m bridgetest
+   ```
+
+   In the machine, log in to `claude`. Go to `~/src/<repository>`, run
+   `bd init` if the clone has no beads data, then `bdm doctor`.
+2. Select an SSH host `devbox` with `bdm` and a project. The test in
+   [the login](#the-login-of-the-connection) must print `ok`.
+3. Write this file as `~/bridgetest.toml`, with your values:
+
+   ```toml
+   [targets.orb]
+   transport = "orb"
+   machine = "bridgetest"
+   directory = "~/src/<repository>"
+
+   [targets.ssh]
+   transport = "ssh"
+   machine = "devbox"
+   directory = "<directory>"
+
+   [targets.offline]
+   transport = "ssh"
+   machine = "bridgetest.invalid"
+   directory = "/tmp"
+   ```
+
+4. Install `bdm-bridge` and start it from `/tmp`:
+   `cd /tmp && bdm-bridge --config ~/bridgetest.toml`.
+
+The commands of OrbStack, in a terminal:
+
+| No. | Check | Expected | Result |
+| --- | --- | --- | --- |
+| 1 | `orb status; echo $?` with OrbStack on. Quit OrbStack, then the same command, then again after 10 seconds. | `Running` and 0, then two times `Stopped` and 1. OrbStack does not start. | not run |
+| 2 | `orb list --format json` with `bridgetest` running, then after `orb stop bridgetest`. | An array. Each machine has `name` and `state`. The states are `running` and `stopped`. Write other states here, for example of a paused machine. | not run |
+| 3 | `orb run -m bridgetest sh -c 'exit 97'; echo $?` | 97 | not run |
+| 4 | `orb run -m bridgetest sh -c 'echo out; echo err >&2' 2>/dev/null </dev/null \| cat` | Only `out`. | not run |
+| 5 | `orb run -m bridgetest sh -c 'test -t 0 && test -t 1 && stty size; sleep 60'`, then `Ctrl-c`. | The size of the window. `Ctrl-c` stops the command at once. | not run |
+| 6 | `orb run -m bridgetest sh -c 'echo $TERM; echo "agent:$SSH_AUTH_SOCK"'` | `TERM` of the Mac, and no agent. | not run |
+
+The overview:
+
+| No. | Check | Expected | Result |
+| --- | --- | --- | --- |
+| 7 | Start `bdm-bridge`. | `orb` and `ssh` show their counts. `offline` shows `cannot connect` and does not delay them. | not run |
+| 8 | Press `j`, `k`, `↑`, `↓`. Change the size of the window. | The selection moves at once. The frame fits the window. | not run |
+| 9 | Run `orb stop bridgetest` in a second terminal. Press `r`, and wait one minute. Run `orb list`. | The row shows `stopped`. The machine stays stopped. | not run |
+| 10 | Quit OrbStack. Press `r`, and wait one minute. | The row shows `stopped`. OrbStack does not start. | not run |
+| 11 | Start OrbStack, but not the machine. Press `Enter` on `orb`. | The machine starts and `bdm` opens. If not, write the message here. | not run |
+
+Do checks 12 to 17 two times, for `orb` and for `ssh`:
+
+| No. | Check | Expected | `orb` | `ssh` |
+| --- | --- | --- | --- | --- |
+| 12 | Press `t`. Run `pwd`, `stty size`, `sleep 60` with `Ctrl-c`, then `exit 3`. | The directory of the target, the size of the window, and `Ctrl-c` stops only `sleep`. `exit 3` returns to the same row without an error. | not run | not run |
+| 13 | Press `Enter`. In `bdm`, press `P`, then type a prompt that makes the agent ask for a permission. Change the size of the window. | The input, the colors and the new size are correct. | not run | not run |
+| 14 | Keep the dialog open. Press `Ctrl-q`, then `q` and `y`. | The overview shows the same row, then `◆` and `1 waiting`. No strange text shows, and no key acts by itself. | not run | not run |
+| 15 | Press `t` and run `tmux -L bdm list-sessions -F '#{session_name} #{session_created}'`. Leave the shell, press `Enter`, answer the dialog, quit `bdm`, and run the command again. | The two lists are equal. The agent continues after the answer. | not run | not run |
+| 16 | Quit `bdm-bridge` with `q`, then start it again and press `Enter`. | The same agent session is there. | not run | not run |
+| 17 | Set `directory = "~/absent"`, start `bdm-bridge` again and press `Enter`. | `cannot go to the directory ~/absent`. `Enter` returns to the overview. Set the correct directory again. | not run | not run |
+
+The connection and the terminal:
+
+| No. | Check | Expected | Result |
+| --- | --- | --- | --- |
+| 18 | Press `Enter` on `offline`. | The message of ssh, then `Press Enter to return to the overview`. The other targets still open. | not run |
+| 19 | Open `ssh`, then turn off the network of the Mac for 60 seconds. | `bdm-bridge` shows a message of a lost connection. After `Enter`, the overview works. With the network on, the same agent session opens again. Write the message of ssh here. | not run |
+| 20 | Use a host key that is not known, then a key that is not accepted (`ssh-add -D`). | The reasons are `the host key is not accepted` and `the login was rejected`. | not run |
+| 21 | Install `fish` in one guest and make it the login shell (`sudo chsh -s "$(command -v fish)" "$USER"`), then do checks 7, 12 and 13 there. | As with the usual shell. | not run |
+| 22 | Do checks 8, 14 and 19 in Terminal.app and in one more terminal, for example Ghostty or iTerm2. Quit with `q`. | The title, the cursor, the text selection with the mouse and the text before the start are as before. | not run |
+| 23 | Use a target whose directory has a space and a `'`, and a target whose absolute directory also exists on the Mac. | The counts and `pwd` are those of the guest. | not run |
+
+After the checks, run `orb delete bridgetest` and remove `~/bridgetest.toml`.

@@ -110,6 +110,9 @@ optional GitHub CLI `gh` push a session branch and open its pull request on
 the host (8.15). The optional Vercel CLI `vercel` lists the deployments of a
 project on Vercel (8.24).
 
+`bdm-bridge` is a different program, for a host with projects in VMs. It is
+not a part of this process (section 18).
+
 ## 4. Process model
 
 `bdm` runs one tokio runtime. The main task owns the terminal and the
@@ -135,10 +138,14 @@ Four more processes are part of the system:
 
 ## 5. Source layout
 
-The repository is a Cargo workspace with four crates. The three library
-crates have no terminal UI dependency. Together they are the "core" of
+The repository is a Cargo workspace with six crates. `beadmux-beads`,
+`beadmux-tmux` and `beadmux-core` are library crates without a terminal UI
+dependency. Together they are the "core" of
 principle 4. `beadmux-beads` and `beadmux-tmux` do not depend on other crates
-of the workspace, so they compile and test alone.
+of the workspace, so they compile and test alone. `beadmux` is the binary
+`bdm`. `beadmux-bridge` is the binary `bdm-bridge` (section 18), and it uses
+no other crate of the workspace, except `beadmux-testutil` in its tests.
+`beadmux-testutil` has the helpers for the tests of the other crates.
 
 ```
 beadmux/
@@ -198,7 +205,18 @@ beadmux/
 │   │       ├── config.rs
 │   │       ├── config_lock.rs  # the check for a stale config.lock of a sandbox (8.9)
 │   │       └── paths.rs        # config, data and log directories
-│   └── beadmux/                # the binary
+│   ├── beadmux-testutil/       # helpers for the tests
+│   ├── beadmux-bridge/         # the binary bdm-bridge (section 18)
+│   │   └── src/
+│   │       ├── config.rs       # the targets
+│   │       ├── transport.rs    # trait Transport: the status request and the interactive programs
+│   │       ├── tools.rs        # HostTools: the calls of `orb` and `ssh`
+│   │       ├── guest.rs        # the fixed scripts for the guest and their exit codes
+│   │       ├── process.rs      # a child without a terminal, with limits
+│   │       ├── summary.rs      # the counts from `bdm ls --json`
+│   │       ├── overview.rs     # the state and the checks of each target
+│   │       └── tui/            # mod.rs (keys and the handoff), input.rs, terminal.rs, view.rs
+│   └── beadmux/                # the binary bdm
 │       └── src/
 │           ├── main.rs
 │           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, doctor, hook, agent-exec, run-checks
@@ -255,9 +273,14 @@ input and the output of `vercel list --json` (8.24).
 | `directories` | Platform paths. |
 | `fd-lock` | File lock for the session store. |
 | `rustix` (`fs`) | `bdm result` opens the result file with `openat` and `O_NOFOLLOW` (8.20). `crossterm` uses the same crate. |
+| `rustix` (`process`, `termios`) | `bdm-bridge`: the process group of a check and the mode of the terminal (18). |
 | `tracing`, `tracing-appender` | Logs to a file. |
 | `thiserror` (core), `anyhow` (binary) | Errors. |
 | `insta`, `tempfile` (dev) | Snapshot tests, test directories. |
+
+`beadmux-bridge` uses `ratatui`, `crossterm`, `tokio`, `clap`, `serde`,
+`serde_json`, `toml`, `directories`, `thiserror`, `futures`, `async-trait` and
+`rustix` of this workspace, and `vt100` only in its tests.
 
 ## 6. Domain model
 
@@ -8826,8 +8849,10 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm delegate deliver` (8.21, `crates/beadmux/tests/deliver.rs`): a ready proposal without a remote call, a finding with its fix, stale evidence, a conflict, a check that cannot run, a failed check, a failed publishing that continues with one pull request, reject, escalation, takeover, the refusal of each recovery command, and the start text. | The binary with temporary git repositories and a fake `bd`, `gh`, `ssh`, `tmux` and agent. Three live tests use a private tmux server. No network. |
 | Unit | The queue (8.30): writers at the same time, the approval, the stage, the callers of each change, the version, the refused beads and the wait reasons. | Temporary directories. No tmux. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
+| Unit | `bdm-bridge` (18): the targets, the counts, the checks of the overview, the keys and the screen. | A fake `Transport` with the tokio clock paused, and snapshots. |
+| Integration | `bdm-bridge` (18): both transports, and the binary in a pseudoterminal from an unrelated directory, with healthy targets next to unavailable ones. | A fake `orb` and a fake `ssh` that run the command in a temporary guest with a fake `bdm`. Stubs of `bdm`, `bd`, `git`, `gh`, `tmux`, the agent CLIs and `sh` on the `PATH` of the host record each run, and no run is permitted. The live checks are in `docs/bridge.md`. |
 
-The tests never start the real `claude` or the real `vercel`, and never
+The tests never start the real `claude`, `vercel`, `orb` or `ssh`, and never
 show a real desktop notification. The tests of the conversation history
 never read a real conversation file.
 
@@ -9114,3 +9139,52 @@ without changes (principle 4).
   [`docs/cli-reference/dep.md`](https://github.com/gastownhall/beads/blob/main/docs/cli-reference/dep.md).
 - beads events journal:
   [`docs/cli-reference/events.md`](https://github.com/gastownhall/beads/blob/main/docs/cli-reference/events.md).
+
+## 18. The bridge to the VMs
+
+`bdm-bridge` (crate `beadmux-bridge`) selects a project on the host and runs
+`bdm` inside its VM. [docs/bridge.md](docs/bridge.md) gives its use, its
+limits and the open live checks.
+
+```
+        host                                   guest
+ terminal ── bdm-bridge ──┬── orb run ──┬── bdm ls --json      (a check)
+                          └── ssh ──────┼── bdm ── tmux server (Enter)
+                                        └── the login shell    (t)
+```
+
+- **Independent of `bdm`.** The bridge does not use `beadmux-core`, does not
+  look for a workspace and does not read a repository. `bdm` and its crates
+  know nothing about VMs. The interface is the command `bdm` and the field
+  `status` of `bdm ls --json`. A new status counts as `unknown`.
+- **No project command on the host.** The trait `Transport` has only two
+  operations: `status`, and `open` for `bdm` or a shell. `HostTools` starts
+  only `orb` and `ssh`. There is no local fallback.
+- **The directory is data.** `guest.rs` has fixed scripts. The directory is an
+  argument of `sh` in the guest, and only the guest expands `~/`. The script
+  stops when `cd` fails. Its exit codes tell a missing directory (97), a
+  missing `bdm` (98) and a failure of `bdm` (100 to 120) from a failure of the
+  connection.
+- **A check is bounded.** It has no terminal and no input, 10 seconds and
+  1 MiB of output. Its end or its cancel kills its process group. For
+  OrbStack, `orb status` and `orb list --format json` come before `orb run`,
+  because `orb run` can start a stopped machine.
+- **The checks belong to the event loop.** `Overview` has no task. Each target
+  has at most one check, and at most 8 run at the same time. The next check
+  starts 15 seconds after the last one. A failure keeps the last good counts
+  and marks them as old.
+- **One owner of the terminal.** Before `open`, the bridge cancels the checks
+  and restores the original mode and the normal screen. It reads no input
+  until the guest program ends. Then it ends each terminal mode that a lost
+  program can leave on, drops the late input, and shows the same row again.
+  A failure stays on the normal screen until `Enter`. The bridge reads its
+  keys one byte at a time, because the reader of `crossterm` can take bytes
+  for the guest.
+- **Few things pass to the guest.** The tools get only a short list of
+  variables and start in `/`. The options of `ssh` turn off each forwarding.
+  The verification of the host key stays as the user configured it.
+- **Safe text.** A reason on the overview is a text of the bridge, never the
+  output of the guest.
+
+The calls of `orb` come from the documentation of OrbStack and from other
+projects. No run on a Mac confirmed them.
