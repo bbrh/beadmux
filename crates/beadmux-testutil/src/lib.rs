@@ -32,7 +32,9 @@ pub fn fake_bwrap(dir: &Path) -> PathBuf {
     path
 }
 
-/// The content of [`fake_tmux`]. `@DIR@` is its directory.
+/// The content of [`fake_tmux`]. `@DIR@` is its directory. The process id of
+/// each pane is above the largest one of Linux (4194304) and macOS (99999), so
+/// no pane is an ancestor of a test. Process 1 would be one on macOS.
 const FAKE_TMUX: &str = r#"#!/bin/sh
 dir='@DIR@'
 if [ "$1" = -V ]; then echo 'tmux 3.5a'; exit 0; fi
@@ -59,7 +61,7 @@ case "$*" in
     name=$(basename "$file" .pane)
     dead=0
     if [ -f "$dir/$name.dead" ]; then dead=1; fi
-    echo "pane|~|$name|~|%$name|~|$dead|~||~||~|0|~|1|~|80|~|24|~|$(cat "$file")"
+    echo "pane|~|$name|~|%$name|~|$dead|~||~||~|0|~|9999999|~|80|~|24|~|$(cat "$file")"
     time=$(date +%s)
     if [ -f "$dir/$name.silent" ]; then time=$((time - $(cat "$dir/$name.silent"))); fi
     echo "activity|~|%$name|~|$time"
