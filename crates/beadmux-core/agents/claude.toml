@@ -267,6 +267,13 @@ contains_any = [
   "do you trust the files in this folder",
 ]
 
+# The key line at the end of other dialogs, for example of a menu that a
+# slash command opened. An idle pane has the mode line there.
+[[pane_rules]]
+status = "waiting"
+contains_any = ["enter to confirm", "esc to cancel", "esc to exit"]
+last_lines = 1
+
 [[pane_rules]]
 status = "idle"
 contains_any = ["? for shortcuts", "shift+tab to cycle"]

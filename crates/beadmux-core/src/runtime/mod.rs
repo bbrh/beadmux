@@ -104,6 +104,7 @@ use crate::agent::root_lock::{
 use crate::agent::sandbox::{
     BdServer, SandboxInput, SandboxRules, home_dir, program_read_paths, socket_paths,
 };
+use crate::agent::status::shows_dialog;
 use crate::agent::title::custom_name;
 use crate::delegate::deliver::{CheckRequest, proposal_branch};
 use crate::error::{CoreError, io_err};
@@ -147,6 +148,14 @@ pub const DEFAULT_MONITOR_INTERVAL: Duration = Duration::from_secs(1);
 /// 300 ms is the old Codex value of the removed setting
 /// `send_enter_delay_ms`, and the largest one.
 const SEND_ENTER_DELAY: Duration = Duration::from_millis(300);
+
+/// How long a send waits for another send to the same session. A holder
+/// needs [`IDLE_SETTLE`], a few tmux calls and [`SEND_ENTER_DELAY`].
+const SEND_LOCK_LIMIT: Duration = Duration::from_secs(20);
+
+/// The time between two status checks of a send that comes soon after
+/// another send.
+const SEND_SETTLE_POLL: Duration = Duration::from_millis(200);
 
 /// The time between two worktree checks without a wake signal. The TUI
 /// reads the git data of the project summary at the same interval.
@@ -2096,18 +2105,65 @@ impl Runtime {
     ///    [`CoreError::SessionNotIdle`], and the pane gets no key. A name that
     ///    is not an agent session, for example a terminal, gives
     ///    [`CoreError::UnknownSession`].
-    /// 3. The text without the whitespace at its end goes to the pane as one
+    /// 3. The send takes the send lock of the session, so two sends, also of
+    ///    two processes, run one after the other. After 20 seconds, the wait
+    ///    ends with [`CoreError::SendInProgress`].
+    /// 4. Under the lock, it reads the status again. The status can stay
+    ///    `Idle` for a short time after a send. Thus the status must stay
+    ///    `Idle` until 5 seconds ([`IDLE_SETTLE`]) after the last send.
+    /// 5. A pane capture must show no dialog ([`shows_dialog`]). The status of
+    ///    an agent with hooks does not show a dialog that sends no hook. A
+    ///    dialog gives [`CoreError::SessionNotIdle`] with `Waiting`.
+    /// 6. The text without the whitespace at its end goes to the pane as one
     ///    paste ([`Runtime::paste`]). After 300 ms, `Enter` follows
     ///    ([`Runtime::send_keys`]). A line break at the end of the paste
     ///    would give an empty last line in the input of the agent.
     ///
-    /// The status check and the paste are two steps. The agent can open a
+    /// The checks and the paste are different steps. The agent can open a
     /// dialog between them, and then the paste and `Enter` go to the
     /// dialog. The caller check of a helper session is a task of the caller
     /// ([`Runtime::check_caller`]).
     pub async fn send_prompt(&self, name: &str, text: &str) -> Result<()> {
         check_send_prompt(text)?;
         let text = text.trim_end();
+        self.idle_session(name).await?;
+        let path = self.inner.paths.session_send_lock_file(name);
+        let lock = blocking(move || locks::lock_send(&path, SEND_LOCK_LIMIT)).await?;
+        let mut lock = lock.ok_or_else(|| CoreError::SendInProgress {
+            name: name.to_owned(),
+            seconds: SEND_LOCK_LIMIT.as_secs(),
+        })?;
+        let session = loop {
+            let session = self.idle_session(name).await?;
+            let rest = settle_rest(lock.last_send(), Utc::now());
+            if rest.is_zero() {
+                break session;
+            }
+            tokio::time::sleep(rest.min(SEND_SETTLE_POLL)).await;
+        };
+        if let Some(def) = self.inner.agents.get(&session.agent) {
+            let pane = self.capture(name, CaptureRequest::default()).await?;
+            if shows_dialog(def, &pane) {
+                return Err(CoreError::SessionNotIdle {
+                    name: name.to_owned(),
+                    status: AgentStatus::Waiting,
+                });
+            }
+        }
+        // The time goes to the file before the paste: when the write fails,
+        // the pane got no key.
+        let _lock = blocking(move || {
+            lock.record_send(Utc::now())?;
+            Ok(lock)
+        })
+        .await?;
+        self.paste(name, text).await?;
+        tokio::time::sleep(SEND_ENTER_DELAY).await;
+        self.send_keys(name, &["Enter"]).await
+    }
+
+    /// The session `name` after one monitor tick, when its status is `Idle`.
+    async fn idle_session(&self, name: &str) -> Result<AgentSession> {
         self.refresh().await?;
         let view = self
             .view(name)
@@ -2118,9 +2174,7 @@ impl Runtime {
                 status: view.status,
             });
         }
-        self.paste(name, text).await?;
-        tokio::time::sleep(SEND_ENTER_DELAY).await;
-        self.send_keys(name, &["Enter"]).await
+        Ok(view.session)
     }
 
     /// Captures the pane of a session or of a terminal.
@@ -3076,6 +3130,14 @@ async fn release_name(lock: locks::NameLock) {
     }
 }
 
+/// How long the status must still stay `Idle` before a send at `now`. A last
+/// send in the future comes from a clock change and does not count.
+fn settle_rest(last_send: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Duration {
+    last_send
+        .and_then(|at| (now - at).to_std().ok())
+        .map_or(Duration::ZERO, |age| IDLE_SETTLE.saturating_sub(age))
+}
+
 fn path_text(path: &Path) -> Result<String> {
     path.to_str()
         .map(str::to_owned)
@@ -3462,6 +3524,18 @@ mod tests {
                  remove, pull-root, set (with a change)"
             );
         }
+    }
+
+    #[test]
+    fn a_send_waits_until_the_last_send_settled() {
+        let now = Utc::now();
+        let rest = |age: i64| settle_rest(Some(now - chrono::TimeDelta::seconds(age)), now);
+        assert_eq!(settle_rest(None, now), Duration::ZERO);
+        assert_eq!(rest(0), IDLE_SETTLE);
+        assert_eq!(rest(2), IDLE_SETTLE - Duration::from_secs(2));
+        assert_eq!(rest(5), Duration::ZERO);
+        assert_eq!(rest(60), Duration::ZERO);
+        assert_eq!(rest(-60), Duration::ZERO);
     }
 
     #[test]

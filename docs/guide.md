@@ -1527,5 +1527,16 @@ printf 'Fix the second finding, then run the tests.\n' > answer.md
 bdm send bdm-root-myapp-2 --file answer.md --wait --json
 ```
 
-The status check and the paste are two steps. When the agent opens a
-dialog between them, the text and `Enter` go to the dialog.
+Before the paste, `bdm` also reads the pane. When it finds a dialog that
+the status does not show yet, for example a menu that you opened with a
+slash command, the send fails with the status waiting.
+
+One send to a session runs at a time. A second `bdm send` waits for the
+first one, at most 20 seconds. It then usually fails with the status
+running, because the agent works on the first prompt. After a send, the next
+send to the same session waits until 5 seconds passed, so that `bdm` sees
+the new status of the agent.
+
+The checks and the paste are different steps. When the agent opens a
+dialog between them, the text and `Enter` go to the dialog. This also
+occurs with a dialog that `bdm` does not know.
