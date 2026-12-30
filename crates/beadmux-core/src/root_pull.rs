@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 use crate::agent::root_lock::check_operator;
 use crate::error::{CoreError, Result, io_err};
+use crate::flock::Flock;
 use crate::fsutil::{atomic_write, blocking, read_optional, remove_optional};
 use crate::paths::Paths;
 use crate::worktree::{pull_ff_only, pull_state};
@@ -100,7 +101,7 @@ struct AnswerFile {
 /// A lock on a file of [`RootPullFiles`]. Drop releases it.
 #[derive(Debug)]
 pub struct RootPullLock {
-    _file: File,
+    _lock: Flock,
 }
 
 /// The request files of one workspace.
@@ -149,7 +150,9 @@ impl RootPullFiles {
             file.try_lock()
         };
         match result {
-            Ok(()) => Ok(Some(RootPullLock { _file: file })),
+            Ok(()) => Ok(Some(RootPullLock {
+                _lock: Flock::new(file),
+            })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(err)) => Err(io_err("lock", path)(err)),
         }
@@ -160,6 +163,11 @@ impl RootPullFiles {
     /// the TUI must try again. It blocks the thread.
     pub fn announce_tui(&self) -> Result<Option<RootPullLock>> {
         self.try_lock("tui.lock", true)
+    }
+
+    /// True when a TUI runs.
+    pub(crate) fn is_tui_open(&self) -> Result<bool> {
+        Ok(self.try_lock("tui.lock", false)?.is_none())
     }
 
     /// Writes a request and waits for the answer of the operator, at most
@@ -176,7 +184,7 @@ impl RootPullFiles {
         };
         let id = request.id;
         let _lock = blocking(move || {
-            if files.try_lock("tui.lock", false)?.is_some() {
+            if !files.is_tui_open()? {
                 return Err(CoreError::RootPull(format!(
                     "no TUI of bdm runs for this project, so nobody can approve the request. Ask \
                      the operator to open bdm, or to run git pull --ff-only in {}",

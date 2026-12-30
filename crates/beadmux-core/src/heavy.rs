@@ -25,6 +25,7 @@ use rustix::io::{Errno, FdFlags, fcntl_setfd};
 
 use crate::config::{Config, ConfigOverrides, HeavyConfig};
 use crate::error::{CoreError, Result, io_err};
+use crate::flock::Flock;
 use crate::fsutil::{read_optional, write_json};
 use crate::memory::FreeMemory;
 use crate::paths::Paths;
@@ -178,7 +179,7 @@ pub struct Waiter<M> {
     memory: M,
     begin: Instant,
     longest: Duration,
-    slot: Option<File>,
+    slot: Option<Flock>,
     last: Option<Held>,
 }
 
@@ -209,15 +210,15 @@ impl<M: FnMut() -> Option<FreeMemory>> Waiter<M> {
             None => Held::Busy {
                 slots: self.limits.slots,
             },
-            Some(file) => match self.memory_problem() {
+            Some(lock) => match self.memory_problem() {
                 None => {
                     return Ok(Step::Ready(Slot {
-                        file,
+                        lock,
                         limits: self.limits.clone(),
                     }));
                 }
                 Some(held) => {
-                    self.slot = Some(file);
+                    self.slot = Some(lock);
                     held
                 }
             },
@@ -247,13 +248,13 @@ impl<M: FnMut() -> Option<FreeMemory>> Waiter<M> {
 }
 
 /// Takes the first free slot.
-fn take(dir: &Path, slots: u8) -> Result<Option<File>> {
+fn take(dir: &Path, slots: u8) -> Result<Option<Flock>> {
     for number in 0..slots {
         let path = slot_file(dir, number);
         // Read access is sufficient for the lock.
         let file = File::open(&path).map_err(io_err("open", &path))?;
         match flock(&file, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => return Ok(Some(file)),
+            Ok(()) => return Ok(Some(Flock::new(file))),
             Err(Errno::WOULDBLOCK | Errno::INTR) => {}
             Err(error) => return Err(io_err("lock", &path)(error.into())),
         }
@@ -261,10 +262,11 @@ fn take(dir: &Path, slots: u8) -> Result<Option<File>> {
     Ok(None)
 }
 
-/// A slot of the machine. The drop releases it when no child has it.
+/// A slot of the machine. The drop releases it. After [`Slot::spawn`], the drop
+/// leaves it to the command.
 #[derive(Debug)]
 pub struct Slot {
-    file: File,
+    lock: Flock,
     limits: HeavyConfig,
 }
 
@@ -272,7 +274,7 @@ impl Slot {
     /// Starts `command` in the slot. The command and its children keep the
     /// slot until the last of them ends. The command gets the number of cargo
     /// jobs and of test threads, unless the environment has them.
-    pub fn spawn(&self, command: &mut Command) -> io::Result<Child> {
+    pub fn spawn(&mut self, command: &mut Command) -> io::Result<Child> {
         command.env(SLOT_ENV, "1");
         for (name, value) in [
             (JOBS_ENV, self.limits.cargo_jobs),
@@ -284,10 +286,13 @@ impl Slot {
         }
         #[cfg(target_os = "linux")]
         prefer_as_oom_victim();
-        fcntl_setfd(&self.file, FdFlags::empty())?;
+        fcntl_setfd(&self.lock, FdFlags::empty())?;
         let child = command.spawn();
+        if child.is_ok() {
+            self.lock.leave_to_children();
+        }
         // A later child, for example a `git` of `bdm`, must not get the slot.
-        fcntl_setfd(&self.file, FdFlags::CLOEXEC)?;
+        fcntl_setfd(&self.lock, FdFlags::CLOEXEC)?;
         child
     }
 }

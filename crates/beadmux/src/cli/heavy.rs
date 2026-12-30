@@ -48,7 +48,7 @@ async fn run_in_slot(
 ) -> anyhow::Result<ExitCode> {
     let mut signals = Signals::new()?;
     // The outer `bdm heavy` or `bdm run-checks` has the slot for this command.
-    let slot = if heavy::in_slot() {
+    let mut slot = if heavy::in_slot() {
         None
     } else {
         match wait_for_slot(&mut signals).await? {
@@ -66,7 +66,7 @@ async fn run_in_slot(
     if std::io::stdin().is_terminal() {
         child.stdin(Stdio::null());
     }
-    let started = match &slot {
+    let started = match &mut slot {
         Some(slot) => slot.spawn(&mut child),
         None => child.spawn(),
     };

@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 use super::{DelegateError, Result};
 use crate::error::{CoreError, io_err};
+use crate::flock::Flock;
 use crate::fsutil::{read_optional, write_json};
 use crate::paths::Paths;
 use crate::session::model::AgentSession;
@@ -757,18 +758,7 @@ pub struct NewRun {
 /// An exclusive lock on the steps of one run. Drop releases the lock.
 #[derive(Debug)]
 pub struct StepLock {
-    file: File,
-}
-
-impl Drop for StepLock {
-    fn drop(&mut self) {
-        // A child process that this process starts now has a copy of the
-        // descriptor until its exec, so the close alone releases the lock too
-        // late.
-        if let Err(error) = self.file.unlock() {
-            tracing::warn!(%error, "cannot unlock the steps of a run");
-        }
-    }
+    _lock: Flock,
 }
 
 /// The run records of one workspace.
@@ -981,8 +971,8 @@ impl RunStore {
     /// its end. [`RunStore::update`] uses a different lock, so the holder
     /// can call it.
     pub fn lock_steps(&self, id: &str) -> Result<StepLock> {
-        let file = lock(&self.run_dir(id)?.join(STEP_LOCK))?;
-        Ok(StepLock { file })
+        let lock = lock(&self.run_dir(id)?.join(STEP_LOCK))?;
+        Ok(StepLock { _lock: lock })
     }
 
     /// Returns true when a process holds the step lock of the run `id`
@@ -1122,8 +1112,8 @@ pub(crate) fn write_record<T: Serialize>(path: &Path, record: &T) -> Result<()> 
 }
 
 /// Waits for an exclusive lock on the file `path`. Makes the file and its
-/// directory. Close of the file releases the lock.
-pub(crate) fn lock(path: &Path) -> Result<File> {
+/// directory. Drop releases the lock.
+pub(crate) fn lock(path: &Path) -> Result<Flock> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(io_err("create directory", dir))?;
     }
@@ -1135,7 +1125,7 @@ pub(crate) fn lock(path: &Path) -> Result<File> {
         .map_err(io_err("open", path))?;
     loop {
         match file.lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(Flock::new(file)),
             Err(err) if err.kind() == ErrorKind::Interrupted => {}
             Err(err) => return Err(io_err("lock", path)(err).into()),
         }
