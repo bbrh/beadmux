@@ -92,8 +92,13 @@ impl<'a> JsonRoom<'a> {
     }
 }
 
+/// The used slots of the machine and their recommended number.
+pub(crate) fn used_text(room: &Room) -> String {
+    format!("Agent slots: {} of {} in use", room.used(), room.limit)
+}
+
 fn render_text(room: &Room) -> String {
-    let mut out = format!("Agent slots: {} of {} in use", room.used(), room.limit);
+    let mut out = used_text(room);
     if room.starting > 0 {
         let _ = write!(out, ", {} of them start now", room.starting);
     }

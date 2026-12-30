@@ -6,11 +6,10 @@ use std::process::ExitCode;
 
 use anyhow::Context as _;
 use beadmux_beads::{Bead, BeadId};
-use beadmux_core::agent::root_lock::check_operator;
 use beadmux_core::decisions::{clean_line, escape_json};
 use beadmux_core::delegate::StepCaller;
 use beadmux_core::queue::{
-    self, Adder, ConfirmedStage, QueueEntry, QueueRecord, QueueStore, WaitReason, all_reasons,
+    Adder, ConfirmedStage, QueueEntry, QueueRecord, QueueStore, WaitReason, all_reasons,
 };
 use beadmux_core::runtime::{Runtime, StartOptions};
 use beadmux_core::slots::Full;
@@ -23,6 +22,7 @@ use super::agent::{caller, with_promotion};
 use super::ls::aligned;
 use crate::context::AppContext;
 use crate::delegate::Delegation;
+use crate::queue_ops::{QueueOps, live_session, no_stage_text};
 
 /// The commands of `bdm queue`.
 #[derive(Debug, Subcommand)]
@@ -80,32 +80,26 @@ pub async fn run(ctx: &AppContext, command: QueueCommand) -> anyhow::Result<Exit
     let store = QueueStore::for_workspace(&ctx.paths, &ctx.workspace.path);
     match command {
         QueueCommand::List { json } => list(ctx, &store, json).await?,
-        QueueCommand::Add { bead, agent } => add(ctx, &store, bead, agent).await?,
+        QueueCommand::Add { bead, agent } => add(ctx, bead, agent).await?,
         QueueCommand::Move { bead, position } => {
-            let caller = caller_of(ctx, queue::MOVE).await?;
             let index = usize::try_from(position)?;
-            let id = bead.clone();
-            let position = store.run(move |s| s.move_to(&caller, &id, index)).await?;
+            let position = ops(ctx)?.move_to(&bead, index).await?;
             println!("Moved {bead} to position {position}.");
         }
         QueueCommand::Remove { bead } => {
-            let caller = caller_of(ctx, "remove a bead from the queue").await?;
-            let id = bead.clone();
-            store.run(move |s| s.remove(&caller, &id)).await?;
+            ops(ctx)?.remove(&bead).await?;
             println!("Removed {bead} from the queue.");
         }
-        QueueCommand::Approve { beads } => return approve_all(ctx, &store, &beads).await,
+        QueueCommand::Approve { beads } => return approve_all(ctx, &beads).await,
         QueueCommand::Pause => {
-            let caller = caller_of(ctx, queue::PAUSE).await?;
-            let changed = store.run(move |s| s.set_paused(&caller, true)).await?;
+            let changed = ops(ctx)?.set_paused(true).await?;
             if changed {
                 ctx.usage.record(Feature::QueuePause);
             }
             println!("The queue {} paused.", if changed { "is" } else { "was" });
         }
         QueueCommand::Resume => {
-            let caller = caller_of(ctx, queue::RESUME).await?;
-            let changed = store.run(move |s| s.set_paused(&caller, false)).await?;
+            let changed = ops(ctx)?.set_paused(false).await?;
             if changed {
                 ctx.usage.record(Feature::QueueResume);
             }
@@ -120,52 +114,22 @@ pub async fn run(ctx: &AppContext, command: QueueCommand) -> anyhow::Result<Exit
     Ok(ExitCode::SUCCESS)
 }
 
-/// The caller of a change of the queue, with the rule of `bdm delegate`
-/// ([`Delegation::caller_of`]). `what` names the change.
-///
-/// Without the runtime, `bdm` cannot look for the agent pane, for example
-/// when it cannot read the session records. Then nobody is proven to be the
-/// operator, and the command stops.
-async fn caller_of(ctx: &AppContext, what: &'static str) -> anyhow::Result<StepCaller> {
-    ctx.require_runtime()
+/// The changes of the queue by this process. Without the runtime, for example
+/// when `bdm` cannot read the session records, the command stops.
+fn ops(ctx: &AppContext) -> anyhow::Result<QueueOps<'_>> {
+    let runtime = ctx
+        .require_runtime()
         .context("cannot find the caller of this command")?;
-    let caller = Delegation::of(ctx, caller()).caller_of(None).await?;
-    if caller == StepCaller::Operator {
-        check_operator(&ctx.project_root, None, what).await?;
-    }
-    Ok(caller)
+    Ok(QueueOps::new(Delegation::of(ctx, caller()), runtime))
 }
 
-async fn add(
-    ctx: &AppContext,
-    store: &QueueStore,
-    id: String,
-    agent: Option<String>,
-) -> anyhow::Result<()> {
-    let caller = caller_of(ctx, "add a bead to the queue").await?;
-    let runtime = ctx.require_runtime()?;
-    let record = match &caller {
-        StepCaller::Session(session) => runtime.find_session(&session.name),
-        _ => None,
-    };
-    let added_by = Adder::of(&caller, record.as_ref().map(|view| &view.session))?;
-    if agent.is_some() {
-        runtime.check_bead_start(agent.as_deref(), None, None)?;
-    }
-    let bead_id = BeadId::from(id.as_str());
-    let found = ctx.beads.list_some(std::slice::from_ref(&bead_id)).await;
-    let found = found.with_context(|| format!("cannot read the bead {id}"))?;
-    let bead = found.iter().find(|bead| bead.id == bead_id);
-    queue::check_bead(&id, bead, live_session(runtime, &id).as_deref())?;
-    // Before the question. The store checks it again with its lock.
-    store.run(QueueStore::load).await?.check_new(&id)?;
-
-    let waits = added_by != Adder::Operator;
-    let confirmed = confirm_stage(ctx, runtime, &bead_id, &caller).await;
-    let bead = id.clone();
-    let position = store
-        .run(move |s| s.add(added_by, &bead, agent, confirmed, Utc::now()))
-        .await?;
+async fn add(ctx: &AppContext, id: String, agent: Option<String>) -> anyhow::Result<()> {
+    let ops = ops(ctx)?;
+    let new = ops.check_add(&id, agent).await?;
+    let waits = new.waits();
+    let bead = BeadId::from(id.as_str());
+    let confirmed = confirm_stage(ctx, ops.runtime(), &bead, &new.caller).await;
+    let position = ops.add(new, confirmed).await?;
     println!("Added {id} to the queue at position {position}.");
     if waits {
         println!("It waits for the approval of the operator: bdm queue approve {id}");
@@ -175,20 +139,16 @@ async fn add(
 
 /// Approves each entry with its own question. An entry that bdm cannot approve
 /// does not stop the others.
-async fn approve_all(
-    ctx: &AppContext,
-    store: &QueueStore,
-    beads: &[String],
-) -> anyhow::Result<ExitCode> {
+async fn approve_all(ctx: &AppContext, beads: &[String]) -> anyhow::Result<ExitCode> {
     if let [bead] = beads {
-        approve(ctx, store, bead).await?;
+        approve(ctx, bead).await?;
         ctx.usage.record(Feature::QueueApprove);
         return Ok(ExitCode::SUCCESS);
     }
     let mut code = ExitCode::SUCCESS;
     let mut approved = false;
     for bead in beads {
-        match approve(ctx, store, bead).await {
+        match approve(ctx, bead).await {
             Ok(()) => approved = true,
             Err(error) => {
                 eprintln!("bdm: {error:#}");
@@ -203,24 +163,18 @@ async fn approve_all(
     Ok(code)
 }
 
-async fn approve(ctx: &AppContext, store: &QueueStore, id: &str) -> anyhow::Result<()> {
-    let caller = caller_of(ctx, queue::APPROVE).await?;
-    caller.check_operator(queue::APPROVE)?;
-    let runtime = ctx.require_runtime()?;
-    let seen = store.run(QueueStore::load).await?.entry(id)?.clone();
-    if seen.approved_at.is_some() {
-        return Err(queue::QueueError::Approved(id.to_owned()).into());
-    }
+async fn approve(ctx: &AppContext, id: &str) -> anyhow::Result<()> {
+    let ops = ops(ctx)?;
+    let caller = ops.check_approve().await?;
+    let seen = ops.entry_to_approve(id).await?;
     // The operator sees the choices of the agent before the question.
     println!(
         "{id}: added by {}, agent {}.",
         adder_text(&seen.added_by),
         agent_text(&seen)
     );
-    let confirmed = confirm_stage(ctx, runtime, &BeadId::from(id), &caller).await;
-    store
-        .run(move |s| s.approve(&caller, &seen, confirmed, Utc::now()))
-        .await?;
+    let confirmed = confirm_stage(ctx, ops.runtime(), &BeadId::from(id), &caller).await;
+    ops.approve(caller, seen, confirmed).await?;
     println!("Approved {id}.");
     Ok(())
 }
@@ -245,7 +199,7 @@ async fn confirm_stage(
     let options = match with_promotion(ctx, runtime, id, options, true).await {
         Ok(options) => options,
         Err(error) => {
-            eprintln!("warning: the entry of {id} gets the stage none: {error:#}");
+            eprintln!("warning: {}", no_stage_text(id.as_str(), &error));
             return None;
         }
     };
@@ -262,13 +216,6 @@ async fn confirm_stage(
         promotion,
         paths: options.paths,
     })
-}
-
-/// The live agent session of the bead `id`.
-fn live_session(runtime: &Runtime, id: &str) -> Option<String> {
-    let sessions = runtime.bead_sessions(id);
-    let live = sessions.into_iter().find(|view| view.is_live());
-    live.map(|view| view.session.name)
 }
 
 async fn list(ctx: &AppContext, store: &QueueStore, json: bool) -> anyhow::Result<()> {
@@ -390,14 +337,16 @@ fn render_json(paused: bool, rows: &[Row<'_>]) -> serde_json::Result<String> {
     Ok(escape_json(&serde_json::to_string_pretty(&queue)?))
 }
 
-fn adder_text(adder: &Adder) -> &str {
+/// Who added an entry, for the operator.
+pub(crate) fn adder_text(adder: &Adder) -> &str {
     match adder {
         Adder::Operator => "the operator",
         Adder::Session(session) => &session.name,
     }
 }
 
-fn agent_text(entry: &QueueEntry) -> &str {
+/// The agent of an entry, for the operator.
+pub(crate) fn agent_text(entry: &QueueEntry) -> &str {
     entry.agent.as_deref().unwrap_or("default")
 }
 

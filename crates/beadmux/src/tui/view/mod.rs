@@ -8,6 +8,7 @@ mod form;
 mod overlay;
 mod paths;
 mod prs;
+mod queue;
 mod start;
 mod status;
 mod tree;
@@ -210,7 +211,7 @@ fn tree_title(app: &App) -> Line<'static> {
 }
 
 /// Cuts a line to `width` columns.
-fn fit(line: Line<'static>, width: u16) -> Line<'static> {
+pub(super) fn fit(line: Line<'static>, width: u16) -> Line<'static> {
     let width = usize::from(width);
     if line.width() <= width {
         return line;

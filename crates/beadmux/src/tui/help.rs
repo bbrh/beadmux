@@ -412,7 +412,7 @@ mod tests {
             Some(theme::FAINT)
         );
         assert_eq!(build(&app, "stop agent").matches, Some(1));
-        assert_eq!(build(&app, "x").matches, Some(1));
+        assert_eq!(build(&app, "x").matches, Some(2), "Agents and Queue window");
         assert_eq!(build(&app, "  ").matches, None, "spaces are no query");
         let none = build(&app, "zzz");
         assert_eq!((none.matches, none.first_match), (Some(0), None));

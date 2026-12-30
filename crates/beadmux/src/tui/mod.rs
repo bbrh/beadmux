@@ -21,6 +21,7 @@ mod layout;
 mod mark;
 mod markdown;
 mod pr_details;
+mod queue;
 mod screen;
 mod select;
 mod summary;

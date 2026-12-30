@@ -88,7 +88,7 @@ pub fn render(app: &App, inbox: &Inbox, area: Rect, buf: &mut Buffer) -> Option<
 }
 
 /// A horizontal rule of `width` columns.
-fn rule(x: u16, y: u16, width: u16, buf: &mut Buffer) {
+pub(super) fn rule(x: u16, y: u16, width: u16, buf: &mut Buffer) {
     let line = Line::styled("─".repeat(usize::from(width)), theme::border());
     buf.set_line(x, y, &line, width);
 }

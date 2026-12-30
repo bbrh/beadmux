@@ -53,6 +53,7 @@ Press `?` in `bdm` to see and search these keys.
 | `Esc` | Close a dialog. In the tree, one press does the first of these steps that applies: go back to the live end of the agent output, remove all beads from the picked beads, clear the filter |
 | `Y` | Copy the path of the directory of the selected agent or terminal to the clipboard. On a row without an agent or a terminal, copy the path of the project root |
 | `i` | Open the decision inbox: the questions of agents for the operator, and the agent sessions that show a dialog. See [The decision inbox](#the-decision-inbox) |
+| `Q` | Open the queue: the beads that `bdm` starts next. See [The queue window](#the-queue-window) |
 | `B` | Open the browser of the conversation history: the past prompts and the visible replies of the agents in this project. In the list: `j` `k` move, `Enter` opens a conversation, `/` searches, `p` `b` `d` filter by provider, bead and period, `r` reads again, `Esc` closes. In a conversation: `j` `k` select an entry, `]` `[` go to the next or previous exchange, `g` shows the generated text, space and `x` mark entries, `s` opens the share window, `Esc` goes back. The history is off by default (setting `history.enabled`): then the key shows how to turn it on. See [The conversation history](history.md) |
 | `?` | Show all key bindings in groups. Type a key or a word to search: the rows that do not match become gray. A search of one character finds only that key, so `s` and `S` are different. The keys that do nothing on the selected row are gray also without a search. `↑` `↓` `PgUp` `PgDn` scroll, `Ctrl-u` clears the search, `Esc` or `?` closes the help |
 | `q` | Quit after a confirmation (`y` or `Enter`). The agents continue to run |
@@ -99,6 +100,47 @@ rules. The keys of the tree do not work while the inbox is open.
 
 A row of a session that shows a dialog accepts no answer key. Only the
 operator answers a dialog, in the session. `Enter` selects the session.
+
+## The queue window
+
+Press `Q` to open the queue. [guide.md](guide.md#the-queue) gives the rules.
+The window shows the used [agent slots](guide.md#agent-slots) and their
+recommended number, if the queue is paused, and the beads in their order. Each
+bead has its title, its agent, who added it, its promotion stage and the
+reason why it waits. The selected bead shows these texts in full.
+
+Each key does the same as its command, with the same rules for the caller. The
+keys of the tree do not work while the window is open.
+
+| Key | Action | Command |
+| --- | --- | --- |
+| `j` `k` or `↓` `↑`, `g` `G` or `Home` `End` | Select a bead of the queue | |
+| `+` | Add the bead that is selected in the tree, or the picked beads. The form has the agent and the promotion stage | `bdm queue add` |
+| `a` | Approve the entry of an agent. The form has the promotion stage | `bdm queue approve` |
+| `J` `K` or `Shift-↓` `Shift-↑` | Move the bead one place down or up | `bdm queue move` |
+| `x` | Remove the bead from the queue after a confirmation (`y` or `Enter`) | `bdm queue remove` |
+| `p` | Pause the queue, or continue it | `bdm queue pause`, `bdm queue resume` |
+| `Enter` | Close the window and select the bead in the tree | |
+| `R` | Count the agent slots again. The window also counts them each 5 seconds | |
+| `Esc`, `q` or `Q` | Close the window | |
+
+In the form, `Tab` and `↑` `↓` select a field, and `←` `→` or space change its
+value. `Enter` adds or approves the bead. `Esc` or `q` closes the form without
+a change.
+
+- The field `Promote` starts at `none`, as in the start window. Below it, the
+  form shows the route of the stage, the base branch and the expected paths.
+- With picked beads, the form comes for each bead, for example `1 of 3`,
+  because each bead has its own stage. `bdm` adds the beads after the last
+  form. `Esc` in one of the forms adds none of them. `bdm` skips a picked bead
+  that is closed, in the queue or has a live agent, and tells you why.
+- When you press a key while the last change still runs, `bdm` shows a message.
+  Press the key again.
+
+A change by a command or by another `bdm` shows in the window after about one
+second. While the window is closed and beads wait for your approval, the right
+side of the status bar shows their number, for example `Q 2 to approve`. On a
+screen of less than 70 columns, it shows only `Q 2`.
 
 ## The Deployments panel
 

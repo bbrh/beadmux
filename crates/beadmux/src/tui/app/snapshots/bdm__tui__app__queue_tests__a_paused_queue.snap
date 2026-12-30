@@ -1,0 +1,24 @@
+---
+source: crates/beadmux/src/tui/app/queue_tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ─────┬ bdtest-hkd · Epic: auth ──────────────── Agent │ Details ╮"
+"│ ╭ Queue · 1 bead · paused ─────────────────────────────────────────────────────────────────────╮ │"
+"│ │ The queue is paused. p continues it.                                                         │ │"
+"│ │ Agent slots: 1 of 3 in use                                                                   │ │"
+"│ │ ──────────────────────────────────────────────────────────────────────────────────────────── │ │"
+"│ │ › 1 bdtest-k2m.1  Invoice export with a long title that does not fit                         │ │"
+"│ │     agent default · added by the operator · stage none · waits: the queue is paused          │ │"
+"│ │                                                                                              │ │"
+"│ │                                                                                              │ │"
+"│ │                                                                                              │ │"
+"│ │                                                                                              │ │"
+"│ │                                                                                              │ │"
+"│ │                                                                                              │ │"
+"│ │                                                                                              │ │"
+"│ │ ──────────────────────────────────────────────────────────────────────────────────────────── │ │"
+"│ │ + adds bdtest-hkd  Epic: auth                                                                │ │"
+"│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │"
+"├───────────────────────────────────────┴──────────────────────────────────────────────────────────┤"
+"│ a approve  + add  x remove  J K move  p continue  ⏎ bead  j k select  esc close     bd ✓  tmux ✓ │"
+"╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"

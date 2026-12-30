@@ -1,5 +1,5 @@
 //! The status bar: key hints or a message on the left, the number of
-//! picked beads and the tool health on the right.
+//! picked beads, the approvals of the queue and the tool health on the right.
 
 use beadmux_beads::BeadStatus;
 use beadmux_core::WorktreeState;
@@ -12,8 +12,13 @@ use ratatui::text::{Line, Span};
 use crate::context::ToolState;
 use crate::tui::app::{App, BeadForm, FormField, Level, Overlay, StartField};
 use crate::tui::keymap;
+use crate::tui::queue::{FormKind, QueueWindow};
 use crate::tui::text;
 use crate::tui::theme;
+
+/// On a narrower screen, the approvals of the queue show without their words,
+/// so that some hints fit.
+const SHORT_WIDTH: u16 = 70;
 
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
     let health = health(app);
@@ -105,6 +110,7 @@ fn hint_set(app: &App) -> Hints {
             keymap::DECISION_PROMPT_HINTS
         }
         Some(Overlay::Decisions(_)) => keymap::DECISIONS_HINTS,
+        Some(Overlay::Queue(ref window)) => return queue_hints(app, window),
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
         Some(Overlay::StartForm(ref form)) if form.field == StartField::Branch => {
             keymap::START_BRANCH_HINTS
@@ -156,6 +162,24 @@ fn hint_set(app: &App) -> Hints {
         }
     };
     Hints::of(set)
+}
+
+/// The hints of the queue window. `esc` stays also on a narrow screen.
+fn queue_hints(app: &App, window: &QueueWindow) -> Hints {
+    let set = match &window.form {
+        _ if window.removing.is_some() => return Hints::of(keymap::QUEUE_REMOVE_HINTS),
+        Some(form) if matches!(form.kind, FormKind::Add { .. }) => keymap::QUEUE_ADD_HINTS,
+        Some(_) => keymap::QUEUE_APPROVE_HINTS,
+        None => keymap::QUEUE_HINTS,
+    };
+    let mut set = set.to_vec();
+    if app.queue.record.paused
+        && let Some(hint) = set.iter_mut().find(|(key, _)| *key == "p")
+    {
+        hint.1 = "continue";
+    }
+    let last = set.pop();
+    Hints { set, last }
 }
 
 /// The hints of the active field, then the hints of `⏎` and `esc`.
@@ -338,7 +362,8 @@ fn push_hint(spans: &mut Vec<Span<'static>>, (key, label): (String, &str)) {
 }
 
 /// The right side of the status bar: the number of picked beads, when
-/// some beads are picked, then the tool health. An action applies to all
+/// some beads are picked, the number of queue entries that wait for an
+/// approval, then the tool health. An action applies to all
 /// picked beads, also to those that are not on the screen, so the number
 /// shows at all times.
 fn health(app: &App) -> Line<'static> {
@@ -356,6 +381,18 @@ fn health(app: &App) -> Line<'static> {
         let text = format!("{} {picked} picked", theme::PICKED_GLYPH);
         spans.push(Span::styled(text, theme::picked()));
         spans.push(Span::raw("  "));
+    }
+    // The title of the queue window has the number too.
+    let window = matches!(app.overlay, Some(Overlay::Queue(_)));
+    let approvals = app.queue.approvals();
+    if approvals > 0 && !window {
+        spans.push(Span::styled("Q", theme::accent()));
+        let text = if app.screen.width < SHORT_WIDTH {
+            format!(" {approvals}  ")
+        } else {
+            format!(" {approvals} to approve  ")
+        };
+        spans.push(Span::styled(text, theme::work()));
     }
     spans.extend([
         Span::styled("bd ", theme::dim()),

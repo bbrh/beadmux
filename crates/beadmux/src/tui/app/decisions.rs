@@ -297,7 +297,7 @@ impl App {
     }
 
     /// Selects a bead in the tree and shows its details.
-    fn open_bead(&mut self, id: &BeadId) -> bool {
+    pub(super) fn open_bead(&mut self, id: &BeadId) -> bool {
         if !self.show_bead(id) {
             return false;
         }

@@ -348,6 +348,8 @@ pub enum Msg {
     /// An answer to a request of the browser of the conversation history
     /// (8.23).
     History(Box<crate::tui::history::Event>),
+    /// The queue changed, or the answer to a [`Cmd::Queue`] (8.30).
+    Queue(Box<crate::tui::queue::Event>),
 }
 
 /// A command for the executor.
@@ -357,6 +359,8 @@ pub enum Cmd {
     Bell,
     /// A request of the browser of the conversation history (8.23).
     History(crate::tui::history::Request),
+    /// A request of the queue window (8.30).
+    Queue(crate::tui::queue::Request),
     /// Copies `text` to the system clipboard (ARCHITECTURE 9.9). `label`
     /// names the text in the message, for example `2 lines`. A copy is a use
     /// of `feature`. The main loop runs it, because it can need the terminal.
@@ -1121,6 +1125,8 @@ pub enum Overlay {
     Decisions(Box<Inbox>),
     /// The browser of the conversation history (`B`, 8.23).
     History(Box<crate::tui::history::Browser>),
+    /// The queue window (`Q`, 8.30).
+    Queue(Box<crate::tui::queue::QueueWindow>),
 }
 
 /// The session of the base branch menu (`u`), and the base branches when
@@ -1383,6 +1389,8 @@ pub struct App {
     /// The deployments of the project, for the Deployments row, and the
     /// focus on the Deployments panel.
     pub deployments: DeploymentsState,
+    /// The queue of the beads to start next (8.30).
+    pub queue: crate::tui::queue::QueueState,
     stream: Option<StreamTarget>,
     /// The uses of the features (ARCHITECTURE 8.34).
     uses: usage::Uses,
@@ -1484,6 +1492,7 @@ impl App {
             filter_missing: false,
             activity: ActivityState::default(),
             deployments: DeploymentsState::new(init.deployments),
+            queue: crate::tui::queue::QueueState::default(),
             stream: None,
             uses: usage::Uses::default(),
             dirty: true,
@@ -3332,6 +3341,7 @@ impl App {
             Overlay::Folders(picker) => self.on_folders_key(picker, key),
             Overlay::Paths(window) => self.on_paths_key(window, key, cmds),
             Overlay::Decisions(inbox) => self.on_inbox_key(inbox, key, cmds),
+            Overlay::Queue(window) => self.on_queue_key(window, key, cmds),
             Overlay::Filter(mut input) => match key.code {
                 KeyCode::Esc => {
                     self.filter.query.clear();
@@ -3521,6 +3531,7 @@ impl App {
             KeyCode::Char('E') => self.open_rename(),
             KeyCode::Char('p') => self.open_paths(),
             KeyCode::Char('i') => self.open_inbox(),
+            KeyCode::Char('Q') => self.open_queue(),
             KeyCode::Char('y') => self.copy_id(cmds),
             KeyCode::Char('Y') => self.copy_dir(cmds),
             KeyCode::Enter => self.enter(cmds),
@@ -4891,6 +4902,7 @@ impl App {
         self.sync_diff(cmds);
         self.sync_activity(cmds);
         self.sync_decisions(cmds);
+        self.sync_queue(cmds);
         self.sync_deployments(cmds);
         self.sync_stream(cmds);
     }
@@ -5142,6 +5154,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::AgentStarted { view, warnings } => app.on_started(*view, warnings),
         Msg::ModelsLoaded { agent, result } => app.on_models(&agent, result),
         Msg::History(event) => app.on_history(*event),
+        Msg::Queue(event) => app.on_queue(*event),
         Msg::AgentFailed { bead, error } => app.on_start_failed(vec![(bead, error)]),
         Msg::AgentsFailed { failures } => app.on_start_failed(failures),
         Msg::ReadyLoaded(result) => app.on_ready(result, &mut cmds),
@@ -5257,6 +5270,7 @@ mod history;
 mod paths;
 mod promote;
 mod prs;
+mod queue;
 mod recent;
 mod rename;
 mod root_lock;
@@ -5291,6 +5305,8 @@ mod full_screen_tests;
 mod mouse_tests;
 #[cfg(test)]
 mod pr_tests;
+#[cfg(test)]
+mod queue_tests;
 #[cfg(test)]
 mod recent_tests;
 #[cfg(test)]

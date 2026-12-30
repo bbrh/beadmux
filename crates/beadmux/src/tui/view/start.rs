@@ -7,7 +7,7 @@
 //! beads, the title gives their number, and the window has no terminal and
 //! no branch field.
 
-use beadmux_core::promote::NONE;
+use beadmux_core::promote::{NONE, StartValues};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
@@ -93,7 +93,7 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
                     vec![note],
                 ]
             }
-            StartField::Promote => promotion(form, field),
+            StartField::Promote => promotion(&form.values, form.promote, field),
             StartField::Prompt => {
                 let first = match form.row() {
                     StartRow::Review => "Review prompt",
@@ -272,12 +272,16 @@ fn efforts(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
 /// a line gives the route of the stage, a line the base branch, and a line the
 /// expected paths. Values that are not valid give only the error, and the
 /// window does not start the agent.
-fn promotion(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
+pub(super) fn promotion(
+    values: &Result<StartValues, String>,
+    promote: bool,
+    field: usize,
+) -> Vec<Vec<Span<'static>>> {
     let line = |text: &str, style| {
         let text = text::truncate(text, field);
         vec![Span::styled(text, style)]
     };
-    let values = match &form.values {
+    let values = match values {
         Ok(values) => values,
         Err(error) => return vec![line(error, theme::error())],
     };
@@ -285,7 +289,7 @@ fn promotion(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
     let stage = found
         .filter(|found| !found.is_none())
         .map(|found| found.to.clone());
-    let selected = usize::from(form.promote && stage.is_some());
+    let selected = usize::from(promote && stage.is_some());
     let names = std::iter::once(NONE.to_owned()).chain(stage);
     let mut rows = radio(names, |i| i == selected, field);
     if let Some(found) = found {

@@ -236,6 +236,7 @@ beadmux/
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
 │           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
 │           ├── delegate.rs     # the delegated runs for the CLI and the TUI (8.21); the commands are in cli/delegate.rs, the Delegate window in tui/app/delegate.rs, tui/view/delegate.rs and tui/exec/delegate.rs
+│           ├── queue_ops.rs    # the changes of the queue for `bdm queue` and the queue window (8.30)
 │           ├── queue_starter.rs # the start of the queue entries while the TUI is open (8.30)
 │           ├── usage.rs        # the usage recorder of a process of the operator (8.34)
 │           └── tui/
@@ -250,6 +251,7 @@ beadmux/
 │               ├── diff.rs     # the lines of the diff view (8.19); the state is in app/diff.rs, the drawing in view/diff.rs
 │               ├── activity.rs # the Activity panel and its loads (9.15). The keys are in app/activity.rs
 │               ├── decisions.rs # the decision inbox: rows and text (8.22); the keys are in app/decisions.rs, the drawing in view/decisions.rs
+│               ├── queue.rs    # the queue window: the state, the changes and the text (8.30); the keys are in app/queue.rs, the drawing in view/queue.rs
 │               ├── history/    # the browser of the conversation history (8.23): mod.rs (state and keys), view.rs, jobs.rs. The hooks of App are in app/history.rs
 │               ├── deployments.rs # the Deployments row, the panel and its loads (9.16). The keys are in app/deployments.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
@@ -7076,9 +7078,10 @@ the session that added an entry.
 does not know, that is closed, that has a live session or that is in the queue.
 A blocked bead is permitted.
 
-**The callers.** `cli/queue.rs` finds the caller with `Delegation::caller_of`,
-the rule of 8.21: first the agent pane, then `BDM_SESSION`. `QueueStore` checks
-the caller of each change.
+**The callers.** `QueueOps` (`queue_ops.rs`) makes each change, for `bdm queue`
+and for the TUI. It finds the caller with `Delegation::caller_of`, the rule of
+8.21: first the agent pane, then `BDM_SESSION`. `QueueStore` checks the caller
+of each change.
 
 | Command | Operator | Project session without an owner | Other agent session | Unknown name |
 | --- | --- | --- | --- | --- |
@@ -7099,7 +7102,8 @@ the caller of each change.
   agent write the record (8.13).
 
 **The stage.** The operator confirms the promotion stage on the terminal at the
-add or at the approval, with the question of `bdm start` (`with_promotion`).
+add or at the approval, with the question of `bdm start` (`with_promotion`), or in
+the form of the queue window.
 `QueueStore::add` ignores a stage of an agent. Without a confirmation, the entry
 has the stage `none`, and the command gives a warning. This applies to an agent,
 to a command without a terminal, to the answer no, and to a promotion that `bdm`
@@ -7111,6 +7115,33 @@ during the question, the result is `QueueError::Changed` and nothing changes. An
 approved entry gets no second approval: to change its stage, remove it and add
 it again. `bdm queue approve` takes several beads, with one question for each.
 An entry that it cannot approve does not stop the others.
+
+**The window.** `Q` opens `Overlay::Queue` with a `QueueWindow`. `App::queue` is
+the `QueueState`, also while the window is closed.
+
+- The task `queue_records` of the executor reads the record each second and
+  sends `Event::Record` when it changed. Thus a change of another process shows
+  without a restart. When `bdm` cannot read the record, the window keeps the last
+  entries and shows the error.
+- While the window is open, `App::sync_queue` sends `Request::LoadRoom` at the
+  opening, after a new record and each 5 seconds. The answer is
+  `Delegation::room`, the use of the machine that `bdm queue list` shows (8.33).
+- The view calculates the reasons with `all_reasons`, from the beads and the
+  sessions of the `App`.
+- A key gives a `Change`, one for each command. The executor runs it with
+  `run_change` and `QueueOps`, and the answer `Event::Done` has the record after
+  the change. `QueueState::changing` holds the next change until this answer,
+  because a move has a position in the list on the screen.
+- The form (`QueueForm`) replaces the question on the terminal. It shows the
+  values of `App::start_values` and starts at the stage `none`, as the start
+  window (9.5). `QueueOps::check_stage` checks a stage that the operator chose. A
+  stage that a session cannot use gives a warning and the stage `none`.
+- The picked beads give one `Change::Add` after the last form. A bead that `bdm`
+  cannot add does not stop the others.
+- The right side of the status bar shows the entries that wait for the approval
+  (`QueueState::approvals`), but not while the window is open: its title has the
+  number.
+- The window has no mouse target.
 
 **The start.** `queue_starter::Starter` runs in the TUI, one step each 10
 seconds. A TUI that runs in an agent session starts nothing.
@@ -7560,6 +7591,7 @@ pub enum Msg {
     DecisionsLoaded(Result<Vec<Inspection>, String>),
     DecisionDone { feature: Feature, result: Result<String, String> },
     History(Box<crate::tui::history::Event>),
+    Queue(Box<crate::tui::queue::Event>), // the queue changed, or an answer (8.30)
 }
 
 enum Cmd {                               // extract
@@ -7588,6 +7620,7 @@ enum Cmd {                               // extract
     OpenWindow { dir: PathBuf, label: String, mode: WindowMode },
     StopTerminal(String),
     LoadMergedPrs { scope: PrScope, since: NaiveDate }, // Activity (9.15)
+    Queue(crate::tui::queue::Request),   // a count of the slots, or a change of the queue (8.30)
     LoadDeployments,                     // runs `vercel list` in a private directory (8.24, 9.16)
 }
 
@@ -9406,6 +9439,7 @@ escape applies to the system prompt of a project session.
 | Unit | The usage report (8.34, `cli/usage.rs`): ten uses on one day, three uses on three days, a measured zero, an unmeasured feature, a new feature, the order, the ends of the period, the gaps, the conditions, `--unused`, and no measured day. | Temporary directories and a fixed clock. |
 | Integration | The usage counts of the commands (8.34, `crates/beadmux/tests/usage.rs`): successful, failed and cancelled commands, a batch, a long attach, pipes, probes and agents, a save that fails or hangs, the same output with and without the counts, and the content of the file. The report and the reset: a key of the TUI and a command in one row, no change by an agent, a probe, a hook and the report, no project, no program, a fresh install, the collection off, a damaged file and a newer version. | The binary on a pseudoterminal with a fake `bd`, a fake agent and a fake `tmux`. No tmux server. |
 | Unit | The start of the queue entries (8.30, `queue_starter/tests.rs`): an agent that ends, an idle moment, starts of other processes, little memory, a pause, two TUIs, a failed start, a claim of another person, and a crash before and after the start. | A fake `tmux` script that keeps its sessions in files. No agent and no tmux server. |
+| Unit | The queue window (8.30, `tui/app/queue_tests.rs`): snapshots of each state, the form, the approvals in the status bar, a change of another process, each key against the record, and the refused changes. | `TestBackend`, and the fake `tmux` script of the starter. No tmux server. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 | Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |
 | Integration | `bdm heavy` (8.31, `crates/beadmux/tests/heavy.rs`): two projects, a busy slot, too little memory, a killed owner, signals, exit codes, a nested command and a project file with limits. | The binary with commands that only sleep. The need is larger than the memory of each machine. |

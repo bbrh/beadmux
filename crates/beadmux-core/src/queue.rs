@@ -379,8 +379,15 @@ impl std::fmt::Display for WaitReason {
 /// The reasons why `entry` waits. `beads` has all beads of the workspace, and
 /// `live` is the live agent session of the bead. A blocker that `bd` does not
 /// know blocks, as in the tree. An empty list: the bead can start.
-pub fn wait_reasons(entry: &QueueEntry, beads: &[Bead], live: Option<&str>) -> Vec<WaitReason> {
-    let find = |id: &str| beads.iter().find(|bead| bead.id.as_str() == id);
+pub fn wait_reasons<'a>(
+    entry: &QueueEntry,
+    beads: impl IntoIterator<Item = &'a Bead> + Clone,
+    live: Option<&str>,
+) -> Vec<WaitReason> {
+    let find = |id: &str| {
+        let mut all = beads.clone().into_iter();
+        all.find(|bead| bead.id.as_str() == id)
+    };
     let mut reasons = Vec::new();
     if entry.approved_at.is_none() {
         reasons.push(WaitReason::Approval);
@@ -414,9 +421,9 @@ pub fn wait_reasons(entry: &QueueEntry, beads: &[Bead], live: Option<&str>) -> V
 /// All reasons why `entry` waits, for a view: [`wait_reasons`], the last
 /// start, and the use of the machine `full` ([`crate::slots::Room::full`])
 /// when nothing else holds the entry.
-pub fn all_reasons(
+pub fn all_reasons<'a>(
     entry: &QueueEntry,
-    beads: &[Bead],
+    beads: impl IntoIterator<Item = &'a Bead> + Clone,
     live: Option<&str>,
     full: Option<&Full>,
 ) -> Vec<WaitReason> {
