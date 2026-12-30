@@ -190,6 +190,7 @@ sleep 30
         let tmux = beadmux_tmux::Tmux::new(socket.clone()).with_config_file("/dev/null");
         let options = RuntimeOptions {
             tmux_socket: socket,
+            bd: None,
             bdm_exe: PathBuf::from("/usr/local/bin/bdm"),
             project_root: root,
             workspace,

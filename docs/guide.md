@@ -570,7 +570,9 @@ For files that each task can change, for example `Cargo.lock`, use the setting
 - Helper sessions. When the agent of a project session runs `bdm start` or
   `bdm review`, the new session is a helper session, and the project
   session is its owner. `bdm` finds the caller from the
-  tmux pane of the agent, and then from its variable `BDM_SESSION`. A helper session in the project root does not
+  tmux pane of the agent, and then from its variable `BDM_SESSION`. When you start `bdm` with `--socket` or
+  `--bd`, the commands of the agent use the same values (the variables
+  `BDM_SOCKET` and `BDM_BD`). A helper session in the project root does not
   need `--another`. A helper session cannot start sessions: `bdm start` and
   `bdm review` then stop with an error and start nothing. Thus a helper
   session in the project root gets no system prompt with the commands.

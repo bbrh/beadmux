@@ -169,6 +169,9 @@ pub const WORKTREE_INTERVAL: Duration = Duration::from_secs(5);
 pub struct RuntimeOptions {
     /// The tmux socket name (`tmux -L <socket>`).
     pub tmux_socket: String,
+    /// The option `--bd` of this `bdm`, for the `bdm` commands of the agents.
+    /// `None`: they use `beads.bd_path` of the configuration.
+    pub bd: Option<String>,
     /// The absolute path of the `bdm` executable. Hook commands call it.
     pub bdm_exe: PathBuf,
     /// The directory that contains the workspace. Agents start here.
@@ -1567,6 +1570,8 @@ impl Runtime {
             project_root: &workdir,
             workspace: &inner.options.workspace,
             bdm_exe: &inner.options.bdm_exe,
+            tmux_socket: Some(&inner.options.tmux_socket),
+            bd: inner.options.bd.as_deref(),
             mode: LaunchMode::Start,
             sandbox: rules.as_ref(),
             root_lock: root_lock.as_ref(),
@@ -1916,6 +1921,8 @@ impl Runtime {
             project_root: &record.workdir,
             workspace: &inner.options.workspace,
             bdm_exe: &inner.options.bdm_exe,
+            tmux_socket: Some(&inner.options.tmux_socket),
+            bd: inner.options.bd.as_deref(),
             mode: LaunchMode::Resume,
             sandbox: rules.as_ref(),
             root_lock: root_lock.as_ref(),

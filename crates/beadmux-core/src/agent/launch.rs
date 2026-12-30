@@ -122,6 +122,12 @@ use crate::worktree::default_branch;
 pub const BEADS_DIR_ENV: &str = "BEADS_DIR";
 /// The environment variable that gives the `bd` audit trail actor.
 pub const BEADS_ACTOR_ENV: &str = "BEADS_ACTOR";
+/// The tmux socket of the `bdm` that started the agent. `bdm` reads it when
+/// its command line has no `--socket`.
+pub const SOCKET_ENV: &str = "BDM_SOCKET";
+/// The `--bd` option of the `bdm` that started the agent. `bdm` reads it when
+/// its command line has no `--bd`.
+pub const BD_ENV: &str = "BDM_BD";
 /// The timeout of one hook command, in seconds.
 pub const HOOK_TIMEOUT_SECS: u64 = 10;
 /// The hidden subcommand of `bdm` that starts a sandboxed agent.
@@ -191,6 +197,13 @@ pub struct LaunchRequest<'a> {
     /// The absolute path of the `bdm` executable, for the hook commands and
     /// for `{bdm}` in the project system prompt.
     pub bdm_exe: &'a Path,
+    /// The tmux socket for the `bdm` commands of the agent ([`SOCKET_ENV`]).
+    /// A session with a sandbox or a wrapper does not get it: its commands
+    /// cannot use the tmux server.
+    pub tmux_socket: Option<&'a str>,
+    /// The `bd` program for the `bdm` commands of the agent ([`BD_ENV`]), with
+    /// the rule of `tmux_socket`.
+    pub bd: Option<&'a str>,
     /// Start or resume.
     pub mode: LaunchMode,
     /// The sandbox rules of a sandboxed bead session. `None`: no sandbox.
@@ -512,6 +525,11 @@ impl LaunchPlan {
         }
 
         let wrapped = !project && !req.wrapper.is_empty();
+        if sandbox.is_none() && !wrapped {
+            for (name, value) in [(SOCKET_ENV, req.tmux_socket), (BD_ENV, req.bd)] {
+                env.extend(value.map(|value| (name.to_owned(), value.to_owned())));
+            }
+        }
         let bdm_exe = if wrapped {
             let bdm = req.agent_bdm();
             check_wrapper_bdm(bdm, req.project_root, sandbox.map(|(_, rules)| rules))?;
@@ -745,6 +763,8 @@ pub fn check_validation(def: &AgentDef, config: &AgentConfig, sandbox: bool) -> 
         project_root: root,
         workspace: root,
         bdm_exe: root,
+        tmux_socket: None,
+        bd: None,
         mode: LaunchMode::Start,
         sandbox: Some(&SandboxRules::default()),
         root_lock: None,
@@ -1212,6 +1232,8 @@ mod tests {
             project_root: Path::new("/repo"),
             workspace: Path::new("/repo/.beads"),
             bdm_exe: Path::new("/usr/local/bin/bdm"),
+            tmux_socket: None,
+            bd: None,
             mode,
             sandbox: None,
             root_lock: None,
@@ -1300,6 +1322,40 @@ mod tests {
             plan.settings_path,
             Path::new("/data/sessions/bdm-bdtest-hkd_2/settings.json")
         );
+    }
+
+    /// The commands of a session with a sandbox or a wrapper cannot use tmux.
+    #[test]
+    fn only_a_session_that_can_use_tmux_gets_the_socket_and_the_bd() {
+        let def = claude();
+        let config = AgentConfig::default();
+        let paths = Paths::new("/cfg", "/data");
+        let brief = BeadBrief::title_only("Session store");
+        let rules = rules();
+        let wrapper = ["in-vm".to_string()];
+        let vars = |req: &LaunchRequest<'_>| -> Vec<(String, String)> {
+            let env = LaunchPlan::build(req).unwrap().env;
+            let own = |name: &str| [SOCKET_ENV, BD_ENV].contains(&name);
+            env.into_iter().filter(|(name, _)| own(name)).collect()
+        };
+        let mut req = request(&def, &config, &paths, &brief, LaunchMode::Start);
+        assert_eq!(vars(&req), vec![]);
+        req.tmux_socket = Some("work");
+        req.bd = Some("/opt/bd");
+        let both = vec![
+            ("BDM_SOCKET".to_string(), "work".to_string()),
+            ("BDM_BD".to_string(), "/opt/bd".to_string()),
+        ];
+        assert_eq!(vars(&req), both);
+        req.wrapper = &wrapper;
+        assert_eq!(vars(&req), vec![]);
+        // A project session ignores the wrapper and the sandbox.
+        req.sandbox = Some(&rules);
+        req.bead_id = "";
+        assert_eq!(vars(&req), both);
+        req.bead_id = "t-1";
+        req.wrapper = &[];
+        assert_eq!(vars(&req), vec![]);
     }
 
     #[test]
@@ -1420,6 +1476,8 @@ mod tests {
             project_root: Path::new("/repo/.bdm/worktrees/bdm-pr7-repo"),
             workspace: Path::new("/repo/.beads"),
             bdm_exe: Path::new("/usr/local/bin/bdm"),
+            tmux_socket: None,
+            bd: None,
             mode: LaunchMode::Start,
             sandbox: None,
             root_lock: None,
@@ -1567,6 +1625,8 @@ mod tests {
             project_root: Path::new("/repo"),
             workspace: Path::new("/repo/.beads"),
             bdm_exe: Path::new("/usr/local/bin/bdm"),
+            tmux_socket: None,
+            bd: None,
             mode: LaunchMode::Start,
             sandbox: None,
             root_lock: None,
@@ -3110,6 +3170,8 @@ mod tests {
             project_root: Path::new("/repo"),
             workspace: Path::new("/repo/.beads"),
             bdm_exe: Path::new("/bdm"),
+            tmux_socket: None,
+            bd: None,
             mode: LaunchMode::Start,
             sandbox: None,
             root_lock: None,
@@ -3320,6 +3382,8 @@ mod tests {
             project_root: Path::new("/repo"),
             workspace: Path::new("/repo/.beads"),
             bdm_exe: Path::new("/usr/local/bin/bdm"),
+            tmux_socket: None,
+            bd: None,
             mode,
             sandbox: None,
             root_lock: None,
@@ -3679,6 +3743,8 @@ mod tests {
             project_root: dir.path(),
             workspace: dir.path(),
             bdm_exe: Path::new("/bdm"),
+            tmux_socket: None,
+            bd: None,
             mode: LaunchMode::Start,
             sandbox: None,
             root_lock: None,
@@ -3719,6 +3785,8 @@ mod tests {
             project_root: dir.path(),
             workspace: dir.path(),
             bdm_exe: Path::new("/bdm"),
+            tmux_socket: None,
+            bd: None,
             mode: LaunchMode::Start,
             sandbox: Some(&rules),
             root_lock: None,

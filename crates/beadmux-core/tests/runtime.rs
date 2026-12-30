@@ -146,6 +146,7 @@ impl TestEnv {
     fn options(&self, monitor_interval: Duration) -> RuntimeOptions {
         RuntimeOptions {
             tmux_socket: self.socket.clone(),
+            bd: None,
             bdm_exe: PathBuf::from("/usr/local/bin/bdm"),
             project_root: self.root.clone(),
             workspace: self.workspace.clone(),
@@ -530,6 +531,10 @@ async fn start_runs_the_agent_with_the_launch_plan() {
     assert_eq!(Path::new(cwd.trim()), env.root);
     let vars = std::fs::read_to_string(data.join("bdm-t_1.env")).expect("env file");
     assert!(vars.contains("BDM_SESSION=bdm-t_1\n"), "{vars}");
+    assert!(
+        vars.contains(&format!("BDM_SOCKET={}\n", env.socket)),
+        "{vars}"
+    );
     assert!(
         vars.contains(&format!("BEADS_DIR={}\n", env.workspace.display())),
         "{vars}"

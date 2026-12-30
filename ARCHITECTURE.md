@@ -4640,6 +4640,26 @@ sessions gives its name to the next project session. A new session on a bead
 can take the name of an exited helper session on the same bead (8.2), and
 then the old result goes away.
 
+**The options of the commands.** The operator can start `bdm` with `--socket`
+and `--bd`. The commands of the agent must use the same tmux server, or they do
+not find the caller. Thus the launch plan puts two variables in the environment
+of the agent, and `bdm` reads them (`cli::run`):
+
+| Variable | Value | Order |
+| --- | --- | --- |
+| `BDM_SOCKET` | The tmux socket of the session (`RuntimeOptions::tmux_socket`) | `--socket`, `BDM_SOCKET`, `tmux.socket` |
+| `BDM_BD` | The option `--bd` of the `bdm` that starts the agent, with an absolute path (`RuntimeOptions::bd`). Not set without the option. | `--bd`, `BDM_BD`, `beads.bd_path` |
+
+- An empty value counts as not set.
+- The commands of a helper session get the values too.
+- A session with a sandbox (8.13) or a wrapper does not get the variables,
+  because its commands cannot use the tmux server.
+- An agent that runs keeps its values. A resume gives it the values of the `bdm`
+  that resumes it.
+- `--no-sandbox` has no variable. The agent can run longer than the TUI, and a
+  variable would then turn off the sandbox of later sessions without a
+  decision of the operator. The commands of the agent use `agent.sandbox`.
+
 **How `bdm` finds the caller.** `find_caller` (`cli/agent.rs`) gives the caller
 of each command with a caller check. `bdm delegate` and `bdm queue` use the same
 search with more results (8.21):
@@ -10089,7 +10109,7 @@ escape applies to the system prompt of a project session.
 | Integration | The usage counts of the commands (8.34, `crates/beadmux/tests/usage.rs`): successful, failed and cancelled commands, a batch, a long attach, pipes, probes and agents, a save that fails or hangs, the same output with and without the counts, and the content of the file. The report and the reset: a key of the TUI and a command in one row, no change by an agent, a probe, a hook and the report, no project, no program, a fresh install, the collection off, a damaged file and a newer version. | The binary on a pseudoterminal with a fake `bd`, a fake agent and a fake `tmux`. No tmux server. |
 | Unit | The start of the queue entries (8.30, `queue_starter/tests.rs`): an agent that ends, an idle moment, starts of other processes, little memory, a pause, two TUIs, a failed start, a claim of another person, and a crash before and after the start. | A fake `tmux` script that keeps its sessions in files. No agent and no tmux server. |
 | Unit | The queue window (8.30, `tui/app/queue_tests.rs`): snapshots of each state, the form, the approvals in the status bar, a change of another process, each key against the record, and the refused changes. | `TestBackend`, and the fake `tmux` script of the starter. No tmux server. |
-| Integration | The caller checks (8.20, `crates/beadmux/tests/caller.rs`): a helper session and a bead agent that remove or change `BDM_SESSION`, an agent of a different project, a tmux that does not work, and the operator in a shell and in a terminal of `bdm`. | The binary with a fake `bd` script and a fake `tmux` script, as for `bdm queue`. No tmux server. |
+| Integration | The caller checks (8.20, `crates/beadmux/tests/caller.rs`): a helper session and a bead agent that remove or change `BDM_SESSION`, an agent of a different project, a tmux that does not work, `BDM_SOCKET` and `BDM_BD`, and the operator in a shell and in a terminal of `bdm`. | The binary with a fake `bd` script and a fake `tmux` script, as for `bdm queue`. No tmux server. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 | Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |
 | Integration | `bdm heavy` (8.31, `crates/beadmux/tests/heavy.rs`): two projects, a busy slot, too little memory, a killed owner, signals, exit codes, a nested command and a project file with limits. | The binary with commands that only sleep. The need is larger than the memory of each machine. |

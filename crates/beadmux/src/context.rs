@@ -226,9 +226,9 @@ pub struct AppContext {
 pub struct LoadOptions {
     /// The directory where the workspace discovery starts.
     pub dir: PathBuf,
-    /// Overrides `tmux.socket`.
+    /// Overrides `tmux.socket`: `--socket`, else `BDM_SOCKET`.
     pub socket: Option<String>,
-    /// Overrides `beads.bd_path`.
+    /// Overrides `beads.bd_path`: `--bd`, else `BDM_BD`.
     pub bd: Option<String>,
     /// Overrides `agent.default`, for `bdm start --agent`.
     pub agent: Option<String>,
@@ -298,6 +298,10 @@ impl AppContext {
         let runtime = if tools.tmux.is_ok() {
             let options = RuntimeOptions {
                 tmux_socket: config.tmux.socket.clone(),
+                bd: options
+                    .bd
+                    .as_deref()
+                    .map(|bd| bd_for_agents(bd, &options.dir)),
                 bdm_exe: bdm_exe(&mut warnings),
                 project_root: project_root.clone(),
                 workspace: workspace.path.clone(),
@@ -351,6 +355,16 @@ impl AppContext {
             anyhow::anyhow!(reason)
         })
     }
+}
+
+/// The option `--bd` for the agents, which run in other directories. `bd` runs
+/// in `dir`, so a relative path starts there. A name on the `PATH` stays.
+fn bd_for_agents(bd: &str, dir: &Path) -> String {
+    if !bd.contains('/') {
+        return bd.to_owned();
+    }
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    dir.join(bd).to_string_lossy().into_owned()
 }
 
 /// The `bd` settings for a discovery from `dir`.
@@ -535,6 +549,16 @@ mod tests {
             ..options
         };
         assert_eq!(no_sandbox.overrides().sandbox, Some(false));
+    }
+
+    #[test]
+    fn agents_get_an_absolute_path_of_bd() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let of = |bd: &str| bd_for_agents(bd, dir.path());
+        assert_eq!(of("bd"), "bd");
+        assert_eq!(of("/opt/bd"), "/opt/bd");
+        assert_eq!(of("bin/bd"), base.join("bin/bd").display().to_string());
     }
 
     #[tokio::test]

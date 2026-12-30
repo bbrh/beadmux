@@ -2126,6 +2126,7 @@ mod tests {
         let tmux = beadmux_tmux::Tmux::new(socket.clone()).with_config_file("/dev/null");
         let options = beadmux_core::runtime::RuntimeOptions {
             tmux_socket: socket,
+            bd: None,
             bdm_exe: PathBuf::from("/usr/local/bin/bdm"),
             project_root: root,
             workspace: workspace.clone(),
@@ -2278,6 +2279,7 @@ mod tests {
         let socket = format!("bdm-test-{}-exec-usage", std::process::id());
         let options = beadmux_core::runtime::RuntimeOptions {
             tmux_socket: socket.clone(),
+            bd: None,
             bdm_exe: PathBuf::from("/usr/local/bin/bdm"),
             project_root: base.to_path_buf(),
             workspace: workspace.to_path_buf(),
@@ -2401,6 +2403,7 @@ mod tests {
         let tmux = beadmux_tmux::Tmux::new(socket.clone()).with_config_file("/dev/null");
         let options = beadmux_core::runtime::RuntimeOptions {
             tmux_socket: socket,
+            bd: None,
             bdm_exe: PathBuf::from("/usr/local/bin/bdm"),
             project_root: root,
             workspace: workspace.clone(),
