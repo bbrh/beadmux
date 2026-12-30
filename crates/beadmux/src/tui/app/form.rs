@@ -378,11 +378,16 @@ impl BeadForm {
     }
 
     /// Replaces the text of a multi-line field with the text of the editor,
-    /// without the spaces and the line breaks at the end.
-    pub(super) fn set_text(&mut self, field: FormField, text: &str) {
-        if let Some(area) = self.text_mut(field) {
-            *area = TextArea::new(text.trim_end());
-        }
+    /// without the spaces and the line breaks at the end. Returns true when
+    /// the text changed.
+    pub(super) fn set_text(&mut self, field: FormField, text: &str) -> bool {
+        let text = text.trim_end();
+        let Some(area) = self.text_mut(field) else {
+            return false;
+        };
+        let changed = area.value().trim_end() != text;
+        *area = TextArea::new(text);
+        changed
     }
 
     /// Inserts pasted text into the active text field. In a one-line field,
@@ -841,6 +846,7 @@ impl App {
     ) {
         match result {
             Ok(id) => {
+                self.used_create(&bead);
                 if let Some(entry) = bead.parent.as_ref().and_then(|p| self.details.get_mut(p)) {
                     entry.key = None;
                 }

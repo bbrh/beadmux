@@ -111,19 +111,20 @@ features! {
     ScreenOpen("screen.open", "Open the bdm screen", ALWAYS),
     /// The help opens.
     ScreenHelp("screen.help", "Show the help", ALWAYS),
-    /// The operator loads the beads, the pull requests and the deployments again.
+    /// The operator loads the beads, the pull requests and the deployments again. It counts when
+    /// the beads come.
     ScreenReload("screen.reload", "Load the data again", ALWAYS),
     /// The right panel changes between Details and Agent, by key or by tab.
     ScreenPanelView("screen.panel-view", "Change the view of the right panel", ALWAYS),
     /// The full-screen mode starts. Its end does not count.
     ScreenFull("screen.full", "Show one panel on the full screen", WIDE),
-    /// The width of the tree panel changes. A drag is one use.
+    /// The width of the tree panel changes. A drag is one use, and each step of a key also.
     ScreenPanelWidth("screen.panel-width", "Change the width of the tree panel", WIDE),
     /// A selection with the mouse goes to the clipboard.
     ScreenCopyText("screen.copy-text", "Copy text with the mouse", Availability::When("ui.mouse is true")),
 
     // The tree.
-    /// The operator sets a filter that is not empty. The letters do not count.
+    /// The operator sets a new filter that is not empty. The letters do not count.
     TreeFilter("tree.filter", "Filter the tree", ALWAYS),
     /// The closed beads show or hide.
     TreeClosed("tree.closed", "Show or hide the closed beads", ALWAYS),
@@ -141,7 +142,8 @@ features! {
     TreeWaitingAgent("tree.waiting-agent", "Go to an agent that waits", TMUX),
     /// The selection goes to another agent of the same bead.
     TreeNextAgent("tree.next-agent", "Go to another agent of the bead", TMUX),
-    /// The selection goes back to the last agent, terminal or panel.
+    /// The selection goes back to the last agent, terminal or panel. A focus that goes with it does
+    /// not count.
     TreeLastPane("tree.last-pane", "Go back to the last pane", ALWAYS),
 
     // The beads.
@@ -162,7 +164,8 @@ features! {
     /// The editor gives a changed text back to the form.
     BeadEditor("bead.editor", "Write a bead text in the editor", ALWAYS),
     /// The promotion stage, the feature branch or the expected paths of a bead change: `bdm set`
-    /// with an option, or a save of the form with such a change.
+    /// with an option, or a save of the form with such a value, also for a new bead. The create or
+    /// the edit counts also.
     BeadPromotion("bead.promotion", "Set the promotion or the paths of a bead", ALWAYS),
     /// The ids go to the clipboard.
     BeadCopyId("bead.copy-id", "Copy bead ids", ALWAYS),
@@ -182,9 +185,10 @@ features! {
     ReviewBranch("review.branch", "Review a branch", TMUX),
     /// The agents that `bdm ls` lists. The tree of the TUI does not count.
     SessionList("session.list", "List the agent sessions", ALWAYS),
-    /// An agent or a terminal gets the keys. The keys that it gets do not count.
+    /// The operator gives the keys to an agent or a terminal. The keys that it gets, and the focus
+    /// that a new terminal gets, do not count.
     SessionFocus("session.focus", "Focus an agent or a terminal", TMUX),
-    /// The terminal of the operator goes to `tmux attach`.
+    /// The terminal of the operator goes to `tmux attach`. The TUI counts it at the detach.
     SessionAttach("session.attach", "Attach to an agent or a terminal", TMUX),
     /// A prompt goes to an idle agent with `bdm send`.
     SessionSend("session.send", "Send a prompt from a file", TMUX),
@@ -194,10 +198,11 @@ features! {
     SessionResult("session.result", "Read the result of a helper session", ALWAYS),
     /// An agent or a terminal stops because the operator asked for it.
     SessionStop("session.stop", "Stop an agent or a terminal", TMUX),
-    /// An exited agent starts again.
+    /// An exited agent starts again, also without its lock.
     SessionResume("session.resume", "Resume an agent", TMUX),
     /// A project session starts or resumes without the lock of the project files, by each route. The
-    /// start or the resume counts also.
+    /// start of a session, or the resume of an exited session, counts also. A live session stops and
+    /// resumes only for the unlock, so this is one use.
     SessionUnlock("session.unlock", "Unlock the project files for an agent", TMUX),
     /// The name of an agent or a terminal changes.
     SessionRename("session.rename", "Rename an agent or a terminal", TMUX),
@@ -269,7 +274,8 @@ features! {
     // The conversation history.
     /// The browser opens, or `bdm history list` runs.
     HistoryOpen("history.open", "Browse the conversation history", HISTORY),
-    /// A search runs. Its words do not go into the data.
+    /// A search ends without an error. Its words do not go into the data. The same search with
+    /// another filter does not count again.
     HistorySearch("history.search", "Search the conversation history", HISTORY),
     /// The filter by provider, bead or period changes in the browser.
     HistoryFilter("history.filter", "Filter the conversation history", HISTORY),
@@ -297,7 +303,8 @@ features! {
     DelegateHandoff("delegate.handoff", "End a delegated run", DELEGATE),
     /// The operator takes a bead of the run over.
     DelegateTakeover("delegate.takeover", "Take over a bead of a run", DELEGATE),
-    /// The proposal of a plan run shows.
+    /// `bdm delegate proposal` shows the proposal of a plan run. The TUI shows it only as a part of
+    /// the question before the accept, and this does not count.
     DelegateProposal("delegate.proposal", "Show the proposal of a plan run", DELEGATE),
     /// The accept writes the beads of a plan run.
     DelegateApply("delegate.apply", "Accept the proposal of a plan run", DELEGATE),

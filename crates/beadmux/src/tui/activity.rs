@@ -78,7 +78,7 @@ impl App {
         self.clock.with_timezone(&self.local_offset).date_naive()
     }
 
-    fn activity_window(&self) -> Window {
+    pub(super) fn activity_window(&self) -> Window {
         Window::new(self.local_day(), self.activity.view, self.activity.periods)
     }
 

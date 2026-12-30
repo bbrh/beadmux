@@ -30,6 +30,7 @@ mod testutil;
 mod text;
 mod textarea;
 mod theme;
+mod usage;
 mod view;
 
 use std::collections::VecDeque;
@@ -39,6 +40,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use beadmux_core::runtime::Runtime;
 use beadmux_core::terminal::WindowMode;
+use beadmux_core::usage::Feature;
 use beadmux_core::{notify, project_dir_name};
 use chrono::Utc;
 use crossterm::event::{Event, EventStream, MouseEventKind};
@@ -50,6 +52,8 @@ use self::app::{AgentChoice, App, AppInit, Cmd, EditorTarget, Msg, Overlay, Proj
 use self::editor::Editor;
 use self::exec::{Executor, StateFiles};
 use self::terminal::{KeyMode, Term};
+use self::usage::Counter;
+use crate::cli::session_caller;
 use crate::context::{AppContext, ToolState};
 
 /// The interval of the scroll timer while a selection drag is past the top
@@ -125,13 +129,20 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
     let editor = Editor::new(paths.edit_dir(), config.ui.editor.clone());
     let mut exec = Executor::start(beads, workspace.path, runtime.clone(), &config, files, tx)
         .with_history(history);
+    let recorder = crate::usage::recorder(&paths, &config.usage, session_caller().as_deref());
+    let uses = Counter::start(recorder);
     let result = match Term::enter(config.ui.mouse, &name).context("cannot set up the terminal") {
         Ok(mut term) => {
+            uses.count(vec![Feature::ScreenOpen]);
             let runtime = runtime.as_ref();
-            main_loop(&mut app, &mut term, &mut exec, runtime, &editor, &mut rx).await
+            main_loop(
+                &mut app, &mut term, &mut exec, runtime, &editor, &mut rx, &uses,
+            )
+            .await
         }
         Err(e) => Err(e),
     };
+    uses.finish().await;
     drop(exec);
     if let Some(monitor) = monitor {
         monitor.abort();
@@ -152,6 +163,7 @@ async fn main_loop(
     runtime: Option<&Runtime>,
     editor: &Editor,
     rx: &mut mpsc::UnboundedReceiver<Msg>,
+    uses: &Counter,
 ) -> anyhow::Result<()> {
     let size = term.size()?;
     let mut queue: VecDeque<Cmd> = update(app, Msg::Resize(size.width, size.height)).into();
@@ -166,12 +178,18 @@ async fn main_loop(
     let mut edge_scrolling = false;
     loop {
         while let Some(cmd) = queue.pop_front() {
+            // `Quit` ends the loop, so the uses go first.
+            uses.count(app.take_uses());
             match cmd {
                 Cmd::Quit => return Ok(()),
                 Cmd::Bell => term.bell()?,
                 Cmd::Notify { title, body } => show_notification(term, &title, &body),
-                Cmd::Copy { text, label } => {
-                    let msg = copy(term, &text, &label).await;
+                Cmd::Copy {
+                    text,
+                    label,
+                    feature,
+                } => {
+                    let msg = copy(term, &text, &label, feature).await;
                     queue.extend(update(app, msg));
                 }
                 Cmd::Attach(name) => {
@@ -196,6 +214,7 @@ async fn main_loop(
                 other => exec.run(other),
             }
         }
+        uses.count(app.take_uses());
         if terminal::panicked() {
             return Ok(());
         }
@@ -282,19 +301,20 @@ async fn open_editor(
 
 /// Copies `text` to the system clipboard: with a clipboard program, else
 /// with the OSC 52 sequence of the terminal (ARCHITECTURE 9.9). `label`
-/// names the text in the message. The terminal does not tell if it accepts
-/// the sequence.
-async fn copy(term: &mut Term, text: &str, label: &str) -> Msg {
+/// names the text in the message. A copy is a use of `feature`. The terminal
+/// does not tell if it accepts the sequence.
+async fn copy(term: &mut Term, text: &str, label: &str, feature: Feature) -> Msg {
     match clipboard::to_program(text).await {
-        Ok(_) => Msg::ActionDone(format!("Copied {label} to the clipboard.")),
+        Ok(_) => Msg::ActionUsed(feature, format!("Copied {label} to the clipboard.")),
         Err(errors) => {
             if !errors.is_empty() {
                 tracing::warn!(?errors, "no clipboard program works");
             }
             match term.set_clipboard(text) {
-                Ok(()) => Msg::ActionDone(format!(
-                    "Sent {label} to the clipboard of the terminal (OSC 52)."
-                )),
+                Ok(()) => Msg::ActionUsed(
+                    feature,
+                    format!("Sent {label} to the clipboard of the terminal (OSC 52)."),
+                ),
                 Err(e) => Msg::ActionFailed(format!("Cannot copy the text: {e}")),
             }
         }
@@ -322,7 +342,9 @@ async fn attach(term: &mut Term, runtime: &Runtime, name: &str) -> anyhow::Resul
         .await;
     term.resume().context("cannot restore the TUI screen")?;
     Ok(match status {
-        Ok(status) if status.success() => Msg::ActionDone(format!("Detached from {name}.")),
+        Ok(status) if status.success() => {
+            Msg::ActionUsed(Feature::SessionAttach, format!("Detached from {name}."))
+        }
         Ok(status) => Msg::ActionFailed(format!("tmux attach to {name} failed: {status}")),
         Err(e) => Msg::ActionFailed(format!("Cannot run tmux attach: {e}")),
     })

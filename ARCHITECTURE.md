@@ -237,10 +237,12 @@ beadmux/
 │           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
 │           ├── delegate.rs     # the delegated runs for the CLI and the TUI (8.21); the commands are in cli/delegate.rs, the Delegate window in tui/app/delegate.rs, tui/view/delegate.rs and tui/exec/delegate.rs
 │           ├── queue_starter.rs # the start of the queue entries while the TUI is open (8.30)
+│           ├── usage.rs        # the usage recorder of a process of the operator (8.34)
 │           └── tui/
 │               ├── app.rs      # App state, Msg, Cmd, update()
-│               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), paths.rs (folder picker and paths window, 8.26), promote.rs (the promotion at the end of an agent, 8.27), terminals.rs (terminal rows and menu, 8.14), tests.rs, mouse_tests.rs, terminal_tests.rs
+│               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), paths.rs (folder picker and paths window, 8.26), promote.rs (the promotion at the end of an agent, 8.27), terminals.rs (terminal rows and menu, 8.14), usage.rs (the uses of the features, 8.34), tests.rs, mouse_tests.rs, terminal_tests.rs
 │               ├── exec.rs     # runs Cmd values, owns background tasks
+│               ├── usage.rs    # the task that saves the usage counts (8.34)
 │               ├── editor.rs   # the editor of Ctrl-g: the command, the temporary file, the run
 │               ├── screen.rs   # the vt100 screen of a pane mirror to ratatui text
 │               ├── input.rs    # keys to tmux key names for the live focus
@@ -7292,11 +7294,34 @@ comment of each feature is its rule: which result counts as one use.
 memory. `Recorder::flush()` saves the counts and marks today as measured. It
 blocks the thread, so the TUI calls it off the async threads, and never from the
 draw. A command calls it before its exit. Only a process that the operator started
-makes a recorder. An agent, a hook, a script and a probe make none.
+makes a recorder. An agent, a hook, a script and a probe make none:
+`recorder()` in `crates/beadmux/src/usage.rs` gives a recorder that never counts
+when `BDM_SESSION` names a session.
 
 A failure gives `false` and a line in the log. The counts stay in the memory for
 the next call. The result of the action does not change. When the process ends
 before a save works, these counts are lost.
+
+**The TUI.** `update` (9.1) adds a use to `App` where an action takes effect
+(`tui/app/usage.rs`). It does no I/O and gives no command for it. The main loop takes
+the uses with `App::take_uses` before each command and before each draw, so the uses
+before `Cmd::Quit` are not lost.
+
+- An action with a later result counts when its success comes. A background result
+  can have the same message. Thus a success of the executor for an action of the
+  operator is `Msg::ActionUsed` with the feature, and the queue sends only
+  `Msg::ActionDone`. For the starts, the Delegate window, `R` and a search in the
+  history, `App` remembers the request and compares it with the result.
+- The automatic selections, the refreshes, the queue (8.30) and the automatic
+  promotion (8.27) have no such request, so they never count.
+- Text in an input, a paste and the keys for a focused agent never count.
+- `tui/usage.rs` saves in one task: at the start, 3 seconds after the first use of a
+  burst, each 5 minutes and at the exit. The exit waits at most 500 ms for the task.
+  The file work runs on a blocking thread, and its result goes only to the log.
+- `tui/app/usage_tests.rs` has the policy of each row of the help, of each hint of
+  the decision inbox and of the history list, and of each mouse target. A new key
+  or target without a policy fails the test or the compile. Another test presses the
+  keys and checks that each feature of the TUI gets a use.
 
 **The file** (`store.rs`) is `<data>/usage/usage.json`, one for all projects:
 
@@ -7363,6 +7388,7 @@ pub enum Msg {
     BeadCreated(NewBead, Result<BeadId, String>),
     Delegate(DelegateMsg),
     ActionDone(String),
+    ActionUsed(Feature, String),         // as ActionDone, for an action of the operator that counts (8.34)
     ActionFailed(String),
     EditorClosed { target: EditorTarget, result: EditResult },
     WorktreeRemoved { name: String, result: Result<RemovedWorktree, String> },
@@ -7381,7 +7407,7 @@ pub enum Msg {
     DiffLoaded { target: DiffTarget, head: String, result: Result<Vec<FileDiff>, String> },
     DiffRendered { target: DiffTarget, head: String, width: u16, result: Result<RenderedFiles, String> },
     DecisionsLoaded(Result<Vec<Inspection>, String>),
-    DecisionDone(Result<String, String>),
+    DecisionDone { feature: Feature, result: Result<String, String> },
     History(Box<crate::tui::history::Event>),
 }
 
@@ -7405,7 +7431,7 @@ enum Cmd {                               // extract
     LoadReady,
     Notify { title: String, body: String },
     Bell,
-    Copy { text: String, label: String }, // a text to the system clipboard (9.6, 9.9)
+    Copy { text: String, label: String, feature: Feature }, // a text to the system clipboard (9.6, 9.9)
     LoadTerminalDirs,
     StartTerminal { dir: PathBuf, label: String, size: (u16, u16) },
     OpenWindow { dir: PathBuf, label: String, mode: WindowMode },
@@ -9223,6 +9249,7 @@ escape applies to the system prompt of a project session.
 | Unit | The queue (8.30): writers at the same time, the approval, the stage, the callers of each change, the version, the refused beads, the wait reasons, the attempts and the entry of a bead that got an agent. | Temporary directories. No tmux. |
 | Unit | The agent slots (8.33): the sign for a finished agent, the count, each reason, and starts at the same time. | Temporary directories and pane values. No tmux. |
 | Unit | The usage counts (8.34): the collection off, a project file, the day boundary, a day without an action, a new feature, the limit of days, a reset, writers at the same time, a busy lock, a storage that does not work, a damaged file, a newer version, the content and the modes of the files, and the ids of the catalog. | Temporary directories and a clock that the test sets. |
+| Unit | The usage counts of the TUI (8.34, `tui/app/usage_tests.rs`, `tui/usage.rs`): the policy of each key and mouse action, one use for each action by key, mouse and batch, failed, cancelled and unavailable actions, the background, text and the input of an agent, the start by an agent, and the saves. | `update` with keys and messages, an executor that answers at once, and temporary directories. The commands of the executor use a fake `tmux` without a server. |
 | Unit | The start of the queue entries (8.30, `queue_starter/tests.rs`): an agent that ends, an idle moment, starts of other processes, little memory, a pause, two TUIs, a failed start, a claim of another person, and a crash before and after the start. | A fake `tmux` script that keeps its sessions in files. No agent and no tmux server. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 | Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |

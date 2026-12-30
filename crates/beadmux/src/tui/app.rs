@@ -25,6 +25,7 @@ use beadmux_core::runtime::{
     BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
 };
 use beadmux_core::terminal::{SHELL_SESSION_PREFIX, TerminalDir, TerminalView, WindowMode};
+use beadmux_core::usage::Feature;
 use beadmux_core::{
     AgentRegistry, AgentSession, AgentStatus, BaseBranch, Config, EffortChoice, ModelChoice,
     ModelEntry, ProjectGit, ReviewBrief, RootState, UiState, Worktree, WorktreeState,
@@ -236,6 +237,9 @@ pub enum Msg {
     /// [`Cmd::CheckRun`].
     RunNeedsAttention(String),
     ActionDone(String),
+    /// As [`Msg::ActionDone`], for an action of the operator that is a use of
+    /// this feature (ARCHITECTURE 8.34).
+    ActionUsed(Feature, String),
     ActionFailed(String),
     /// The editor of `Cmd::OpenEditor` closed.
     EditorClosed {
@@ -336,8 +340,11 @@ pub enum Msg {
     /// The decision records for the inbox (`i`), or the error text.
     DecisionsLoaded(Result<Vec<Inspection>, String>),
     /// The result of an action of the inbox: the message, or the error
-    /// text.
-    DecisionDone(Result<String, String>),
+    /// text. A success is a use of `feature`.
+    DecisionDone {
+        feature: Feature,
+        result: Result<String, String>,
+    },
     /// An answer to a request of the browser of the conversation history
     /// (8.23).
     History(Box<crate::tui::history::Event>),
@@ -351,11 +358,12 @@ pub enum Cmd {
     /// A request of the browser of the conversation history (8.23).
     History(crate::tui::history::Request),
     /// Copies `text` to the system clipboard (ARCHITECTURE 9.9). `label`
-    /// names the text in the message, for example `2 lines`. The main loop
-    /// runs it, because it can need the terminal.
+    /// names the text in the message, for example `2 lines`. A copy is a use
+    /// of `feature`. The main loop runs it, because it can need the terminal.
     Copy {
         text: String,
         label: String,
+        feature: Feature,
     },
     ReloadBeads,
     LoadDetail(BeadId),
@@ -1376,6 +1384,8 @@ pub struct App {
     /// focus on the Deployments panel.
     pub deployments: DeploymentsState,
     stream: Option<StreamTarget>,
+    /// The uses of the features (ARCHITECTURE 8.34).
+    uses: usage::Uses,
     dirty: bool,
 }
 
@@ -1475,6 +1485,7 @@ impl App {
             activity: ActivityState::default(),
             deployments: DeploymentsState::new(init.deployments),
             stream: None,
+            uses: usage::Uses::default(),
             dirty: true,
         };
         for warning in init.warnings {
@@ -1570,6 +1581,9 @@ impl App {
                 Panel::Tree
             };
             self.narrow_toggled = false;
+        }
+        if self.full_screen {
+            self.used(Feature::ScreenFull);
         }
     }
 
@@ -2116,22 +2130,18 @@ impl App {
         if self.header_selected() {
             return;
         }
-        if let Some(tree) = &self.tree {
-            f(&mut self.tree_state, tree);
-        }
+        self.fold(Feature::TreeExpand, f);
     }
 
     /// `H` or `Shift-←`: collapses all beads. A selected bead that becomes
     /// hidden gives the selection to its visible ancestor.
     fn collapse_all(&mut self) {
-        self.tree_state.collapse_all();
+        self.fold(Feature::TreeExpandAll, |state, _| state.collapse_all());
     }
 
     /// `L` or `Shift-→`: expands all beads that have children.
     fn expand_all(&mut self) {
-        if let Some(tree) = &self.tree {
-            self.tree_state.expand_all(tree);
-        }
+        self.fold(Feature::TreeExpandAll, TreeState::expand_all);
     }
 
     /// Selects the row above. The project section is above the pull request
@@ -2637,6 +2647,7 @@ impl App {
         {
             self.focus = None;
             self.go_to_number(n);
+            self.used(Feature::TreeNumberKeys);
             return true;
         }
         if self.full_screen_key.matches(&key) && self.overlay.is_none() && !exits {
@@ -2766,11 +2777,11 @@ impl App {
                 true
             }
             (None, Some(Panel::Right)) if self.activity_selected() => {
-                self.highlight_activity(Some(mouse.row));
+                self.open_activity(Some(mouse.row));
                 true
             }
             (None, Some(Panel::Right)) if self.deployments_selected() => {
-                self.highlight_deployment(Some(mouse.row));
+                self.open_deployments(Some(mouse.row));
                 true
             }
             _ if self.focus.is_some() => cleared,
@@ -2824,7 +2835,12 @@ impl App {
             && !text.trim().is_empty()
         {
             let label = lines_label(&text);
-            cmds.push(Cmd::Copy { text, label });
+            let feature = Feature::ScreenCopyText;
+            cmds.push(Cmd::Copy {
+                text,
+                label,
+                feature,
+            });
         }
         true
     }
@@ -3063,6 +3079,7 @@ impl App {
         // A press also ends a drag without a release, for example after a
         // release outside the terminal window.
         let dragged = std::mem::replace(&mut self.separator_drag, target == Target::Separator);
+        self.uses.drag_counted = false;
         match target {
             Target::ProjectTitle => self.select_top(),
             Target::ProjectSession(index) => {
@@ -3116,6 +3133,7 @@ impl App {
             return false;
         }
         if self.focus_terminal(cmds) {
+            self.used_focus();
             return true;
         }
         let Some(id) = self.selected_id().cloned() else {
@@ -3125,7 +3143,10 @@ impl App {
             .selected_session()
             .map(|s| (s.session.name.clone(), s.is_live()))
         {
-            Some((name, true)) => self.focus_session(id, name, cmds),
+            Some((name, true)) => {
+                self.focus_session(id, name, cmds);
+                self.used_focus();
+            }
             Some((_, false)) => self.no_live_agent(&id, true),
             None => return false,
         }
@@ -3148,6 +3169,9 @@ impl App {
         }
         self.tree_percent = percent;
         self.ui_state_changed = Some(self.clock);
+        if !std::mem::replace(&mut self.uses.drag_counted, true) {
+            self.used(Feature::ScreenPanelWidth);
+        }
         true
     }
 
@@ -3314,7 +3338,10 @@ impl App {
                     self.apply_filter();
                     None
                 }
-                KeyCode::Enter => None,
+                KeyCode::Enter => {
+                    self.used_filter();
+                    None
+                }
                 KeyCode::Up | KeyCode::Down => {
                     let rows = if key.modifiers.contains(KeyModifiers::SHIFT) {
                         JUMP_ROWS
@@ -3432,6 +3459,7 @@ impl App {
             KeyCode::PageUp => self.scroll(-WHEEL_LINES, cmds),
             KeyCode::PageDown => self.scroll(WHEEL_LINES, cmds),
             KeyCode::Char('/') => {
+                self.uses.old_query.clone_from(&self.filter.query);
                 let input = Input::new(self.filter.query.clone());
                 self.overlay = Some(Overlay::Filter(input));
             }
@@ -3444,6 +3472,7 @@ impl App {
                     "hidden"
                 };
                 self.flash(Level::Info, format!("Closed beads are {state}."));
+                self.used(Feature::TreeClosed);
             }
             KeyCode::Char('A') => {
                 self.filter.agents_only = !self.filter.agents_only;
@@ -3454,6 +3483,7 @@ impl App {
                     "All beads are shown."
                 };
                 self.flash(Level::Info, text);
+                self.used(Feature::TreeWithAgent);
             }
             KeyCode::Char('s') => self.next_sort(),
             KeyCode::Char('M') => self.change_pr_scope(),
@@ -3507,6 +3537,7 @@ impl App {
                     entry.key = None;
                 }
                 self.flash(Level::Info, "Reloading the beads…");
+                self.expect_reload();
                 cmds.push(Cmd::ReloadBeads);
                 self.reload_prs();
                 self.deployments.reload();
@@ -3517,6 +3548,7 @@ impl App {
                     scroll: 0,
                     query: Input::default(),
                 });
+                self.used(Feature::ScreenHelp);
             }
             _ => {}
         }
@@ -3547,9 +3579,13 @@ impl App {
         let Some(tree) = &self.tree else {
             return;
         };
+        let none_picked = self.tree_state.picked_count() == 0;
         if self.tree_state.toggle_picked(tree) {
             self.stepped = true;
             self.tree_state.down(tree);
+            if none_picked {
+                self.used(Feature::BeadPick);
+            }
         }
     }
 
@@ -3595,6 +3631,7 @@ impl App {
             if let Some(name) = next.cloned() {
                 self.select_row_key(&id);
                 self.choose_session(id, name);
+                self.used(Feature::TreeWaitingAgent);
                 return;
             }
         }
@@ -3641,6 +3678,7 @@ impl App {
         };
         if let Some(name) = name.cloned() {
             self.choose_session(id, name);
+            self.used(Feature::TreeWaitingAgent);
         }
     }
 
@@ -3652,7 +3690,7 @@ impl App {
         match review_number(id) {
             Some(_) if self.agent_row_key().as_ref() == Some(id) => {}
             Some(number) => {
-                self.expand_prs();
+                self.prs_open = true;
                 self.select_section_pr(number);
             }
             None => self.select_row(id),
@@ -3753,6 +3791,7 @@ impl App {
             if width(percent) != start {
                 self.tree_percent = percent;
                 self.ui_state_changed = Some(self.clock);
+                self.used(Feature::ScreenPanelWidth);
                 return;
             }
         }
@@ -3767,6 +3806,7 @@ impl App {
         }
         self.ui_state_changed = Some(self.clock);
         self.flash(Level::Info, sort_text(self.sort));
+        self.used(Feature::TreeSort);
     }
 
     /// The TUI state for the state file.
@@ -3810,6 +3850,7 @@ impl App {
             PanelView::Agent => PanelView::Details,
             PanelView::Details => PanelView::Agent,
         };
+        self.used(Feature::ScreenPanelView);
     }
 
     /// Shows the right panel in place of the tree when the screen has one
@@ -4105,6 +4146,7 @@ impl App {
         }
         self.agent_scroll = 0;
         self.show_agent();
+        self.used(Feature::TreeNextAgent);
     }
 
     /// Shows an error in a dialog. With the live focus or another dialog
@@ -4134,6 +4176,7 @@ impl App {
             return;
         };
         if self.focus_terminal(cmds) {
+            self.used_focus();
             return;
         }
         if self.title_selected() {
@@ -4149,6 +4192,7 @@ impl App {
             .map(|s| (s.session.name.clone(), s.is_live()));
         if let Some((name, true)) = session {
             self.focus_session(id, name, cmds);
+            self.used_focus();
             return;
         }
         // On a session row, Enter is for the session, not for the children.
@@ -4237,7 +4281,9 @@ impl App {
         };
         match (target, self.overlay.take()) {
             (EditorTarget::Form(field), Some(Overlay::BeadForm(mut form))) => {
-                form.set_text(field, &text);
+                if form.set_text(field, &text) {
+                    self.used(Feature::BeadEditor);
+                }
                 self.overlay = Some(Overlay::BeadForm(form));
             }
             (_, overlay) => {
@@ -4480,6 +4526,7 @@ impl App {
                 return;
             }
         };
+        self.used(Feature::PullRequestOpen);
         let url = &done.opened.url;
         let text = if done.opened.created {
             format!("Opened a pull request for {}: {url}", label(bead))
@@ -4516,6 +4563,7 @@ impl App {
                 return;
             }
         };
+        self.used(Feature::SessionRemove);
         let branch = &removed.worktree.branch;
         // The terminals that stopped with the worktree, after `sep`.
         let stopped = |sep: &str| match removed.terminals {
@@ -4739,6 +4787,7 @@ impl App {
     fn on_started(&mut self, view: SessionView, warnings: Vec<String>) {
         let bead = row_key_of(&view.session);
         self.starting.remove(&bead);
+        self.used_start(&bead, &view);
         let name = view.session.name.clone();
         let mut text = format!("The agent on {} started in {name}", label(&bead));
         match (&view.session.review, &view.session.worktree) {
@@ -5037,6 +5086,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
     if matches!(&msg, Msg::Key(_) | Msg::Tick(_)) {
         app.record_run_visit(&mut cmds);
     }
+    let next = matches!(msg, Msg::ReadyLoaded(_));
     match msg {
         Msg::Key(key) if matches!(key.code, KeyCode::Modifier(_)) => changed = app.on_modifier(key),
         Msg::Key(key) => changed = app.on_key(key, &mut cmds),
@@ -5076,6 +5126,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             changed = new_day || expired || ages(app) != before;
         }
         Msg::BeadsLoaded(result) => {
+            app.used_reload(result.is_ok());
             app.on_beads(result);
             app.check_run(&mut cmds);
         }
@@ -5099,6 +5150,10 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::Delegate(request, msg) => app.on_delegate_msg(request, msg, &mut cmds),
         Msg::RunNeedsAttention(run) => app.on_run_needs_attention(&run),
         Msg::ActionDone(text) => app.flash(Level::Info, text),
+        Msg::ActionUsed(feature, text) => {
+            app.flash(Level::Info, text);
+            app.used(feature);
+        }
         Msg::ActionFailed(text) => app.flash(Level::Error, text),
         Msg::EditorClosed { target, result } => app.on_editor_closed(target, result),
         Msg::WorktreeRemoved { name, result } => app.on_worktree_removed(&name, result),
@@ -5182,8 +5237,9 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
             result,
         } => app.on_diff_rendered(&target, &head, width, result),
         Msg::DecisionsLoaded(result) => app.on_decisions_loaded(result),
-        Msg::DecisionDone(result) => app.on_decision_done(result, &mut cmds),
+        Msg::DecisionDone { feature, result } => app.on_decision_done(feature, result, &mut cmds),
     }
+    app.expect_uses(&cmds, next);
     app.sync(&mut cmds);
     app.sync_recent(input);
     app.dirty |= changed;
@@ -5206,6 +5262,7 @@ mod rename;
 mod root_lock;
 mod start;
 mod terminals;
+mod usage;
 
 pub use delegate::{
     Ask, DelegateCmd, DelegateField, DelegateForm, DelegateMsg, DelegateView, DelegateWindow,
@@ -5242,3 +5299,5 @@ mod rename_tests;
 mod terminal_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod usage_tests;

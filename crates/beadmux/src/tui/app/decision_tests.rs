@@ -82,6 +82,11 @@ fn answer(id: &str, choice: Choice, reason: Option<&str>) -> DecisionAction {
     }
 }
 
+fn decision_done(result: Result<String, String>) -> Msg {
+    let feature = Feature::DecisionsAnswer;
+    Msg::DecisionDone { feature, result }
+}
+
 #[tokio::test]
 async fn i_opens_the_inbox_and_loads_the_records() {
     let backend = backend();
@@ -193,13 +198,13 @@ async fn a_digit_chooses_an_option_and_enter_sends_the_answer() {
 
     // The result shows as a message. The beads and the records load again.
     let done = "Answered the decision d-1: option db: Use the database.".to_owned();
-    let cmds = update(&mut app, Msg::DecisionDone(Ok(done.clone())));
+    let cmds = update(&mut app, decision_done(Ok(done.clone())));
     assert_eq!(flash_text(&app), done);
     assert!(cmds.contains(&Cmd::ReloadBeads));
     assert_eq!(loads(&cmds), 1);
     let failed = "Cannot answer the decision d-1: the decision d-1 has an answer already.";
     update(&mut app, Msg::DecisionsLoaded(Ok(Vec::new())));
-    let cmds = update(&mut app, Msg::DecisionDone(Err(failed.to_owned())));
+    let cmds = update(&mut app, decision_done(Err(failed.to_owned())));
     assert_eq!(flash_text(&app), failed);
     assert_eq!(app.flash.as_ref().map(|f| f.level), Some(Level::Error));
     assert_eq!(loads(&cmds), 1);

@@ -12,6 +12,7 @@ use beadmux_core::decisions::{
     clean_line, one_line, sessions,
 };
 use beadmux_core::runtime::SessionView;
+use beadmux_core::usage::Feature;
 use chrono::{DateTime, Utc};
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -77,6 +78,19 @@ impl DecisionAction {
             Self::Answer { id, .. } => format!("Answering the decision {id}…"),
             Self::Defer { id, .. } => format!("Deferring the decision {id}…"),
             Self::Resume { id } => format!("Opening the decision {id} again…"),
+        }
+    }
+
+    /// The feature that a success of the action uses.
+    pub fn feature(&self) -> Feature {
+        match self {
+            Self::Answer { reply, .. } => match reply.choice {
+                Choice::Option(_) | Choice::Text(_) => Feature::DecisionsAnswer,
+                Choice::Reject => Feature::DecisionsReject,
+                Choice::TakeOver => Feature::DecisionsTakeOver,
+            },
+            Self::Defer { .. } => Feature::DecisionsDefer,
+            Self::Resume { .. } => Feature::DecisionsResume,
         }
     }
 }

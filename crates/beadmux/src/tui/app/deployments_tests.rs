@@ -612,6 +612,7 @@ fn y_copies_the_url_of_the_highlighted_deployment() {
     let copy = Cmd::Copy {
         text: url.clone(),
         label: url,
+        feature: Feature::DeploymentsCopyUrl,
     };
     assert_eq!(copies(press(&mut app, 'y')), [copy]);
     assert!(app.deployments.focus && app.flash.is_none());

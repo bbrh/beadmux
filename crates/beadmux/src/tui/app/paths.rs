@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use beadmux_core::expected::{self, PathState, SessionPaths, covers};
+use beadmux_core::usage::Feature;
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::{App, BeadForm, Cmd, JUMP_ROWS, Level, Overlay};
@@ -268,6 +269,7 @@ impl App {
             paths,
             scroll: 0,
         }));
+        self.used(Feature::PathsShow);
     }
 
     pub(super) fn on_paths_key(

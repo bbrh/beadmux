@@ -77,6 +77,13 @@ pub struct RecoveryPlan {
     pub question: &'static str,
 }
 
+impl RecoveryPlan {
+    /// The action that the operator asked for.
+    pub fn request(&self) -> &RecoveryRequest {
+        &self.request
+    }
+}
+
 /// A command or an examination that is possible for a finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NextStep {

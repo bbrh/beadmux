@@ -12,6 +12,7 @@ use beadmux_core::WorktreeState;
 use beadmux_core::config::PrScope;
 use beadmux_core::pr_list::{self, OpenPullRequest};
 use beadmux_core::runtime::SessionView;
+use beadmux_core::usage::Feature;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::{App, Cmd, Level, PROJECT_ID, ProjectRow, SubRow};
@@ -371,13 +372,17 @@ impl App {
     /// `h` on the section: hides the pull request rows and selects the
     /// title row.
     pub(super) fn collapse_prs(&mut self) {
-        self.prs_open = false;
+        if std::mem::replace(&mut self.prs_open, false) {
+            self.used(Feature::PullRequestSection);
+        }
         self.select_pr_title();
     }
 
     /// `l` on the section: shows the pull request rows.
     pub(super) fn expand_prs(&mut self) {
-        self.prs_open = true;
+        if !std::mem::replace(&mut self.prs_open, true) {
+            self.used(Feature::PullRequestSection);
+        }
     }
 
     /// Space on the section, and a click on its arrow.
@@ -416,6 +421,7 @@ impl App {
             _ => "The section shows the pull requests of all authors.",
         };
         self.flash(Level::Info, text);
+        self.used(Feature::PullRequestScope);
     }
 
     /// `R` and a new pull request: loads the list again at the next sync,

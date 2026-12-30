@@ -26,6 +26,7 @@ use beadmux_core::delegate::{
     scope_beads,
 };
 use beadmux_core::merged::host_branch;
+use beadmux_core::usage::Feature;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -1056,6 +1057,7 @@ impl App {
     /// also when the window is closed. An answer that the window does not
     /// wait for changes nothing in it.
     pub(super) fn on_delegate_msg(&mut self, request: u64, msg: DelegateMsg, cmds: &mut Vec<Cmd>) {
+        self.used_delegate(request, &msg);
         match &msg {
             DelegateMsg::Done { text, .. } => self.flash(Level::Info, text.as_str()),
             DelegateMsg::Failed(text) | DelegateMsg::RecoverFailed(text) => {
@@ -1089,7 +1091,12 @@ impl App {
                 let shown =
                     run.filter(|run| reload || run.status.run.is_open() || window.form.is_none());
                 match shown {
-                    Some(run) => window.show_run(*run),
+                    Some(run) => {
+                        window.show_run(*run);
+                        if !reload {
+                            self.used(Feature::DelegateShow);
+                        }
+                    }
                     None if window.form.is_some() => window.view = DelegateView::Form,
                     None => {
                         self.overlay = None;

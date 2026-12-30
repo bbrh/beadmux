@@ -7,6 +7,7 @@ use beadmux_beads::BeadId;
 use beadmux_core::config::PanelView;
 use beadmux_core::decisions::{self, Inspection, State};
 use beadmux_core::runtime::SessionView;
+use beadmux_core::usage::Feature;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{App, Cmd, Level, Overlay, PROJECT_ID, review_number, row_key_of};
@@ -37,6 +38,7 @@ impl App {
             inbox.all = true;
         }
         self.overlay = Some(Overlay::Decisions(Box::new(inbox)));
+        self.used(Feature::DecisionsOpen);
     }
 
     /// Loads the records of the open inbox: at the start, after a change
@@ -75,9 +77,17 @@ impl App {
     /// The result of an answer, a deferral or the end of a deferral. The
     /// beads and the inbox load again, because the record and the beads
     /// that it blocks changed.
-    pub(super) fn on_decision_done(&mut self, result: Result<String, String>, cmds: &mut Vec<Cmd>) {
+    pub(super) fn on_decision_done(
+        &mut self,
+        feature: Feature,
+        result: Result<String, String>,
+        cmds: &mut Vec<Cmd>,
+    ) {
         match result {
-            Ok(text) => self.flash(Level::Info, text),
+            Ok(text) => {
+                self.flash(Level::Info, text);
+                self.used(feature);
+            }
             Err(text) => self.flash(Level::Error, text),
         }
         cmds.push(Cmd::ReloadBeads);
@@ -134,11 +144,13 @@ impl App {
             }
             KeyCode::Enter => {
                 if self.open_source(&picked) {
+                    self.used(Feature::DecisionsSource);
                     return None;
                 }
             }
             KeyCode::Char('s') => {
                 if self.open_asker(&picked, &sessions) {
+                    self.used(Feature::DecisionsSource);
                     return None;
                 }
             }
