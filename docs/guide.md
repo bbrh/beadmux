@@ -1153,7 +1153,9 @@ See ARCHITECTURE 8.24 and 9.16.
   The setting `agent.worktree_dir` selects another directory, for example a
   directory next to the project. A symbolic link in the repository cannot
   move a relative worktree directory outside the repository or into `.git`:
-  `bdm` then refuses the start. Stop and resume keep the worktree. The `D`
+  `bdm` then refuses the start. The setting `agent.worktree_copy` copies
+  files that git does not track, for example `.env`, into each new worktree
+  (see [configuration.md](configuration.md)). Stop and resume keep the worktree. The `D`
   key and `bdm remove` remove the worktree and the record of an exited
   agent after a confirmation, with `git worktree remove` without `--force`.
   git keeps a worktree with changes or untracked files, and `bdm` shows the

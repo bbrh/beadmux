@@ -226,6 +226,15 @@ The global settings are in `config.toml`, in `~/.config/bdm` on Linux and in
 `.bdm.toml` in its root, but the sandbox settings work only in the global
 file. See [docs/configuration.md](docs/configuration.md).
 
+A new worktree has only the files that git tracks. To copy other files into
+each new worktree, list them in `.bdm.toml`. The agent can then read these
+files, also in the sandbox:
+
+```toml
+[agent]
+worktree_copy = [".env"]
+```
+
 ## What beadmux does not do
 
 - A web dashboard or a daemon. For remote access, connect with SSH and run

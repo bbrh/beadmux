@@ -17,6 +17,7 @@ control_mode = true     # false: the Agent view captures the pane every 100 ms, 
 [agent]
 worktree = true         # false: new bead agent sessions run in the project root
 worktree_dir = ".bdm/worktrees"  # the directory of the worktrees, relative to the git top level, or an absolute path; only the global file sets it
+worktree_copy = []      # files that git does not track, copied into each new worktree, for example [".env", "certs"], see below
 # base_branch = "main"  # the base branch for the commits that are not merged, when the session keeps no base branch from the promotion (default: the branch of the main worktree)
 
 [agents.claude]         # also [agents.codex] and [agents.opencode]
@@ -101,6 +102,45 @@ terminal_command = ["open", "-a", "Terminal", "{dir}"]     # macOS Terminal
 `bdm` runs the program in the directory, without a shell. The program gets
 no stdin and no output. An exit with an error status in the first 2 seconds
 shows an error.
+
+The setting `agent.worktree_copy` lists files and directories that git does
+not track, for example `.env`. `bdm` copies them from the main worktree into
+each new worktree of a bead agent, before the agent starts. The default is
+an empty list.
+
+```toml
+# .bdm.toml in the project root, or the global config.toml
+[agent]
+worktree_copy = [".env", ".env.local", "certs"]
+```
+
+> **The agent can read and change the copies, also in the sandbox.** The
+> programs that it starts can load them. List only files with values for
+> development, not production secrets.
+
+- A path is relative to the git top level. It is a plain path: a glob
+  pattern such as `.env*` does not work.
+- `bdm` ignores an entry that is an absolute path, that starts with `~`,
+  that has a `.` or `..` part, or that is in `.git`, with a warning. A
+  symbolic link cannot move a copy out of the repository or the worktree.
+- `bdm` does not copy a symbolic link, and shows a warning. It does not copy
+  a file that git tracks.
+- A file that exists in the worktree stays. A missing source gives no
+  warning. When a copy fails, `bdm` shows a warning and the agent starts.
+- A worktree that is used again gets no copy, for example after a resume.
+  The worktrees of review agents and of the checks of a delegated run also
+  get none: they can run code of another person, and a check must use only
+  the commit.
+- Put the files in a committed `.gitignore`. `bdm` shows a warning for a
+  copy that git does not ignore: the worktree then always shows a change,
+  the agent can commit the file, `bdm remove` refuses the worktree,
+  `bdm promote` holds the work, and a worker of a delegated run does not
+  complete.
+- `bdm remove` deletes the copies with the worktree, also the changes that
+  the agent made in them.
+- The list in a `.bdm.toml` replaces the list of the global file.
+
+See [ARCHITECTURE.md](../ARCHITECTURE.md) 8.9.
 
 The setting `beads.sort` gives the sort mode of the bead list at the start.
 The key `s` selects the next sort mode, and `bdm` keeps it for the next

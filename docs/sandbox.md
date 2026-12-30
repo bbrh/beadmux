@@ -112,6 +112,9 @@ Codex.
   <id> --no-sandbox`) and the setting `agent.sandbox = false` turn off the
   sandbox. A project file `.bdm.toml` can turn on the sandbox, but cannot
   turn it off, and cannot set the other `agent.sandbox_*` keys.
+- The agent can read and change the files that the setting
+  `agent.worktree_copy` copies into its worktree, for example `.env`. See
+  [configuration.md](configuration.md).
 - The Bash commands cannot connect to a service on your machine, for
   example a local database. You can open a Unix socket, or all local
   ports. See [Local services](#local-services).

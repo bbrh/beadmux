@@ -839,7 +839,7 @@ fn conflict(path: &Path, reason: &str) -> CoreError {
 /// checkout and the administrative directory of the worktree one directory,
 /// so the files of the repository replace the files of git. It blocks the
 /// thread.
-fn check_links(toplevel: &Path, relative: &Path) -> Result<()> {
+pub(crate) fn check_links(toplevel: &Path, relative: &Path) -> Result<()> {
     let top = canonical_path(toplevel);
     let mut prefix = toplevel.to_path_buf();
     for part in relative.components() {
@@ -872,7 +872,7 @@ fn check_links(toplevel: &Path, relative: &Path) -> Result<()> {
 }
 
 /// True for `.git` in any case, because the file system can ignore the case.
-fn is_git_dir(part: std::path::Component<'_>) -> bool {
+pub(crate) fn is_git_dir(part: std::path::Component<'_>) -> bool {
     part.as_os_str().eq_ignore_ascii_case(".git")
 }
 
@@ -1696,6 +1696,37 @@ pub async fn tree_state(project_root: &Path, path: &Path) -> Result<(String, u32
         .oid
         .ok_or_else(|| unusable(path, "it has no head commit"))?;
     Ok((head, status.changed))
+}
+
+/// The main worktree: the first entry of `git worktree list`. A bare
+/// repository has none, and gives [`CoreError::WorktreeState`].
+pub(crate) async fn main_tree(project_root: &Path) -> Result<PathBuf> {
+    let main = list(project_root).await?.into_iter().next();
+    let main = main.map(|main| main.path).unwrap_or_default();
+    // For a bare repository, git lists the git directory.
+    if main.join(".git").symlink_metadata().is_err() {
+        return Err(unusable(&main, "the repository has no main worktree"));
+    }
+    Ok(main)
+}
+
+/// The files that git tracks in the worktree `tree`, relative to it.
+pub(crate) async fn tracked_files(tree: &Path) -> Result<HashSet<String>> {
+    let args = [NO_OPTIONAL_LOCKS.into(), "ls-files".into(), "-z".into()];
+    let text = run_git(tree, &args, STATE_TIMEOUT).await?;
+    Ok(text.split_terminator('\0').map(str::to_owned).collect())
+}
+
+/// The files in the worktree `tree` that git does not track and does not
+/// ignore, relative to it.
+pub(crate) async fn untracked_files(project_root: &Path, tree: &Path) -> Result<HashSet<String>> {
+    let admin_dirs = admin_dirs(project_root).await?;
+    let pinned = pinned_args(&admin_dirs, tree).await?;
+    let text = pinned_status(&pinned, tree).await?;
+    let untracked = text
+        .split('\0')
+        .filter_map(|entry| entry.strip_prefix("? "));
+    Ok(untracked.map(str::to_owned).collect())
 }
 
 /// The mount point files at `points` now, as `git status` writes them in

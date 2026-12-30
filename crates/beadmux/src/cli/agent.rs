@@ -225,7 +225,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         .start_agent_with(&id, &prepared.brief, options)
         .await?;
     let view = started.view;
-    if let Some(warning) = started.warning {
+    for warning in started.warnings {
         eprintln!("warning: {warning}");
     }
     if let Some(code) = check_started(runtime, &view.session.name).await? {

@@ -120,6 +120,7 @@ use crate::root_pull::RootPullFiles;
 use crate::session::model::{BranchReview, Review, Validation};
 use crate::slots::{self, Full, Room, Slots, StartSlot};
 use crate::terminal::{self, TerminalView, WindowMode};
+use crate::worktree_copy::{self, CopyWarning};
 use crate::{
     AgentRegistry, AgentSession, AgentStatus, Config, Paths, ProjectGit, Result, RootState,
     SessionStore, StatusTracker, Worktree, WorktreeState, is_valid_session_name, project_git,
@@ -300,8 +301,8 @@ pub fn session_name_for_branch(branch: &str) -> String {
 pub struct Started {
     /// The new session.
     pub view: SessionView,
-    /// A problem that did not stop the start.
-    pub warning: Option<StartWarning>,
+    /// The problems that did not stop the start.
+    pub warnings: Vec<StartWarning>,
 }
 
 /// A problem that does not stop a start.
@@ -313,6 +314,9 @@ pub enum StartWarning {
     /// The bead has this stage, but the operator did not confirm it for the
     /// session. The record has the stage `none`.
     StageNotConfirmed(String),
+    /// A problem of the copy into the new worktree (the setting
+    /// `agent.worktree_copy`).
+    WorktreeCopy(CopyWarning),
 }
 
 impl fmt::Display for StartWarning {
@@ -327,6 +331,7 @@ impl fmt::Display for StartWarning {
                 "nobody confirmed the stage {stage} for this session, so its work stays on the \
                  session branch"
             ),
+            Self::WorktreeCopy(warning) => warning.fmt(f),
         }
     }
 }
@@ -1444,10 +1449,11 @@ impl Runtime {
         drop(selection);
         let name = reservation.name().to_owned();
         held.name = Some(reservation);
-        let (mut promotion, mut warning) = match (review, mode) {
+        let (mut promotion, warning) = match (review, mode) {
             (Some(_), _) | (None, WorktreeMode::Off) => (None, None),
             (None, _) => options.recorded_promotion(),
         };
+        let mut warnings = Vec::from_iter(warning);
         let mut start_commit = None;
         let mut paths = match (review, mode) {
             (Some(_), _) | (None, WorktreeMode::Off) => None,
@@ -1488,6 +1494,19 @@ impl Runtime {
             {
                 held.review_tree = Some(prepared.worktree.path.clone());
             }
+            // A review and a check run get no copy: their code can come from
+            // another person, and a check must see only the commit.
+            if review.is_none()
+                && let Ok(prepared) = &prepared
+                && !prepared.reused
+            {
+                let (root, tree) = (&inner.options.project_root, &prepared.worktree.path);
+                let entries = &inner.config.agent.worktree_copy;
+                for warning in worktree_copy::copy(root, tree, entries).await {
+                    tracing::warn!(session = %name, %warning, "copy into the worktree");
+                    warnings.push(StartWarning::WorktreeCopy(warning));
+                }
+            }
             if sandboxed && let Ok(prepared) = &prepared {
                 let tree = Some(prepared.worktree.path.as_path());
                 git_dirs = worktree::git_dirs(&inner.options.project_root, tree).await?;
@@ -1508,7 +1527,7 @@ impl Runtime {
                 Ok(prepared) => Some(prepared),
                 Err(CoreError::NotGitRepository { dir }) if mode == WorktreeMode::Preferred => {
                     tracing::warn!(dir = %dir.display(), "not in a git repository: no worktree");
-                    warning = Some(StartWarning::NotGitRepository);
+                    warnings = vec![StartWarning::NotGitRepository];
                     promotion = None;
                     paths = None;
                     None
@@ -1652,7 +1671,7 @@ impl Runtime {
         let view = self
             .view(&name)
             .ok_or_else(|| CoreError::UnknownSession(name.clone()))?;
-        Ok(Started { view, warning })
+        Ok(Started { view, warnings })
     }
 
     /// The lock of a new run of a project session. `None` with `unlock`,

@@ -264,7 +264,7 @@ impl Starter {
             return Err(StartFailure::new(error));
         }
         let mut warnings = prepared.warnings;
-        warnings.extend(started.warning.map(|warning| warning.to_string()));
+        warnings.extend(started.warnings.iter().map(ToString::to_string));
         Ok((name, warnings))
     }
 }

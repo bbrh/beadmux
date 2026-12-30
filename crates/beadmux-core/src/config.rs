@@ -47,6 +47,11 @@
 //! The loader also ignores the whole section `[usage]` in a project file: only
 //! the operator decides about the usage counts, for all projects.
 //!
+//! A project file can set `agent.worktree_copy`, because a copy starts no
+//! program and stays in the repository and its worktree. In each file, the
+//! loader ignores an entry with an absolute path, a `.` or `..` part or a
+//! path in `.git`, with a warning for each entry.
+//!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
 //! an error. A value out of its range, for example `ui.tree_width`, is also an
 //! error. The key `beads.sort` is different: a value that is not a sort mode
@@ -68,6 +73,7 @@ use crate::paths::{Paths, canonical_path, project_config_file};
 use crate::promote::PromoteConfig;
 use crate::promoter::EvaluatorConfig;
 use crate::worktree::DEFAULT_WORKTREE_DIR;
+use crate::worktree_copy;
 
 /// The default prompt template. The placeholders are `{id}`, `{title}`,
 /// `{branch}`, `{claim}` and `{content}` (see [`crate::agent::prompt`]).
@@ -413,6 +419,11 @@ pub struct AgentSection {
     /// The directory of the worktrees. A relative path is relative to the
     /// git top level of the project. Only the global file can set it.
     pub worktree_dir: PathBuf,
+    /// The files and directories that `bdm` copies from the main worktree
+    /// into each new worktree of a bead session, relative to the git top
+    /// level, for example `.env` ([`crate::worktree_copy`]). Plain paths,
+    /// no glob patterns.
+    pub worktree_copy: Vec<PathBuf>,
     /// The base branch for the count of the commits of a worktree that are
     /// not merged, for example `main` or `origin/main`. `None` uses the
     /// branch that the main worktree has checked out.
@@ -463,6 +474,7 @@ impl Default for AgentSection {
             default: "claude".to_string(),
             worktree: true,
             worktree_dir: PathBuf::from(DEFAULT_WORKTREE_DIR),
+            worktree_copy: Vec::new(),
             base_branch: None,
             sandbox: true,
             sandbox_write: Vec::new(),
@@ -1152,7 +1164,8 @@ pub struct ConfigSource<'a> {
 pub struct ConfigWarning {
     /// The file.
     pub path: PathBuf,
-    /// The dotted key, for example `agents.claude.command`.
+    /// The dotted key, for example `agents.claude.command`. For
+    /// [`ConfigWarningKind::RefusedPath`], the entry comes after the key.
     pub key: String,
     /// The problem.
     pub kind: ConfigWarningKind,
@@ -1168,6 +1181,9 @@ pub enum ConfigWarningKind {
     /// The value of a project file gives the project more than the global
     /// file permits, for example a higher run limit. The loader ignores it.
     RestrictOnly,
+    /// An entry of a path list is not permitted, for this reason. The loader
+    /// ignores the entry and keeps the others.
+    RefusedPath(&'static str),
 }
 
 impl fmt::Display for ConfigWarning {
@@ -1187,6 +1203,9 @@ impl fmt::Display for ConfigWarning {
                 "{path}: `{}` is ignored, because a project file can only restrict this setting",
                 self.key
             ),
+            ConfigWarningKind::RefusedPath(reason) => {
+                write!(f, "{path}: `{}` is ignored: {reason}", self.key)
+            }
         }
     }
 }
@@ -1217,6 +1236,7 @@ const AGENT_KEYS: &[&str] = &[
     "default",
     "worktree",
     "worktree_dir",
+    "worktree_copy",
     "base_branch",
     "sandbox",
     "sandbox_write",
@@ -1381,6 +1401,7 @@ impl Config {
                     &mut warnings,
                 );
             }
+            refuse_copy_paths(&mut table, source.path, &mut warnings);
             remove_unknown(&mut table, source.path, &mut warnings);
             if layer == Layer::Project
                 && let Some(toml::Value::Table(queue)) = table.get_mut("queue")
@@ -1569,6 +1590,31 @@ fn restrict_limits(
             kind: ConfigWarningKind::RestrictOnly,
         });
     }
+}
+
+/// Removes each entry of `agent.worktree_copy` that can leave the repository
+/// or that is in `.git`. A value of the wrong type stays, so that the load
+/// gives its error.
+fn refuse_copy_paths(table: &mut toml::Table, path: &Path, warnings: &mut Vec<ConfigWarning>) {
+    let entries = table
+        .get_mut("agent")
+        .and_then(|agent| agent.get_mut("worktree_copy"))
+        .and_then(toml::Value::as_array_mut);
+    let Some(entries) = entries else { return };
+    entries.retain(|entry| {
+        let Some(entry) = entry.as_str() else {
+            return true;
+        };
+        let refusal = worktree_copy::refusal(Path::new(entry));
+        if let Some(reason) = refusal {
+            warnings.push(ConfigWarning {
+                path: path.to_path_buf(),
+                key: format!("agent.worktree_copy: {entry:?}"),
+                kind: ConfigWarningKind::RefusedPath(reason),
+            });
+        }
+        refusal.is_none()
+    });
 }
 
 fn remove_unknown(table: &mut toml::Table, path: &Path, warnings: &mut Vec<ConfigWarning>) {
@@ -2578,6 +2624,58 @@ mod tests {
                 }
                 other => panic!("unexpected error {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn each_file_sets_the_copy_list_and_a_refused_path_gives_a_warning() {
+        assert!(Config::default().agent.worktree_copy.is_empty());
+        let paths = |config: &Config| -> Vec<String> {
+            let paths = config.agent.worktree_copy.iter();
+            paths.map(|path| path.display().to_string()).collect()
+        };
+        let global = "[agent]\nworktree_copy = [\".env\"]\n";
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(paths(&config), [".env"]);
+
+        // The list of the project replaces the global list.
+        let project = "[agent]\nworktree_copy = [\".env.local\", \"certs/dev\", \".github/x\"]\n";
+        let (config, warnings) = load(global, project);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(paths(&config), [".env.local", "certs/dev", ".github/x"]);
+
+        let bad = r#"["/etc/passwd", "../x", "a/../../x", "./x", ".", ".git/config", "sub/.GIT/config", "~/x", "", ".env"]"#;
+        let text = format!("[agent]\nworktree_copy = {bad}\n");
+        for (global, project, file) in [
+            (text.as_str(), "", "/c/config.toml"),
+            ("", text.as_str(), "/p/.bdm.toml"),
+        ] {
+            let (config, warnings) = load(global, project);
+            assert_eq!(paths(&config), [".env"]);
+            let shown: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+            let expected = [
+                ("/etc/passwd", "the path is absolute"),
+                ("../x", "the path has a . or .. part"),
+                ("a/../../x", "the path has a . or .. part"),
+                ("./x", "the path has a . or .. part"),
+                (".", "the path has a . or .. part"),
+                (".git/config", "the path is in .git"),
+                ("sub/.GIT/config", "the path is in .git"),
+                ("~/x", "the path starts with ~"),
+                ("", "the path is empty"),
+            ]
+            .map(|(entry, reason)| {
+                format!("{file}: `agent.worktree_copy: {entry:?}` is ignored: {reason}")
+            });
+            assert_eq!(shown, expected);
+        }
+
+        for value in ["\".env\"", "[1]"] {
+            let text = format!("[agent]\nworktree_copy = {value}\n");
+            let source = src("/c/config.toml", &text);
+            let err = Config::from_sources(source, None, &ConfigOverrides::default());
+            assert!(matches!(err, Err(CoreError::Toml { .. })), "{err:?}");
         }
     }
 
