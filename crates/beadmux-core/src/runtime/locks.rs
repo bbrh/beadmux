@@ -78,6 +78,14 @@ pub(crate) fn lock(path: &Path) -> Result<FileLock> {
     }
 }
 
+/// Waits at most `longest` for an exclusive lock on `path`. `None`: the lock
+/// stays busy. Makes the file and its directory.
+pub(crate) fn lock_within(path: &Path, longest: Duration) -> Result<Option<FileLock>> {
+    let file = open_lock_file(path)?;
+    let locked = try_lock(&file, Mode::Exclusive, longest).map_err(io_err("lock", path))?;
+    Ok(locked.then_some(FileLock { _file: file }))
+}
+
 /// Waits for the selection lock in the directory of the name lock files.
 pub(super) fn lock_selection(dir: &Path) -> Result<FileLock> {
     lock(&dir.join(SELECT_FILE))
@@ -113,7 +121,7 @@ impl NameLock {
 pub(super) fn try_reserve(dir: &Path, name: &str, purpose: Purpose) -> Result<Option<NameLock>> {
     let path = name_lock_path(dir, name);
     let mut file = open_lock_file(&path)?;
-    if !try_lock(&file, Mode::Exclusive).map_err(io_err("lock", &path))? {
+    if !try_lock(&file, Mode::Exclusive, BUSY_RETRY).map_err(io_err("lock", &path))? {
         return Ok(None);
     }
     // A holder that releases the name during the busy try removes the file.
@@ -157,7 +165,7 @@ pub(super) fn held(dir: &Path) -> Result<Vec<(String, String)>> {
         let Ok(mut file) = File::open(&path) else {
             continue;
         };
-        if try_lock(&file, Mode::Shared).map_err(io_err("lock", &path))? {
+        if try_lock(&file, Mode::Shared, BUSY_RETRY).map_err(io_err("lock", &path))? {
             continue;
         }
         let mut content = String::new();
@@ -176,10 +184,10 @@ enum Mode {
     Exclusive,
 }
 
-/// Tries to lock `file` for [`BUSY_RETRY`]. Gives `false` when the lock
-/// stays busy.
-fn try_lock(file: &File, mode: Mode) -> std::io::Result<bool> {
-    let deadline = Instant::now() + BUSY_RETRY;
+/// Tries to lock `file` for `longest`. Gives `false` when the lock stays
+/// busy.
+fn try_lock(file: &File, mode: Mode, longest: Duration) -> std::io::Result<bool> {
+    let deadline = Instant::now() + longest;
     loop {
         let result = match mode {
             Mode::Shared => file.try_lock_shared(),

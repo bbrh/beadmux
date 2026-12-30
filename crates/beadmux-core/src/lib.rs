@@ -7,8 +7,8 @@
 //! branches, the list of the open pull requests, the heads of the merged
 //! pull requests, the delegated runs, the queue of the beads to start next,
 //! the agent slots of the machine, the slot for heavy commands, the free
-//! memory, the resources of the machine, the deployment model and the Vercel
-//! source of the deployments.
+//! memory, the resources of the machine, the deployment model, the Vercel
+//! source of the deployments and the local usage counts of the features.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -46,6 +46,7 @@ pub mod slots;
 pub mod terminal;
 pub mod tmux_conf;
 pub mod ui_state;
+pub mod usage;
 pub mod vercel;
 pub mod worktree;
 
@@ -62,7 +63,7 @@ pub use agent::status::{
 };
 pub use config::{
     AgentConfig, BeadsBackend, CheckConfig, Config, ConfigOverrides, ConfigWarning,
-    ConfigWarningKind, DelegateConfig, HeavyConfig, QueueConfig,
+    ConfigWarningKind, DelegateConfig, HeavyConfig, QueueConfig, UsageConfig,
 };
 pub use error::{CoreError, Result};
 pub use hidden::strip_hidden;

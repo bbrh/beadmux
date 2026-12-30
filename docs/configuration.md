@@ -68,6 +68,9 @@ need_mib = 512          # the free memory that the start of an agent needs, in M
 reserve_mib = 1024      # the free memory that must stay next to need_mib, in MiB
 quiet_secs = 180        # an agent without output for this time uses no slot (1 to 3600)
 
+[usage]                 # the local counts of the features that you use; only the global file sets this section
+enabled = false         # true: bdm counts your actions, only on this machine
+
 [promote]
 always_permitted = ["Cargo.lock"]  # the paths that each agent can change also when its bead has expected paths; the default is an empty list
 on_finish = false       # true: the TUI runs `bdm promote` when an agent stops; a .bdm.toml can set false, but not true
@@ -362,6 +365,27 @@ reserve_mib = 1024
 - `quiet_secs` must be longer than the longest time without output of an agent
   that works. Codex can wait 2 minutes before its first turn.
 - After a change, restart the TUI.
+
+## The usage counts
+
+`bdm` can count which of its features you use. The counts can help you to decide
+which features to keep. This is off by default, and then `bdm` makes no file for
+it. To turn it on, set this in the global `config.toml`:
+
+```toml
+[usage]
+enabled = true
+```
+
+- The counts stay in `<data>/usage/` on this machine, one file for all projects.
+  `bdm` sends them nowhere. In a VM, they stay in the VM.
+- The file has only the days, the ids of the features and the number of uses. It
+  has no time of day, project, bead, path, key, command or text.
+- A day starts at midnight in the time zone of the machine. The file keeps the 366
+  newest days on which `bdm` measured.
+- `bdm` ignores `[usage]` in a `.bdm.toml`, with a warning.
+- After a change, restart the TUI. `enabled = false` stops the counts and keeps the
+  data. To clear the data, delete the directory `<data>/usage`.
 
 ## Notifications
 
