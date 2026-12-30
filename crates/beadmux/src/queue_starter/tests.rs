@@ -379,3 +379,65 @@ async fn an_agent_session_starts_no_entry() {
     env.caller = Some("bdm-root-project".to_owned());
     assert!(Starter::new(env, (80, 24)).is_none());
 }
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(dir);
+    command.args(["-c", "user.name=test", "-c", "user.email=test@example.com"]);
+    let output = command.args(args).output().unwrap();
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[tokio::test]
+async fn a_new_worktree_gets_the_copy_list_and_the_start_gives_its_warnings() {
+    let mut fx = Fixture::new();
+    let root = fx.base.join("project");
+    fx.write("project/.gitignore", ".env\n.beads\n");
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", ".gitignore"]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    fx.write("project/.env", "main\n");
+    fx.write("project/key", "main\n");
+    std::os::unix::fs::symlink("key", root.join("link")).unwrap();
+    let entries = [".env", "key", "link", "missing"];
+    fx.config.agent.worktree_copy = entries.map(PathBuf::from).to_vec();
+    fx.add(&["x-1"]);
+    let mut starter = fx.starter().await;
+    let events = next_start(&mut starter).await;
+    let [Event::Started { warnings, .. }] = &events[..] else {
+        panic!("no start");
+    };
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0].contains("\"link\" is not copied"),
+        "{warnings:?}"
+    );
+    assert!(warnings[1].contains("git does not ignore the copy of \"key\""));
+    let tree = root.join(".bdm/worktrees/bdm-x-1");
+    assert_eq!(std::fs::read(tree.join(".env")).unwrap(), b"main\n");
+
+    // The next start uses the worktree again.
+    std::fs::remove_file(tree.join(".env")).unwrap();
+    fx.write("bdm-x-1.dead", "");
+    let runtime = fx.runtime().await;
+    let brief = beadmux_core::BeadBrief::default();
+    let start = runtime.start_agent_with("x-1", &brief, StartOptions::default());
+    let started = start.await.unwrap();
+    assert_eq!(started.view.session.worktree.unwrap().path, tree);
+    assert_eq!(started.warnings, []);
+    assert!(!tree.join(".env").exists());
+
+    // The worktree of a review gets no copy.
+    let review = beadmux_core::BranchReview {
+        branch: "bead/x-1".to_owned(),
+        base: "main".to_owned(),
+        head_oid: git(&tree, &["rev-parse", "HEAD"]),
+    };
+    let start = runtime.start_branch_review("x-1", &review, StartOptions::default());
+    let started = start.await.unwrap();
+    assert_eq!(started.warnings, []);
+    let tree = started.view.session.worktree.unwrap().path;
+    assert!(tree.join(".gitignore").is_file());
+    assert!(!tree.join(".env").exists());
+}

@@ -194,6 +194,7 @@ beadmux/
 │   │       │   └── reconcile.rs
 │   │       ├── runtime/        # start, stop, resume, monitor, pane mirror (mirror.rs), session id search (session_ids.rs), model list (models.rs), the end of a wait (wait.rs)
 │   │       ├── worktree.rs     # git worktree, branch and git state of a session
+│   │       ├── worktree_copy.rs # the copy of files that git does not track into a new worktree (8.9)
 │   │       ├── project_git.rs  # the git data of the project summary
 │   │       ├── root_changes.rs # the start state of a project session, and the changes since the start (8.12)
 │   │       ├── root_pull.rs    # the request of an agent for a pull of the project root (8.29)
@@ -2074,6 +2075,9 @@ these steps:
    top level, the agent starts in the same relative directory of the
    worktree.
 
+Between step 4 and step 5, `bdm` copies the files of `agent.worktree_copy`
+into a new worktree (see "The copy of files that git does not track").
+
 Steps 2 to 4 hold an exclusive file lock on
 `<data>/projects/<hash>/worktree.lock`, so two starts, also in two `bdm`
 processes, do not select the same branch. The lock goes before step 5, so
@@ -2086,6 +2090,88 @@ worktree changes the main database, and the worktree stays clean.
 Stop and forget keep the worktree and the branch, because they hold the
 work of the agent. A resume uses the directory of the record. When that
 directory is gone, the resume fails with `CoreError::WorkdirMissing`.
+
+**The copy of files that git does not track** (`worktree_copy.rs`). A
+project often needs such files, for example `.env`. The setting
+`agent.worktree_copy` lists paths relative to the git top level. The
+default is an empty list. `bdm` copies each path from the main worktree
+(the first entry of `git worktree list --porcelain`) to the same path in
+the new worktree. An entry is a file, or a directory with its content.
+
+- Only a new worktree of a bead session gets the copy, also the worktree of
+  a worker of a delegated run. A worktree that is used again gets none: a
+  resume, a start in a directory that exists, and a restart or a fix of a
+  delegated run. This applies also when the first start failed after
+  `git worktree add`, for example because of a `post-checkout` hook.
+- The copy never overwrites. A path that exists in the worktree stays.
+- `bdm` copies only files that git does not track. It skips a file that git
+  tracks in the main worktree (`git ls-files`), without a warning: the
+  checkout has the file, or the branch does not have it on purpose. A copy
+  of such a file would bring a deleted file back as a change. A submodule
+  is also a tracked path.
+- The entries are plain paths, not glob patterns: `.env*` is the name of
+  one file. Thus the list shows exactly what an agent gets, and a new file
+  in the project root does not go to the agents by accident.
+- `bdm` does not copy a symbolic link, and gives a warning. A copied link
+  could point outside the worktree, and its target could be a file that
+  the list does not name.
+- `bdm` also skips, with a warning: a `.git` directory or file in a
+  directory, a special file (for example a FIFO), and a directory that
+  contains the new worktree.
+- A copy has the permission bits of its source. The file has the mode 600
+  until its content is complete. `bdm` deletes a file with an incomplete
+  content.
+- A missing source gives no warning.
+- A problem never stops the start. `StartWarning::WorktreeCopy` has the
+  warning: one for each entry, with the first path and the number of other
+  paths. The TUI shows it in the status bar, `bdm start` writes it to
+  stderr, and the log gets it. A delegated run shows it only in the log.
+  The files can hold secrets, so a warning has only paths and reasons,
+  never content.
+- A bare repository has no main worktree. Then the copy fails with a
+  warning.
+
+*The limits of the paths.* `.bdm.toml` comes from the repository, so an
+entry cannot leave it. The config loader refuses an entry that is empty or
+absolute, that starts with `~`, that has a `.` or `..` part, or that has a
+`.git` part, with a warning for each entry. At the copy, `bdm` follows the
+symbolic links in the parent directories of the source and of the target
+with the link check of step 2. The source must stay below the main
+worktree, the target must stay below the new worktree, and both must stay
+outside each `.git` directory. Else `bdm` does not copy the path, and gives
+a warning.
+
+*The copies and the checks of git.* git does not track the copies.
+
+| Check | A copy that git ignores | A copy that git does not ignore |
+| --- | --- | --- |
+| The git state of a worktree, `bdm ls` | Does not count. | Counts as an untracked file. |
+| The expected paths (8.26) | Does not count. | Can be a path outside the expected paths. |
+| `bdm remove`, `D` | git removes the copy with the worktree, also when the agent changed it. | git refuses the removal. |
+| `bdm promote` (8.27) | No effect. | Holds the work, because a file is not committed. |
+| A worker of a delegated run (8.21) | No effect. | The work is not complete, because the worktree is not clean. |
+| `bdm pr` (8.15) | No effect. | A warning. The pull request does not have the file. |
+| A commit, a diff of commits, a merge | Not in it, unless the agent runs `git add -f`. | In it when the agent adds the file, for example with `git add -A`. |
+
+So after the copy, `bdm` runs `git status` in the worktree, and gives a
+warning that names each entry with a file that git does not ignore. The
+rules are the rules of the worktree: a `.gitignore` that is not committed
+in its branch has no effect there. `bdm` does not change `.gitignore` or
+`.git/info/exclude`.
+
+*Reviews and checks get no copy.* The detached worktrees of the review
+sessions (8.17) and of the validation sessions of a delegated run (8.21)
+have only the files of the commit. A pull request can come from another
+person, and a review agent can run its code, so this code must not get the
+secrets of the project. A check must depend only on the commit, not on the
+local files of one computer. Thus a check that needs such a file fails or
+must get the value in another way.
+
+*A sandboxed agent can read the copies.* It can also change them, and the
+programs that it starts can load them, for example `.env`. The Bash
+commands of a sandboxed agent can read the files of the project root also
+without a copy (8.13), but the copy puts them into the working directory.
+List only files with values for development.
 
 **The removal of a worktree.** `bdm` removes a worktree only on a request of
 the user: the key `D` (9.5) or `bdm remove <bead|session>` (alias `rm`). The
@@ -9224,6 +9310,7 @@ control_mode = true            # false: the Agent view captures the pane at each
 default = "claude"
 worktree = true                # each new bead agent session gets its own git worktree (8.9)
 worktree_dir = ".bdm/worktrees" # the directory of the worktrees: relative to the git top level, or absolute; only the global file sets it
+worktree_copy = []             # files and directories that git does not track, copied from the main worktree into each new worktree (8.9), for example [".env"]; relative to the git top level, no glob patterns
 # base_branch = "main"         # the base of the commit count of a worktree; default: the branch of the main worktree
 sandbox = true                 # bead agents start in the sandbox of the agent (8.13); --no-sandbox sets false
 sandbox_write = []             # more write paths: absolute, or below ~/; only the global file sets it
@@ -9323,6 +9410,14 @@ permission prompts of the agent. The sixth one can select the provider that
 gets the code, because an OpenCode model has the form `provider/model`. The
 last one selects where `git worktree add` writes the files of the
 repository. Thus only the global file can set them.
+
+A project file can set `agent.worktree_copy` (8.9). A copy starts no
+program, and it cannot read or write outside the repository and the new
+worktree, also not through a symbolic link. Its list replaces the list of
+the global file. In both files, `bdm` ignores an entry that is absolute,
+has a `.` or `..` part or is in `.git`, with a warning. A repository can
+thus select files of the project root that its agents get. A sandboxed
+agent can read the project root anyway (8.13).
 
 beads has the same rule for `.beads/.env`. For the same reason, `bdm`
 ignores `beads.http_addr` and `beads.http_token_file` in `.bdm.toml`: they
@@ -9437,6 +9532,8 @@ escape applies to the system prompt of a project session.
 | Unit | The lock of the project root (8.29): the argv, the profile, the write paths, the refusals, the note, the hook answers, the request for a pull, the keys and the dialogs. | Temporary git repositories, `update` with messages, and a snapshot. |
 | Integration | The lock with the real `bwrap` or `sandbox-exec` (8.29). | A temporary directory. Without a program that works, the test prints `SKIPPED` and the reason. |
 | Integration | The lock state at a start, an unlock and a resume, and a start without a program that works (8.29). | Real tmux, with the fake agent and a fake `bwrap`. |
+| Unit | The copy into a new worktree (8.9): the modes, a file that exists, a tracked file, a file that git does not ignore, the links in the source and in the checkout, a FIFO, a nested `.git`, a failed copy and a bare repository. | Temporary git repositories. |
+| Integration | The copy at a start (8.9): a warning, and no copy at a resume, a second start and a review. | Real tmux and git, with the fake agent. |
 | Integration | The start state at a start and a resume, and the changes in a second process (8.12). | Real tmux and git, with the fake agent. |
 | Unit | `bdm prs` (8.16): the scope, the JSON keys, the order, the links to the beads and the sessions, the table, and the errors of `gh` and `bd`. | A fake runner, the fake beads client and session records. CLI tests run the binary with a fake `gh`, a fake `bd` and session records in the store, and with a `PATH` without `gh`. |
 | Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |

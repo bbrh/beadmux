@@ -425,9 +425,9 @@ impl Executor {
                         Ok(started) => Msg::AgentStarted {
                             view: Box::new(started.view),
                             warnings: started
-                                .warning
-                                .map(|warning| warning.to_string())
-                                .into_iter()
+                                .warnings
+                                .iter()
+                                .map(ToString::to_string)
                                 .chain(over)
                                 .collect(),
                         },
@@ -1069,7 +1069,7 @@ async fn start_on_bead(
         .start_agent_with(bead.as_str(), &prepared.brief, options)
         .await
         .map_err(|e| e.to_string())?;
-    let mut warnings: Vec<String> = started.warning.iter().map(ToString::to_string).collect();
+    let mut warnings: Vec<String> = started.warnings.iter().map(ToString::to_string).collect();
     warnings.extend(prepared.warnings);
     warnings.extend(over);
     Ok(Msg::AgentStarted {

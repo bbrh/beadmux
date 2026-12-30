@@ -50,6 +50,7 @@ pub mod ui_state;
 pub mod usage;
 pub mod vercel;
 pub mod worktree;
+pub mod worktree_copy;
 
 pub use agent::def::{AgentDef, AgentDefWarning, AgentRegistry, HookDef, PaneRule};
 pub use agent::hook::{

@@ -167,7 +167,7 @@ async fn report(
     json: bool,
 ) -> anyhow::Result<ExitCode> {
     let view = started.view;
-    if let Some(warning) = started.warning {
+    for warning in started.warnings {
         eprintln!("warning: {warning}");
     }
     let name = view.session.name.clone();

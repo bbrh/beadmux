@@ -2811,7 +2811,7 @@ async fn a_start_with_a_promotion_uses_and_records_the_base_branch() {
         .start_agent_with("t.1", &brief("One"), start("feature/a", true))
         .await
         .expect("start");
-    assert_eq!(started.warning, None);
+    assert_eq!(started.warnings, []);
     let session = started.view.session;
     assert_eq!(session.promotion, Some(promotion("feature/a")));
     let tree = session.worktree.expect("worktree");
@@ -2850,7 +2850,7 @@ async fn a_start_with_a_promotion_uses_and_records_the_base_branch() {
         .await
         .expect("start");
     let expected = StartWarning::StageNotConfirmed("review".to_owned());
-    assert_eq!(started.warning, Some(expected));
+    assert_eq!(started.warnings, [expected]);
     let held = Some(promotion("feature/a").without_stage());
     assert_eq!(started.view.session.promotion, held);
 
@@ -3414,7 +3414,7 @@ async fn a_worktree_needs_a_git_repository() {
         .start_agent_with("t.1", &brief("One"), options(Some(false), false))
         .await
         .expect("start without a worktree");
-    assert_eq!(started.warning, None);
+    assert_eq!(started.warnings, []);
     assert_eq!(started.view.session.name, "bdm-t_1");
     assert_eq!(started.view.session.workdir, env.root);
 }
@@ -3427,11 +3427,9 @@ async fn the_default_setting_outside_git_starts_in_the_project_root_with_a_warni
         .start_agent_with("t.1", &brief("One"), options(None, false))
         .await
         .expect("start without git");
-    assert_eq!(started.warning, Some(StartWarning::NotGitRepository));
+    assert_eq!(started.warnings, [StartWarning::NotGitRepository]);
     assert!(
-        started
-            .warning
-            .expect("warning")
+        started.warnings[0]
             .to_string()
             .contains("agent.worktree = false"),
     );
@@ -3454,6 +3452,63 @@ async fn the_default_setting_outside_git_starts_in_the_project_root_with_a_warni
 }
 
 #[tokio::test]
+async fn a_new_worktree_gets_the_copy_list_and_a_reused_one_does_not() {
+    let env = TestEnv::new(AGENT);
+    std::fs::write(env.root.join(".gitignore"), ".env\n.beads\n.gitignore\n").expect("ignore");
+    env.git_init();
+    std::fs::write(env.root.join(".env"), "main\n").expect("write");
+    std::os::unix::fs::symlink(".env", env.root.join("link")).expect("link");
+    let mut config = env.config();
+    let entries = [".env", "missing", "link", ".gitignore"];
+    config.agent.worktree_copy = entries.iter().map(PathBuf::from).collect();
+    let runtime = env.open_with(config, Duration::from_secs(1)).await;
+    let started = runtime
+        .start_agent_with("t.1", &brief("One"), options(None, false))
+        .await
+        .expect("start");
+    // The link gives a warning, and the agent starts.
+    let texts: Vec<String> = started.warnings.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        texts,
+        ["agent.worktree_copy: \"link\" is not copied: it is a symbolic link"]
+    );
+    env.wait_argv("bdm-t_1").await;
+    let tree = started.view.session.worktree.expect("worktree").path;
+    assert_eq!(std::fs::read(tree.join(".env")).expect("copy"), b"main\n");
+    assert!(!tree.join("missing").exists());
+
+    // A resume and a start in the worktree that exists copy nothing.
+    std::fs::remove_file(tree.join(".env")).expect("remove");
+    runtime.stop_agent("bdm-t_1").await.expect("stop");
+    let resumed = runtime.resume_agent("bdm-t_1", (80, 24), None).await;
+    resumed.expect("resume");
+    assert!(!tree.join(".env").exists());
+    runtime.stop_agent("bdm-t_1").await.expect("stop");
+    let started = runtime
+        .start_agent_with("t.1", &brief("One"), options(None, false))
+        .await
+        .expect("start again");
+    assert_eq!(started.view.session.worktree.expect("worktree").path, tree);
+    assert_eq!(started.warnings, []);
+    assert!(!tree.join(".env").exists());
+
+    // The worktree of a review gets no copy.
+    let review = beadmux_core::BranchReview {
+        branch: "bead/t.1".to_owned(),
+        base: "main".to_owned(),
+        head_oid: git(&tree, &["rev-parse", "HEAD"]).trim().to_owned(),
+    };
+    let started = runtime
+        .start_branch_review("t.1", &review, options(None, true))
+        .await
+        .expect("review");
+    assert_eq!(started.warnings, []);
+    let tree = started.view.session.worktree.expect("worktree").path;
+    assert!(tree.join("README.md").is_file());
+    assert!(!tree.join(".env").exists());
+}
+
+#[tokio::test]
 async fn the_default_setting_gives_each_bead_session_a_worktree() {
     let env = TestEnv::new(AGENT);
     env.git_init();
@@ -3463,7 +3518,7 @@ async fn the_default_setting_gives_each_bead_session_a_worktree() {
         .start_agent_with("t.1", &brief("One"), options(None, false))
         .await
         .expect("start with the default setting");
-    assert_eq!(started.warning, None);
+    assert_eq!(started.warnings, []);
     let tree = env.root.join(".bdm/worktrees/bdm-t_1");
     assert_eq!(started.view.session.workdir, tree);
     let worktree = started.view.session.worktree.expect("worktree");
