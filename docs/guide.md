@@ -654,6 +654,45 @@ The end of a run stops no agent and removes no worktree. With
 `delegate.enabled = false` in `.bdm.toml`, a project starts no run. See
 [delegation.md](delegation.md).
 
+## The queue
+
+The queue is the list of the beads to start next. You and the project sessions
+share one queue for each project, so that not too many agents run at the same
+time. For now, `bdm` starts nothing from the queue: start the bead with `bdm
+start`, then remove it from the queue.
+
+```text
+$ bdm queue list
+POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
+1    x-1   default  the operator    main     -                         Add the parser
+2    x-2   codex    bdm-root-myapp  none     approval of the operator  Correct the lexer
+3    x-3   default  the operator    none     blocked by x-1            Add the errors
+```
+
+- `bdm` keeps the queue in its data directory, not in the repository. The queue
+  stays after a restart, and after the end of the session that added a bead.
+- `bdm queue add` refuses a bead that does not exist, is closed, is in the queue
+  or has a live agent. A blocked bead can be in the queue. `WAITS FOR` shows its
+  open blockers.
+- The entry of a project session waits for your approval:
+  `bdm queue approve <bead>`. Your own entry is approved at once.
+- You confirm the [promotion](#the-promotion-of-a-bead) stage at the add or at
+  the approval: `bdm` asks on a terminal. An agent cannot confirm a stage.
+  Without your confirmation, the entry has the stage `none`, and `bdm` gives a
+  warning. To change the stage of an approved entry, remove it and add it again.
+- `bdm queue pause` marks the queue as paused, and `bdm queue list` shows it.
+
+| Command | Who can run it |
+| --- | --- |
+| `list` | You and each agent |
+| `add` | You and the project sessions, but not a helper session or the agent of a bead |
+| `remove` | You. A project session can remove a bead that it added |
+| `approve`, `move`, `pause`, `resume` | Only you |
+
+`bdm` finds an agent from its tmux pane, also when the agent removes or changes
+`BDM_SESSION`. When `bdm` cannot find out who runs a command, for example when
+tmux does not work or `bdm` cannot read its session records, it changes nothing.
+
 ## The Activity panel
 
 Select `◷ Activity` in `⌂ Project root`.
@@ -1187,6 +1226,12 @@ bdm decisions ask --kind trade_off --title <text> --option a=<text> --option b=<
 bdm decisions answer <id> --option <option-id>  # Answer a decision record (also --text, --reason; only the operator)
 bdm decisions defer <id>        # Answer later (resume ends the deferral; reject and take-over are answers)
 bdm decisions deliver <id>      # Take the answer one time (the asker runs it; exit 5: no answer yet)
+bdm queue list                  # List the beads to start next, and why each one waits (--json)
+bdm queue add <bead-id>         # Add a bead at the end of the queue (--agent <id>)
+bdm queue move <bead-id> 1      # Move a bead to a position, 1 is the next one (only the operator)
+bdm queue remove <bead-id>      # Remove a bead from the queue (alias rm; an agent: only a bead that it added)
+bdm queue approve <bead-id>     # Approve the entry of an agent (only the operator)
+bdm queue pause                 # Pause the queue (bdm queue resume continues it; only the operator)
 bdm history status              # Show the setting of the conversation history and the provider directories
 bdm history list                # List the past conversations of the project (also --provider, --bead, --session, --since, --until, --json)
 bdm history search <words>      # Search the past prompts and replies of the project

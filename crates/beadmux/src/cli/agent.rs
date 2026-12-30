@@ -249,7 +249,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
 /// start of an agent session, a start without a terminal, and a start with
 /// `may_ask` false (`--json`) ask nothing, so the session gets the stage
 /// `none`.
-async fn with_promotion(
+pub(super) async fn with_promotion(
     ctx: &AppContext,
     runtime: &Runtime,
     id: &BeadId,

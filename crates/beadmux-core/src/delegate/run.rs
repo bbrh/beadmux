@@ -1074,7 +1074,7 @@ pub(super) fn read_record<T: DeserializeOwned>(path: &Path) -> Result<Option<T>>
 /// Reads the JSON record `path` when its version is not newer than
 /// `supported`. A newer version can have other fields, so the version comes
 /// before the other fields.
-pub(super) fn read_versioned<T: DeserializeOwned>(
+pub(crate) fn read_versioned<T: DeserializeOwned>(
     path: &Path,
     supported: u32,
 ) -> Result<Option<T>> {
@@ -1101,13 +1101,13 @@ fn parse_record<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
 }
 
 /// Writes the JSON record `path` with a temporary file and a rename.
-pub(super) fn write_record<T: Serialize>(path: &Path, record: &T) -> Result<()> {
+pub(crate) fn write_record<T: Serialize>(path: &Path, record: &T) -> Result<()> {
     Ok(write_json(path, record)?)
 }
 
 /// Waits for an exclusive lock on the file `path`. Makes the file and its
 /// directory. Close of the file releases the lock.
-pub(super) fn lock(path: &Path) -> Result<File> {
+pub(crate) fn lock(path: &Path) -> Result<File> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(io_err("create directory", dir))?;
     }
@@ -1127,7 +1127,7 @@ pub(super) fn lock(path: &Path) -> Result<File> {
 }
 
 /// Runs blocking store work on the blocking threads of tokio.
-pub(super) async fn off_thread<T, F>(work: F) -> Result<T>
+pub(crate) async fn off_thread<T, F>(work: F) -> Result<T>
 where
     F: FnOnce() -> Result<T> + Send + 'static,
     T: Send + 'static,

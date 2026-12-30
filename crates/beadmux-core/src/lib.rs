@@ -5,8 +5,8 @@
 //! session, the request for a pull of the project root, the terminals in the
 //! project root and the worktrees, the pull requests of the session
 //! branches, the list of the open pull requests, the heads of the merged
-//! pull requests, the delegated runs, the deployment model and the Vercel
-//! source of the deployments.
+//! pull requests, the delegated runs, the queue of the beads to start next,
+//! the deployment model and the Vercel source of the deployments.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -32,6 +32,7 @@ pub mod project_git;
 pub mod promote;
 pub mod promoter;
 pub mod pull_request;
+pub mod queue;
 pub mod root_changes;
 pub mod root_pull;
 pub mod runtime;
