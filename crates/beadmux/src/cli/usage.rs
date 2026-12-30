@@ -94,8 +94,9 @@ fn report(args: &UsageArgs) -> anyhow::Result<String> {
     let data = match UsageStore::new(&paths).load() {
         Err(error @ UsageError::File(CoreError::Json { .. })) => {
             bail!(
-                "the usage file is damaged, so nothing is known: {error}. With the collection on, \
-                 the next save keeps a copy of it and starts again. `bdm usage reset` removes it"
+                "the usage file is damaged: {error}. With the collection on, the next save keeps a \
+                 copy of it and continues with the counts before its last day, if there is a \
+                 backup. `bdm usage reset` removes all"
             );
         }
         data => data?,

@@ -7441,14 +7441,22 @@ before `Cmd::Quit` are not lost.
 **Safety.** The mode of the directory is 700, and the mode of the file is 600. Each
 save takes the lock `usage.lock`, reads the file, adds the counts and renames a
 temporary file. The wait for the lock is at most 250 ms. The next save removes the
-temporary file of a save that did not end. A damaged file becomes
-`usage.json.damaged`, and the measurement starts again: the days before are then
-a gap and not a zero. `bdm` does not change the file of a newer version.
+temporary file of a save that did not end.
+
+A save does not sync the file, because a sync can take longer than the 500 ms that a
+command waits, and the count would then be lost although the disk only is slow. Thus
+a power loss can leave an empty or a damaged file. To limit the loss, the first save of
+a day renames the file of the days before to `usage.json.backup`. A power loss then
+costs at most the counts of the present day, if the disk had the time to write the file
+of the days before. A damaged file becomes `usage.json.damaged`, and the save continues
+with the backup. The report gives an error until this save. Without a usable backup, the
+measurement starts again: the days before are then a gap and not a zero. `bdm` does
+not change the file of a newer version.
 
 `UsageStore::load` reads the counts, and `UsageStore::reset` removes them with the
-measured days and the damaged file. Both work also with the collection off. A
-change of the setting removes nothing. Nothing here uses the network, `bd`, git or
-tmux.
+measured days, the backup and the damaged file. Both work also with the collection
+off. A change of the setting removes nothing. Nothing here uses the network, `bd`, git
+or tmux.
 
 **The report** (`cli/usage.rs`). `bdm usage [--days N] [--unused]` runs before the
 log and the tokio runtime, as `resources` does. It needs no workspace, starts no
@@ -9071,7 +9079,7 @@ not change the panel.
 | `<data>/projects/<hash>/queue-starter.lock` | The lock of the TUI that starts the entries of the queue (8.30). | `bdm`. |
 | `<data>/slots/` | The agent slots of all projects (8.33): `count.lock`, and one lock file for each start at the same time. The files are empty. | `bdm`, and each command that starts an agent. |
 | `<data>/pool/` | The slot for heavy commands of all projects (8.31): the lock files `heavy-<n>` and the limits `limits.json`. A sandboxed agent can only read them. | `bdm`, `bdm start`, `bdm heavy`, `bdm run-checks`. |
-| `<data>/usage/` | The usage counts of the operator for all projects (8.34): `usage.json`, the lock file `usage.lock`, and `usage.json.damaged` after a damaged file. Only with `usage.enabled = true`. The mode of the directory is 700. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm`. |
+| `<data>/usage/` | The usage counts of the operator for all projects (8.34): `usage.json`, its backup `usage.json.backup` with the days before, the lock file `usage.lock`, and `usage.json.damaged` after a damaged file. Only with `usage.enabled = true`. The mode of the directory is 700. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm`. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
 | `<data>/sessions/<name>/plugin/` | The Claude Code plugin `bdm` of a project session, with the skill `harvest` (8.12). Each start and each resume writes the files again. | `bdm`. |
 | `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed or a wrapped session (8.18): the argv, the variables and the names that pass (8.13). | `bdm`. |
@@ -9392,7 +9400,7 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm delegate deliver` (8.21, `crates/beadmux/tests/deliver.rs`): a ready proposal without a remote call, a finding with its fix, stale evidence, a conflict, a check that cannot run, a failed check, a failed publishing that continues with one pull request, reject, escalation, takeover, the refusal of each recovery command, and the start text. | The binary with temporary git repositories and a fake `bd`, `gh`, `ssh`, `tmux` and agent. Three live tests use a private tmux server. No network. |
 | Unit | The queue (8.30): writers at the same time, the approval, the stage, the callers of each change, the version, the refused beads, the wait reasons, the attempts and the entry of a bead that got an agent. | Temporary directories. No tmux. |
 | Unit | The agent slots (8.33): the sign for a finished agent, the count, each reason, and starts at the same time. | Temporary directories and pane values. No tmux. |
-| Unit | The usage counts (8.34): the collection off, a project file, the day boundary, a day without an action, a new feature, the limit of days, a reset, writers at the same time, a busy lock, a storage that does not work, a damaged file, a newer version, the content and the modes of the files, and the ids of the catalog. | Temporary directories and a clock that the test sets. |
+| Unit | The usage counts (8.34): the collection off, a project file, the day boundary, a day without an action, a new feature, the limit of days, a reset, writers at the same time, a busy lock, a storage that does not work, a damaged file, a power loss, a newer version, the content and the modes of the files, and the ids of the catalog. | Temporary directories and a clock that the test sets. |
 | Unit | The usage counts of the TUI (8.34, `tui/app/usage_tests.rs`, `tui/usage.rs`): the policy of each key and mouse action, one use for each action by key, mouse and batch, failed, cancelled and unavailable actions, the background, text and the input of an agent, the start by an agent, and the saves. | `update` with keys and messages, an executor that answers at once, and temporary directories. The commands of the executor use a fake `tmux` without a server. |
 | Unit | The usage counts of the commands (8.34, `cli/count.rs`): the entry and the rule of each command, the result of each rule, and an audit that finds a new command. | The definition of the command line, and temporary directories. |
 | Unit | The usage report (8.34, `cli/usage.rs`): ten uses on one day, three uses on three days, a measured zero, an unmeasured feature, a new feature, the order, the ends of the period, the gaps, the conditions, `--unused`, and no measured day. | Temporary directories and a fixed clock. |

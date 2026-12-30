@@ -859,7 +859,9 @@ uses.
   [configuration.md](configuration.md#the-usage-counts) tells what the file has. `bdm`
   sends it nowhere. Each program that runs as you can read it.
 - When the file is damaged, the report gives an error. With the collection on, the
-  next save keeps a copy as `usage.json.damaged` and starts again.
+  next save keeps a copy as `usage.json.damaged` and continues with the backup. The
+  backup has the counts before the last measured day, so a power loss costs at most
+  the counts of one day. Without a backup, the measurement starts again.
 
 ## The Activity panel
 

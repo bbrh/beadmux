@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use super::catalog::Feature;
 use super::recorder::Pending;
 use crate::error::{CoreError, io_err};
-use crate::fsutil::{is_temp_name, read_optional, remove_optional, write_private};
+use crate::fsutil::{is_temp_name, read_optional, remove_optional, write_private_unsynced};
 use crate::paths::Paths;
 use crate::runtime::locks::{FileLock, lock_within};
 
@@ -36,6 +36,11 @@ pub const USAGE_VERSION: u32 = 1;
 pub const KEPT_DAYS: usize = 366;
 
 const DATA_FILE: &str = "usage.json";
+/// The counts up to the last save before the present measured day. A save does
+/// not wait for the disk, because a slow disk would lose the count of a short
+/// command, so a power loss can damage [`DATA_FILE`]. This copy limits the loss
+/// to the counts of one day.
+const BACKUP_FILE: &str = "usage.json.backup";
 /// The last file that `bdm` could not read.
 const DAMAGED_FILE: &str = "usage.json.damaged";
 const LOCK_FILE: &str = "usage.lock";
@@ -199,13 +204,22 @@ impl UsageStore {
     }
 
     /// Reads the counts. `None`: there is no data. A damaged file gives
-    /// [`CoreError::Json`]. The next save keeps a copy of it and starts again.
+    /// [`CoreError::Json`]. The next save keeps a copy of it and continues with
+    /// the backup.
     pub fn load(&self) -> Result<Option<UsageData>> {
+        // A save that did not end can leave only the backup.
+        match self.read(DATA_FILE)? {
+            None => self.read(BACKUP_FILE),
+            data => Ok(data),
+        }
+    }
+
+    fn read(&self, name: &str) -> Result<Option<UsageData>> {
         #[derive(Deserialize)]
         struct Version {
             version: u32,
         }
-        let path = self.data_file();
+        let path = self.dir.join(name);
         let Some(bytes) = read_optional(&path)? else {
             return Ok(None);
         };
@@ -223,7 +237,8 @@ impl UsageStore {
 
     /// If there is something for [`UsageStore::reset`] to remove.
     pub fn has_data(&self) -> Result<bool> {
-        for path in [self.data_file(), self.dir.join(DAMAGED_FILE)] {
+        for name in [BACKUP_FILE, DATA_FILE, DAMAGED_FILE] {
+            let path = self.dir.join(name);
             if path.try_exists().map_err(io_err("read", &path))? {
                 return Ok(true);
             }
@@ -231,8 +246,8 @@ impl UsageStore {
         Ok(false)
     }
 
-    /// Removes all counts and all measured days, also a damaged file and the
-    /// file of a newer `bdm`. The measurement starts again at the next save.
+    /// Removes all counts and all measured days, also the backup, a damaged file
+    /// and the file of a newer `bdm`. The measurement starts again at the next save.
     /// Returns `false` when there was no data. It does not change the setting.
     pub fn reset(&self) -> Result<bool> {
         if !self.dir.try_exists().map_err(io_err("read", &self.dir))? {
@@ -240,8 +255,10 @@ impl UsageStore {
         }
         let _lock = self.lock()?;
         let had_data = self.has_data()?;
-        remove_optional(&self.data_file())?;
-        remove_optional(&self.dir.join(DAMAGED_FILE))?;
+        // The backup goes first: a reset that stops here must not bring it back.
+        for name in [BACKUP_FILE, DATA_FILE, DAMAGED_FILE] {
+            remove_optional(&self.dir.join(name))?;
+        }
         self.remove_temp_files()?;
         Ok(had_data)
     }
@@ -258,14 +275,23 @@ impl UsageStore {
         self.make_dir()?;
         let _lock = self.lock()?;
         self.remove_temp_files()?;
-        let path = self.data_file();
-        let mut data = match self.load() {
-            Ok(data) => data.unwrap_or_else(UsageData::empty),
+        let path = self.dir.join(DATA_FILE);
+        let rename_to = |name| {
+            let new = self.dir.join(name);
+            fs::rename(&path, new).map_err(io_err("rename", &path))
+        };
+        let mut data = match self.read(DATA_FILE) {
+            Ok(Some(data)) => {
+                if !data.days.contains_key(&today) {
+                    rename_to(BACKUP_FILE)?;
+                }
+                data
+            }
+            Ok(None) => self.backup()?,
             Err(UsageError::File(error @ CoreError::Json { .. })) => {
-                tracing::warn!(%error, "bdm starts the usage counts again");
-                let copy = self.dir.join(DAMAGED_FILE);
-                fs::rename(&path, &copy).map_err(io_err("rename", &path))?;
-                UsageData::empty()
+                tracing::warn!(%error, "bdm continues with the backup of the usage counts");
+                rename_to(DAMAGED_FILE)?;
+                self.backup()?
             }
             Err(error) => return Err(error),
         };
@@ -274,11 +300,20 @@ impl UsageStore {
             path: path.clone(),
             source,
         })?;
-        Ok(write_private(&path, &bytes)?)
+        Ok(write_private_unsynced(&path, &bytes)?)
     }
 
-    fn data_file(&self) -> PathBuf {
-        self.dir.join(DATA_FILE)
+    /// The counts of the backup. Without a backup, or with a damaged one, the
+    /// measurement starts again.
+    fn backup(&self) -> Result<UsageData> {
+        match self.read(BACKUP_FILE) {
+            Ok(data) => Ok(data.unwrap_or_else(UsageData::empty)),
+            Err(UsageError::File(error @ CoreError::Json { .. })) => {
+                tracing::warn!(%error, "bdm starts the usage counts again");
+                Ok(UsageData::empty())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn lock(&self) -> Result<FileLock> {
