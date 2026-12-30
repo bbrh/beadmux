@@ -53,7 +53,9 @@ impl Fixture {
         beadmux_testutil::write_executable(fx.base.join("bin/tmux"), &script(FAKE_TMUX));
         beadmux_testutil::fake_bwrap(&fx.base.join("bin"));
         // Never the real agent CLI.
-        let config = "[agents.claude]\ncommand = \"/nowhere/claude\"\n";
+        let config = "[agents.claude]\ncommand = \"/nowhere/claude\"\n\
+                      [routing.profiles]\n\
+                      deep = { agent = \"claude\", model = \"a\", effort = \"high\" }\n";
         std::fs::write(fx.base.join("config/config.toml"), config).expect("config");
         for (name, bead, owner) in [
             (ROOT, "", None),
@@ -133,6 +135,7 @@ impl Fixture {
 fn helper_commands(prompt: &str) -> Vec<Vec<&str>> {
     vec![
         vec!["start", "t-1"],
+        vec!["start", "t-1", "--profile", "deep"],
         vec!["start", "--project", "--another"],
         vec!["review", "7"],
         vec!["send", WORKER, "--file", prompt],
@@ -182,6 +185,21 @@ fn an_agent_that_removes_bdm_session_does_no_task_of_the_operator() {
     // The caller check of a start comes before the check of the agent CLI.
     fx.enter_pane(HELPER, "");
     fx.refused(None, &unlock, "is a helper session of");
+}
+
+/// Only the operator approves the profiles of a routed run.
+#[test]
+fn an_agent_that_changes_bdm_session_starts_no_routed_run() {
+    let fx = Fixture::new();
+    fx.enter_pane(WORKER, "t-6");
+    let start = ["delegate", "implement", "--bead", "t-1", "--route-workers"];
+    let start = [&start[..], &["--yes"]].concat();
+    let expected = format!(
+        "only the operator can start a delegated run. This command runs in the agent session {WORKER}"
+    );
+    for caller in [None, Some(ROOT), Some("bdm-nope")] {
+        fx.refused(caller, &start, &expected);
+    }
 }
 
 #[test]
