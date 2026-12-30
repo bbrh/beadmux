@@ -104,16 +104,17 @@ async fn refresh_with(
     if last_record(paths).await?.is_some_and(|r| recent(&r, now)) {
         return Ok(Refresh::Recent);
     }
-    let lock = {
+    let lock = loop {
         let paths = paths.clone();
-        blocking(move || cache::open_lock(&paths, Provider::Codex)).await?
-    };
-    while !cache::try_lock(paths, &lock)? {
+        let lock = blocking(move || cache::try_lock(&paths, Provider::Codex)).await?;
+        if let Some(lock) = lock {
+            break lock;
+        }
         if start.elapsed() >= lock_wait {
             return Ok(Refresh::Busy);
         }
         tokio::time::sleep(LOCK_POLL).await;
-    }
+    };
     // The process that held the lock can have the answer.
     let old = last_record(paths).await?.unwrap_or_default();
     if recent(&old, time()) {

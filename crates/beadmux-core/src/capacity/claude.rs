@@ -92,14 +92,16 @@ pub fn record(paths: &Paths, input: &[u8], now: DateTime<Utc>) -> Result<Recorde
     };
     let parsed = windows(rate_limits.as_ref(), now);
 
-    let lock = cache::open_lock(paths, Provider::Claude)?;
     let start = Instant::now();
-    while !cache::try_lock(paths, &lock)? {
+    let _lock = loop {
+        if let Some(lock) = cache::try_lock(paths, Provider::Claude)? {
+            break lock;
+        }
         if start.elapsed() >= LOCK_WAIT {
             return Ok(Recorded::Busy);
         }
         std::thread::sleep(LOCK_POLL);
-    }
+    };
 
     let file = sessions_file(paths);
     let mut sessions: BTreeMap<String, Seen> = read_optional(&file)?
