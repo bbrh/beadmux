@@ -25,14 +25,14 @@ mod pr;
 mod promote;
 mod prs;
 mod pull_root;
-mod queue;
+pub(crate) mod queue;
 mod resources;
 pub(crate) mod result;
 mod review;
 mod run_checks;
 mod send;
 mod set;
-mod slots;
+pub(crate) mod slots;
 mod usage;
 mod wait;
 

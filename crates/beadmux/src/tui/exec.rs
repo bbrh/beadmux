@@ -18,6 +18,7 @@ use beadmux_core::pr_list;
 use beadmux_core::promote::StartValues;
 use beadmux_core::promoter::RUN_TIMEOUT;
 use beadmux_core::pull_request::SystemRunner;
+use beadmux_core::queue::{QueueRecord, QueueStore};
 use beadmux_core::root_pull::RootPullFiles;
 use beadmux_core::runtime::{
     CaptureRequest, CursorStyle, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
@@ -36,12 +37,13 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::app::{
-    BeadAction, Cmd, DiffTarget, LoadedDetail, Msg, PROJECT_ID, PrListError, RenameTarget,
+    BeadAction, Cmd, DiffTarget, Level, LoadedDetail, Msg, PROJECT_ID, PrListError, RenameTarget,
     RenderedFiles, StreamTarget,
 };
 use super::decisions::run_action;
 use super::deployments::DeploymentsError;
 use super::input::{AgentInput, Batch, batches};
+use super::queue;
 use super::screen;
 use crate::brief;
 use crate::cli::agent::PaneSize;
@@ -50,6 +52,7 @@ use crate::context::{AgentCli, check_agent_start, project_root_of, workspace_bd}
 use crate::delegate::DelegateEnv;
 use crate::promoter;
 use crate::pull_request::{self, Target};
+use crate::queue_ops::QueueOps;
 use crate::queue_starter::{self, Starter};
 
 /// The wait after the last selection change before the details load.
@@ -81,6 +84,9 @@ const PULL_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 /// The time between two checks for a request of an agent for a pull of the
 /// project root.
 const ROOT_PULL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The time between two reads of the queue record.
+const QUEUE_INTERVAL: Duration = Duration::from_secs(1);
 
 mod delegate;
 
@@ -243,6 +249,10 @@ impl Executor {
                 tx.clone(),
             )));
         }
+        tasks.push(tokio::spawn(queue_records(
+            queue_store(&delegate),
+            tx.clone(),
+        )));
         let size = PaneSize::of_terminal();
         if let Some(starter) = Starter::new(delegate.clone(), (size.cols, size.rows)) {
             tasks.push(tokio::spawn(start_queue(starter, tx.clone())));
@@ -728,6 +738,7 @@ impl Executor {
                     let _ = tx.send(Msg::DecisionsLoaded(result.map_err(|e| e.to_string())));
                 });
             }
+            Cmd::Queue(request) => self.run_queue(request),
             Cmd::Decision(action) => {
                 let (bd, tx) = (self.bd.clone(), self.tx.clone());
                 let root = self.project_root.clone();
@@ -913,6 +924,35 @@ impl Executor {
             .ok_or_else(|| CoreError::UnknownAgent(id.to_owned()).to_string())
     }
 
+    /// Runs a request of the queue window. The answer to a change has the
+    /// record after it, so the window does not wait for [`queue_records`].
+    fn run_queue(&self, request: queue::Request) {
+        let (env, tx) = (self.delegate.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let event = match request {
+                queue::Request::LoadRoom => {
+                    let room = env.delegation().room().await;
+                    queue::Event::Room(room.map_err(|e| format!("{e:#}")))
+                }
+                queue::Request::Change(change) => {
+                    let (level, text) = match &env.runtime {
+                        Some(runtime) => {
+                            let ops = QueueOps::new(env.delegation(), runtime);
+                            queue::run_change(&ops, change).await
+                        }
+                        None => (Level::Error, "tmux is not available.".to_owned()),
+                    };
+                    queue::Event::Done {
+                        level,
+                        text,
+                        record: read_queue(&queue_store(&env)).await,
+                    }
+                }
+            };
+            let _ = tx.send(Msg::Queue(Box::new(event)));
+        });
+    }
+
     fn spawn_agent_job<F, Fut>(&self, job: F)
     where
         F: FnOnce(Runtime, MsgSender) -> Fut,
@@ -927,6 +967,34 @@ impl Executor {
                     .tx
                     .send(Msg::ActionFailed("tmux is not available.".to_owned()));
             }
+        }
+    }
+}
+
+fn queue_store(env: &DelegateEnv) -> QueueStore {
+    QueueStore::for_workspace(&env.paths, &env.workspace)
+}
+
+async fn read_queue(store: &QueueStore) -> Result<QueueRecord, String> {
+    let record = store.run(QueueStore::load).await;
+    record.map_err(|e| e.to_string())
+}
+
+/// Sends the queue record at the start and after each change, also of another
+/// process. The first empty queue sends nothing.
+pub(super) async fn queue_records(store: QueueStore, tx: MsgSender) {
+    let mut last = Ok(QueueRecord::default());
+    let mut timer = tokio::time::interval(QUEUE_INTERVAL);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        timer.tick().await;
+        let record = read_queue(&store).await;
+        if record != last {
+            let event = queue::Event::Record(record.clone());
+            if tx.send(Msg::Queue(Box::new(event))).is_err() {
+                return;
+            }
+            last = record;
         }
     }
 }

@@ -1,0 +1,16 @@
+---
+source: crates/beadmux/src/tui/app/queue_tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ────────╮"
+"│ ╭ Queue · 4 beads · 4 wait for approva…╮ │"
+"│ │ Agent slots: 1 of 3 in use           │ │"
+"│ │     agent codex · added by bdm-root… │ │"
+"│ │ › 4 bdtest-hkd  Epic: auth           │ │"
+"│ │     agent codex · added by           │ │"
+"│ │     bdm-root-demo · stage none ·     │ │"
+"│ │     waits: approval of the operator  │ │"
+"│ ╰──────────────────────────────────────╯ │"
+"├──────────────────────────────────────────┤"
+"│ a approve  esc close        bd ✓  tmux ✓ │"
+"╰──────────────────────────────────────────╯"

@@ -5,6 +5,7 @@ mod delegate;
 mod promoter;
 mod promotion;
 mod pull_request;
+mod queue_ops;
 mod queue_starter;
 mod tui;
 mod usage;

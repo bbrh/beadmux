@@ -388,7 +388,7 @@ impl<M: Copy + Ord> BeadTree<M> {
     }
 
     /// Returns all beads, parents before children, in display order.
-    pub fn beads(&self) -> impl Iterator<Item = &Bead> + '_ {
+    pub fn beads(&self) -> impl Iterator<Item = &Bead> + Clone + '_ {
         self.preorder.iter().map(|&i| &self.nodes[i].bead)
     }
 

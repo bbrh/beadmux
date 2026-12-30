@@ -1,0 +1,28 @@
+---
+source: crates/beadmux/src/tui/app/queue_tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ─────┬ bdtest-q7d · Dark mode ───────────────── Agent │ Details ╮"
+"│ ╭ Queue · 1 bead ──────────────────────────────────────────────────────────────────────────────╮ │"
+"│ │ Agent slots: counting…                                                                       │ │"
+"│ │ ──────────────────────────────────────────────────────────────────────────────────────────── │ │"
+"│ │ › 1 bdtest-hkd  Epic: auth                                                                   │ │"
+"│▌│     agent default · added by the operator · stage none · waits: counting the agent slots     │ │"
+"│▌│                                                                                              │ │"
+"│ │                                                                                              │ │"
+"│▌│         ╭ Add bdtest-hkd.3 to the queue · 1 of 2 ──────────────────────────────────╮         │ │"
+"│ │         │ Logout button                                                            │         │ │"
+"│▌│         │ › Agent    ○ Default  ● Claude Code  ○ Codex  ○ OpenCode                 │         │ │"
+"│ │         │   Promote  ● none  ○ main                                                │         │ │"
+"│ │         │            main (merge)                                                  │         │ │"
+"│ │         │            base branch main                                              │         │ │"
+"│ │         │            paths not set                                                 │         │ │"
+"│ │         ╰──────────────────────────────────────────────────────────────────────────╯         │ │"
+"│ │                                                                                              │ │"
+"│ │                                                                                              │ │"
+"│ │ ──────────────────────────────────────────────────────────────────────────────────────────── │ │"
+"│ │ + adds 4 picked beads                                                                        │ │"
+"│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │"
+"├───────────────────────────────────────┴──────────────────────────────────────────────────────────┤"
+"│ ! Not added: the bead bdtest-hkd is in the queue, at position 1; the …  ▌ 4 picked  bd ✓  tmux ✓ │"
+"╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"

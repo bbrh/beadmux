@@ -16,17 +16,17 @@ use beadmux_testutil::until_free_async;
 
 use super::*;
 
-struct Fixture {
+pub(crate) struct Fixture {
     _dir: tempfile::TempDir,
-    base: PathBuf,
-    config: Config,
-    beads: Arc<FakeBeadsClient>,
+    pub(crate) base: PathBuf,
+    pub(crate) config: Config,
+    pub(crate) beads: Arc<FakeBeadsClient>,
 }
 
 impl Fixture {
     /// A project with the open beads `x-1`, `x-2` and `x-3`, and one agent
     /// slot.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(dir.path()).unwrap();
         std::fs::create_dir_all(base.join("project/.beads")).unwrap();
@@ -62,7 +62,7 @@ impl Fixture {
         self.base.join("project/.beads")
     }
 
-    fn store(&self) -> QueueStore {
+    pub(crate) fn store(&self) -> QueueStore {
         QueueStore::for_workspace(&self.paths(), &self.workspace())
     }
 
@@ -85,9 +85,9 @@ impl Fixture {
             .unwrap()
     }
 
-    /// The starter of a new `bdm` process.
-    async fn starter(&self) -> Starter {
-        let env = DelegateEnv {
+    /// The parts of a new `bdm` process of the operator.
+    pub(crate) async fn env(&self) -> DelegateEnv {
+        DelegateEnv {
             config: Arc::new(self.config.clone()),
             paths: self.paths(),
             workspace: self.workspace(),
@@ -95,8 +95,12 @@ impl Fixture {
             beads: self.beads.clone(),
             runtime: Some(self.runtime().await),
             caller: None,
-        };
-        Starter::new(env, (80, 24)).unwrap()
+        }
+    }
+
+    /// The starter of a new `bdm` process.
+    async fn starter(&self) -> Starter {
+        Starter::new(self.env().await, (80, 24)).unwrap()
     }
 
     fn add(&self, ids: &[&str]) {
@@ -108,11 +112,11 @@ impl Fixture {
         }
     }
 
-    fn entry(&self, id: &str) -> QueueEntry {
+    pub(crate) fn entry(&self, id: &str) -> QueueEntry {
         self.store().load().unwrap().entry(id).unwrap().clone()
     }
 
-    fn queue(&self) -> Vec<String> {
+    pub(crate) fn queue(&self) -> Vec<String> {
         let entries = self.store().load().unwrap().entries;
         entries.into_iter().map(|entry| entry.bead).collect()
     }

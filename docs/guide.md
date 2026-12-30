@@ -678,9 +678,13 @@ POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
 - The entry of a project session waits for your approval:
   `bdm queue approve <bead>...`. Your own entry is approved at once.
 - You confirm the [promotion](#the-promotion-of-a-bead) stage at the add or at
-  the approval: `bdm` asks on a terminal. An agent cannot confirm a stage.
+  the approval: `bdm` asks on a terminal, and the queue window has a field. An agent cannot confirm a stage.
   Without your confirmation, the entry has the stage `none`, and `bdm` gives a
   warning. To change the stage of an approved entry, remove it and add it again.
+- Press `Q` in the TUI to see and change the queue: the used agent slots, the
+  beads in their order and why each one waits. The keys do the same as the
+  commands below. The status bar shows how many beads wait for your approval,
+  for example `Q 2 to approve`. See [keys.md](keys.md#the-queue-window).
 - `bdm queue pause` stops the starts of the queue. An agent that runs continues.
 - A bead that cannot start keeps its place, and `WAITS FOR` shows the reason. It
   does not stop the beads after it. `bdm` tries a failed start at most 3 times.

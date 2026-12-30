@@ -1,0 +1,24 @@
+---
+source: crates/beadmux/src/tui/app/queue_tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ────────────────────────────────────────────╮"
+"│ ╭ Queue · 2 beads · 2 wait for approval ───────────────────────────────────╮ │"
+"│ │ Agent slots: 1 of 3 in use                                               │ │"
+"│ │ ──────────────────────────────────────────────────────────────────────── │ │"
+"│ │ › 1 bdtest-hkd.3  Logout button and a title that is much longer than one │ │"
+"│ │     row                                                                  │ │"
+"│ │     agent codex · added by bdm-root-demo · stage none · waits: approval  │ │"
+"│ │     of the operator; blocked by bdtest-hkd.1                             │ │"
+"│ │   2 bdtest-k2m.1  Invoice export with a long title that does not fit an… │ │"
+"│ │     agent codex · added by bdm-root-demo · stage none · waits: approval… │ │"
+"│ │                                                                          │ │"
+"│ │                                                                          │ │"
+"│ │                                                                          │ │"
+"│ │                                                                          │ │"
+"│ │ ──────────────────────────────────────────────────────────────────────── │ │"
+"│ │ + adds bdtest-hkd  Epic: auth and a title that is much longer than one … │ │"
+"│ ╰──────────────────────────────────────────────────────────────────────────╯ │"
+"├──────────────────────────────────────────────────────────────────────────────┤"
+"│ a approve  + add  x remove  J K move  p pause  esc close        bd ✓  tmux ✓ │"
+"╰──────────────────────────────────────────────────────────────────────────────╯"

@@ -158,6 +158,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "Open the decision inbox: the questions for the operator",
                 When::Always,
             ),
+            (
+                "Q",
+                "Open the queue: the beads that bdm starts next",
+                When::Always,
+            ),
         ],
     ),
     (
@@ -374,6 +379,33 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
         ],
     ),
     (
+        "Queue window",
+        &[
+            ("j k  ↓ ↑", "Select an entry", When::Always),
+            ("g G", "Select the first or the last entry", When::Always),
+            (
+                "+",
+                "Add the selected bead, or the picked beads",
+                When::Always,
+            ),
+            (
+                "a",
+                "Approve the entry of an agent, with its promotion stage",
+                When::Always,
+            ),
+            (
+                "J K  ⇧↓ ⇧↑",
+                "Move the entry one place down or up",
+                When::Always,
+            ),
+            ("x", "Remove the entry after a confirmation", When::Always),
+            ("p", "Pause or continue the queue", When::Always),
+            ("⏎", "Select the bead in the tree", When::Always),
+            ("R", "Count the agent slots again", When::Always),
+            ("Q  q  esc", "Close the queue", When::Always),
+        ],
+    ),
+    (
         "General",
         &[
             (
@@ -580,6 +612,35 @@ pub const DECISIONS_HINTS: &[(&str, &str)] = &[
     ("PgUp PgDn", "scroll"),
     ("R", "reload"),
 ];
+
+/// The hints of the queue window (`Q`). The last one stays on a narrow
+/// screen, also in the two sets of its form.
+pub const QUEUE_HINTS: &[(&str, &str)] = &[
+    ("a", "approve"),
+    ("+", "add"),
+    ("x", "remove"),
+    ("J K", "move"),
+    ("p", "pause"),
+    ("⏎", "bead"),
+    ("j k", "select"),
+    ("R", "count"),
+    ("esc", "close"),
+];
+
+/// The hints of the form that adds a bead to the queue.
+pub const QUEUE_ADD_HINTS: &[(&str, &str)] = &[
+    ("⏎", "add"),
+    ("←→", "change"),
+    ("tab ↑↓", "field"),
+    ("esc", "cancel"),
+];
+
+/// The hints of the form that approves an entry of the queue.
+pub const QUEUE_APPROVE_HINTS: &[(&str, &str)] =
+    &[("⏎", "approve"), ("←→", "change"), ("esc", "cancel")];
+
+/// The hints of the question before the removal of an entry of the queue.
+pub const QUEUE_REMOVE_HINTS: &[(&str, &str)] = &[("y", "remove"), ("n", "cancel")];
 
 /// The hints of the input line of the decision inbox.
 pub const DECISION_PROMPT_HINTS: &[(&str, &str)] = &[("⏎", "send"), ("esc", "back")];
