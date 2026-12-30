@@ -650,7 +650,9 @@ worktree. The session runs the checks in its sandbox. Then
 
 These causes give `could_not_run`: a missing program, the time limit, a
 restriction of the sandbox, a check that changed a tracked file or `HEAD`, a
-report that is missing or not valid, and a session that is gone. When the
+report that is missing or not valid, a session that is gone, and a wait for the
+[slot for heavy commands](guide.md#heavy-commands) that is longer than the time
+limit of the check. The wait does not count for the time limit. When the
 change is the cause, send a fix. When the computer or the sandbox is the cause,
 correct it and run the checks again. For example, a check that needs the
 network cannot run in most sandboxes.

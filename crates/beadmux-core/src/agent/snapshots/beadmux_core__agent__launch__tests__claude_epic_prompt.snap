@@ -37,3 +37,5 @@ Follow these steps:
 10. When a child stays blocked or needs the operator, stop and report. Do not close the epic.
 
 Commits: with this prompt, the operator permits commits on the session branch `bead/bdtest-hkd.2`. Check the branch with `git branch --show-current` before the first dispatch. On another branch, ask the operator before a commit. Do not push. Do not merge into another branch.
+
+Heavy commands: all projects share one slot, so that builds do not overload the machine. Run each build, each test run and each linter that compiles as `/usr/local/bin/bdm heavy -- <command>`. It waits for the slot and for free memory, so give your shell tool a long time limit or run it in the background. Exit code 75: your command did not run. Try again later, and not without the slot. Tell this rule to your subagents.

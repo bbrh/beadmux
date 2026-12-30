@@ -46,8 +46,9 @@
 //!
 //! The read rules deny the home directory and allow the project, the
 //! worktree, the write paths, the git identity (`~/.gitconfig`,
-//! `~/.config/git`) and the Rust toolchain (`~/.cargo`, `~/.rustup`). The
-//! narrower path wins. A `bd` program below the home directory, for example
+//! `~/.config/git`), the Rust toolchain (`~/.cargo`, `~/.rustup`), and the
+//! `bdm` program with the directory of the slot for heavy commands
+//! ([`crate::heavy`]). The narrower path wins. A `bd` program below the home directory, for example
 //! `~/.local/bin/bd`, gets a read rule for its file and for the targets of
 //! its symbolic links ([`program_read_paths`]), not for its directory. The
 //! program of an agent gets the same rule on a system where its sandbox
@@ -433,6 +434,9 @@ pub struct SandboxInput<'a> {
     /// `<data>/sessions/<name>/result` (ARCHITECTURE 8.20). `None` for a
     /// session without an owner.
     pub result_dir: Option<&'a Path>,
+    /// The directory of the slot for heavy commands, `<data>/pool`
+    /// ([`crate::heavy`]). The agent can only read it.
+    pub pool_dir: &'a Path,
     /// The worktree of the session, if it has one.
     pub worktree: Option<&'a Path>,
     /// The branch of the worktree when the operator chose it at the start,
@@ -559,6 +563,9 @@ impl SandboxRules {
             for path in rules.write.clone() {
                 push_unique(&mut rules.read, path);
             }
+            // Read access is sufficient for a lock, and the agent cannot
+            // replace the slot files or change the limits.
+            add(&mut rules.read, input.pool_dir)?;
             for name in HOME_READ_PATHS {
                 add(&mut rules.read, &home.join(name))?;
             }
@@ -1008,6 +1015,7 @@ mod tests {
             workspace: Path::new("/repo/.beads"),
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
             result_dir: None,
+            pool_dir: Path::new("/data/pool"),
             worktree: None,
             branch: None,
             git: None,
@@ -1150,6 +1158,7 @@ mod tests {
             workspace: Path::new("/home/u/repo/.beads"),
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
             result_dir: None,
+            pool_dir: Path::new("/data/pool"),
             worktree: Some(Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1")),
             branch: None,
             git: Some(&git),
@@ -1195,7 +1204,9 @@ mod tests {
             "/home/u/repo/.bdm/worktrees/bdm-x_1",
         ]);
         read.extend(write.iter().map(|s| (*s).to_owned()));
+        // Only a read path: no list of write paths has it.
         read.extend(strings(&[
+            "/data/pool",
             "/home/u/.gitconfig",
             "/home/u/.config/git",
             "/home/u/.cargo",
@@ -1244,6 +1255,7 @@ mod tests {
                     workspace: Path::new("/home/u/repo/.beads"),
                     dolt_root: &dolt,
                     result_dir,
+                    pool_dir: Path::new("/data/pool"),
                     worktree: tree,
                     branch: None,
                     git: Some(&git),
@@ -1303,6 +1315,7 @@ mod tests {
                 workspace: Path::new("/home/u/repo/.beads"),
                 dolt_root: &dolt,
                 result_dir: Some(&result_dir),
+                pool_dir: Path::new("/data/pool"),
                 worktree: tree,
                 branch: None,
                 git: Some(&git),
@@ -1331,6 +1344,7 @@ mod tests {
                 workspace: Path::new("/r/.beads"),
                 dolt_root: Path::new("/d"),
                 result_dir: None,
+                pool_dir: Path::new("/data/pool"),
                 worktree: Some(Path::new("/r/.bdm/worktrees/bdm-bug-a")),
                 branch,
                 git: Some(&git),
@@ -1481,6 +1495,7 @@ mod tests {
                 workspace: Path::new("/r/.beads"),
                 dolt_root: Path::new("/d/sessions/s/dolt"),
                 result_dir: None,
+                pool_dir: Path::new("/data/pool"),
                 worktree: None,
                 branch: None,
                 git: None,
@@ -1535,6 +1550,7 @@ mod tests {
             workspace: Path::new("/r/.beads"),
             dolt_root: Path::new("/d/sessions/s/dolt"),
             result_dir: None,
+            pool_dir: Path::new("/data/pool"),
             worktree: None,
             branch: None,
             git: None,
@@ -1558,6 +1574,7 @@ mod tests {
             workspace: Path::new("/home/u/repo/sub/.beads"),
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
             result_dir: None,
+            pool_dir: Path::new("/data/pool"),
             worktree: None,
             branch: None,
             git: Some(&git),
@@ -1635,6 +1652,7 @@ mod tests {
             workspace: Path::new("/home/u/repo/.beads"),
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
             result_dir: None,
+            pool_dir: Path::new("/data/pool"),
             worktree: Some(Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1")),
             git: Some(&git),
             branch: None,
@@ -1730,6 +1748,7 @@ mod tests {
             workspace: Path::new("/home/u/repo/.beads"),
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
             result_dir: None,
+            pool_dir: Path::new("/data/pool"),
             worktree: Some(Path::new(tree)),
             git: Some(&git),
             branch: None,
@@ -1874,6 +1893,7 @@ mod tests {
             workspace: Path::new("/r/.beads"),
             dolt_root: Path::new("/d/sessions/s/dolt"),
             result_dir: None,
+            pool_dir: Path::new("/data/pool"),
             worktree: Some(Path::new("/r/.bdm/worktrees/s")),
             branch: None,
             git: Some(&git),

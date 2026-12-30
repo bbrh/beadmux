@@ -54,6 +54,14 @@ max_attempts = 2        # the limit of starts and retries of one bead in an impl
 # timeout_secs = 1800              # the time limit in seconds (1 to 14400)
 # project = "/home/me/src/app"     # the absolute path of the project root; without it, the check is for all projects
 
+[heavy]                 # the slot of `bdm heavy` for the whole machine; only the global file sets this section
+slots = 1               # the heavy commands that run at one time (1 to 16)
+cargo_jobs = 0          # CARGO_BUILD_JOBS of a heavy command; 0: not set
+test_threads = 0        # RUST_TEST_THREADS of a heavy command; 0: not set
+need_mib = 0            # the free memory that a heavy command needs, in MiB; 0: no memory check
+reserve_mib = 0         # the free memory that must stay next to need_mib, in MiB
+max_wait_secs = 90      # the longest wait before exit code 75 (0 to 86400)
+
 [promote]
 always_permitted = ["Cargo.lock"]  # the paths that each agent can change also when its bead has expected paths; the default is an empty list
 on_finish = false       # true: the TUI runs `bdm promote` when an agent stops; a .bdm.toml can set false, but not true
@@ -292,6 +300,36 @@ with this key replaces the list of the global file. `bdm` reads the
 Restart `bdm` after a change.
 
 The sandbox settings and the wrapper command are in [sandbox.md](sandbox.md).
+
+## The slot for heavy commands
+
+[`bdm heavy`](guide.md#heavy-commands) runs builds and tests of all projects one
+after the other. The right values depend on the machine and on your builds, so
+the defaults check no memory and set no number of jobs. These values are for a
+machine with 8 GiB and 6 cores, and for builds with a peak of 4.1 to 4.6 GiB
+([the measurements](research/machine-pool.md)):
+
+```toml
+[heavy]
+slots = 1
+cargo_jobs = 4
+test_threads = 4
+need_mib = 4608       # 4.5 GiB
+reserve_mib = 1024    # 1 GiB
+max_wait_secs = 90
+```
+
+- A command runs only when `need_mib` and `reserve_mib` together are free. When
+  the machine never has this memory, no heavy command runs.
+- On Linux, `bdm` compares the available memory of the machine and the limit of
+  each cgroup, and uses the smallest free value. On macOS, it checks no memory.
+- Claude Code stops a command in the foreground after 2 minutes by default, and
+  the wait counts. Thus keep `max_wait_secs` below 120.
+- A `CARGO_BUILD_JOBS` or `RUST_TEST_THREADS` in the environment stays.
+- `bdm` ignores `[heavy]` in a `.bdm.toml`, with a warning.
+- A sandboxed agent cannot read the global file. It gets the values that `bdm`
+  wrote at the last start of an agent or at the last `bdm heavy` on the host.
+  After a change, restart the TUI.
 
 ## Notifications
 

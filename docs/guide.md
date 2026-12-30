@@ -693,6 +693,32 @@ POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
 `BDM_SESSION`. When `bdm` cannot find out who runs a command, for example when
 tmux does not work or `bdm` cannot read its session records, it changes nothing.
 
+## Heavy commands
+
+Builds and tests of several agents at the same time can overload the machine.
+`bdm heavy` runs such a command in one slot that all projects of the machine
+share:
+
+```sh
+bdm heavy -- cargo test --workspace
+```
+
+- The command waits until the slot is free and until the machine has sufficient
+  free memory. It waits at most 90 seconds. Then `bdm` stops with the exit code
+  75 and does not run the command: try again later.
+- Else the exit code is that of the command.
+- The slot is free again when the command and its children end, also after a
+  crash.
+- The prompt of each bead agent and review agent tells the agent to use the
+  command. The checks of a [deliver run](delegation.md#the-checks) use the slot
+  too.
+- The slot is not a hard limit. A command without `bdm heavy` still runs.
+- Without settings, `bdm` checks no memory. Set the values for your machine:
+  see [`[heavy]`](configuration.md#the-slot-for-heavy-commands). On macOS, `bdm`
+  has only the slot and no memory check.
+- `bdm heavy` gives the command no input from the terminal, so do not run a
+  command that asks a question. A pipe works.
+
 ## The Activity panel
 
 Select `◷ Activity` in `⌂ Project root`.
@@ -1232,6 +1258,7 @@ bdm queue move <bead-id> 1      # Move a bead to a position, 1 is the next one (
 bdm queue remove <bead-id>      # Remove a bead from the queue (alias rm; an agent: only a bead that it added)
 bdm queue approve <bead-id>     # Approve the entry of an agent (only the operator)
 bdm queue pause                 # Pause the queue (bdm queue resume continues it; only the operator)
+bdm heavy -- <command>          # Run a build or a test in the one slot of the machine (exit 75: it did not run, try again later)
 bdm history status              # Show the setting of the conversation history and the provider directories
 bdm history list                # List the past conversations of the project (also --provider, --bead, --session, --since, --until, --json)
 bdm history search <words>      # Search the past prompts and replies of the project

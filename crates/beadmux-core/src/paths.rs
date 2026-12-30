@@ -168,6 +168,12 @@ impl Paths {
         self.session_result_dir(session).join(RESULT_FILE_NAME)
     }
 
+    /// `<data>/pool`: the slot files for heavy commands of all projects
+    /// ([`crate::heavy`]). A sandboxed agent can read it, but not write it.
+    pub fn pool_dir(&self) -> PathBuf {
+        self.data_dir.join("pool")
+    }
+
     /// `<data>/projects/<hash>`. The hash comes from the canonical workspace path.
     pub fn project_dir(&self, workspace: &Path) -> PathBuf {
         self.data_dir
@@ -307,6 +313,7 @@ mod tests {
         assert_eq!(paths.tmux_conf_file(), Path::new("/d/tmux.conf"));
         assert_eq!(paths.edit_dir(), Path::new("/d/edit"));
         assert_eq!(paths.vercel_dir(), Path::new("/d/vercel"));
+        assert_eq!(paths.pool_dir(), Path::new("/d/pool"));
         assert_eq!(
             paths.hook_record_file("bdm-x_1"),
             Path::new("/d/hooks/bdm-x_1.json")

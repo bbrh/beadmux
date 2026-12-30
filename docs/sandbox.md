@@ -45,7 +45,10 @@ Codex.
   `bd hooks install` and `bd doctor --fix` can change the hooks, so run
   them on the host.
 - The Bash commands cannot read the home directory. They can read the
-  project, `~/.gitconfig`, `~/.config/git`, `~/.cargo` and `~/.rustup`.
+  project, `~/.gitconfig`, `~/.config/git`, `~/.cargo` and `~/.rustup`. They
+  can also read the `bdm` program and `<data>/pool`, the files of the slot of
+  [`bdm heavy`](guide.md#heavy-commands). They cannot write these files.
+  `scripts/heavy-slot-probe.sh` checks the slot in the sandbox.
   When the `bd` program is below the home directory, for example
   `~/.local/bin/bd`, they can also read the program file and the targets of
   its symbolic links. They cannot read the other files of that directory.

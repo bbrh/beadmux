@@ -107,11 +107,12 @@ use crate::agent::root_lock::RootLock;
 use crate::agent::sandbox::{BdServer, SandboxRules};
 use crate::config::{
     AgentConfig, BRANCH_REVIEW_SYSTEM_PROMPT, CHECKS_PROMPT, CHECKS_SYSTEM_PROMPT,
-    DEFAULT_EPIC_PROMPT, RESULT_NOTE, REVIEW_SYSTEM_PROMPT,
+    DEFAULT_EPIC_PROMPT, HEAVY_NOTE, RESULT_NOTE, REVIEW_SYSTEM_PROMPT,
 };
 use crate::error::{CoreError, Result};
 use crate::expected::Permitted;
 use crate::fsutil::{atomic_write, remove_optional};
+use crate::heavy::HEAVY_COMMAND;
 use crate::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths};
 use crate::promote::SessionPromotion;
 use crate::session::model::is_valid_session_name;
@@ -404,6 +405,10 @@ impl LaunchPlan {
         // The result of a validation session is the file of the checks, not
         // a text of the model.
         let checks = matches!(req.review, Some(ReviewTarget::Checks(_)));
+        let prompt = match prompt {
+            Some(prompt) if !project && !checks => Some(with_heavy_note(&prompt, req.agent_bdm())?),
+            prompt => prompt,
+        };
         let prompt = match prompt {
             Some(prompt) if req.owner.is_some() && !checks => {
                 let file = req.paths.session_result_file(req.session_name);
@@ -995,6 +1000,14 @@ fn checks_prompt(brief: &ChecksBrief, bdm: &Path) -> Result<String> {
     Ok(expand_placeholders(CHECKS_PROMPT, &vars))
 }
 
+/// `prompt` with the note about the slot for heavy commands at its end, after
+/// an empty line. `bdm` is the path of `bdm` where the agent runs.
+fn with_heavy_note(prompt: &str, bdm: &Path) -> Result<String> {
+    let command = format!("{} {HEAVY_COMMAND}", shell_quote(utf8(bdm)?));
+    let note = expand_placeholders(HEAVY_NOTE, &[("command", &command)]);
+    Ok(format!("{}\n\n{note}", prompt.trim_end()))
+}
+
 /// `prompt` with the result note of a helper session at its end, after an
 /// empty line. `result_file` is the absolute path of the result file. The
 /// note gives it quoted for `sh`, because the data directory of macOS has a
@@ -1227,6 +1240,22 @@ mod tests {
         PROJECT_SYSTEM_PROMPT.replace("{bdm}", "/usr/local/bin/bdm")
     }
 
+    /// `prompt` with the note about heavy commands, with the `bdm` of
+    /// [`request`].
+    fn noted(prompt: &str) -> String {
+        with_heavy_note(prompt, Path::new("/usr/local/bin/bdm")).unwrap()
+    }
+
+    #[test]
+    fn the_note_about_heavy_commands_names_the_program_and_the_exit_code() {
+        let note = with_heavy_note("Do it.\n", Path::new("/vm/it's/bdm")).unwrap();
+        let command = "`'/vm/it'\\''s/bdm' heavy -- <command>`";
+        assert!(note.starts_with("Do it.\n\nHeavy commands: "), "{note}");
+        assert!(note.contains(command), "{note}");
+        let code = format!("Exit code {}:", crate::heavy::HELD_EXIT_CODE);
+        assert!(note.contains(&code), "{note}");
+    }
+
     #[test]
     fn start_plan_argv_env_and_prompt() {
         let config = AgentConfig {
@@ -1237,6 +1266,7 @@ mod tests {
         let plan = plan(&claude(), &config, LaunchMode::Start);
         let brief = BeadBrief::title_only("Session store");
         let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", "bead/bdtest-hkd.2", &brief);
+        let prompt = noted(&prompt);
         assert_eq!(
             plan.argv,
             vec![
@@ -1406,7 +1436,7 @@ mod tests {
             permitted: None,
         };
         let plan = LaunchPlan::build(&req).unwrap();
-        let prompt = render_review_prompt(&config.review_prompt, "", &review);
+        let prompt = noted(&render_review_prompt(&config.review_prompt, "", &review));
         assert_eq!(plan.prompt.as_deref(), Some(prompt.as_str()));
         assert_eq!(
             plan.system_prompt,
@@ -1464,7 +1494,11 @@ mod tests {
         let prompt = plan.prompt.clone().unwrap();
         assert_eq!(
             prompt,
-            render_branch_review_prompt(&config.branch_review_prompt, "", &review)
+            noted(&render_branch_review_prompt(
+                &config.branch_review_prompt,
+                "",
+                &review
+            ))
         );
         assert!(prompt.starts_with("You review the branch `bead/x-1`."));
         assert!(prompt.contains("The base branch is `main`."), "{prompt}");
@@ -2963,6 +2997,7 @@ mod tests {
         assert_eq!(argv[..5], ["codex", "-m", "o3", "-c", argv[4].as_str()]);
         assert!(argv[4].starts_with("developer_instructions="));
         let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", "bead/bdtest-hkd.2", &brief);
+        let prompt = noted(&prompt);
         assert_eq!(argv[argv.len() - 2..], ["--".to_string(), prompt]);
         assert!(!argv.iter().any(|a| a == "--sandbox"));
         let expected: toml::Table = toml::from_str(
@@ -3092,10 +3127,12 @@ mod tests {
         };
         let plan = LaunchPlan::build(&req).unwrap();
         let last = plan.argv.last().unwrap();
-        assert_eq!(
-            last,
-            " --dangerously-skip-permissions $(rm -rf ~) {id} ' [2J"
-        );
+        let prompt = with_heavy_note(
+            " --dangerously-skip-permissions $(rm -rf ~) {id} ' [2J",
+            Path::new("/bdm"),
+        )
+        .unwrap();
+        assert_eq!(last, &prompt);
         assert!(
             !plan
                 .argv
@@ -3319,9 +3356,10 @@ mod tests {
         let mut brief = epic_brief("task");
         let plain = start_prompt(&def, &config, &brief);
         assert!(!plain.contains("earlier agent session"), "{plain}");
+        let (plain, _) = plain.split_once("\n\nHeavy commands: ").unwrap();
         brief.earlier_work = true;
         let note = start_prompt(&def, &config, &brief);
-        assert!(note.starts_with(plain.trim_end()), "{note}");
+        assert!(note.starts_with(plain), "{note}");
         assert!(
             note.contains("Do not discard, reset or stash them."),
             "{note}"
@@ -3342,14 +3380,24 @@ mod tests {
         let epic_template = def.epic_prompt.as_deref().unwrap();
         assert_eq!(
             start_prompt(&def, &config, &epic),
-            render_prompt(epic_template, "bdtest-hkd.2", "bead/bdtest-hkd.2", &epic)
+            noted(&render_prompt(
+                epic_template,
+                "bdtest-hkd.2",
+                "bead/bdtest-hkd.2",
+                &epic
+            ))
         );
         assert!(start_prompt(&def, &config, &epic).starts_with("You coordinate epic"));
         for issue_type in ["task", "bug", "feature", "chore", ""] {
             let brief = epic_brief(issue_type);
             assert_eq!(
                 start_prompt(&def, &config, &brief),
-                render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", "bead/bdtest-hkd.2", &brief),
+                noted(&render_prompt(
+                    DEFAULT_PROMPT,
+                    "bdtest-hkd.2",
+                    "bead/bdtest-hkd.2",
+                    &brief
+                )),
                 "{issue_type}"
             );
         }
@@ -3371,12 +3419,12 @@ mod tests {
             let def = AgentDef::builtin(id).unwrap().unwrap();
             assert_eq!(
                 start_prompt(&def, &config, &epic),
-                "epic bdtest-hkd.2 \"Sandbox\" {missing}",
+                noted("epic bdtest-hkd.2 \"Sandbox\" {missing}"),
                 "{id}"
             );
             assert_eq!(
                 start_prompt(&def, &config, &epic_brief("task")),
-                "task bdtest-hkd.2"
+                noted("task bdtest-hkd.2")
             );
         }
     }
@@ -3429,6 +3477,7 @@ mod tests {
         let req = request(&def, &config, &paths, &brief, LaunchMode::Start);
         let plan = LaunchPlan::build(&req).unwrap();
         let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", "bead/bdtest-hkd.2", &brief);
+        let prompt = noted(&prompt);
         let instructions = format!("developer_instructions={}", toml_string(&system_prompt()));
         assert_eq!(
             plan.argv,
@@ -3480,6 +3529,7 @@ mod tests {
         let req = request(&def, &config, &paths, &brief, LaunchMode::Start);
         let plan = LaunchPlan::build(&req).unwrap();
         let prompt = render_prompt(DEFAULT_PROMPT, "bdtest-hkd.2", "bead/bdtest-hkd.2", &brief);
+        let prompt = noted(&prompt);
         assert_eq!(
             plan.argv,
             vec![

@@ -6,7 +6,7 @@
 //! project root and the worktrees, the pull requests of the session
 //! branches, the list of the open pull requests, the heads of the merged
 //! pull requests, the delegated runs, the queue of the beads to start next,
-//! the deployment model and the Vercel source of the deployments.
+//! the slot for heavy commands, the free memory, the deployment model and the Vercel source of the deployments.
 //!
 //! This crate has no terminal UI dependency.
 
@@ -21,9 +21,11 @@ pub mod diff;
 pub mod error;
 pub mod expected;
 mod fsutil;
+pub mod heavy;
 mod hidden;
 pub mod history;
 pub mod journal_mark;
+pub mod memory;
 pub mod merged;
 pub mod notify;
 pub mod paths;
@@ -56,7 +58,7 @@ pub use agent::status::{
 };
 pub use config::{
     AgentConfig, BeadsBackend, CheckConfig, Config, ConfigOverrides, ConfigWarning,
-    ConfigWarningKind, DelegateConfig,
+    ConfigWarningKind, DelegateConfig, HeavyConfig,
 };
 pub use error::{CoreError, Result};
 pub use hidden::strip_hidden;

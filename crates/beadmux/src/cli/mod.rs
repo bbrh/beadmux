@@ -3,6 +3,7 @@
 //! `bdm hook` is a fast path: it runs before the argument parser, without a
 //! tokio runtime, a configuration file, `bd` or tmux. `bdm agent-exec` also
 //! runs without a tokio runtime, and replaces the process with the agent.
+//! `bdm heavy` and `bdm run-checks` also run without `bd`, tmux and a log.
 //! All other commands run in a tokio runtime and log to
 //! `<data>/logs/bdm.log`, never to the terminal.
 
@@ -11,6 +12,7 @@ mod agent_exec;
 mod decisions;
 mod delegate;
 mod doctor;
+mod heavy;
 mod history;
 mod history_share;
 mod hook;
@@ -448,6 +450,18 @@ enum Command {
         #[command(subcommand)]
         command: queue::QueueCommand,
     },
+    /// Run a heavy command, for example a build or a test, in the one slot
+    /// that all projects of this machine share.
+    ///
+    /// The command waits for the slot and for free memory, at most
+    /// heavy.max_wait_secs (default 90 seconds). Then bdm stops with the exit
+    /// status 75 and does not run it. Else the exit status is that of the
+    /// command. Only the global configuration sets the limits ([heavy]).
+    Heavy {
+        /// The program and its arguments. No shell reads them.
+        #[arg(last = true, required = true, value_name = "COMMAND")]
+        command: Vec<OsString>,
+    },
     /// Write a hook record. The agent runs this command.
     #[command(hide = true)]
     Hook {
@@ -480,6 +494,7 @@ pub fn main() -> ExitCode {
         Some(Command::Hook { args }) => return hook::run(args),
         Some(Command::AgentExec { plan }) => return agent_exec::run(plan),
         Some(Command::RunChecks) => return run_checks::run(),
+        Some(Command::Heavy { command }) => return heavy::run(command, cli.dir.as_deref()),
         _ => {}
     }
     let _log_guard = logging::init();
@@ -702,6 +717,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Hook { args } => Ok(hook::run(&args)),
         Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),
         Command::RunChecks => Ok(run_checks::run()),
+        Command::Heavy { command } => Ok(heavy::run(&command, None)),
     }
 }
 
@@ -1371,6 +1387,20 @@ pub(crate) mod tests {
             other => panic!("{other:?}"),
         }
         assert!(Cli::try_parse_from(["bdm", "agent-exec"]).is_err());
+    }
+
+    #[test]
+    fn heavy_takes_a_command_after_two_dashes() {
+        let name = beadmux_core::heavy::HEAVY_COMMAND;
+        let cli = Cli::parse_from(["bdm", name, "--", "cargo", "test", "--", "--no-capture"]);
+        match cli.command {
+            Some(Command::Heavy { command }) => {
+                assert_eq!(command, ["cargo", "test", "--", "--no-capture"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(Cli::try_parse_from(["bdm", name]).is_err());
+        assert!(Cli::try_parse_from(["bdm", name, "cargo"]).is_err());
     }
 
     #[test]

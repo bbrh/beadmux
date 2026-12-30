@@ -19,6 +19,7 @@ directories = { workspace = true }
 fd-lock = { workspace = true }
 notify = { workspace = true }
 notify-debouncer-full = { workspace = true }
+rustix = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
