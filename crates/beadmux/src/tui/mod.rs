@@ -75,6 +75,7 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         backend,
         runtime,
         tools,
+        usage: _,
     } = ctx;
     let tmux = match (&runtime, &tools.tmux) {
         (Some(_), _) => Ok(()),

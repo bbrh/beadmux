@@ -5,6 +5,7 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use beadmux_core::promoter::{Hold, Outcome, Report, Wait};
+use beadmux_core::usage::Feature;
 use serde::Serialize;
 
 use super::agent::{ask, caller};
@@ -30,7 +31,7 @@ pub async fn run(ctx: &AppContext, target: &str, json: bool) -> anyhow::Result<E
     if json {
         let row = Row::of(name, &view.session.bead_id, &report);
         println!("{}", serde_json::to_string_pretty(&row)?);
-        return Ok(exit_code(&report));
+        return Ok(end(ctx, &report));
     }
     print(name, &report);
     let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
@@ -44,7 +45,19 @@ pub async fn run(ctx: &AppContext, target: &str, json: bool) -> anyhow::Result<E
         print(name, &report);
         next = report.release_after(&release);
     }
-    Ok(exit_code(&report))
+    Ok(end(ctx, &report))
+}
+
+/// The exit status. Only work that moved is a use.
+fn end(ctx: &AppContext, report: &Report) -> ExitCode {
+    if moved(&report.outcome) {
+        ctx.usage.record(Feature::WorkPromote);
+    }
+    exit_code(report)
+}
+
+fn moved(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Merged(_) | Outcome::PullRequest(_))
 }
 
 fn print(name: &str, report: &Report) {
@@ -159,6 +172,7 @@ mod tests {
         assert_eq!(row["holds"][0]["releasable"], false);
         assert_eq!(row["holds"][1]["releasable"], true);
         assert_eq!(exit_code(&report), ExitCode::from(HELD));
+        assert!(!moved(&report.outcome));
         assert!(hold_line(&Hold::NoChecks).ends_with("(the operator can release it)"));
 
         let url = "https://example.test/pull/1".to_owned();
@@ -173,5 +187,9 @@ mod tests {
         );
         assert_eq!(row["pull_request"], url.as_str());
         assert_eq!(exit_code(&report), ExitCode::from(WAITS));
+        assert!(!moved(&report.outcome));
+        assert!(!moved(&Outcome::Finished("main".to_owned())));
+        assert!(moved(&Outcome::Merged("abc".to_owned())));
+        assert!(moved(&Outcome::PullRequest(url)));
     }
 }

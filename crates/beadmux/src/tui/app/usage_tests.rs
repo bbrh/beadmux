@@ -300,6 +300,7 @@ const ONLY_COMMANDS: &[Feature] = &[
     PullRequestList,
     DecisionsWithdraw,
     HistoryStatus,
+    DelegateRelease,
     DelegateProposal,
     DelegateStep,
     QueueList,

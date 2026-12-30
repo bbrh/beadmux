@@ -14,6 +14,7 @@ use beadmux_core::agent::hook::SESSION_ENV;
 use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, check_prompt};
 use beadmux_core::promote::SessionPromotion;
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
+use beadmux_core::usage::{Feature, Recorder};
 use beadmux_core::worktree::{BranchRule, branch_from_text, is_valid_branch_name};
 use beadmux_core::{CoreError, EffortChoice, LockState, ModelChoice, session_name_for_bead};
 use chrono::Utc;
@@ -23,6 +24,7 @@ use crate::brief;
 use crate::context::{AgentCli, AppContext};
 use crate::delegate::{StartKind, guard_start};
 use crate::promotion;
+use crate::usage;
 
 /// The pane size when the terminal size is not known.
 const FALLBACK_SIZE: PaneSize = PaneSize {
@@ -33,6 +35,8 @@ const FALLBACK_SIZE: PaneSize = PaneSize {
 const START_CHECK_DELAY: Duration = Duration::from_millis(500);
 /// The number of output lines in the message for an agent that exited.
 const LAST_LINES: usize = 20;
+/// After this time, `tmux attach` works. A `tmux attach` that fails ends sooner.
+const ATTACHED_AFTER: Duration = Duration::from_secs(1);
 
 /// A pane size, written `COLSxROWS`, for example `200x50`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,7 +190,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         slot: None,
     };
     let (id, prepared, options) = match &args.target {
-        StartTarget::Project => return start_project(runtime, args, caller).await,
+        StartTarget::Project => return start_project(runtime, args, caller, &ctx.usage).await,
         StartTarget::Bead(bead) => {
             let detail = beads
                 .show(&BeadId::new(bead))
@@ -226,6 +230,8 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     if let Some(code) = check_started(runtime, &view.session.name).await? {
         return Ok(code);
     }
+    let worktree = view.session.worktree.is_some();
+    ctx.usage.record(start_feature(&args.target, worktree));
     if args.json {
         return print_json(runtime, view);
     }
@@ -245,6 +251,17 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     }
     println!("Attach with: bdm attach {}", view.session.name);
     Ok(ExitCode::SUCCESS)
+}
+
+/// The feature of a start, as in the TUI: the directory of the new agent
+/// decides, not the option. `--next` is a feature of its own.
+fn start_feature(target: &StartTarget, worktree: bool) -> Feature {
+    match target {
+        StartTarget::Project => Feature::AgentStartProject,
+        StartTarget::Next => Feature::AgentStartNext,
+        StartTarget::Bead(_) if worktree => Feature::AgentStart,
+        StartTarget::Bead(_) => Feature::AgentStartInRoot,
+    }
 }
 
 /// Reserves an agent slot for the start, before the claim (ARCHITECTURE
@@ -313,6 +330,7 @@ async fn start_project(
     runtime: &Runtime,
     args: &StartArgs,
     caller: Option<String>,
+    usage: &Recorder,
 ) -> anyhow::Result<ExitCode> {
     let project_prompt = match &args.prompt_file {
         Some(file) => Some(read_prompt(file, FIRST_PROMPT).await?),
@@ -345,6 +363,10 @@ async fn start_project(
     let view = runtime.start_project_session_with(options).await?;
     if let Some(code) = check_started(runtime, &view.session.name).await? {
         return Ok(code);
+    }
+    usage.record(start_feature(&args.target, false));
+    if args.unlock {
+        usage.record(Feature::SessionUnlock);
     }
     if args.json {
         return print_json(runtime, view);
@@ -500,7 +522,23 @@ pub async fn attach(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> 
         );
     }
     let mut command = tokio::process::Command::from(runtime.attach_command(&view.session.name));
-    let status = command.status().await.context("cannot run tmux attach")?;
+    let mut child = command.spawn().context("cannot run tmux attach")?;
+    let ended = tokio::time::timeout(ATTACHED_AFTER, child.wait()).await;
+    let attached = ended.is_err();
+    if attached {
+        // The end of the terminal window also ends this process, so the use
+        // cannot wait for the detach.
+        ctx.usage.record(Feature::SessionAttach);
+        usage::save(&ctx.usage);
+    }
+    let status = match ended {
+        Ok(status) => status,
+        Err(_) => child.wait().await,
+    };
+    let status = status.context("cannot run tmux attach")?;
+    if !attached && status.success() {
+        ctx.usage.record(Feature::SessionAttach);
+    }
     Ok(exit_code(status.code()))
 }
 
@@ -512,6 +550,7 @@ pub async fn stop(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> {
     let was_live = view.is_live();
     runtime.stop_agent(&view.session.name).await?;
     if was_live {
+        ctx.usage.record(Feature::SessionStop);
         println!(
             "Stopped agent session {} {}.",
             view.session.name,
@@ -532,6 +571,7 @@ pub async fn resume(
 ) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
     let view = resolve(runtime, target, Want::Exited)?;
+    let was_live = view.is_live();
     let size = size.unwrap_or_else(PaneSize::of_terminal);
     let (name, size_of_pane) = (&view.session.name, (size.cols, size.rows));
     let caller = caller();
@@ -554,6 +594,9 @@ pub async fn resume(
     if let Some(code) = check_started(runtime, &view.session.name).await? {
         return Ok(code);
     }
+    for feature in resume_features(unlock, was_live) {
+        ctx.usage.record(*feature);
+    }
     println!(
         "Resumed agent session {} {} ({size}).",
         view.session.name,
@@ -563,6 +606,16 @@ pub async fn resume(
         println!("{}", lock_line(&view));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The features of a resume, as in the TUI. A live session stops and starts
+/// again only for the unlock.
+fn resume_features(unlock: bool, was_live: bool) -> &'static [Feature] {
+    match (unlock, was_live) {
+        (false, _) => &[Feature::SessionResume],
+        (true, false) => &[Feature::SessionResume, Feature::SessionUnlock],
+        (true, true) => &[Feature::SessionUnlock],
+    }
 }
 
 /// `bdm remove <bead|session>`: removes the worktree and the record of an
@@ -582,7 +635,7 @@ pub async fn remove(
         bail!("the agent session {name} runs. Stop it with `bdm stop {name}` first");
     }
     let Some(tree) = view.session.worktree.clone() else {
-        return forget(runtime, &view, delete_branch, yes).await;
+        return forget(ctx, runtime, &view, delete_branch, yes).await;
     };
     println!("Agent session: {name} {}", place(&view));
     println!("Worktree: {}", tree.path.display());
@@ -601,6 +654,7 @@ pub async fn remove(
         .remove_worktree(&name, delete_branch)
         .await
         .with_context(|| format!("cannot remove the worktree of {name}"))?;
+    ctx.usage.record(Feature::SessionRemove);
     println!("Removed the worktree and the record of {name}.");
     match removed.terminals {
         0 => {}
@@ -626,6 +680,7 @@ pub async fn remove(
 /// `bdm remove` for an exited session without a worktree: removes only its
 /// record, after a confirmation. Such a session has no branch to delete.
 async fn forget(
+    ctx: &AppContext,
     runtime: &Runtime,
     view: &SessionView,
     delete_branch: bool,
@@ -648,6 +703,7 @@ async fn forget(
         .forget_session(name)
         .await
         .with_context(|| format!("cannot remove the record of {name}"))?;
+    ctx.usage.record(Feature::SessionRemove);
     println!("Removed the record of {name}.");
     Ok(ExitCode::SUCCESS)
 }
@@ -791,6 +847,24 @@ mod tests {
     use super::*;
     use beadmux_core::{AgentSession, AgentStatus};
     use chrono::{TimeZone, Utc};
+
+    #[test]
+    fn a_start_and_a_resume_count_as_in_the_tui() {
+        let bead = StartTarget::Bead("x-1".to_owned());
+        for (target, worktree, expected) in [
+            (&bead, true, Feature::AgentStart),
+            (&bead, false, Feature::AgentStartInRoot),
+            (&StartTarget::Next, true, Feature::AgentStartNext),
+            (&StartTarget::Next, false, Feature::AgentStartNext),
+            (&StartTarget::Project, false, Feature::AgentStartProject),
+        ] {
+            assert_eq!(start_feature(target, worktree), expected, "{target:?}");
+        }
+        let (resume, unlock) = (Feature::SessionResume, Feature::SessionUnlock);
+        assert_eq!(resume_features(false, false), [resume]);
+        assert_eq!(resume_features(true, false), [resume, unlock]);
+        assert_eq!(resume_features(true, true), [unlock]);
+    }
 
     #[test]
     fn only_the_operator_at_a_terminal_confirms_a_stage() {

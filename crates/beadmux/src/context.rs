@@ -13,6 +13,7 @@ use beadmux_beads::{
     BdCli, BdCliConfig, BeadsClient, BeadsError, HttpClient, HttpConfig, WhereInfo, bd_actor,
 };
 use beadmux_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, RuntimeOptions, StartOptions};
+use beadmux_core::usage::Recorder;
 use beadmux_core::{AgentRegistry, BeadsBackend, Config, ConfigOverrides, Paths};
 use beadmux_tmux::{Tmux, TmuxError};
 
@@ -216,10 +217,12 @@ pub struct AppContext {
     /// `None` when tmux does not work. Then the TUI shows beads only.
     pub runtime: Option<Runtime>,
     pub tools: ToolReport,
+    /// Counts the use of this command ([`LoadOptions::usage`]).
+    pub usage: Recorder,
 }
 
 /// The command-line values that [`AppContext::load`] uses.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default)]
 pub struct LoadOptions {
     /// The directory where the workspace discovery starts.
     pub dir: PathBuf,
@@ -231,6 +234,9 @@ pub struct LoadOptions {
     pub agent: Option<String>,
     /// Sets `agent.sandbox = false` (`--no-sandbox`).
     pub no_sandbox: bool,
+    /// Counts the use of a command (ARCHITECTURE 8.34). The TUI has its own
+    /// recorder.
+    pub usage: Recorder,
 }
 
 impl LoadOptions {
@@ -318,6 +324,7 @@ impl AppContext {
             backend,
             runtime,
             tools,
+            usage: options.usage.clone(),
         })
     }
 
@@ -508,6 +515,7 @@ mod tests {
             bd: Some("/x/bd".into()),
             agent: Some("codex".into()),
             no_sandbox: false,
+            usage: Recorder::default(),
         };
         let overrides = options.overrides();
         assert_eq!(overrides.tmux_socket.as_deref(), Some("s"));

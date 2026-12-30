@@ -231,7 +231,7 @@ beadmux/
 │   └── beadmux/                # the binary bdm
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, slots, heavy, doctor, hook, agent-exec, run-checks
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, slots, heavy, doctor, hook, agent-exec, run-checks; count.rs has the usage rule of each command (8.34)
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
 │           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
@@ -7294,9 +7294,25 @@ comment of each feature is its rule: which result counts as one use.
 memory. `Recorder::flush()` saves the counts and marks today as measured. It
 blocks the thread, so the TUI calls it off the async threads, and never from the
 draw. A command calls it before its exit. Only a process that the operator started
-makes a recorder. An agent, a hook, a script and a probe make none:
-`recorder()` in `crates/beadmux/src/usage.rs` gives a recorder that never counts
-when `BDM_SESSION` names a session.
+makes a recorder. An agent, a hook, a script and a probe make none.
+
+**The operator** (`crates/beadmux/src/usage.rs`). A process is of the operator only
+when both conditions are true. Else its recorder never counts, marks no day and
+touches no file.
+
+- `BDM_SESSION` names no session (`session_caller`).
+- stdin, stdout and stderr are all terminals.
+
+`bdm-bridge` runs `bdm ls --json` with no input, with pipes and with `ssh -T`, so
+its probes never count. The rule has limits:
+
+- A script that the operator starts at a terminal has the same three terminals. Its
+  commands count.
+- A program that gives `bdm` a pseudoterminal and no `BDM_SESSION` counts.
+- A command of the operator with a pipe or a redirection does not count, for example
+  `bdm ls | less`, `bdm send x --file - < answer.md` or `bdm 2> errors`.
+
+In doubt, a use does not count: a missing use is better than the use of a program.
 
 A failure gives `false` and a line in the log. The counts stay in the memory for
 the next call. The result of the action does not change. When the process ends
@@ -7322,6 +7338,30 @@ before `Cmd::Quit` are not lost.
   the decision inbox and of the history list, and of each mouse target. A new key
   or target without a policy fails the test or the compile. Another test presses the
   keys and checks that each feature of the TUI gets a use.
+
+**The commands.** `rule()` in `cli/count.rs` tells for each command when it counts:
+
+| Rule | A use | Commands |
+| --- | --- | --- |
+| `Success` | The exit status is 0. The options select the feature. | Most commands. |
+| `End` | The command ends without an error, with each exit status. | `doctor`. |
+| `Reported` | The code of the command records it, because the exit status does not tell the result: a cancelled question also gives 0, and the directory of the new agent selects the feature. | `start`, `attach`, `send`, `stop`, `resume`, `remove`, `paths`, `promote`, `heavy`, some commands of `queue` and `delegate`. |
+| `Never` | None. The command also does not mark the day. | The internal commands and the commands for agents. |
+
+- One run of a command gives at most one use of each feature, also for some beads.
+- `cli::main` makes one `Count` before the command and calls `Count::end` after it.
+  All output is then complete. `LoadOptions` and `AppContext` give the recorder to the
+  command. For `bdm` without a command, only the TUI counts.
+- The save runs in a thread, and the command waits at most 500 ms for it. A problem
+  goes only to the log. `heavy` and `resources` have no log.
+- `attach` saves its use after 1 second, while `tmux attach` runs: the end of the
+  terminal window also ends `bdm`. `send --wait` saves its use before the wait, because
+  Ctrl-C can end it. `heavy` records its use at the start of the program
+  and saves it at the end. SIGKILL loses this use.
+- A wrong command line ends in the parser, so it makes no recorder.
+- `rule()` has no default case, so a new command does not compile without a rule. Two
+  tests walk the command line: each command needs an entry in `COMMANDS`, and its rule
+  must give the features of this entry.
 
 **The file** (`store.rs`) is `<data>/usage/usage.json`, one for all projects:
 
@@ -9250,6 +9290,8 @@ escape applies to the system prompt of a project session.
 | Unit | The agent slots (8.33): the sign for a finished agent, the count, each reason, and starts at the same time. | Temporary directories and pane values. No tmux. |
 | Unit | The usage counts (8.34): the collection off, a project file, the day boundary, a day without an action, a new feature, the limit of days, a reset, writers at the same time, a busy lock, a storage that does not work, a damaged file, a newer version, the content and the modes of the files, and the ids of the catalog. | Temporary directories and a clock that the test sets. |
 | Unit | The usage counts of the TUI (8.34, `tui/app/usage_tests.rs`, `tui/usage.rs`): the policy of each key and mouse action, one use for each action by key, mouse and batch, failed, cancelled and unavailable actions, the background, text and the input of an agent, the start by an agent, and the saves. | `update` with keys and messages, an executor that answers at once, and temporary directories. The commands of the executor use a fake `tmux` without a server. |
+| Unit | The usage counts of the commands (8.34, `cli/count.rs`): the entry and the rule of each command, and the result of each rule. | The definition of the command line, and temporary directories. |
+| Integration | The usage counts of the commands (8.34, `crates/beadmux/tests/usage.rs`): successful, failed and cancelled commands, a batch, a long attach, pipes, probes and agents, a save that fails or hangs, the same output with and without the counts, and the content of the file. | The binary on a pseudoterminal with a fake `bd`, a fake agent and a fake `tmux`. No tmux server. |
 | Unit | The start of the queue entries (8.30, `queue_starter/tests.rs`): an agent that ends, an idle moment, starts of other processes, little memory, a pause, two TUIs, a failed start, a claim of another person, and a crash before and after the start. | A fake `tmux` script that keeps its sessions in files. No agent and no tmux server. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 | Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |

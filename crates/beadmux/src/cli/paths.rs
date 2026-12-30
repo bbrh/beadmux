@@ -5,6 +5,7 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use beadmux_core::expected::{PathState, SessionPaths, shown};
+use beadmux_core::usage::Feature;
 
 use super::agent::{ask, caller};
 use super::pr::pick;
@@ -24,6 +25,9 @@ pub async fn run(ctx: &AppContext, target: &str, accept: bool) -> anyhow::Result
         println!("{line}");
     }
     if !accept {
+        if view.session.paths.is_some() {
+            ctx.usage.record(Feature::PathsShow);
+        }
         return Ok(ExitCode::SUCCESS);
     }
     match state {
@@ -45,6 +49,7 @@ pub async fn run(ctx: &AppContext, target: &str, accept: bool) -> anyhow::Result
             runtime
                 .accept_paths(name, &outside, caller.as_deref())
                 .await?;
+            ctx.usage.record(Feature::PathsAccept);
             println!("Accepted the changes of {name}.");
             Ok(ExitCode::SUCCESS)
         }
