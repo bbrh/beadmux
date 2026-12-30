@@ -972,6 +972,7 @@ mod tests {
                 worker: RunAgent::default(),
                 claimant: "Operator".to_owned(),
                 project_root: PathBuf::from("/repo"),
+                routing: None,
             };
             let run = store.create(new, at(0)).unwrap().id;
             World {

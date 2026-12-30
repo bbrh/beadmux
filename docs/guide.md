@@ -1521,7 +1521,7 @@ bdm history show <conversation> --at 7  # Show one conversation, or the exchange
 bdm history share <conversation> --entries 7-8 --to <session>  # Send an excerpt to an idle agent, after a preview and a question
 bdm doctor                      # Check bd, tmux, the sandbox, the CLI of each agent definition and gh
 bdm delegate plan --epic <epic-id>  # Opt-in: start a plan run, a project agent proposes beads below the epic
-bdm delegate implement --epic <epic-id>  # Opt-in: start an implement run on the beads of the epic (also --bead <bead-id>, --max-workers, --max-attempts)
+bdm delegate implement --epic <epic-id>  # Opt-in: start an implement run on the beads of the epic (also --bead <bead-id>, --max-workers, --max-attempts, --route-workers)
 bdm delegate deliver            # Opt-in: start a deliver run, one reviewed proposal from the verified beads of the newest implement run (also --bead, --base, --publish-remote with --publish-target)
 bdm delegate status             # Show the delegated run: its beads, their agents and what holds each other bead (--json)
 bdm delegate proposal           # Plan run: show the proposal and what an accept writes

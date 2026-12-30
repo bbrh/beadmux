@@ -1,0 +1,5 @@
+---
+source: crates/beadmux/src/cli/delegate.rs
+expression: "serde_json::to_string(&value).unwrap()"
+---
+{"failed":[{"bead":"x.2","reason":"the worker did not start: no agent"}],"held":[{"bead":"x.4","needs_operator":false,"reason":"no_slot","text":"all 2 worker slots are in use","title":"Title x.4"},{"bead":"x.5","needs_operator":false,"reason":"owned","text":"the bead has the assignee alice\nStarted 9 workers.","title":"Title x.5"}],"max_workers":2,"run":"run-0123abcd","running":0,"skipped":[{"bead":"x.3","reason":"cannot claim‮ the bead: bd󠁁 failed\n  x.9: session bdm-x_9, attempt 1"}],"started":[{"attempt":1,"bead":"x.1","branch":"bead/x.1","session":"bdm-x_1","worktree":"/repo/.bdm/worktrees/bdm-x_1"}],"state":"active"}

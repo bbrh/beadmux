@@ -1,5 +1,5 @@
 use beadmux_core::capacity::{Reason, Report};
-use beadmux_core::routing::{Complexity, Request, RoutingConfig, recommend};
+use beadmux_core::routing::{Complexity, Request, RoutingConfig, Task, recommend};
 
 use super::*;
 use crate::capacity::plain_text;
@@ -31,6 +31,25 @@ pub(crate) fn one_free() -> Report {
         .replace("@-7200@", "@-120@")
         .replace("@-600@", "@600@");
     report(&claude.replace("90.0", "41.25"), CODEX, Err(Reason::NoTmux))
+}
+
+/// No answer for the type `fix`: its only profile uses Codex.
+pub(crate) fn hold() -> Recommendation {
+    let mut routing = fix_routing();
+    let only = vec!["quick".to_owned()];
+    routing.preferred_by_complexity =
+        [("fix".to_owned(), [(Complexity::Routine, only)].into())].into();
+    beadmux_core::routing::recommend_from_list(&Request {
+        routing: &routing,
+        report: &one_free(),
+        task: &Task {
+            kind: "fix".to_owned(),
+            complexity: Complexity::Routine,
+        },
+        pin: None,
+        check: &|_| ProfileCheck::Supported,
+        started: &BTreeMap::new(),
+    })
 }
 
 fn text(

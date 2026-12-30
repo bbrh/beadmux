@@ -15,6 +15,7 @@ use super::dispatch::{Checks, DispatchReport, RetryReport, WorkerHost, handoff, 
 use super::fixture::{BEAD, CLAIMANT, COORDINATOR, Point, Stop, WORKER, World, git, session};
 use super::outcome::WorkerOutcome;
 use super::reconcile::{Action, CoordinatorFinding, Finding, InterruptedWorker, VerifiedChange};
+use super::route::Tasks;
 use super::run::{AttemptPhase, BeadEntry, BeadState, BranchRelease, RunStore, SessionIdentity};
 use super::select::{HoldReason, HostMerge, ManualBlocker, UnmergedBranch, UnmergedWork};
 use super::{DelegateError, Result, RunState};
@@ -107,7 +108,8 @@ impl Test {
     async fn dispatch_stops(&mut self, stop: Stop) {
         let now = self.host.now();
         let step = self.world.operator();
-        let step = step.dispatch(&self.world.id, &[], now);
+        let tasks = Tasks::new();
+        let step = step.dispatch(&self.world.id, &[], &tasks, now);
         self.world.crash_at(stop, step).await;
         self.reopen();
         self.check().await;
@@ -115,7 +117,10 @@ impl Test {
 
     async fn dispatch(&self) -> DispatchReport {
         let now = self.host.now();
-        let done = self.operator().dispatch(&self.id, &[], now).await;
+        let done = self
+            .operator()
+            .dispatch(&self.id, &[], &Tasks::new(), now)
+            .await;
         done.unwrap()
     }
 
@@ -458,7 +463,10 @@ async fn a_stop_in_the_second_launch_keeps_the_first_worker() {
     let first = test.operator();
     let wanted = [BEAD.to_owned()];
     let now = test.host.now();
-    first.dispatch(&test.id, &wanted, now).await.unwrap();
+    first
+        .dispatch(&test.id, &wanted, &Tasks::new(), now)
+        .await
+        .unwrap();
     test.dispatch_stops(Stop::After(Point::Session)).await;
     assert_eq!(test.finding().await, Finding::Working);
     assert!(matches!(
@@ -572,7 +580,9 @@ async fn a_verified_bead_stays_verified_and_its_dependent_bead_starts() {
     test.replace().await.unwrap();
     let only = [DEPENDENT.to_owned(), BEAD.to_owned()];
     let steps = test.operator();
-    let report = steps.dispatch(&test.id, &only, test.host.now()).await;
+    let report = steps
+        .dispatch(&test.id, &only, &Tasks::new(), test.host.now())
+        .await;
     assert_eq!(started(&report.unwrap()), [DEPENDENT]);
     assert_eq!(test.head(DEPENDENT), verified);
     test.complete(DEPENDENT, "three").await;
@@ -847,9 +857,10 @@ async fn a_recovery_and_a_dispatch_at_the_same_time_give_one_worker() {
     test.dispatch_stops(Stop::Before(Point::Session)).await;
     let seen = test.finding().await;
     let (steps, now) = (test.operator(), test.host.now());
+    let tasks = Tasks::new();
     let (settled, report) = tokio::join!(
         steps.settle(&test.id, BEAD, &seen),
-        steps.dispatch(&test.id, &[], now)
+        steps.dispatch(&test.id, &[], &tasks, now)
     );
     settled.unwrap();
     let mut count = report.unwrap().started.len();
@@ -879,7 +890,7 @@ async fn a_live_worker_continues_without_its_coordinator() {
     let (id, now) = (test.id.clone(), test.host.now());
     let caller = session(&new);
     let steps = test.steps(&caller);
-    let report = steps.dispatch(&id, &[], now).await.unwrap();
+    let report = steps.dispatch(&id, &[], &Tasks::new(), now).await.unwrap();
     assert!(report.started.is_empty());
     test.complete(BEAD, "one").await;
 
@@ -889,7 +900,10 @@ async fn a_live_worker_continues_without_its_coordinator() {
     let steps = test.steps(&caller);
     let note = || "why".to_owned();
     let errors = [
-        steps.dispatch(&id, &[], now).await.unwrap_err(),
+        steps
+            .dispatch(&id, &[], &Tasks::new(), now)
+            .await
+            .unwrap_err(),
         steps
             .verify(&id, BEAD, test.passed(BEAD), None, now)
             .await
@@ -938,7 +952,7 @@ async fn a_stop_in_a_replacement_gives_one_coordinator_and_keeps_the_worker() {
             let stray = test.host.facts(NEW_COORDINATOR).await.identity.unwrap();
             let caller = session(&stray);
             let (steps, now) = (test.steps(&caller), test.host.now());
-            let refused = steps.dispatch(&test.id, &[], now).await;
+            let refused = steps.dispatch(&test.id, &[], &Tasks::new(), now).await;
             assert!(matches!(refused, Err(DelegateError::NotCoordinator { .. })));
             let refused = test.replace().await;
             assert!(matches!(refused, Err(DelegateError::CannotReplace { .. })));
@@ -1027,7 +1041,7 @@ async fn a_bead_that_another_person_takes_in_a_pause_gets_no_work_of_the_run() {
         let refused = test.retry(BEAD).await;
         assert!(matches!(refused, Err(DelegateError::RunPaused { .. })));
         let (steps, now) = (test.operator(), test.host.now());
-        let refused = steps.dispatch(&test.id, &[], now).await;
+        let refused = steps.dispatch(&test.id, &[], &Tasks::new(), now).await;
         assert!(matches!(refused, Err(DelegateError::RunPaused { .. })));
 
         let run = resume(&test.store, &test.id, test.host.now()).await;

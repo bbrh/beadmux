@@ -135,6 +135,7 @@ mod tests {
                 worker: RunAgent::default(),
                 claimant: "Operator".to_owned(),
                 project_root: dir.path().to_owned(),
+                routing: None,
             };
             let store = RunStore::new(dir.path().join(format!("{mode:?}")));
             let mut run = store.create(new, now).unwrap();

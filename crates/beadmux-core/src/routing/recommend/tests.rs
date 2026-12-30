@@ -6,16 +6,16 @@ use crate::capacity::{ProviderCapacity, Snapshot, Unavailable, WindowKind, Worke
 
 const HOUR: i64 = 60;
 
-fn now() -> DateTime<Utc> {
+pub(crate) fn now() -> DateTime<Utc> {
     DateTime::from_timestamp(1_798_626_000, 0).unwrap()
 }
 
-fn after(minutes: i64) -> DateTime<Utc> {
+pub(crate) fn after(minutes: i64) -> DateTime<Utc> {
     now() + TimeDelta::minutes(minutes)
 }
 
 /// A window with this state, used part and time to the reset.
-fn window(kind: WindowKind, state: WindowState, used: f64, minutes: i64) -> Window {
+pub(crate) fn window(kind: WindowKind, state: WindowState, used: f64, minutes: i64) -> Window {
     let known = !matches!(state, WindowState::Reset | WindowState::Missing);
     Window {
         kind,
@@ -29,11 +29,11 @@ fn window(kind: WindowKind, state: WindowState, used: f64, minutes: i64) -> Wind
     }
 }
 
-fn current(kind: WindowKind, used: f64, minutes: i64) -> Window {
+pub(crate) fn current(kind: WindowKind, used: f64, minutes: i64) -> Window {
     window(kind, WindowState::Current, used, minutes)
 }
 
-fn limit(id: &str, windows: Vec<Window>) -> LimitGroup {
+pub(crate) fn limit(id: &str, windows: Vec<Window>) -> LimitGroup {
     LimitGroup {
         id: id.to_owned(),
         name: id.to_owned(),
@@ -43,7 +43,7 @@ fn limit(id: &str, windows: Vec<Window>) -> LimitGroup {
     }
 }
 
-fn provider(provider: Provider, limits: Vec<LimitGroup>) -> ProviderCapacity {
+pub(crate) fn provider(provider: Provider, limits: Vec<LimitGroup>) -> ProviderCapacity {
     ProviderCapacity {
         provider,
         checked_at: Some(now()),
@@ -59,7 +59,7 @@ fn provider(provider: Provider, limits: Vec<LimitGroup>) -> ProviderCapacity {
 }
 
 /// Claude Code with these used parts, and the resets in 2 hours and 3 days.
-fn claude(five_hour: f64, seven_day: f64) -> ProviderCapacity {
+pub(crate) fn claude(five_hour: f64, seven_day: f64) -> ProviderCapacity {
     let windows = vec![
         current(WindowKind::FiveHour, five_hour, 2 * HOUR),
         current(WindowKind::SevenDay, seven_day, 72 * HOUR),
@@ -68,12 +68,12 @@ fn claude(five_hour: f64, seven_day: f64) -> ProviderCapacity {
 }
 
 /// Codex with only a weekly window, and the reset in 1 day.
-fn codex(used: f64) -> ProviderCapacity {
+pub(crate) fn codex(used: f64) -> ProviderCapacity {
     let weekly = current(WindowKind::SevenDay, used, 24 * HOUR);
     provider(Provider::Codex, vec![limit("codex", vec![weekly])])
 }
 
-fn workers(starting: usize, by_agent: &[(&str, usize)]) -> Option<Workers> {
+pub(crate) fn workers(starting: usize, by_agent: &[(&str, usize)]) -> Option<Workers> {
     let count = |by_agent: &[(&str, usize)]| WorkerCount {
         used: starting + by_agent.iter().map(|(_, n)| n).sum::<usize>(),
         starting,
@@ -88,7 +88,7 @@ fn workers(starting: usize, by_agent: &[(&str, usize)]) -> Option<Workers> {
     })
 }
 
-fn report(claude: ProviderCapacity, codex: ProviderCapacity) -> Report {
+pub(crate) fn report(claude: ProviderCapacity, codex: ProviderCapacity) -> Report {
     Report {
         snapshot: Snapshot {
             version: 1,
@@ -100,7 +100,7 @@ fn report(claude: ProviderCapacity, codex: ProviderCapacity) -> Report {
     }
 }
 
-fn profile(agent: &str, model: &str) -> Profile {
+pub(crate) fn profile(agent: &str, model: &str) -> Profile {
     Profile {
         agent: agent.to_owned(),
         model: model.to_owned(),
@@ -108,13 +108,13 @@ fn profile(agent: &str, model: &str) -> Profile {
     }
 }
 
-fn names(names: &[&str]) -> Vec<String> {
+pub(crate) fn names(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
 
 /// `fix` has a list for each complexity, and `docs` only one list. The reserve
 /// is 15 percent, and each worker adds 2 percent.
-fn routing() -> RoutingConfig {
+pub(crate) fn routing() -> RoutingConfig {
     let by_complexity = [
         (Complexity::Routine, names(&["quick", "deep"])),
         (Complexity::Complex, names(&["deep", "quick"])),

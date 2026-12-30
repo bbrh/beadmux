@@ -1806,6 +1806,7 @@ mod tests {
             worker: RunAgent::default(),
             claimant: CLAIMANT.to_owned(),
             project_root: PathBuf::from("/repo"),
+            routing: None,
         }
     }
 
@@ -2665,6 +2666,14 @@ mod tests {
 
         async fn live_sessions(&self) -> std::collections::BTreeMap<String, String> {
             panic!("the reconcile step selects no bead")
+        }
+
+        async fn route_facts(
+            &self,
+            run: &RunRecord,
+            _: &[crate::routing::Task],
+        ) -> std::result::Result<crate::delegate::RouteFacts, String> {
+            panic!("a profile for {}", run.id)
         }
 
         async fn start_point(

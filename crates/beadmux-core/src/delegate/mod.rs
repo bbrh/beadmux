@@ -29,6 +29,7 @@ pub mod prompt;
 pub mod proposal;
 pub mod reconcile;
 pub mod recover;
+pub mod route;
 pub mod run;
 pub mod select;
 pub mod start_point;
@@ -73,11 +74,14 @@ pub use reconcile::{
     classify_bead, classify_coordinator, summarize,
 };
 pub use recover::Settled;
+pub use route::{
+    Classification, Route, RouteCode, RouteFacts, Tasks, policy_lines, rejected_text, reset_text,
+};
 pub use run::{
     Attempt, AttemptCheck, AttemptKind, AttemptPhase, BRIEF_FILE, BeadEntry, BeadState,
-    BranchRelease, CheckOutcome, DecisionRef, Escalation, NewRun, PROPOSAL_FILE, RUN_VERSION,
-    RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunState, RunStore, SessionIdentity,
-    StepLock, is_valid_run_id,
+    BranchRelease, CheckOutcome, DecisionRef, Escalation, NewRun, PROPOSAL_FILE,
+    ROUTED_RUN_VERSION, RUN_VERSION, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunState,
+    RunStore, SessionIdentity, StepLock, is_valid_run_id,
 };
 
 pub use select::{
@@ -114,6 +118,37 @@ pub enum DelegateError {
         /// The id of the run that is not ended.
         id: String,
     },
+    /// The record has the version of a routed run and no policy.
+    #[error(
+        "the record of the delegated run {id} does not have the approved profiles of its workers. \
+         bdm does not use another agent for them"
+    )]
+    NoPolicy {
+        /// The run id.
+        id: String,
+    },
+    /// Only a routed run has a use for a classification.
+    #[error(
+        "the delegated run {id} has one fixed choice for all workers, so `--task` has no use. \
+         Nothing started. Only the operator can select a profile for each bead, at the start of a \
+         run"
+    )]
+    NotRouted {
+        /// The run id.
+        id: String,
+    },
+    /// A classification of a bead that the dispatch does not examine.
+    #[error(
+        "the bead {bead} of `--task` is not a bead of this dispatch. Nothing started. Give a bead \
+         of the scope, and when you name the beads to start, name it too"
+    )]
+    TaskWithoutBead {
+        /// The bead id.
+        bead: String,
+    },
+    /// The host cannot read what the choice of a profile needs.
+    #[error("bdm cannot select a profile for the workers, and nothing started: {0}")]
+    RouteFacts(String),
     /// The step needs an implement run, and the run is a plan run.
     #[error("the delegated run {id} is a plan run. A plan run starts no worker")]
     PlanRun {

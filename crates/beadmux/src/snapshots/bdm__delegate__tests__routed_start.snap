@@ -1,0 +1,23 @@
+---
+source: crates/beadmux/src/delegate.rs
+expression: plan.summary
+---
+Delegated run (implement)
+  Project:     /repo
+  Goal:        Implement the epic x.
+  Scope:       the epic x
+  Coordinator: agent claude, model of the settings, effort of the settings. A project session in the project root.
+  Beads:       3 in the scope, 2 not closed
+  Workers:     an approved profile for each bead. Each worker in a new git worktree.
+               keep 15% of each usage limit, and 2% more for each worker that works
+               profile deep: agent claude, model model-a, effort high
+               profile quick: agent codex, model model-b, effort low
+               fix, routine: quick, then deep
+               fix, complex: deep
+               not approved: gone: unknown profile "gone": the profiles are deep, other, quick
+  Limits:      2 workers at the same time, 2 attempts for each bead
+  Claimant:    Operator (the bd actor that claims the beads)
+The coordinator classifies each bead, and bdm takes the first profile of its list with sufficient capacity.
+These profiles, lists and percentages stay for the full run. A later change of the configuration can only remove a choice.
+bdm makes no push, no pull request and no merge.
+You can pause the run, take a bead over, or end the run at each moment.

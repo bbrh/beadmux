@@ -1,0 +1,116 @@
+---
+source: crates/beadmux-core/src/delegate/dispatch.rs
+expression: "text.replace(&world.run, \"run-0123abcd\")"
+---
+{
+  "version": 2,
+  "id": "run-0123abcd",
+  "mode": "implement",
+  "state": "active",
+  "goal": "Do the epic.",
+  "scope": {
+    "epic": "x",
+    "beads": []
+  },
+  "limits": {
+    "max_workers": 2,
+    "max_attempts": 2
+  },
+  "coordinator": {
+    "agent": null,
+    "model": null,
+    "effort": null
+  },
+  "coordinator_session": null,
+  "coordinator_start": null,
+  "coordinator_intent": null,
+  "replaced": [],
+  "worker": {
+    "agent": null,
+    "model": null,
+    "effort": null
+  },
+  "claimant": "Operator",
+  "project_root": "/repo",
+  "created_at": "2026-12-20T10:00:00Z",
+  "updated_at": "2026-12-20T10:02:00Z",
+  "ended_at": null,
+  "note": null,
+  "beads": {
+    "x.1": {
+      "state": "running",
+      "attempts": 2,
+      "session": "bdm-x.1",
+      "sessions": [
+        "bdm-x.1"
+      ],
+      "history": [
+        {
+          "number": 1,
+          "kind": "start",
+          "phase": "launched",
+          "phase_at": "2026-12-20T10:30:05Z",
+          "session": {
+            "name": "bdm-x.1",
+            "started_at": "2026-12-20T10:30:04Z",
+            "resume_id": null
+          },
+          "worktree": "/repo/.bdm/worktrees/bdm-x.1",
+          "branch": "bead/x.1",
+          "base_commit": "000ba5e",
+          "result_commit": null,
+          "check": null
+        },
+        {
+          "number": 2,
+          "kind": "retry",
+          "phase": "prompted",
+          "phase_at": "2026-12-20T10:30:13Z",
+          "session": {
+            "name": "bdm-x.1",
+            "started_at": "2026-12-20T10:30:04Z",
+            "resume_id": null
+          },
+          "worktree": "/repo/.bdm/worktrees/bdm-x.1",
+          "branch": "bead/x.1",
+          "base_commit": "c1",
+          "result_commit": null,
+          "check": null
+        }
+      ],
+      "worktree": "/repo/.bdm/worktrees/bdm-x.1",
+      "branch": "bead/x.1",
+      "commit": null,
+      "note": null,
+      "updated_at": "2026-12-20T10:02:00Z"
+    },
+    "x.2": {
+      "state": "failed",
+      "attempts": 1,
+      "session": null,
+      "sessions": [],
+      "history": [
+        {
+          "number": 1,
+          "kind": "start",
+          "phase": "failed",
+          "phase_at": "2026-12-20T10:30:10Z",
+          "session": null,
+          "worktree": null,
+          "branch": null,
+          "base_commit": null,
+          "result_commit": null,
+          "check": null
+        }
+      ],
+      "worktree": null,
+      "branch": null,
+      "commit": null,
+      "note": "the worker did not start: the agent exited at once",
+      "updated_at": "2026-12-20T10:01:00Z"
+    }
+  },
+  "applied": {},
+  "decisions": [],
+  "last_visit": null
+}

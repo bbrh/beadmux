@@ -106,6 +106,20 @@ fn the_start_form_of_an_implement_run_with_a_goal() {
 }
 
 #[test]
+fn the_start_form_of_an_implement_run_with_a_profile_for_each_bead() {
+    let mut app = loaded(110, 30);
+    app.project.routing = crate::recommend::tests::fix_routing();
+    open(&mut app, "bdtest-hkd", None);
+    press(&mut app, 'l');
+    for _ in 0..3 {
+        update(&mut app, key(KeyCode::Tab));
+    }
+    insta::assert_snapshot!("profiles_off", draw(&app));
+    press(&mut app, 'l');
+    insta::assert_snapshot!("profiles_on", draw(&app));
+}
+
+#[test]
 fn a_run_with_independent_held_and_verified_beads() {
     let mut app = loaded(120, 44);
     open(&mut app, "bdtest-hkd.2", Some(implement_status()));

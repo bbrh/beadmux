@@ -79,8 +79,8 @@ pub enum DelegateCmd {
         request: Box<StartRequest>,
         size: (u16, u16),
     },
-    /// Checks the request of a deliver run and gives its plan. It starts
-    /// nothing.
+    /// Checks the request of a run that the operator confirms
+    /// ([`DelegateForm::confirms`]) and gives its plan. It starts nothing.
     Plan(Box<StartRequest>),
     /// Starts the plan that the operator read and confirmed.
     StartPlan {
@@ -169,6 +169,8 @@ pub enum DelegateField {
     Base,
     /// The agent of the coordinator.
     Coordinator,
+    /// Implement: one agent for all workers, or a profile for each bead.
+    Profiles,
     /// The agent of the workers.
     Workers,
     /// Deliver: the agent of the reviews and of the checks.
@@ -191,6 +193,7 @@ impl DelegateField {
             Self::Goal => "Goal",
             Self::Base => "Base branch",
             Self::Coordinator => "Coordinator",
+            Self::Profiles => "Profiles",
             Self::Workers => "Workers",
             Self::Reviews => "Reviews",
             Self::MaxWorkers => "Max workers",
@@ -302,6 +305,12 @@ pub struct DelegateForm {
     pub coordinator: usize,
     /// The index of the agent of the workers in `agents`.
     pub worker: usize,
+    /// The configuration has a list of profiles. Without one, the form does
+    /// not offer the choice of a profile for each bead.
+    has_lists: bool,
+    /// An implement run selects a profile for each bead. Each new form has
+    /// `false`, and a change of the mode sets it again.
+    route: bool,
     /// The index of the agent of the setting `agent.default`.
     default_agent: usize,
     pub max_workers: u8,
@@ -347,6 +356,17 @@ impl DelegateForm {
     pub fn delivers(&self) -> Option<&DeliverForm> {
         let deliver = self.deliver.as_ref();
         deliver.filter(|_| self.mode == RunMode::Deliver)
+    }
+
+    /// True for an implement run that selects a profile for each bead.
+    pub fn routes(&self) -> bool {
+        self.route && self.mode == RunMode::Implement
+    }
+
+    /// True when the operator reads the start text before the start: it has
+    /// an authorization or the approved profiles.
+    pub fn confirms(&self) -> bool {
+        self.delivers().is_some() || self.routes()
     }
 
     /// The scope of the run in the present mode.
@@ -408,11 +428,13 @@ impl DelegateForm {
             DelegateField::Coordinator,
         ];
         if self.mode == RunMode::Implement {
-            fields.extend([
-                DelegateField::Workers,
-                DelegateField::MaxWorkers,
-                DelegateField::MaxAttempts,
-            ]);
+            if self.has_lists {
+                fields.push(DelegateField::Profiles);
+            }
+            if !self.route {
+                fields.push(DelegateField::Workers);
+            }
+            fields.extend([DelegateField::MaxWorkers, DelegateField::MaxAttempts]);
         }
         fields
     }
@@ -457,7 +479,9 @@ impl DelegateForm {
                 let modes = self.modes();
                 let index = modes.iter().position(|mode| *mode == self.mode);
                 self.mode = modes[cycle(index.unwrap_or(0), modes.len())];
-                // A change of the mode never keeps an authorization.
+                // A change of the mode never keeps an authorization or the
+                // choice of the profiles.
+                self.route = false;
                 if let Some(deliver) = &mut self.deliver {
                     deliver.remote = None;
                 }
@@ -478,6 +502,7 @@ impl DelegateForm {
             DelegateField::Coordinator => {
                 self.coordinator = cycle(self.coordinator, self.agents.len());
             }
+            DelegateField::Profiles => self.route = !self.route,
             DelegateField::Workers | DelegateField::Reviews => {
                 self.worker = cycle(self.worker, self.agents.len());
             }
@@ -523,11 +548,12 @@ impl DelegateForm {
             base: base.filter(|base| !base.is_empty()).map(str::to_owned),
             publish: deliver.and_then(DeliverForm::publish),
             coordinator: self.agent(self.coordinator),
-            worker: if works {
+            worker: if works && !self.routes() {
                 self.agent(self.worker)
             } else {
                 RunAgent::default()
             },
+            route_workers: self.routes(),
             ..StartRequest::new(self.mode)
         }
     }
@@ -574,7 +600,7 @@ fn recovery_key(action: Action) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// The start text of a deliver run with its question. `y` starts exactly the
+/// The start text of a run with its question. `y` starts exactly the
 /// plan `plan`, and only when the end of the text is visible.
 #[derive(Debug, Clone)]
 pub struct StartQuestion {
@@ -774,7 +800,7 @@ impl DelegateWindow {
         let bead = self.bead.as_deref();
         if let Some(report) = found.beads.iter().find(|r| Some(r.bead.as_str()) == bead) {
             let prefix = format!("{}: ", shown(&report.bead));
-            let steps = bead_steps(report).into_iter();
+            let steps = bead_steps(&found.run, report).into_iter();
             keys.extend(steps.filter_map(|step| of(step, &prefix)));
         }
         keys
@@ -842,7 +868,7 @@ impl DelegateWindow {
                     hints.push(("←→", "change"));
                 }
                 hints.push(("tab ↑↓", "field"));
-                hints.push(if form.is_some_and(|form| form.delivers().is_some()) {
+                hints.push(if form.is_some_and(DelegateForm::confirms) {
                     ("⏎", "show the start text")
                 } else {
                     ("⏎", "start the run")
@@ -1040,6 +1066,8 @@ impl App {
             agents,
             coordinator: default_agent,
             worker: default_agent,
+            has_lists: !self.project.routing.task_types().is_empty(),
+            route: false,
             default_agent,
             max_workers: settings.max_workers,
             max_attempts: settings.max_attempts,
@@ -1153,8 +1181,8 @@ impl App {
     /// value, `⏎` starts the run and `esc` closes the window. In a text
     /// field, the other keys go into the text. In the other fields, `h`
     /// `l` `j` `k` and space change the value too, and `q` closes the
-    /// window. For a deliver run, `⏎` starts nothing: it reads the start
-    /// text.
+    /// window. For a deliver run and for a run with a profile for each bead,
+    /// `⏎` starts nothing: it reads the start text.
     ///
     /// In the start text, the scroll keys move the text, `n`, `q` and `esc`
     /// show the form again, and `y` starts the run when the end of the text
@@ -1190,7 +1218,7 @@ impl App {
                 let form = window.form.as_mut()?;
                 match key.code {
                     KeyCode::Esc => return None,
-                    KeyCode::Enter if form.delivers().is_some() => {
+                    KeyCode::Enter if form.confirms() => {
                         let request = Box::new(form.request());
                         send = Some(DelegateCmd::Plan(request));
                         window.view = DelegateView::Checking;

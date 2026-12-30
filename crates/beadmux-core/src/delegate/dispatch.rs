@@ -6,7 +6,8 @@
 //! run at the same time. A step reads the run record, `bd` and the sessions
 //! again each time: nothing stays in memory between two steps.
 //!
-//! The order of a dispatch for one bead:
+//! The order of a dispatch for one bead, after the selection and, in a routed
+//! run, the choice of its profile ([`super::route`]):
 //!
 //! 1. Write the entry of the bead in the state `running` with a new
 //!    [`Attempt`] in the phase `claiming`.
@@ -37,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
-use beadmux_beads::{BeadDetail, BeadId, BeadStatus, BeadsClient};
+use beadmux_beads::{Bead, BeadDetail, BeadId, BeadStatus, BeadsClient};
 use chrono::{DateTime, Utc};
 
 use super::caller::{StepCaller, load_for_coordinator};
@@ -46,16 +47,18 @@ use super::git_facts::{BranchFact, GitFacts, GitQuery};
 use super::handoff::one_line;
 use super::outcome::{SessionFacts, WorkerFacts, WorkerOutcome, classify};
 use super::reconcile::{Finding, SeenSession, UnknownFact, given_at};
+use super::route::{Route, RouteFacts, Router, Tasks, classified};
 use super::run::{
     Attempt, AttemptCheck, AttemptKind, AttemptPhase, BeadEntry, BeadState, BranchRelease,
     CheckOutcome, RunMode, RunRecord, RunState, RunStore, SessionIdentity, StepLock,
 };
 use super::select::{
     Held, HoldReason, ManualBlockers, Prerequisite, SelectInput, Selection, Start, UnmergedBranch,
-    manual_blockers, manual_branch, scope_beads, select,
+    manual_blockers, manual_branch, scope_beads, select, select_with,
 };
 use super::start_point::{StartPoint, StartPointError};
 use super::{DelegateError, Result};
+use crate::routing::{Profile, Task};
 use crate::session::model::AgentStatus;
 
 /// The note of a bead that had all attempts of the run.
@@ -78,6 +81,8 @@ pub struct WorkerRequest<'a> {
     pub attempt: u8,
     /// Where the worktree of the worker starts.
     pub start_point: &'a StartPoint,
+    /// The recorded choice in a routed run. `None`: [`RunRecord::worker`].
+    pub route: Option<&'a Route>,
 }
 
 /// The inputs of the restart of one worker.
@@ -98,6 +103,8 @@ pub struct RestartRequest<'a> {
     pub head: &'a str,
     /// The commit where the work on the bead started.
     pub base_commit: &'a str,
+    /// The recorded choice of the worker that is gone, in a routed run.
+    pub route: Option<&'a Route>,
 }
 
 /// A restart that did not work.
@@ -132,6 +139,9 @@ pub struct Launched {
     pub branch: Option<String>,
     /// The head commit of the worktree at the start.
     pub base_commit: Option<String>,
+    /// The agent, the model and the effort in the session record. `None`: the
+    /// choice of the request.
+    pub choice: Option<Profile>,
 }
 
 /// What the steps of a run need from the machine.
@@ -145,6 +155,15 @@ pub trait WorkerHost: Sync {
     /// The beads with a live agent session: the bead id and the name of
     /// one such session.
     fn live_sessions(&self) -> impl Future<Output = BTreeMap<String, String>> + Send;
+
+    /// The usage limits, and what decides now if a worker can start with a
+    /// profile, for the choice of a profile for `tasks`. `run` is a routed run.
+    /// `Err` gives the reason.
+    fn route_facts(
+        &self,
+        run: &RunRecord,
+        tasks: &[Task],
+    ) -> impl Future<Output = std::result::Result<RouteFacts, String>> + Send;
 
     /// Prepares the start point of the worker of `bead`
     /// ([`super::start_point::prepare_start_point`]).
@@ -225,6 +244,8 @@ pub struct Started {
     pub attempt: u8,
     /// The worker.
     pub worker: Launched,
+    /// The choice of the worker in a routed run.
+    pub route: Option<Route>,
 }
 
 /// A bead of the selection that got no worker.
@@ -237,7 +258,7 @@ pub struct NotStarted {
 }
 
 /// The result of a dispatch.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DispatchReport {
     /// The run record after the dispatch.
     pub run: RunRecord,
@@ -312,7 +333,7 @@ pub struct WorkerStatus {
 }
 
 /// A run with the current state of its work.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RunStatus {
     /// The run record.
     pub run: RunRecord,
@@ -378,17 +399,22 @@ impl<H: WorkerHost> Steps<'_, H> {
     /// Starts workers on the beads of the run `id` that can start now. With
     /// `wanted`, only these beads start. See the order in the module docs.
     ///
+    /// In a routed run, `tasks` gives the classification of each bead, and the
+    /// approved policy gives the profile of each worker ([`super::route`]). In
+    /// another run, `tasks` must be empty ([`DelegateError::NotRouted`]).
+    ///
     /// A plan run, a paused run and an ended run give an error, and nothing
     /// starts.
     pub async fn dispatch(
         &self,
         id: &str,
         wanted: &[String],
+        tasks: &Tasks,
         now: DateTime<Utc>,
     ) -> Result<DispatchReport> {
         let (_steps, run) = self.begin(id, "start workers", now).await?;
         check_can_start(&run)?;
-        let selection = self.selection(&run, wanted).await?;
+        let (selection, mut routes) = self.selection(&run, wanted, tasks).await?;
         let mut report = DispatchReport {
             run: run.clone(),
             started: Vec::new(),
@@ -397,8 +423,9 @@ impl<H: WorkerHost> Steps<'_, H> {
             held: selection.held.clone(),
         };
         for start in &selection.starts {
-            match self.start_one(&run, start, now).await? {
-                StartResult::Started(started) => report.started.push(started),
+            let route = routes.remove(&start.bead);
+            match self.start_one(&run, start, route, now).await? {
+                StartResult::Started(started) => report.started.push(*started),
                 StartResult::Failed(reason) => report.failed.push(not_started(start, reason)),
                 StartResult::Skipped(reason) => report.skipped.push(not_started(start, reason)),
             }
@@ -588,6 +615,8 @@ impl<H: WorkerHost> Steps<'_, H> {
             worktree: entry.worktree.clone(),
             branch: entry.branch.clone(),
             base_commit: facts.worktree.and_then(|counts| counts.head),
+            // The prompt goes to the same session.
+            route: entry.route().cloned(),
             ..Attempt::new(
                 attempt,
                 AttemptKind::Retry,
@@ -735,18 +764,59 @@ impl<H: WorkerHost> Steps<'_, H> {
         })
     }
 
-    /// Reads `bd` and the sessions, and selects the beads to start.
-    async fn selection(&self, run: &RunRecord, wanted: &[String]) -> Result<Selection> {
+    /// Reads `bd` and the sessions, and selects the beads to start. In a routed
+    /// run, each start has its choice.
+    async fn selection(
+        &self,
+        run: &RunRecord,
+        wanted: &[String],
+        tasks: &Tasks,
+    ) -> Result<(Selection, BTreeMap<String, Route>)> {
+        if run.routing.is_none() && !tasks.is_empty() {
+            return Err(DelegateError::NotRouted { id: run.id.clone() });
+        }
         let beads = self.beads.list_all().await?;
-        self.select_in(run, &beads, wanted).await
+        let Some(policy) = &run.routing else {
+            let selection = self.select_in(run, &beads, wanted).await?;
+            return Ok((selection, BTreeMap::new()));
+        };
+        let facts = self.select_facts(run, &beads, wanted).await?;
+        let input = facts.input(run, &beads, wanted);
+        let (selection, needed) = classified(policy, tasks, &input);
+        let is_examined = |bead: &String| {
+            selection.starts.iter().any(|start| start.bead == *bead)
+                || selection.held.iter().any(|held| held.bead == *bead)
+        };
+        if let Some(bead) = tasks.keys().find(|bead| !is_examined(bead)) {
+            return Err(DelegateError::TaskWithoutBead { bead: bead.clone() });
+        }
+        if needed.is_empty() {
+            return Ok((selection, BTreeMap::new()));
+        }
+        let facts = self.host.route_facts(run, &needed).await;
+        let facts = facts.map_err(DelegateError::RouteFacts)?;
+        let mut router = Router::new(policy, tasks, &facts, self.host.now());
+        let selection = select_with(&input, &mut |bead| router.choose(bead));
+        Ok((selection, router.routes))
     }
 
     async fn select_in(
         &self,
         run: &RunRecord,
-        beads: &[beadmux_beads::Bead],
+        beads: &[Bead],
         wanted: &[String],
     ) -> Result<Selection> {
+        let facts = self.select_facts(run, beads, wanted).await?;
+        Ok(select(&facts.input(run, beads, wanted)))
+    }
+
+    /// Reads the facts of a selection from `bd`, the sessions and git.
+    async fn select_facts(
+        &self,
+        run: &RunRecord,
+        beads: &[Bead],
+        wanted: &[String],
+    ) -> Result<SelectFacts> {
         let ready: BTreeSet<String> = self
             .beads
             .ready()
@@ -754,29 +824,17 @@ impl<H: WorkerHost> Steps<'_, H> {
             .into_iter()
             .map(|bead| bead.id.0)
             .collect();
-        let live = self.host.live_sessions().await;
-        let mut unmerged = BTreeMap::new();
-        let input = SelectInput {
-            run,
-            beads,
-            ready: &ready,
-            live: &live,
-            wanted,
-            unmerged: &unmerged,
+        let mut facts = SelectFacts {
+            ready,
+            live: self.host.live_sessions().await,
+            unmerged: BTreeMap::new(),
         };
-        let examine = manual_blockers(&input);
+        let examine = manual_blockers(&facts.input(run, beads, wanted));
         for manual in examine {
             let found = self.host.unmerged(&manual).await;
-            unmerged.insert(manual.bead, found);
+            facts.unmerged.insert(manual.bead, found);
         }
-        Ok(select(&SelectInput {
-            run,
-            beads,
-            ready: &ready,
-            live: &live,
-            wanted,
-            unmerged: &unmerged,
-        }))
+        Ok(facts)
     }
 
     /// Gives a bead that the worker closed the status `in_progress` again,
@@ -814,15 +872,20 @@ impl<H: WorkerHost> Steps<'_, H> {
         &self,
         run: &RunRecord,
         start: &Start,
+        route: Option<Route>,
         now: DateTime<Utc>,
     ) -> Result<StartResult> {
         let bead_id = BeadId::new(&start.bead);
-        let intent = Attempt::new(
-            start.attempt,
-            AttemptKind::Start,
-            AttemptPhase::Claiming,
-            self.host.now(),
-        );
+        // The choice is in the record before the claim, so a recovery has it.
+        let intent = Attempt {
+            route: route.clone(),
+            ..Attempt::new(
+                start.attempt,
+                AttemptKind::Start,
+                AttemptPhase::Claiming,
+                self.host.now(),
+            )
+        };
         self.change_entry(&run.id, &start.bead, now, move |entry| {
             entry.state = BeadState::Running;
             entry.note = None;
@@ -898,16 +961,18 @@ impl<H: WorkerHost> Steps<'_, H> {
             bead: &detail,
             attempt,
             start_point: &point,
+            route: route.as_ref(),
         };
         match self.host.launch(request).await {
             Ok(worker) => {
                 self.record_worker(&run.id, &start.bead, &worker, now)
                     .await?;
-                Ok(StartResult::Started(Started {
+                Ok(StartResult::Started(Box::new(Started {
                     bead: start.bead.clone(),
                     attempt,
                     worker,
-                }))
+                    route,
+                })))
             }
             Err(reason) => {
                 let reason = format!("the worker did not start: {reason}");
@@ -937,6 +1002,13 @@ impl<H: WorkerHost> Steps<'_, H> {
                 attempt.worktree = stored.worktree;
                 attempt.branch = stored.branch;
                 attempt.base_commit = stored.base_commit;
+                // An adopted session keeps what it has.
+                if let (Some(route), Some(choice)) = (&mut attempt.route, stored.choice)
+                    && route.choice != choice
+                {
+                    route.choice = choice;
+                    route.reason = "the operator adopted a session with another choice".to_owned();
+                }
             }
         })
         .await
@@ -1123,9 +1195,34 @@ impl<H: WorkerHost> Steps<'_, H> {
     }
 }
 
+/// What [`SelectInput`] needs from `bd`, the sessions and git.
+struct SelectFacts {
+    ready: BTreeSet<String>,
+    live: BTreeMap<String, String>,
+    unmerged: BTreeMap<String, Vec<UnmergedBranch>>,
+}
+
+impl SelectFacts {
+    fn input<'a>(
+        &'a self,
+        run: &'a RunRecord,
+        beads: &'a [Bead],
+        wanted: &'a [String],
+    ) -> SelectInput<'a> {
+        SelectInput {
+            run,
+            beads,
+            ready: &self.ready,
+            live: &self.live,
+            wanted,
+            unmerged: &self.unmerged,
+        }
+    }
+}
+
 /// The result of the start of one bead.
 enum StartResult {
-    Started(Started),
+    Started(Box<Started>),
     Failed(String),
     Skipped(String),
 }
@@ -1297,7 +1394,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead, dependency};
-    use beadmux_beads::{Bead, BeadEdit, BeadsError, DepKind};
+    use beadmux_beads::{BeadEdit, BeadsError, DepKind};
     use chrono::{TimeDelta, TimeZone};
     use tokio::sync::Notify;
 
@@ -1432,6 +1529,14 @@ mod tests {
             self.change(|state| state.live.clone())
         }
 
+        async fn route_facts(
+            &self,
+            _: &RunRecord,
+            _: &[Task],
+        ) -> std::result::Result<RouteFacts, String> {
+            panic!("the workers have a fixed choice");
+        }
+
         async fn start_point(
             &self,
             bead: &str,
@@ -1489,6 +1594,7 @@ mod tests {
                     worktree: Some(PathBuf::from(format!("/repo/.bdm/worktrees/bdm-{bead}"))),
                     branch: Some(format!("bead/{bead}")),
                     base_commit: Some("000ba5e".to_owned()),
+                    choice: None,
                 })
             });
             self.stop_here().await;
@@ -1612,6 +1718,7 @@ mod tests {
                 worker: RunAgent::default(),
                 claimant: CLAIMANT.to_owned(),
                 project_root: PathBuf::from("/repo"),
+                routing: None,
             };
             let run = store.create(new, at(0)).unwrap().id;
             let beads = Arc::new(FakeBeadsClient::with_beads(fixture()));
@@ -1639,7 +1746,9 @@ mod tests {
         }
 
         async fn dispatch(&self) -> DispatchReport {
-            self.steps().dispatch(&self.run, &[], at(1)).await.unwrap()
+            let steps = self.steps();
+            let done = steps.dispatch(&self.run, &[], &Tasks::new(), at(1)).await;
+            done.unwrap()
         }
 
         fn record(&self) -> RunRecord {
@@ -1719,6 +1828,26 @@ mod tests {
         assert_eq!(world.host.launched(), ["x.1", "x.2"]);
         assert!(matches!(held(&report, "x.1"), HoldReason::Running { .. }));
         assert_eq!(held(&report, "x.3"), &HoldReason::NoSlot { max_workers: 2 });
+    }
+
+    /// The snapshot is from the `bdm` before the profiles for each bead: the
+    /// record bytes after two starts, a failed launch, a retry and a check.
+    #[tokio::test]
+    async fn a_run_with_a_fixed_worker_keeps_its_record_bytes() {
+        let world = World::new(2, 2);
+        world.host.change(|state| {
+            state.fail_launch.insert("x.2".to_owned());
+        });
+        world.dispatch().await;
+        world.host.finish("x.1", done("c1"));
+        let steps = world.steps();
+        let retried = steps.retry(&world.run, "x.1", "Again.", at(2)).await;
+        retried.unwrap();
+        let text = std::fs::read_to_string(world.store.record_file(&world.run).unwrap()).unwrap();
+        insta::assert_snapshot!(
+            "fixed_worker_steps",
+            text.replace(&world.run, "run-0123abcd")
+        );
     }
 
     #[tokio::test]
@@ -1830,7 +1959,7 @@ mod tests {
         world.host.change(|state| state.stop = true);
         let (steps, wanted) = (world.steps(), ["x.5".to_owned()]);
         crash(
-            steps.dispatch(&world.run, &wanted, at(3)),
+            steps.dispatch(&world.run, &wanted, &Tasks::new(), at(3)),
             &world.host.stopped,
         )
         .await;
@@ -2092,7 +2221,7 @@ mod tests {
         );
         let steps = world.steps();
         assert!(matches!(
-            steps.dispatch(&world.run, &[], at(3)).await,
+            steps.dispatch(&world.run, &[], &Tasks::new(), at(3)).await,
             Err(DelegateError::RunPaused { id }) if id == world.run
         ));
         assert!(matches!(
@@ -2188,7 +2317,10 @@ mod tests {
 
         let steps = world.steps();
         for result in [
-            steps.dispatch(&world.run, &[], at(6)).await.map(|_| ()),
+            steps
+                .dispatch(&world.run, &[], &Tasks::new(), at(6))
+                .await
+                .map(|_| ()),
             steps
                 .retry(&world.run, "x.1", "More.", at(6))
                 .await
@@ -2225,7 +2357,12 @@ mod tests {
                 "{result:?}"
             );
         };
-        is_plan(steps.dispatch(&world.run, &[], at(1)).await.map(|_| ()));
+        is_plan(
+            steps
+                .dispatch(&world.run, &[], &Tasks::new(), at(1))
+                .await
+                .map(|_| ()),
+        );
         is_plan(
             steps
                 .retry(&world.run, "x.1", "Go.", at(1))
@@ -2260,7 +2397,10 @@ mod tests {
         let (run, now) = (world.run.as_str(), at(1));
         let note = "A question.".to_owned();
         for result in [
-            steps.dispatch(run, &[], now).await.map(|_| ()),
+            steps
+                .dispatch(run, &[], &Tasks::new(), now)
+                .await
+                .map(|_| ()),
             steps.retry(run, "x.1", "Go.", now).await.map(|_| ()),
             world.verify("x.1", passed("0123abc")).await.map(|_| ()),
         ] {
@@ -2346,7 +2486,7 @@ mod tests {
         let wanted = ["x.2".to_owned(), "x.6".to_owned(), "y.9".to_owned()];
         let report = world
             .steps()
-            .dispatch(&world.run, &wanted, at(1))
+            .dispatch(&world.run, &wanted, &Tasks::new(), at(1))
             .await
             .unwrap();
         assert_eq!(started(&report), ["x.2"]);
@@ -2381,7 +2521,7 @@ mod tests {
         machine
             .crash(
                 Stop::After(Point::Claim),
-                steps.dispatch(&world.run, &[], at(1)),
+                steps.dispatch(&world.run, &[], &Tasks::new(), at(1)),
             )
             .await;
 
@@ -2405,7 +2545,11 @@ mod tests {
         let world = World::new(1, 2);
         world.host.change(|state| state.stop = true);
         let steps = world.steps();
-        crash(steps.dispatch(&world.run, &[], at(1)), &world.host.stopped).await;
+        crash(
+            steps.dispatch(&world.run, &[], &Tasks::new(), at(1)),
+            &world.host.stopped,
+        )
+        .await;
 
         assert_eq!(world.host.launched(), ["x.1"]);
         let entry = world.entry("x.1");

@@ -31,6 +31,10 @@ const POINTER: usize = 2;
 const OTHER_BEAD: &str =
     "To recover another bead: close the window, select the bead in the tree and press O.";
 
+/// The note below the fields of a run with a profile for each bead.
+const ROUTES: &str = "bdm selects the profile of each worker from your lists and the usage \
+    limits. Enter starts nothing: it shows the profiles to approve first.";
+
 /// Draws the Delegate window. Returns the cursor position when a text field
 /// is active.
 pub fn render(
@@ -207,6 +211,15 @@ fn form(
                 radio(names, on, field)
             }
             DelegateField::Coordinator => radio(agents(), |i| i == form.coordinator, field),
+            DelegateField::Profiles => {
+                let names = ["One agent for all workers", "A profile for each bead"];
+                let selected = usize::from(form.routes());
+                radio(
+                    names.map(str::to_owned).into_iter(),
+                    |i| i == selected,
+                    field,
+                )
+            }
             DelegateField::Workers | DelegateField::Reviews => {
                 radio(agents(), |i| i == form.worker, field)
             }
@@ -244,6 +257,9 @@ fn form(
     lines.extend(publishing(form));
     lines.push(Line::default());
     lines.push(Line::styled(note(form.mode), theme::dim()));
+    if form.routes() {
+        lines.push(Line::styled(ROUTES, theme::dim()));
+    }
     if let Some(busy) = busy {
         lines.push(Line::styled(busy, theme::accent_bold()));
     }
@@ -270,7 +286,7 @@ fn mode_name(mode: RunMode) -> &'static str {
     }
 }
 
-/// Draws the start text of a deliver run. The question shows only when the
+/// Draws the start text of a run. The question shows only when the
 /// end of the text is visible, because `y` works only then.
 fn start_question(view: &StartQuestion, area: Rect, buf: &mut Buffer) {
     let rows = view.rows(area);
@@ -286,7 +302,10 @@ fn start_question(view: &StartQuestion, area: Rect, buf: &mut Buffer) {
         let question = format!("{} y/n", view.plan.question());
         lines.push(Line::styled(question, theme::accent_bold()));
     }
-    let title = " Start a deliver run ";
+    let title = match view.plan.new.mode {
+        RunMode::Deliver => " Start a deliver run ",
+        RunMode::Plan | RunMode::Implement => " Start an implement run ",
+    };
     dialog(area, buf, title, theme::ACCENT_BRIGHT, TEXT_WIDTH, &lines);
 }
 

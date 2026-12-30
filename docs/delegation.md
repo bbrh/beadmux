@@ -23,7 +23,8 @@ starts only on one of these actions of the operator:
 - `bdm delegate plan`, `bdm delegate implement` or `bdm delegate deliver`
   in a shell.
 - The start form of the Delegate window (`O`): `Enter` for a plan run or an
-  implement run, and `y` at the end of the start text for a deliver run.
+  implement run, and `y` at the end of the start text for a deliver run and
+  for an implement run with [a profile for each bead](#a-profile-for-each-bead).
 
 No key, command, prompt or default value of the manual workflow changes.
 You can use the manual workflow during a run.
@@ -117,6 +118,7 @@ claimant. Then `bdm` asks `Start this run?`. `--yes` starts the run without the 
 | `--max-workers <N>` | Implement run: the limit of workers at the same time |
 | `--max-attempts <N>` | Implement run: the limit of attempts for each bead |
 | `--worker-agent`, `--worker-model`, `--worker-effort` | Implement run: the agent of the workers |
+| `--route-workers` | Implement run: [a profile for each bead](#a-profile-for-each-bead), not one agent for all workers. Not together with the options of the row above |
 
 In the TUI, `O` opens the Delegate window on the selected epic or bead, or
 on the picked beads. The start form shows the same values, and `Enter`
@@ -133,6 +135,8 @@ starts the run. See [The Delegate window](keys.md#the-delegate-window).
 - The agent of the workers has the setting `agents.<id>.actor`. See
   [The claim](#the-claim).
 - tmux or the agent program is not available.
+- With `--route-workers`: the configuration has no list of profiles, or no
+  profile of the lists can start a worker.
 
 The coordinator starts as a project session with a short first prompt: the
 run, your goal, the bead ids of the scope and the path of its instructions
@@ -310,6 +314,108 @@ enforce them:
 The coordinator is a project session: it asks you before each action that
 needs a permission.
 
+### A profile for each bead
+
+Without this option, all workers of a run have the same agent, model and effort.
+With `--route-workers`, `bdm` selects one of your
+[profiles](configuration.md#the-profiles) for each bead, with the rules and the lists of
+[the recommendation](routing.md).
+
+```sh
+bdm delegate implement --epic app-12 --route-workers
+```
+
+In the start form of the Delegate window, set `Profiles` to
+`A profile for each bead`. The form has this field only when the configuration has a list.
+Then `Enter` shows the start text, and `y` starts the run.
+
+**It is off by default.** You turn it on for one run, at its start. No setting, no project
+file and no coordinator can turn it on. `routing.mode` has no effect on it. A run without it
+does not change, and a run that started with an older `bdm` keeps its fixed agent.
+
+**Your approval.** The start text shows the profiles with their agent, model and effort, the
+lists with their order, the reserve and the margin. It also shows each profile that the run
+cannot use, with the reason. Your confirmation approves this policy, and the run record keeps
+it. After that:
+
+| Change after the start | Effect on the run |
+| --- | --- |
+| A new profile, a new list, another order, another reserve or margin, `routing.mode` | None |
+| Another definition of an approved profile, or its removal | None. The run uses the agent, the model and the effort that you approved |
+| `allowed_profiles` of the project without an approved profile | The run does not use this profile. A name that you did not approve is never added. When the project has this key, `bdm` ignores a name in it that the global file does not define, so the removal of a definition then also removes the choice |
+| The agent definition is gone, or its program or its sandbox cannot start | The run does not use the profiles of this agent |
+
+To use a new configuration, end the run and start a new one. To give one bead a fixed
+agent, take the bead over and start it yourself, or start a run without this option. The
+run has no choice of a profile for one bead.
+
+**The classification.** The coordinator gives the type and the complexity of each bead:
+
+```sh
+bdm delegate dispatch --task app-31=documentation:routine --task app-32=implementation:complex
+bdm delegate dispatch app-31 --task app-31=documentation:routine --json
+```
+
+It cannot give an agent, a model, an effort or a profile. The types are those of the approved
+lists. The complexity is `routine` or `complex`.
+
+**The choice** is the last step, after all other conditions for a start. `bdm` reads the usage
+limits one time for each dispatch. A worker that the same dispatch starts counts for the
+next bead. `bdm` writes the choice to the run record before it claims the bead.
+
+A bead without a choice stays free: no claim, no attempt and no worker slot. The other beads
+of the command go on, and the next dispatch examines the bead again.
+
+| Hold reason | Meaning |
+| --- | --- |
+| `not_classified` | The command has no `--task` for the bead |
+| `unknown_task` | The approved policy has no list for the type and the complexity |
+| `capacity` | No approved profile qualifies now. The text has the reason for each profile and the next known reset |
+
+With `--json`, a `capacity` hold has the object `capacity`: `task`, `sampled_at`,
+`rejected`, `next_reset` and `gaps`, as in [the JSON form](routing.md#the-json-form) of
+`bdm recommend`. A started bead has the object `route`.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The dispatch did its work, also when it holds each bead. Look at `started` and `held` |
+| 1 | Nothing started: `--task` in a run without this option, two times for one bead, or for a bead that the command does not examine. Or `bdm` cannot read what it needs |
+| 2 | A value of `--task` does not have the form `<bead>=<type>:<complexity>` |
+
+**Later starts and prompts:**
+
+- A retry goes to the same session, so it keeps the agent, the model and the effort.
+- `bdm delegate restart` starts a new session in the worktree of the lost worker, with the
+  recorded agent, model and effort. The usage limits do not hold it, because you asked for it.
+- `bdm delegate adopt` records the agent, the model and the effort of the adopted session.
+- After a launch that failed or that you settled, the next dispatch selects again, with the
+  classification of that command.
+- `bdm` never moves a session to another agent, and never answers a dialog about a limit.
+
+**The record.** `bdm delegate status`, `bdm delegate recover` and the report show the choice of
+each start: the profile, the agent, the model, the effort, the type, the complexity, and why.
+`code` is `preferred` (the first profile of the list) or `fallback` (a later one). With
+`--json`, `routing` has the approved policy, and each bead has `launches`.
+
+The record of such a run has the version 3. **An older `bdm` refuses it:** its
+`bdm delegate` commands and its Delegate window give an error in this project, also after the
+end of the run. It does not start a worker with the wrong agent. The other runs keep the
+version 2.
+
+**Limits:**
+
+- The scope, the permissions, the sandbox, the billing, `max_workers` and `max_attempts` do
+  not depend on the choice.
+- The values of Claude Code are fresh only while one of its sessions in `bdm` works, or up to
+  15 minutes after that. A coordinator with Claude Code keeps them fresh while it works.
+- Each limit of a provider applies to all its profiles.
+- OpenCode and your own agent definitions have no usage limits. Their profiles never qualify,
+  so the start text shows them as not approved.
+- The queue waits for the beads that the run can start. It cannot know that the next dispatch
+  will hold a bead for its capacity, so it can wait for a bead with such a hold.
+- The instructions tell the coordinator to wait during a hold, and not to do the work itself.
+  `bdm` cannot enforce the last part.
+
 ### Which bead can start
 
 `bd` decides the readiness. `bdm` starts a worker on a bead only when all
@@ -345,6 +451,7 @@ their id.
 | `plan_mode`, `deliver_mode`, `run_paused`, `run_ended` | The run starts no worker now |
 | `overlap` | A bead that runs, or a bead that starts before, has the same area |
 | `no_slot` | All worker slots are in use |
+| `not_classified`, `unknown_task`, `capacity` | Only with [a profile for each bead](#a-profile-for-each-bead) |
 
 ### The claim
 
@@ -1478,7 +1585,7 @@ a sandbox. See [sandbox.md](sandbox.md).
 
 **Limits of this version.**
 
-- The Delegate window selects the agents only. To set a model or an
+- The Delegate window selects the agents, or a profile for each bead. To set a model or an
   effort level for one run, use the options of `bdm delegate plan`,
   `bdm delegate implement` and `bdm delegate deliver`.
 - The Delegate window does not change with time. `r` reads the run again.

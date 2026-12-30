@@ -29,8 +29,8 @@ use beadmux_core::delegate::deliver::{
     ValidationOutcome, ValidationReport, Verdict,
 };
 use beadmux_core::delegate::{
-    ApplyReport, BeadState, Checks, DispatchReport, GOAL_LIMIT, MAX_PROPOSAL_BYTES, RetryReport,
-    RunAgent, RunMode, RunStore, StepCaller, Steps, one_line, propose, report,
+    ApplyReport, BeadState, Checks, Classification, DispatchReport, GOAL_LIMIT, MAX_PROPOSAL_BYTES,
+    RetryReport, RunAgent, RunMode, RunStore, StepCaller, Steps, Tasks, one_line, propose, report,
 };
 use beadmux_core::usage::Feature;
 use beadmux_core::{show_hidden, strip_ansi};
@@ -303,6 +303,12 @@ pub enum DelegateCommand {
         /// The effort level of the workers.
         #[arg(long, value_name = "LEVEL")]
         worker_effort: Option<String>,
+        /// Select a profile for each bead, not one agent for all workers. The
+        /// profiles and the lists of `routing` in the configuration apply. The
+        /// start text shows them, and your confirmation approves them for this
+        /// run. A later change of the configuration adds no choice.
+        #[arg(long, conflicts_with_all = ["worker_agent", "worker_model", "worker_effort"])]
+        route_workers: bool,
     },
     /// Start a deliver run: a coordinator makes one reviewed proposal from
     /// the verified beads of an implement run that ended. bdm never merges
@@ -426,6 +432,12 @@ pub enum DelegateCommand {
     Dispatch {
         /// The beads to start. The default is each bead of the scope.
         beads: Vec<String>,
+        /// The classification of a bead, for example x.1=fix:routine. Give it
+        /// one time for each bead. Only a run with `--route-workers` uses it,
+        /// and needs it: bdm selects the profile. The complexity is routine or
+        /// complex.
+        #[arg(long = "task", value_name = "BEAD=TYPE:COMPLEXITY", value_parser = parse_task)]
+        tasks: Vec<(String, Classification)>,
         /// The pane size of a worker, COLUMNSxROWS.
         #[arg(long, value_name = "COLSxROWS")]
         size: Option<PaneSize>,
@@ -581,6 +593,7 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             worker_agent,
             worker_model,
             worker_effort,
+            route_workers,
         } => {
             let mut request = request(RunMode::Implement, &run).await?;
             request.max_workers = max_workers;
@@ -590,6 +603,7 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
                 model: worker_model,
                 effort: worker_effort,
             };
+            request.route_workers = route_workers;
             let started = start(&delegation, &run.into(), request).await?;
             Ok(count(ctx, Feature::DelegateImplement, started))
         }
@@ -701,13 +715,19 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             println!("The operator accepts the proposal with `bdm delegate apply`.");
             Ok(ExitCode::SUCCESS)
         }
-        DelegateCommand::Dispatch { beads, size, json } => {
+        DelegateCommand::Dispatch {
+            beads,
+            tasks,
+            size,
+            json,
+        } => {
+            let tasks = tasks_by_bead(tasks)?;
             let (store, run) = delegation.open_run().await?;
             let size = size.unwrap_or_else(PaneSize::of_terminal);
             let host = delegation.host((size.cols, size.rows));
             let caller = delegation.caller_of(Some(&run)).await?;
             let steps = steps(&delegation, &store, &host, &caller);
-            let report = steps.dispatch(&run.id, &beads, Utc::now()).await?;
+            let report = steps.dispatch(&run.id, &beads, &tasks, Utc::now()).await?;
             if !report.started.is_empty() {
                 warn_above_limit(&delegation).await;
             }
@@ -1528,6 +1548,10 @@ fn dispatch_text(report: &DispatchReport) -> String {
         if let Some(worktree) = &worker.worktree {
             text.push_str(&format!(", worktree {}", worktree.display()));
         }
+        if let Some(route) = &started.route {
+            let route = one_line(&route.to_string(), 3 * REASON_CHARS);
+            text.push_str(&format!(", {route}"));
+        }
         text.push('\n');
     }
     if !report.failed.is_empty() {
@@ -1554,19 +1578,53 @@ fn dispatch_text(report: &DispatchReport) -> String {
     text
 }
 
+/// Reads a value of `--task`. The run knows the types, so it refuses an
+/// unknown one for its bead only.
+fn parse_task(value: &str) -> Result<(String, Classification), String> {
+    let parts = value.split_once('=').and_then(|(bead, task)| {
+        let (kind, complexity) = task.split_once(':')?;
+        Some([bead, kind, complexity].map(str::trim))
+    });
+    match parts {
+        Some([bead, kind, complexity]) if ![bead, kind, complexity].contains(&"") => {
+            let task = Classification {
+                kind: kind.to_owned(),
+                complexity: complexity.to_owned(),
+            };
+            Ok((bead.to_owned(), task))
+        }
+        _ => Err("give <bead>=<type>:<complexity>, for example x.1=fix:routine".to_owned()),
+    }
+}
+
+fn tasks_by_bead(given: Vec<(String, Classification)>) -> anyhow::Result<Tasks> {
+    let mut tasks = Tasks::new();
+    for (bead, task) in given {
+        if tasks.contains_key(&bead) {
+            bail!("`--task` has the bead {bead} two times. Nothing started");
+        }
+        tasks.insert(bead, task);
+    }
+    Ok(tasks)
+}
+
 /// The result of a dispatch as JSON.
 fn dispatch_json(report: &DispatchReport) -> serde_json::Value {
     let started: Vec<_> = report
         .started
         .iter()
         .map(|started| {
-            json!({
+            let mut value = json!({
                 "bead": started.bead,
                 "attempt": started.attempt,
                 "session": started.worker.session.name,
                 "worktree": started.worker.worktree,
                 "branch": started.worker.branch,
-            })
+            });
+            if let Some(route) = &started.route {
+                value["route"] = json!(route);
+            }
+            value
         })
         .collect();
     let not_started = |beads: &[beadmux_core::delegate::NotStarted]| -> Vec<_> {
@@ -1739,7 +1797,9 @@ mod tests {
                 worker_agent,
                 worker_model,
                 worker_effort,
+                route_workers,
             } => {
+                assert!(!route_workers);
                 assert_eq!(run.epic, None);
                 assert_eq!(run.beads, ["a", "b"]);
                 assert_eq!(run.goal_file, Some(PathBuf::from("-")));
@@ -1877,7 +1937,13 @@ mod tests {
     #[test]
     fn the_commands_of_the_coordinator_parse() {
         match parse(&["dispatch", "x.1", "x.2", "--json", "--size", "100x30"]).unwrap() {
-            DelegateCommand::Dispatch { beads, size, json } => {
+            DelegateCommand::Dispatch {
+                beads,
+                tasks,
+                size,
+                json,
+            } => {
+                assert!(tasks.is_empty());
                 assert_eq!(beads, ["x.1", "x.2"]);
                 assert_eq!(
                     size,
@@ -1892,7 +1958,8 @@ mod tests {
         }
         assert!(matches!(
             parse(&["dispatch"]).unwrap(),
-            DelegateCommand::Dispatch { beads, size: None, json: false } if beads.is_empty()
+            DelegateCommand::Dispatch { beads, tasks, size: None, json: false }
+                if beads.is_empty() && tasks.is_empty()
         ));
         let passed = ["verify", "x.1", "--checks", "passed", "--commit", "0123abc"];
         match parse(&passed).unwrap() {
@@ -2206,6 +2273,7 @@ mod tests {
             applied: BTreeMap::new(),
             decisions: Vec::new(),
             last_visit: None,
+            routing: None,
         }
     }
 
@@ -2225,7 +2293,9 @@ mod tests {
                     worktree: Some(PathBuf::from("/repo/.bdm/worktrees/bdm-x_1")),
                     branch: Some("bead/x.1".to_owned()),
                     base_commit: None,
+                    choice: None,
                 },
+                route: None,
             }],
             failed: vec![not_started("x.2", "the worker did not start: no agent")],
             skipped: vec![not_started(
@@ -2261,6 +2331,8 @@ These beads do not start now:
         // A line break in a reason does not start a line.
         assert_eq!(dispatch_text(&report), expected);
         let value = dispatch_json(&report);
+        // The same bytes as before the profiles for each bead.
+        insta::assert_snapshot!("dispatch_json", serde_json::to_string(&value).unwrap());
         assert_eq!(value["run"], "run-0123abcd");
         assert_eq!(value["state"], "active");
         assert_eq!(value["max_workers"], 2);
@@ -2281,6 +2353,78 @@ These beads do not start now:
             held: Vec::new(),
         };
         assert_eq!(dispatch_text(&empty), "Started 0 workers.\n");
+    }
+
+    #[test]
+    fn the_dispatch_output_of_a_routed_run_gives_the_choice_and_the_hold() {
+        let report = DispatchReport {
+            run: record(),
+            started: vec![Started {
+                bead: "x.1".to_owned(),
+                attempt: 1,
+                worker: Launched {
+                    session: SessionIdentity::unknown("bdm-x_1"),
+                    worktree: None,
+                    branch: None,
+                    base_commit: None,
+                    choice: None,
+                },
+                route: Some(crate::delegate::fixtures::route()),
+            }],
+            failed: Vec::new(),
+            skipped: Vec::new(),
+            held: vec![Held {
+                bead: "x.2".to_owned(),
+                title: "Title x.2".to_owned(),
+                reason: HoldReason::Capacity(Box::new(crate::recommend::tests::hold())),
+            }],
+        };
+        insta::assert_snapshot!("routed_dispatch_text", dispatch_text(&report));
+        let json = serde_json::to_string_pretty(&dispatch_json(&report)).unwrap();
+        insta::assert_snapshot!("routed_dispatch_json", json);
+    }
+
+    #[test]
+    fn the_options_of_a_routed_run_parse() {
+        let on = parse(&["implement", "--epic", "x", "--route-workers"]).unwrap();
+        assert!(matches!(
+            on,
+            DelegateCommand::Implement {
+                route_workers: true,
+                ..
+            }
+        ));
+        for fixed in ["--worker-agent", "--worker-model", "--worker-effort"] {
+            usage_error(&["implement", "--epic", "x", "--route-workers", fixed, "a"]);
+        }
+        usage_error(&["plan", "--epic", "x", "--route-workers"]);
+
+        let given = [
+            "dispatch",
+            "--task",
+            "x.1=fix:routine",
+            "--task",
+            "x.2=a.b:odd",
+        ];
+        let DelegateCommand::Dispatch { tasks, .. } = parse(&given).unwrap() else {
+            panic!("no dispatch command");
+        };
+        let tasks = tasks_by_bead(tasks).unwrap();
+        let of = |bead: &str| (tasks[bead].kind.as_str(), tasks[bead].complexity.as_str());
+        // The run refuses the wrong complexity for its bead.
+        assert_eq!((of("x.1"), of("x.2")), (("fix", "routine"), ("a.b", "odd")));
+        for wrong in [
+            "",
+            "x.1",
+            "x.1=fix",
+            "x.1=:routine",
+            "=fix:routine",
+            "x.1=fix:",
+        ] {
+            usage_error(&["dispatch", "--task", wrong]);
+        }
+        let twice = parse_task("x.1=fix:routine").unwrap();
+        assert!(tasks_by_bead(vec![twice.clone(), twice]).is_err());
     }
 
     #[test]

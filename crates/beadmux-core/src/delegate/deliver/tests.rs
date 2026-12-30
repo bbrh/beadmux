@@ -18,12 +18,14 @@ use crate::delegate::dispatch::{
 use crate::delegate::git_facts::{GitFacts, GitQuery};
 use crate::delegate::outcome::{ResultState, SessionFacts, WorkerOutcome};
 use crate::delegate::reconcile::SeenSession;
+use crate::delegate::route::RouteFacts;
 use crate::delegate::run::{
     BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunRecord, RunScope, RunStore,
     SessionIdentity,
 };
 use crate::delegate::select::{ManualBlockers, Prerequisite, UnmergedBranch};
 use crate::delegate::start_point::{StartPoint, StartPointError};
+use crate::routing::Task;
 use crate::session::model::AgentStatus;
 use crate::worktree::WorktreeCounts;
 
@@ -104,6 +106,10 @@ impl FakeHost {
 impl WorkerHost for FakeHost {
     async fn live_sessions(&self) -> BTreeMap<String, String> {
         BTreeMap::new()
+    }
+
+    async fn route_facts(&self, _: &RunRecord, _: &[Task]) -> HostResult<RouteFacts> {
+        panic!("a deliver run starts no worker");
     }
 
     async fn start_point(
@@ -295,6 +301,7 @@ impl World {
             worker: RunAgent::default(),
             claimant: "Operator".to_owned(),
             project_root: PathBuf::from("/repo"),
+            routing: None,
         };
         let host = FakeHost::default();
         let source = runs.create(new(RunMode::Implement, None), at(0)).unwrap();

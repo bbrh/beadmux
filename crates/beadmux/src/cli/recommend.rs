@@ -90,7 +90,8 @@ async fn answer(
             Err(Reason::NoAccess)
         }
     };
-    let checks = Checks::load(&ctx.paths, &ctx.config, &args.task, pin);
+    let agents = ctx.config.routing.candidate_agents(&args.task, pin);
+    let checks = Checks::load(&ctx.paths, &ctx.config, agents);
     let ((), workers, checks) = tokio::join!(refresh, workers, checks);
     let (report, checks) = (capacity::read(&ctx.paths, workers).await?, checks?);
     let request = Request {

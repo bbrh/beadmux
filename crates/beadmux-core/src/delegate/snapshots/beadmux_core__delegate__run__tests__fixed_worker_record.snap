@@ -1,0 +1,45 @@
+---
+source: crates/beadmux-core/src/delegate/run.rs
+expression: "text.replace(&run.id, \"run-0123abcd\")"
+---
+{
+  "version": 2,
+  "id": "run-0123abcd",
+  "mode": "implement",
+  "state": "active",
+  "goal": "Make the parser faster.",
+  "scope": {
+    "epic": "x-1",
+    "beads": [
+      "x-7"
+    ]
+  },
+  "limits": {
+    "max_workers": 2,
+    "max_attempts": 3
+  },
+  "coordinator": {
+    "agent": "claude",
+    "model": null,
+    "effort": null
+  },
+  "coordinator_session": null,
+  "coordinator_start": null,
+  "coordinator_intent": null,
+  "replaced": [],
+  "worker": {
+    "agent": "codex",
+    "model": "m",
+    "effort": "high"
+  },
+  "claimant": "Operator",
+  "project_root": "/repo",
+  "created_at": "2026-12-20T10:00:00Z",
+  "updated_at": "2026-12-20T10:00:00Z",
+  "ended_at": null,
+  "note": null,
+  "beads": {},
+  "applied": {},
+  "decisions": [],
+  "last_visit": null
+}
