@@ -1835,7 +1835,7 @@ fn without_dots(path: &Path) -> PathBuf {
 }
 
 /// `git rev-parse --git-common-dir`, as an absolute path.
-async fn common_dir(project_root: &Path) -> Result<PathBuf> {
+pub(crate) async fn common_dir(project_root: &Path) -> Result<PathBuf> {
     let args = [
         NO_OPTIONAL_LOCKS.into(),
         "rev-parse".into(),

@@ -25,6 +25,9 @@
 //! (ARCHITECTURE 8.29): the command runs the outer sandbox one time on a
 //! temporary directory. `no limit` gives a warning, not the exit code 1.
 //!
+//! On Linux, an empty `config.lock` in the git directory that a sandbox of
+//! Claude Code left gives a warning. The command never deletes the file.
+//!
 //! The command also shows `gh` and `gh auth status`. Only `bdm pr`, `bdm
 //! prs`, `bdm review <number>` and the `u` key of the TUI need `gh`, so a
 //! missing `gh` gives a warning, not the exit code 1.
@@ -42,6 +45,7 @@ use beadmux_core::agent::launch::{check_bd_server, check_sandbox};
 use beadmux_core::agent::sandbox::{
     BdServer, HOME_READ_PATHS, expand_home, home_dir, open_dirs, program_read_paths, socket_paths,
 };
+use beadmux_core::config_lock::{ConfigLock, ConfigLockState, sandbox_config_lock};
 use beadmux_core::{AgentDef, AgentRegistry, Config, CoreError, LockProgram, Paths, tmux_conf};
 
 use crate::context::{LoadOptions, ToolReport, ToolState, bd_config, discover, project_root_of};
@@ -157,6 +161,18 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
             warnings.extend(server_warnings(&sandboxed, &server, allowed));
         }
     }
+    if let Some(root) = root {
+        match sandbox_config_lock(root).await {
+            Ok(Some(lock)) => match config_lock_text(&lock) {
+                (true, text) => warnings.push(text),
+                (false, text) => notes.push(text),
+            },
+            Ok(None) => {}
+            Err(err) => warnings.push(format!(
+                "bdm cannot check the lock of the git config: {err}"
+            )),
+        }
+    }
     let ((tools, agent_clis), gh, root_lock) = tokio::join!(
         ToolReport::check_all(&bd, &config, &agents),
         GhState::check(),
@@ -191,6 +207,38 @@ pub async fn run(options: &LoadOptions) -> anyhow::Result<ExitCode> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// The text about a `config.lock` that a sandbox made, and `true` when it is
+/// a warning. A file in use is a note, because the sandbox can remove it.
+fn config_lock_text(lock: &ConfigLock) -> (bool, String) {
+    let file = path(&lock.path);
+    match &lock.state {
+        ConfigLockState::Stale => (
+            true,
+            format!(
+                "{file} is an empty file that a sandbox of Claude Code left. git takes it for \
+                 its lock, so each write of the git config fails. No process that bdm can see \
+                 uses the file. Delete it while no agent runs a command"
+            ),
+        ),
+        ConfigLockState::InUse { pid } => (
+            false,
+            format!(
+                "a live sandbox (process {pid}) uses {file}. Until the file is gone, each write \
+                 of the git config fails. Do not delete it now. If it stays, run bdm doctor \
+                 again while no agent runs a command"
+            ),
+        ),
+        ConfigLockState::Unknown { reason } => (
+            true,
+            format!(
+                "{file} is an empty file of a sandbox of Claude Code. While it is there, each \
+                 write of the git config fails. bdm cannot tell if a live sandbox uses the \
+                 file: {reason}. Stop the agents before you delete it"
+            ),
+        ),
+    }
 }
 
 /// The warnings about the Dolt server of the `bd` server mode for the
@@ -977,6 +1025,36 @@ note: a note
         if cfg!(target_os = "macos") {
             assert!(matches!(SandboxState::check(true), SandboxState::Ok(_)));
         }
+    }
+
+    #[test]
+    fn only_a_stale_config_lock_tells_the_operator_to_delete_it() {
+        let text = |state| {
+            config_lock_text(&ConfigLock {
+                path: "/p/.git/config.lock".into(),
+                state,
+            })
+        };
+        let (warning, stale) = text(ConfigLockState::Stale);
+        assert!(warning);
+        assert!(
+            stale.starts_with("/p/.git/config.lock is an empty file"),
+            "{stale}"
+        );
+        assert!(stale.contains("Delete it while no agent runs"), "{stale}");
+        let (warning, used) = text(ConfigLockState::InUse { pid: 7 });
+        assert!(!warning);
+        assert!(
+            used.contains("(process 7) uses /p/.git/config.lock"),
+            "{used}"
+        );
+        assert!(used.contains("Do not delete it now"), "{used}");
+        let (warning, unknown) = text(ConfigLockState::Unknown {
+            reason: "no access".to_owned(),
+        });
+        assert!(warning);
+        assert!(unknown.contains("cannot tell"), "{unknown}");
+        assert!(unknown.contains("no access"), "{unknown}");
     }
 
     #[test]

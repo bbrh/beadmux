@@ -195,6 +195,7 @@ beadmux/
 │   │       ├── notify.rs       # desktop notifications: the notification program and the OSC 9 sequence (8.11)
 │   │       ├── history/        # the conversation history: provider readers, project scope, search, excerpt and share (8.23)
 │   │       ├── config.rs
+│   │       ├── config_lock.rs  # the check for a stale config.lock of a sandbox (8.9)
 │   │       └── paths.rs        # config, data and log directories
 │   └── beadmux/                # the binary
 │       └── src/
@@ -2203,6 +2204,33 @@ the removal of a worktree deletes them first
 `bdm` deletes a mount point file only in this step, never in the project
 root and never while the session is live.
 
+**A stale `config.lock` of a sandbox.** The sandbox of Claude Code also
+makes a mount point file at `config.lock` in the common git directory, so
+that a command cannot change the git config. When this file stays, git
+takes it for its own lock, and each write of the git config fails for all
+sessions and for the operator, also `git worktree add` with a new branch
+that gets an upstream. `config_lock::sandbox_config_lock` looks for the
+file on Linux:
+
+- The file is a regular file of 0 bytes with the mode 444, and it is at
+  least 60 seconds old. bubblewrap makes the file a short time before the
+  mount.
+- It is not a lock of git. git makes its lock with write permission and
+  then gives it the mode of `config`. When the owner cannot write
+  `config`, a lock of git can have the mode 444, so `bdm` gives no result.
+- The file is in use when `/proc/<pid>/mountinfo` of a process has a mount
+  on it. Each sandbox has its own mount namespace, so `bdm` reads the file
+  of each process. A stale file is in use again while a later sandbox
+  runs, because the sandbox mounts the file that exists.
+- When `bdm` cannot read the mounts of a process, the state is unknown.
+
+`bdm doctor` gives a warning for a stale file and for an unknown state, and
+a note for a file in use. The exit code does not change. `bdm` does not
+delete the file: a new sandbox can use it between the check and the
+deletion, and a deletion removes the mount from that sandbox. A process in
+another PID namespace, for example when `bdm doctor` runs in a sandbox, is
+not visible, so the text says "that bdm can see".
+
 Claude Code can show a folder trust dialog in a new directory. A pane rule
 gives `Waiting` for this dialog, and the user answers it in the live focus.
 Claude Code 2.1.336 shows no dialog in `.bdm/worktrees/`, because a linked
@@ -3359,7 +3387,8 @@ each sandboxed agent that cannot reach the Dolt server gives a warning with
 the error of `check_bd_server`. The line `sandbox sockets` shows the
 sockets of `agent.sandbox_sockets`, `agent.sandbox_local_ports` gives a
 warning, and a socket or port setting without effect on this system gives
-a warning ("Local services"). Each sandboxed agent gives a note
+a warning ("Local services"). A stale `config.lock` of a sandbox gives a
+warning (8.9). Each sandboxed agent gives a note
 that names the files of `sandbox.ignored_files` that exist in the project
 root, for example `.claude/settings.json`, `.mcp.json` and `CLAUDE.md`. A
 `bd` program below the home directory gives a note with the paths that the
