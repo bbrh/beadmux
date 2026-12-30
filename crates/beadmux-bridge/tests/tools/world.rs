@@ -13,7 +13,7 @@ use beadmux_bridge::tools::HostTools;
 use beadmux_bridge::transport::{StatusError, StatusLimits, Transport};
 use beadmux_testutil::write_executable;
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
-use rustix::termios::{Winsize, tcgetattr, tcsetwinsize};
+use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 use tempfile::TempDir;
 
 pub const RUNNING: &str = r#"[{"id":"1","name":"other","state":"stopped"},{"id":"2","name":"vm","image":{"distro":"debian"},"state":"running"}]"#;
@@ -256,9 +256,13 @@ impl Pty {
         tcsetwinsize(&self.master, size).expect("change the size");
     }
 
-    /// The mode of the terminal as text.
+    /// The mode of the terminal as text, without `PENDIN`. That flag is a
+    /// state and not a setting: the macOS kernel sets it at the change from raw
+    /// to canonical mode and clears it at the next read.
     pub fn mode(&self) -> String {
-        format!("{:?}", tcgetattr(&self.slave).expect("read the mode"))
+        let mut mode = tcgetattr(&self.slave).expect("read the mode");
+        mode.local_modes.remove(LocalModes::PENDIN);
+        format!("{mode:?}")
     }
 
     pub fn screen(&self) -> vt100::Screen {
