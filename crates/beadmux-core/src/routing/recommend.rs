@@ -246,6 +246,9 @@ pub enum Advice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gap {
     WorkersUnknown(Reason),
+    /// The last read failed, and the values of the read before it are still
+    /// current.
+    LastReadFailed(Provider, Reason),
     NotChecked(NotChecked),
 }
 
@@ -277,6 +280,7 @@ pub fn recommend(request: &Request<'_>) -> Result<Recommendation, ProfileError> 
             ProfileCheck::Supported => Vec::new(),
         };
         answer.gaps.extend(request.workers_gap());
+        answer.gaps.extend(request.read_gap(&profile.agent));
         let choice = request.choice(name, profile);
         let warnings = [warnings, request.capacity(profile)].concat();
         answer.outcome = Outcome::Pinned { choice, warnings };
@@ -297,6 +301,12 @@ pub fn recommend(request: &Request<'_>) -> Result<Recommendation, ProfileError> 
     for (index, name) in names.iter().enumerate() {
         if names[..index].contains(name) {
             continue;
+        }
+        if let Ok(profile) = routing.resolve(name)
+            && let Some(gap) = request.read_gap(&profile.agent)
+            && !answer.gaps.contains(&gap)
+        {
+            answer.gaps.push(gap);
         }
         match request.examine(name) {
             Ok((profile, not_checked)) => {
@@ -394,6 +404,19 @@ impl<'a> Request<'a> {
         self.report.snapshot.provider(provider)?.sample.as_ref()
     }
 
+    /// A failed read whose provider still has current values. A failure of
+    /// the login is not one: the values can belong to another login.
+    fn read_gap(&self, agent: &str) -> Option<Gap> {
+        let provider = Provider::ALL.into_iter().find(|p| p.id() == agent)?;
+        let reason = self.report.snapshot.provider(provider)?.problem?.code;
+        if matches!(reason, Reason::NotLoggedIn | Reason::UnsupportedLogin) {
+            return None;
+        }
+        let mut windows = self.sample(agent)?.limits.iter().flat_map(|l| &l.windows);
+        let all_current = windows.clone().all(|w| w.state == WindowState::Current);
+        (windows.next().is_some() && all_current).then_some(Gap::LastReadFailed(provider, reason))
+    }
+
     fn choice(&self, name: &str, profile: &Profile) -> Choice {
         let limits = self.sample(&profile.agent).map(|sample| &sample.limits);
         let windows = limits.into_iter().flatten().flat_map(|limit| {
@@ -431,7 +454,9 @@ impl<'a> Request<'a> {
             return vec![Rejection::NoSample(reason)];
         };
         let mut found = Vec::new();
-        if let Some(problem) = provider.problem {
+        if let Some(problem) = provider.problem
+            && self.read_gap(agent).is_none()
+        {
             found.push(Rejection::ProviderProblem(problem.code));
         }
         if sample.ordinary_usage_allowed == Some(false) {
@@ -677,6 +702,7 @@ impl Gap {
     pub fn code(&self) -> &'static str {
         match self {
             Self::WorkersUnknown(_) => "workers_unknown",
+            Self::LastReadFailed(..) => "last_read_failed",
             Self::NotChecked(_) => "not_checked",
         }
     }
@@ -688,6 +714,12 @@ impl fmt::Display for Gap {
             Self::WorkersUnknown(reason) => write!(
                 f,
                 "the number of agents that work is not known, so they add no margin: {reason}"
+            ),
+            Self::LastReadFailed(provider, reason) => write!(
+                f,
+                "the use of {} after its last good read, so bdm uses the values of that read: \
+                 {reason}",
+                provider.id()
             ),
             Self::NotChecked(reason) => write!(f, "bdm could not check the profile: {reason}"),
         }
@@ -769,7 +801,9 @@ impl Serialize for Recommendation {
         let gap = |gap: &Gap| JsonGap {
             code: gap.code(),
             detail: match gap {
-                Gap::WorkersUnknown(reason) => Detail::Capacity(*reason),
+                Gap::WorkersUnknown(reason) | Gap::LastReadFailed(_, reason) => {
+                    Detail::Capacity(*reason)
+                }
                 Gap::NotChecked(reason) => Detail::NotChecked(*reason),
             },
             reason: gap.to_string(),
