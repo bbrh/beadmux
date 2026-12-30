@@ -14,7 +14,7 @@ use tokio::time::{Instant, advance, sleep, timeout};
 use super::*;
 use crate::clock::Clock;
 use crate::config::{GuestDirectory, Machine, Target, TransportKind};
-use crate::transport::{GuestProgram, OpenError, StatusLimits, Transport};
+use crate::transport::{GuestProgram, OpenError, StatusLimits, StatusReply, Transport};
 
 const RESOURCES: &str = include_str!("../../../tests/fixtures/resources.json");
 
@@ -45,46 +45,27 @@ const LITTLE: &str = "419430400";
 
 #[async_trait]
 impl Transport for Fake {
-    async fn status(&self, target: &Target, limits: StatusLimits) -> Result<Vec<u8>, StatusError> {
-        let reply = |sessions: &[(usize, &str, &str)]| {
-            let rows: Vec<_> = sessions
-                .iter()
-                .flat_map(|(count, status, kind)| {
-                    vec![format!(r#"{{"status": "{status}", {kind}}}"#); *count]
-                })
-                .collect();
-            Ok(format!("[{}]", rows.join(",")).into_bytes())
-        };
-        match target.directory.as_str().split('/').nth(1) {
-            Some("waiting") => reply(&[
-                (2, "running", PROJECT),
-                (1, "idle", PROJECT),
-                (1, "waiting", BEAD),
-                (8, "running", BEAD),
-                (3, "idle", BEAD),
-                (1, "waiting", REVIEW),
-            ]),
-            Some("running") => reply(&[(1, "running", PROJECT), (1, "idle", PROJECT)]),
-            Some("workers") => {
-                reply(&[(2, "idle", BEAD), (1, "starting", BEAD), (1, "new", REVIEW)])
-            }
-            Some("empty") => reply(&[(1, "exited", PROJECT)]),
-            Some("fading") => {
-                self.first_only(target.name.to_string(), limits).await?;
-                reply(&[(1, "running", PROJECT), (2, "idle", BEAD)])
-            }
-            Some("quiet") => {
-                self.first_only(target.name.to_string(), limits).await?;
-                reply(&[])
-            }
-            Some("bad") => Ok(b"no JSON".to_vec()),
-            Some("stopped") => Err(StatusError::Stopped),
-            Some("offline") => Err(StatusError::Unavailable {
-                reason: "the host key is not accepted; run `ssh vm` in a terminal to examine it"
-                    .to_owned(),
+    async fn status(
+        &self,
+        target: &Target,
+        limits: StatusLimits,
+    ) -> Result<StatusReply, StatusError> {
+        let agents = self.agents(target, limits).await?;
+        let word = target.directory.as_str().split('/').nth(1);
+        let beads = match word.unwrap_or_default() {
+            "waiting" => bead_counts([12, 5, 3, 14, 1, 270]),
+            "running" => bead_counts([12, 17, 7, 19, 0, 40]),
+            "fading" => bead_counts([4, 1, 0, 4, 0, 0]),
+            // A project without beads.
+            "empty" | "quiet" => bead_counts([0; 6]),
+            "garbage" => Ok(b"\x1b[31msecret".to_vec()),
+            // An older guest.
+            _ => Err(StatusError::CommandFailed {
+                code: Some(2),
+                reason: "`bdm beads --json` had exit code 2".to_owned(),
             }),
-            _ => std::future::pending().await,
-        }
+        };
+        Ok(StatusReply { agents, beads })
     }
 
     async fn resources(
@@ -121,6 +102,60 @@ impl Transport for Fake {
 
     async fn open(&self, _: &Target, _: GuestProgram) -> Result<(), OpenError> {
         unreachable!("a view opens nothing")
+    }
+}
+
+/// The reply with the counts in the order of the details.
+fn bead_counts(counts: [u64; 6]) -> Result<Vec<u8>, StatusError> {
+    let [ready, in_progress, blocked, open, deferred, closed] = counts;
+    let json = serde_json::json!({
+        "version": 1, "ready": ready, "in_progress": in_progress, "blocked": blocked,
+        "open": open, "deferred": deferred, "closed": closed,
+    });
+    Ok(json.to_string().into_bytes())
+}
+
+impl Fake {
+    async fn agents(&self, target: &Target, limits: StatusLimits) -> Result<Vec<u8>, StatusError> {
+        let reply = |sessions: &[(usize, &str, &str)]| {
+            let rows: Vec<_> = sessions
+                .iter()
+                .flat_map(|(count, status, kind)| {
+                    vec![format!(r#"{{"status": "{status}", {kind}}}"#); *count]
+                })
+                .collect();
+            Ok(format!("[{}]", rows.join(",")).into_bytes())
+        };
+        match target.directory.as_str().split('/').nth(1) {
+            Some("waiting") => reply(&[
+                (2, "running", PROJECT),
+                (1, "idle", PROJECT),
+                (1, "waiting", BEAD),
+                (8, "running", BEAD),
+                (3, "idle", BEAD),
+                (1, "waiting", REVIEW),
+            ]),
+            Some("running" | "garbage") => reply(&[(1, "running", PROJECT), (1, "idle", PROJECT)]),
+            Some("workers") => {
+                reply(&[(2, "idle", BEAD), (1, "starting", BEAD), (1, "new", REVIEW)])
+            }
+            Some("empty") => reply(&[(1, "exited", PROJECT)]),
+            Some("fading") => {
+                self.first_only(target.name.to_string(), limits).await?;
+                reply(&[(1, "running", PROJECT), (2, "idle", BEAD)])
+            }
+            Some("quiet") => {
+                self.first_only(target.name.to_string(), limits).await?;
+                reply(&[])
+            }
+            Some("bad") => Ok(b"no JSON".to_vec()),
+            Some("stopped") => Err(StatusError::Stopped),
+            Some("offline") => Err(StatusError::Unavailable {
+                reason: "the host key is not accepted; run `ssh vm` in a terminal to examine it"
+                    .to_owned(),
+            }),
+            _ => std::future::pending().await,
+        }
     }
 }
 
@@ -451,11 +486,11 @@ async fn old_counts_have_no_colors() {
         let x = x.unwrap_or_else(|| panic!("no {wanted}:\n{}", terminal.backend()));
         buffer[(x, y)].fg
     };
-    assert_eq!(color(&overview, "■"), GREEN);
-    run(&mut overview, 45).await;
-    assert_eq!(color(&overview, "■"), GREEN);
-    run(&mut overview, 30).await;
-    assert_eq!(color(&overview, "■"), DIM);
+    for (seconds, agents, beads) in [(0, GREEN, AMBER), (45, GREEN, AMBER), (30, DIM, DIM)] {
+        run(&mut overview, seconds).await;
+        assert_eq!(color(&overview, "■"), agents);
+        assert_eq!(color(&overview, "◐"), beads);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -485,21 +520,21 @@ async fn steady_targets_do_not_change_the_screen() {
     assert!(text(&overview, &select(0), size).contains("14:32:20"));
 }
 
-/// A narrow screen drops DIRECTORY, DISK FREE and then ROOT.
+/// A narrow screen drops DIRECTORY, DISK FREE, BEADS and then ROOT.
 #[tokio::test(start_paused = true)]
 async fn the_workers_are_the_last_column_of_a_narrow_screen() {
     let overview = overview(MIXED).await;
     let mut last = 0;
     for width in 28..120 {
         let text = text(&overview, &select(0), (width, 24));
-        let heads = ["WORKERS", "ROOT", "DISK FREE", "DIRECTORY"];
+        let heads = ["WORKERS", "ROOT", "BEADS", "DISK FREE", "DIRECTORY"];
         let shown: Vec<_> = heads.iter().map(|head| text.contains(head)).collect();
         let count = shown.iter().filter(|shown| **shown).count();
         assert!(shown[..count].iter().all(|shown| *shown), "{text}");
         assert!(count >= last.max(1), "{text}");
         last = count;
     }
-    assert_eq!(last, 4);
+    assert_eq!(last, 5);
     assert_snapshot!("mixed_28", text(&overview, &select(0), (28, 24)));
     assert_snapshot!("mixed_40", text(&overview, &select(0), (40, 24)));
 }
@@ -515,4 +550,64 @@ fn an_agent_status_is_a_square_or_the_diamond() {
         ("unknown", '?'),
     ];
     assert_eq!(glyphs, wanted);
+}
+
+#[tokio::test(start_paused = true)]
+async fn absent_bead_counts_never_look_like_zero_beads() {
+    let overview = overview(&[
+        ("full", "bdd", "/running/full"),
+        ("none", "bdd", "/empty/none"),
+        ("older", "bdd", "/workers/older"),
+        ("garbage", "bdd", "/garbage/x"),
+        ("stopped", "bdd", "/stopped/x"),
+    ])
+    .await;
+    let size = (240, 30);
+    let beads = |selected, name: &str| {
+        let text = text(&overview, &select(selected), size);
+        assert!(!text.contains("secret"), "{text}");
+        let head = text.lines().nth(1).expect("the head");
+        let at = head.find("BEADS").expect("the column");
+        let start = head[..at].chars().count();
+        let cell: String = row_of(&text, name)
+            .chars()
+            .skip(start)
+            .take(BEADS)
+            .collect();
+        (cell.trim().to_owned(), text)
+    };
+    for (index, name, cell, words) in [
+        (
+            0,
+            "full",
+            "○12 ◐17 ⊘7",
+            "beads: 12 ready, 17 in progress, 7 blocked, 19 open, 0 deferred, 40 closed",
+        ),
+        (
+            1,
+            "none",
+            "none open",
+            "beads: 0 ready, 0 in progress, 0 blocked, 0 open, 0 deferred, 0 closed",
+        ),
+        (
+            2,
+            "older",
+            "",
+            "bead counts not available: update bdm in the guest",
+        ),
+        (
+            3,
+            "garbage",
+            "",
+            "bead counts not available: the reply is not the JSON of `bdm beads --json`",
+        ),
+        (4, "stopped", "", "No good check yet"),
+    ] {
+        let (shown, text) = beads(index, name);
+        assert_eq!(shown, cell, "{text}");
+        assert!(text.contains(words), "{text}");
+    }
+    // The agents of an older guest are as before.
+    let text = text(&overview, &select(2), size);
+    assert!(row_of(&text, "older").contains("◧1 □2 ?1"), "{text}");
 }

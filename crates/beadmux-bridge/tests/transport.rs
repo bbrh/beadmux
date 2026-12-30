@@ -6,16 +6,25 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use beadmux_bridge::config::{GuestDirectory, Machine, Target, load};
-use beadmux_bridge::transport::{GuestProgram, OpenError, StatusError, StatusLimits, Transport};
+use beadmux_bridge::transport::{
+    GuestProgram, OpenError, StatusError, StatusLimits, StatusReply, Transport,
+};
 
 /// Replies to the target `up`. Each other target gives no reply.
 struct Fake;
 
 #[async_trait]
 impl Transport for Fake {
-    async fn status(&self, target: &Target, limits: StatusLimits) -> Result<Vec<u8>, StatusError> {
+    async fn status(
+        &self,
+        target: &Target,
+        limits: StatusLimits,
+    ) -> Result<StatusReply, StatusError> {
         if target.name.as_str() == "up" {
-            return Ok(b"[]".to_vec());
+            return Ok(StatusReply {
+                agents: b"[]".to_vec(),
+                beads: Err(StatusError::TimedOut),
+            });
         }
         tokio::time::timeout(limits.timeout, std::future::pending())
             .await
@@ -65,7 +74,8 @@ async fn a_hung_target_does_not_delay_a_healthy_one() {
     });
     let (hung, up) = (requests.next().unwrap(), requests.next().unwrap());
 
-    assert_eq!(up.await.unwrap(), Ok(b"[]".to_vec()));
+    let reply = up.await.unwrap().expect("a reply");
+    assert_eq!(reply.agents, b"[]");
     assert!(!hung.is_finished());
     assert_eq!(hung.await.unwrap(), Err(StatusError::TimedOut));
 }

@@ -53,6 +53,16 @@ pub enum StatusError {
     OutputTooLarge,
 }
 
+/// The reply to a status request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusReply {
+    /// The output of `bdm ls --json`.
+    pub agents: Vec<u8>,
+    /// The output of `bdm beads --json`, or the reason why it is absent. An
+    /// older `bdm` has no such command: the exit code is then 2.
+    pub beads: Result<Vec<u8>, StatusError>,
+}
+
 /// An interactive program in the guest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuestProgram {
@@ -77,12 +87,18 @@ pub enum OpenError {
 /// A connection to the guests.
 #[async_trait]
 pub trait Transport: Send + Sync {
-    /// Returns the output of `bdm ls --json` in the directory of `target`.
+    /// Runs `bdm ls --json` and then `bdm beads --json` in the directory of
+    /// `target`, in one connection. After a good first command, each failure
+    /// is only in [`StatusReply::beads`], also a time limit.
     ///
     /// The request has no terminal and no input, and it asks no question. It
     /// obeys `limits`. To cancel it, drop the future: then no child process
     /// stays on the host.
-    async fn status(&self, target: &Target, limits: StatusLimits) -> Result<Vec<u8>, StatusError>;
+    async fn status(
+        &self,
+        target: &Target,
+        limits: StatusLimits,
+    ) -> Result<StatusReply, StatusError>;
 
     /// Returns the output of `bdm resources --json` for each of
     /// `directories`, one after the other. An absent directory is no failure:

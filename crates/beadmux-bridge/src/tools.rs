@@ -18,9 +18,11 @@ use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::config::{GuestDirectory, Machine, Target, TransportKind};
-use crate::guest::{self, End, Failure, Operation};
+use crate::guest::{self, End, Failure, Operation, SEPARATOR};
 use crate::process::{CaptureError, Captured, capture};
-use crate::transport::{GuestProgram, OpenError, StatusError, StatusLimits, Transport};
+use crate::transport::{
+    GuestProgram, OpenError, StatusError, StatusLimits, StatusReply, Transport,
+};
 
 /// The variables that a connection tool gets, and each `LC_*`. The tools can
 /// send variables to the guest (`ORBENV`, `SendEnv`), so all other variables
@@ -128,8 +130,8 @@ impl HostTools {
     /// Fails when the machine does not run. `orb run` starts a stopped
     /// machine, and `orb list` can start OrbStack, so `orb status` is first.
     async fn orb_running(&self, machine: &Machine) -> Result<(), StatusError> {
-        let reply = self.query(self.orb(&["status"])).await?;
-        let word = String::from_utf8_lossy(&reply.stdout);
+        let (reply, stdout) = self.query(self.orb(&["status"])).await?;
+        let word = String::from_utf8_lossy(&stdout);
         match reply.status.code() {
             Some(0) => {}
             Some(1) if word.trim().eq_ignore_ascii_case("stopped") => {
@@ -138,11 +140,11 @@ impl HostTools {
             _ => return Err(unavailable("OrbStack is not ready; see `orb status`")),
         }
 
-        let reply = self.query(self.orb(&["list", "--format", "json"])).await?;
+        let (reply, stdout) = self.query(self.orb(&["list", "--format", "json"])).await?;
         if !reply.status.success() {
             return Err(unavailable("`orb list` failed"));
         }
-        let machines: Vec<OrbMachine> = serde_json::from_slice(&reply.stdout)
+        let machines: Vec<OrbMachine> = serde_json::from_slice(&stdout)
             .map_err(|_| unavailable("the reply of `orb list --format json` has a new format"))?;
         let found = machines
             .iter()
@@ -162,21 +164,25 @@ impl HostTools {
         }
     }
 
-    async fn query(&self, command: Command) -> Result<Captured, StatusError> {
-        capture(command, StatusLimits::default().max_output)
+    async fn query(&self, command: Command) -> Result<(Captured, Vec<u8>), StatusError> {
+        let mut stdout = Vec::new();
+        let reply = capture(command, &mut stdout, StatusLimits::default().max_output)
             .await
-            .map_err(|err| self.capture_error(err, TransportKind::Orb))
+            .map_err(|err| self.capture_error(err, TransportKind::Orb))?;
+        Ok((reply, stdout))
     }
 
-    /// Runs `operation` without a terminal and in the limits.
+    /// Runs `operation` without a terminal and in the limits. `stdout` gets
+    /// the output, also that before a failure.
     async fn request(
         &self,
         machine: &Machine,
         operation: Operation,
         directories: &[GuestDirectory],
         limits: StatusLimits,
-    ) -> Result<Vec<u8>, StatusError> {
-        let request = self.unlimited(machine, operation, directories, limits);
+        stdout: &mut Vec<u8>,
+    ) -> Result<(), StatusError> {
+        let request = self.unlimited(machine, operation, directories, limits, stdout);
         tokio::time::timeout(limits.timeout, request)
             .await
             .unwrap_or(Err(StatusError::TimedOut))
@@ -188,7 +194,8 @@ impl HostTools {
         operation: Operation,
         directories: &[GuestDirectory],
         limits: StatusLimits,
-    ) -> Result<Vec<u8>, StatusError> {
+        stdout: &mut Vec<u8>,
+    ) -> Result<(), StatusError> {
         let mode = match machine.transport {
             TransportKind::Orb => {
                 self.orb_running(machine).await?;
@@ -207,11 +214,11 @@ impl HostTools {
         command
             .env("SSH_ASKPASS", "/usr/bin/false")
             .env("SSH_ASKPASS_REQUIRE", "force");
-        let reply = capture(command, limits.max_output)
+        let reply = capture(command, stdout, limits.max_output)
             .await
             .map_err(|err| self.capture_error(err, machine.transport))?;
         match End::of(reply.status) {
-            End::Done => Ok(reply.stdout),
+            End::Done => Ok(()),
             End::NotReached => Err(unavailable(match machine.transport {
                 TransportKind::Orb => orb_failure(reply.status.code()),
                 TransportKind::Ssh => ssh_failure(machine, reply.status.code(), &reply.stderr),
@@ -247,10 +254,35 @@ impl HostTools {
 
 #[async_trait]
 impl Transport for HostTools {
-    async fn status(&self, target: &Target, limits: StatusLimits) -> Result<Vec<u8>, StatusError> {
+    async fn status(
+        &self,
+        target: &Target,
+        limits: StatusLimits,
+    ) -> Result<StatusReply, StatusError> {
         let directory = std::slice::from_ref(&target.directory);
-        self.request(&target.on_machine(), Operation::Status, directory, limits)
-            .await
+        let machine = target.on_machine();
+        let mut agents = Vec::new();
+        let result = self
+            .request(&machine, Operation::Status, directory, limits, &mut agents)
+            .await;
+        let Some(end) = agents.iter().position(|byte| *byte == SEPARATOR) else {
+            // Without the separator, `bdm ls` did not come to a good end.
+            result?;
+            return Err(unavailable("the reply of the guest is not complete"));
+        };
+        let beads = agents.split_off(end + 1);
+        agents.truncate(end);
+        Ok(StatusReply {
+            agents,
+            beads: result.map(|()| beads).map_err(|err| match err {
+                // After the separator, only the second command can fail.
+                StatusError::CommandFailed { code, .. } => StatusError::CommandFailed {
+                    code,
+                    reason: bdm_failure("bdm beads --json", code),
+                },
+                err => err,
+            }),
+        })
     }
 
     async fn resources(
@@ -259,8 +291,16 @@ impl Transport for HostTools {
         directories: &[GuestDirectory],
         limits: StatusLimits,
     ) -> Result<Vec<u8>, StatusError> {
-        self.request(machine, Operation::Resources, directories, limits)
-            .await
+        let mut samples = Vec::new();
+        self.request(
+            machine,
+            Operation::Resources,
+            directories,
+            limits,
+            &mut samples,
+        )
+        .await?;
+        Ok(samples)
     }
 
     async fn open(&self, target: &Target, program: GuestProgram) -> Result<(), OpenError> {
@@ -382,7 +422,6 @@ fn guest_failure(
     directories: &[GuestDirectory],
     operation: Operation,
 ) -> (Option<i32>, String) {
-    let command = operation.name();
     match failure {
         Failure::NoDirectory => (
             None,
@@ -395,7 +434,13 @@ fn guest_failure(
             None,
             format!("no bdm on the PATH of the machine {}", machine.name),
         ),
-        Failure::Bdm(Some(code)) => (Some(code), format!("`{command}` had exit code {code}")),
-        Failure::Bdm(None) => (None, format!("`{command}` stopped with an error")),
+        Failure::Bdm(code) => (code, bdm_failure(operation.name(), code)),
+    }
+}
+
+fn bdm_failure(command: &str, code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!("`{command}` had exit code {code}"),
+        None => format!("`{command}` stopped with an error"),
     }
 }

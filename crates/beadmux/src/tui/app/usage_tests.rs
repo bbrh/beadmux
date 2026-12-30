@@ -329,6 +329,7 @@ const ONLY_COMMANDS: &[Feature] = &[
     MachineSlots,
     MachineHeavy,
     MachineResources,
+    BeadCounts,
     MachineDoctor,
 ];
 

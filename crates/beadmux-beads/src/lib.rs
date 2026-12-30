@@ -9,6 +9,7 @@
 
 mod cli;
 mod client;
+mod counts;
 mod error;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
@@ -20,6 +21,7 @@ mod watch;
 
 pub use cli::{BdCli, BdCliConfig, Guard, Guarded, MetaBead, NewRecord, RecordUpdate};
 pub use client::BeadsClient;
+pub use counts::BeadCounts;
 pub use error::BeadsError;
 pub use http::{HttpClient, HttpConfig, bd_actor};
 pub use journal::{BeadChanges, Journal, JournalEvent, JournalRecord, JournalStop};

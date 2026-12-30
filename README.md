@@ -154,6 +154,7 @@ bdm queue list               # list the beads to start next, and why each one wa
 bdm slots                    # show if the machine has room for one more agent
 bdm heavy -- <command>       # run a build or a test in the one slot that all projects share
 bdm resources [--json]       # show the memory, swap, CPU and disk of the machine and the past OOM kills
+bdm beads [--json]           # show the number of beads of each status
 bdm usage                    # show which features you use: local counts, off by default
 bdm delegate plan --epic <epic>       # opt-in: a project agent proposes beads, and you accept them
 bdm delegate implement --epic <epic>  # opt-in: a project agent starts agents on the beads and checks their results

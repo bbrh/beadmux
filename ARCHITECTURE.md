@@ -232,7 +232,7 @@ beadmux/
 │   │       ├── tools.rs        # HostTools: the calls of `orb` and `ssh`
 │   │       ├── guest.rs        # the fixed scripts for the guest and their exit codes
 │   │       ├── process.rs      # a child without a terminal, with limits
-│   │       ├── summary.rs      # the counts from `bdm ls --json`
+│   │       ├── summary.rs      # the counts from `bdm ls --json` and `bdm beads --json`
 │   │       ├── overview.rs     # the state and the checks of each target
 │   │       └── tui/            # mod.rs (keys and the handoff), input.rs, terminal.rs, view.rs
 │   └── beadmux/                # the binary bdm
@@ -435,7 +435,7 @@ Rules for the model:
 | --- | --- | --- |
 | `bd version --json` | Check the version, and select optional features. | 0 |
 | `bd where --json` | Find the workspace path and the id prefix. | 0 |
-| `bd list --all --limit 0 --json` | Load the snapshot. | 0 |
+| `bd list --all --limit 0 --json` | Load the snapshot. Count the beads of each status in `bdm beads` (`BeadCounts`), with the blocked rule of the tree (7.4). | 0 |
 | `bd show <id> --json` | Load the Details view, and the bead content for the prompt of a new agent (8.4). | 0 |
 | `bd comments <id> --json` | Load the comments in the Details view. | 0 |
 | `bd ready --limit 0 --json` | Find the next bead for an agent (`S`, `bdm start --next`). | 2 |
@@ -9684,6 +9684,7 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm heavy` (8.31, `crates/beadmux/tests/heavy.rs`): two projects, a busy slot, too little memory, a killed owner, signals, exit codes, a nested command and a project file with limits. | The binary with commands that only sleep. The need is larger than the memory of each machine. |
 | Unit | The resources (8.32): an unlimited leaf below a limited parent, nested limits, the use of other processes, a normal VM, no usable cgroups, missing pressure files, new counters, a system without `/proc`, and the JSON and the text. | A file tree in place of `/proc` and `/sys`, and snapshots. |
 | Integration | `bdm resources` (8.32, `crates/beadmux/tests/resources.rs`): a live sample without a workspace, a `PATH` and a write, and the same missing values in the two forms. | The binary reads the machine that runs the tests. On macOS, the memory must be unavailable. |
+| Integration | `bdm beads` (`crates/beadmux/tests/beads.rs`): the counts as text and as JSON without tmux on the `PATH`, no beads, and a failure of `bd`. | A fake `bd` that records its calls. |
 | Unit | `bdm-bridge` (18): the targets, the counts, the resources, the checks of the overview, the keys and the screen. | A fake `Transport` with the tokio clock paused, and snapshots. |
 | Integration | `bdm-bridge` (18): both transports, and the binary in a pseudoterminal from an unrelated directory, with healthy targets next to unavailable ones. | A fake `orb` and a fake `ssh` that run the command in a temporary guest with a fake `bdm`. Stubs of `bdm`, `bd`, `git`, `gh`, `tmux`, the agent CLIs and `sh` on the `PATH` of the host record each run, and no run is permitted. The live checks are in `docs/bridge.md`. |
 
@@ -9983,7 +9984,8 @@ limits and the open live checks.
 
 ```
         host                                   guest
- terminal ── bdm-bridge ──┬── orb run ──┬── bdm ls --json      (a check)
+ terminal ── bdm-bridge ──┬── orb run ──┬── bdm ls --json, then
+                          │             │   bdm beads --json   (a check)
                           └── ssh ──────┼── bdm resources --json (a check)
                                         ├── bdm ── tmux server (Enter)
                                         └── the login shell    (t)
@@ -9992,7 +9994,8 @@ limits and the open live checks.
 - **Independent of `bdm`.** The bridge does not use `beadmux-core`, does not
   look for a workspace and does not read a repository. `bdm` and its crates
   know nothing about VMs. The interface is the command `bdm`, the
-  fields `status`, `bead_id` and `review` of `bdm ls --json`, and version 1 of
+  fields `status`, `bead_id` and `review` of `bdm ls --json`, version 1 of
+  `bdm beads --json` (docs/guide.md) and version 1 of
   `bdm resources --json` (8.32). A new status counts as `unknown`. A session with
   `null` in `bead_id` and in `review` is a project session, and each other
   session is a worker, also without one of the fields. Two optional fields
@@ -10011,6 +10014,14 @@ limits and the open live checks.
   1 MiB of output. Its end or its cancel kills its process group. For
   OrbStack, `orb status` and `orb list --format json` come before `orb run`,
   because `orb run` can start a stopped machine.
+- **One check has two commands.** The script runs `bdm beads --json` after a good
+  `bdm ls --json`, in the same connection and in the same limits. Between the two
+  outputs it writes the byte `RS` (0x1E), which no JSON text contains. After this
+  byte, each failure is only a failure of the bead counts: `StatusReply` has the
+  agents and a `Result` for the counts. This also applies to the time limit and to
+  the size limit, because `capture` keeps the output until then. The exit code 2
+  tells an older guest. `Row` has a `Record` for the agents and one for the counts,
+  with the same freshness rules.
 - **The checks belong to the event loop.** `Overview` has no task. Each target
   has at most one check, and at most 8 run at the same time. The next check
   starts 15 seconds after the last one. A failure keeps the last good counts.

@@ -16,8 +16,8 @@ use tokio::time::{Instant, sleep_until};
 use crate::clock::{Clock, Moment};
 use crate::config::{GuestDirectory, Machine, Target};
 use crate::resources::{Disk, NewKills, OomWatch, Resources};
-use crate::summary::{Agents, InvalidReply};
-use crate::transport::{StatusError, StatusLimits, Transport};
+use crate::summary::{Agents, BeadCounts, InvalidReply};
+use crate::transport::{StatusError, StatusLimits, StatusReply, Transport};
 
 /// The time from the end of a check to the next check of the same target or
 /// machine.
@@ -49,6 +49,8 @@ pub enum CheckError {
     InvalidReply(#[from] InvalidReply),
     #[error("the bdm of the machine has no command `bdm resources`; update it")]
     NoResources,
+    #[error("update bdm in the guest")]
+    NoBeadCounts,
 }
 
 impl CheckError {
@@ -133,14 +135,20 @@ impl<T> CheckState<T> {
     }
 }
 
-/// A source of one value, for example the agents of a target, with its checks.
+/// The results of the checks of one value, for example the agents of a target.
 #[derive(Debug)]
-struct Source<T> {
+struct Record<T> {
     state: CheckState<T>,
-    check: Check,
     /// The start of the checks: the start of the overview or the last return
     /// from a guest.
     since: Instant,
+}
+
+/// A record with its own checks.
+#[derive(Debug)]
+struct Source<T> {
+    record: Record<T>,
+    check: Check,
 }
 
 /// The next check of a source. There is never more than one.
@@ -151,11 +159,10 @@ enum Check {
     Running,
 }
 
-impl<T> Source<T> {
+impl<T> Record<T> {
     fn new(now: Instant) -> Self {
         Self {
             state: CheckState::NotChecked,
-            check: Check::Due(now),
             since: now,
         }
     }
@@ -184,7 +191,6 @@ impl<T> Source<T> {
     }
 
     fn finish(&mut self, result: Result<T, CheckError>, now: Moment) {
-        self.check = Check::Due(now.at + CHECK_INTERVAL);
         let old = std::mem::replace(&mut self.state, CheckState::NotChecked);
         self.state = match result {
             Ok(value) => CheckState::Current(Good { value, at: now }),
@@ -199,6 +205,27 @@ impl<T> Source<T> {
         };
     }
 
+    fn suspend(&mut self) {
+        self.state = match std::mem::replace(&mut self.state, CheckState::NotChecked) {
+            CheckState::Current(good) => CheckState::Stale(good),
+            state => state,
+        };
+    }
+}
+
+impl<T> Source<T> {
+    fn new(now: Instant) -> Self {
+        Self {
+            record: Record::new(now),
+            check: Check::Due(now),
+        }
+    }
+
+    fn finish(&mut self, result: Result<T, CheckError>, now: Moment) {
+        self.check = Check::Due(now.at + CHECK_INTERVAL);
+        self.record.finish(result, now);
+    }
+
     fn refresh(&mut self, now: Instant) {
         if let Check::Due(at) = &mut self.check {
             *at = now.min(*at);
@@ -209,14 +236,11 @@ impl<T> Source<T> {
         if self.check == Check::Running {
             self.check = Check::Due(now);
         }
-        self.state = match std::mem::replace(&mut self.state, CheckState::NotChecked) {
-            CheckState::Current(good) => CheckState::Stale(good),
-            state => state,
-        };
+        self.record.suspend();
     }
 
     fn resume(&mut self, now: Instant) {
-        self.since = now;
+        self.record.since = now;
         self.refresh(now);
     }
 }
@@ -242,6 +266,8 @@ pub struct Row {
     machine: usize,
     directory: usize,
     agents: Source<Agents>,
+    /// From the same checks as the agents.
+    beads: Record<BeadCounts>,
 }
 
 impl Row {
@@ -250,11 +276,37 @@ impl Row {
     }
 
     pub fn state(&self) -> &TargetState {
-        &self.agents.state
+        &self.agents.record.state
     }
 
     pub fn reading(&self) -> Reading<'_, Agents> {
-        self.agents.reading()
+        self.agents.record.reading()
+    }
+
+    pub fn beads(&self) -> &CheckState<BeadCounts> {
+        &self.beads.state
+    }
+
+    pub fn beads_reading(&self) -> Reading<'_, BeadCounts> {
+        self.beads.reading()
+    }
+
+    /// The reason why the last check gave the agents, but no bead counts.
+    pub fn beads_error(&self) -> Option<&CheckError> {
+        match (&self.agents.record.state, &self.beads.state) {
+            (CheckState::Failed { .. }, _) => None,
+            (_, CheckState::Failed { error, .. }) => Some(error),
+            _ => None,
+        }
+    }
+
+    fn finish(&mut self, result: Result<Counted, CheckError>, now: Moment) {
+        let (agents, beads) = match result {
+            Ok((agents, beads)) => (Ok(agents), beads),
+            Err(error) => (Err(error.clone()), Err(error)),
+        };
+        self.agents.finish(agents, now);
+        self.beads.finish(beads, now);
     }
 
     /// The index of the machine in [`Overview::machines`].
@@ -286,11 +338,11 @@ impl MachineRow {
     }
 
     pub fn resources(&self) -> &CheckState<Resources> {
-        &self.resources.state
+        &self.resources.record.state
     }
 
     pub fn reading(&self) -> Reading<'_, Resources> {
-        self.resources.reading()
+        self.resources.record.reading()
     }
 
     /// The OOM kills that occurred while this overview was open.
@@ -306,9 +358,12 @@ impl MachineRow {
     }
 }
 
+/// The values of a good check of a target. The bead counts can be absent.
+type Counted = (Agents, Result<BeadCounts, CheckError>);
+
 /// The end of a check, with the index of its row or machine.
 enum Ended {
-    Agents(usize, Result<Agents, CheckError>),
+    Target(usize, Result<Counted, CheckError>),
     Resources(usize, Box<Result<Resources, CheckError>>),
 }
 
@@ -354,6 +409,7 @@ impl Overview {
                 machine,
                 directory,
                 agents: Source::new(now),
+                beads: Record::new(now),
             });
         }
         rows.sort_by_key(|row| row.machine);
@@ -391,7 +447,7 @@ impl Overview {
                 Some(ended) = self.probes.next() => {
                     let now = Moment::now(&self.clock);
                     match ended {
-                        Ended::Agents(index, result) => self.rows[index].agents.finish(result, now),
+                        Ended::Target(index, result) => self.rows[index].finish(result, now),
                         Ended::Resources(index, result) => self.machines[index].finish(*result, now),
                     }
                     return;
@@ -429,6 +485,7 @@ impl Overview {
         let now = Instant::now();
         for row in &mut self.rows {
             row.agents.suspend(now);
+            row.beads.suspend();
         }
         for machine in &mut self.machines {
             machine.resources.suspend(now);
@@ -443,6 +500,7 @@ impl Overview {
         let now = Instant::now();
         for row in &mut self.rows {
             row.agents.resume(now);
+            row.beads.since = now;
         }
         for machine in &mut self.machines {
             machine.resources.resume(now);
@@ -458,7 +516,7 @@ impl Overview {
         let now = Instant::now();
         let agents = loop {
             match next_due(self.rows.iter().map(|row| &row.agents)) {
-                Some((at, index)) if at <= now => self.start_agents(index),
+                Some((at, index)) if at <= now => self.start_target(index),
                 next => break next,
             }
         };
@@ -471,17 +529,17 @@ impl Overview {
         agents.into_iter().chain(resources).map(|(at, _)| at).min()
     }
 
-    fn start_agents(&mut self, index: usize) {
+    fn start_target(&mut self, index: usize) {
         let row = &mut self.rows[index];
         row.agents.check = Check::Running;
         let target = row.target.clone();
         let transport = Arc::clone(&self.transport);
         self.probes.push(Box::pin(async move {
             let result = match transport.status(&target, StatusLimits::default()).await {
-                Ok(reply) => Agents::parse(&reply).map_err(CheckError::from),
+                Ok(reply) => counted(reply),
                 Err(err) => Err(err.into()),
             };
-            Ended::Agents(index, result)
+            Ended::Target(index, result)
         }));
     }
 
@@ -504,6 +562,19 @@ impl Overview {
             Ended::Resources(index, Box::new(result))
         }));
     }
+}
+
+fn counted(reply: StatusReply) -> Result<Counted, CheckError> {
+    let agents = Agents::parse(&reply.agents)?;
+    let beads = match reply.beads {
+        Ok(beads) => BeadCounts::parse(&beads).map_err(CheckError::from),
+        Err(StatusError::CommandFailed {
+            code: Some(UNKNOWN_COMMAND),
+            ..
+        }) => Err(CheckError::NoBeadCounts),
+        Err(err) => Err(err.into()),
+    };
+    Ok((agents, beads))
 }
 
 /// The index of the first item that `is_it` accepts, else of a new item.

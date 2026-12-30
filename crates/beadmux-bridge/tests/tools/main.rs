@@ -219,6 +219,94 @@ async fn a_failure_of_bdm_has_its_code_and_no_guest_output() {
     }
 }
 
+const LIMIT: Duration = Duration::from_secs(60);
+
+#[tokio::test]
+async fn one_connection_gives_the_agents_and_the_bead_counts() {
+    let world = World::new();
+    let path = world.mkdir("it's");
+    for kind in KINDS {
+        let before = world.calls().len();
+        let reply = world.reply_in(kind, "~/it's", LIMIT).await.unwrap();
+        let output = |command| format!("{}|{command}|--json|", path.display()).into_bytes();
+        assert_eq!(reply.agents, output("ls"));
+        assert_eq!(reply.beads, Ok(output("beads")));
+        let calls = world.calls().split_off(before);
+        let connections = calls
+            .iter()
+            .filter(|call| call[0] == "ssh" || call[1] == "run");
+        assert_eq!(connections.count(), 1, "{calls:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_failure_of_the_bead_counts_keeps_the_agents() {
+    let world = World::new();
+    world.mkdir("p");
+    for (body, code, reason) in [
+        // An older guest.
+        ("exit 2", Some(2), "`bdm beads --json` had exit code 2"),
+        ("exit 1", Some(1), "`bdm beads --json` had exit code 1"),
+        (
+            "kill -9 $$",
+            None,
+            "`bdm beads --json` stopped with an error",
+        ),
+    ] {
+        world.bdm(&format!(
+            "if [ \"$1\" = ls ]; then echo '[]'; exit; fi\necho secret; echo secret >&2; {body}"
+        ));
+        for kind in KINDS {
+            let reply = world.reply_in(kind, "~/p", LIMIT).await.unwrap();
+            assert_eq!(reply.agents, b"[]\n");
+            let reason = reason.to_owned();
+            assert_eq!(
+                reply.beads,
+                Err(StatusError::CommandFailed { code, reason }),
+                "{kind}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_two_commands_have_one_limit_of_time_and_of_output() {
+    for kind in KINDS {
+        let world = World::new();
+        world.mkdir("p");
+        let pids = world.path("host/pids").display().to_string();
+        world.bdm(&format!(
+            "if [ \"$1\" = ls ]; then echo '[]'; exit; fi\necho $$ >> '{pids}'; exec sleep 300"
+        ));
+        let limit = Duration::from_secs(3);
+        let reply = world.reply_in(kind, "~/p", limit).await.unwrap();
+        assert_eq!(reply.agents, b"[]\n");
+        assert_eq!(reply.beads, Err(StatusError::TimedOut));
+        assert_no_child(&world).await;
+
+        // Each output is below the limit of 4096 bytes, but not the sum.
+        world.bdm("head -c 3000 /dev/zero | tr '\\0' ' '");
+        let reply = world.reply_in(kind, "~/p", LIMIT).await.unwrap();
+        assert_eq!(reply.agents.len(), 3000);
+        assert_eq!(reply.beads, Err(StatusError::OutputTooLarge));
+    }
+}
+
+#[tokio::test]
+async fn a_failure_of_the_agents_does_not_run_the_bead_counts() {
+    let world = World::new();
+    world.mkdir("p");
+    let ran = world.path("ran");
+    world.bdm(&format!(
+        "[ \"$1\" = ls ] && exit 1; touch '{}'",
+        ran.display()
+    ));
+    for kind in KINDS {
+        assert!(world.reply_in(kind, "~/p", LIMIT).await.is_err());
+    }
+    assert!(!ran.exists());
+}
+
 /// Asks for the resources of the machine with `directories`.
 async fn resources(world: &World, kind: &str, directories: &[&str]) -> Result<String, StatusError> {
     let directories: Vec<_> = directories
@@ -468,7 +556,7 @@ async fn a_grandchild_that_keeps_the_pipes_does_not_delay_the_reply() {
     world.tool(
         "ssh",
         &format!(
-            "sleep 300 & echo $! >> '{}'; echo '[]'",
+            "sleep 300 & echo $! >> '{}'; printf '[]\\n\\036'",
             world.path("host/pids").display()
         ),
     );
@@ -486,7 +574,7 @@ async fn a_process_outside_the_group_does_not_delay_the_reply() {
         "ssh",
         &format!(
             "setsid sh -c 'echo $$ > \"{0}\"; exec sleep 300' &\n\
-             while ! [ -s '{0}' ]; do sleep 0.01; done; echo '[]'",
+             while ! [ -s '{0}' ]; do sleep 0.01; done; printf '[]\\n\\036'",
             pid.display()
         ),
     );

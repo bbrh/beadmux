@@ -9,9 +9,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use beadmux_beads::{
-    BdCli, BdCliConfig, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsClient, BeadsError, DepKind,
-    HttpClient, HttpConfig, Journal, JournalEvent, JournalRecord, JournalStop, Marks, NewBead,
-    ReloadReason, TreeFilter, TreeSort, WatchConfig, WorkspaceWatcher,
+    BdCli, BdCliConfig, BeadCounts, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsClient,
+    BeadsError, DepKind, HttpClient, HttpConfig, Journal, JournalEvent, JournalRecord, JournalStop,
+    Marks, NewBead, ReloadReason, TreeFilter, TreeSort, WatchConfig, WorkspaceWatcher,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -1279,4 +1279,41 @@ async fn real_bd_serve_matches_the_http_client() {
     assert_eq!(client.edit(&missing, &title).await, not_found);
     drop(journal);
     drop(serve);
+}
+
+/// `bdm beads` counts as the tree does. `bd stats` subtracts all blocked
+/// beads, also those in progress, from the open beads.
+#[tokio::test]
+async fn the_bead_counts_are_those_of_the_tree() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    let client = BdCli::new(ws.config());
+    let counts = async || BeadCounts::of(client.list_all().await.unwrap());
+    assert_eq!(counts().await, BeadCounts::default());
+
+    let blocker = ws.create(&["Blocker"]);
+    let _ = ws.create(&["Open"]);
+    let started = ws.create(&["Started"]);
+    let waits = ws.create(&["Waits"]);
+    let closed = ws.create(&["Closed"]);
+    for bead in [&started, &waits] {
+        ws.bd(&["dep", "add", bead.as_str(), blocker.as_str()]);
+    }
+    ws.bd(&["update", started.as_str(), "--status", "in_progress"]);
+    ws.bd(&["close", closed.as_str()]);
+    let expected = BeadCounts {
+        ready: 2,
+        in_progress: 0,
+        blocked: 2,
+        open: 3,
+        deferred: 0,
+        closed: 1,
+    };
+    assert_eq!(counts().await, expected);
+    let ready: Value = serde_json::from_str(&ws.bd(&["ready", "--json"])).unwrap();
+    assert_eq!(ready.as_array().unwrap().len(), expected.ready);
+    let stats: Value = serde_json::from_str(&ws.bd(&["stats", "--json"])).unwrap();
+    assert_eq!(stats["summary"]["ready_issues"], 1);
 }
