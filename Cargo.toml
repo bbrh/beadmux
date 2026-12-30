@@ -6,6 +6,7 @@ members = [
     "crates/beadmux-tmux",
     "crates/beadmux-core",
     "crates/beadmux",
+    "crates/beadmux-bridge",
 ]
 
 [workspace.package]

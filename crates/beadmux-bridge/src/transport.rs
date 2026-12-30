@@ -1,0 +1,93 @@
+//! The interface between the overview and the guests.
+//!
+//! The only operations are a status request, the interactive `bdm` and an
+//! interactive shell. All of them run in the directory of the target in the
+//! guest. An implementation never runs a project command on the host.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+
+use crate::config::Target;
+
+/// The limits of one status request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusLimits {
+    /// The maximum time of the full request.
+    pub timeout: Duration,
+    /// The maximum size of the output, in bytes.
+    pub max_output: usize,
+}
+
+impl Default for StatusLimits {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(10),
+            max_output: 1024 * 1024,
+        }
+    }
+}
+
+/// The reason why a status request has no reply.
+///
+/// A `reason` is a text of the bridge for the overview. It never contains raw
+/// output of the guest.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StatusError {
+    /// The transport knows that the machine is stopped. The request did not
+    /// start the machine.
+    #[error("the machine is stopped")]
+    Stopped,
+    /// There is no connection to the guest, for example because of a missing
+    /// tool, a rejected login or a network failure.
+    #[error("cannot connect: {reason}")]
+    Unavailable { reason: String },
+    /// The connection was good, but the command in the guest failed. `code`
+    /// is `None` when a signal stopped the command.
+    #[error("the command in the guest failed: {reason}")]
+    CommandFailed { code: Option<i32>, reason: String },
+    #[error("no reply in the time limit")]
+    TimedOut,
+    #[error("the reply is too large")]
+    OutputTooLarge,
+}
+
+/// An interactive program in the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestProgram {
+    Bdm,
+    /// The login shell of the user in the guest.
+    Shell,
+}
+
+/// The reason why an interactive program did not run to its normal end. The
+/// rule for `reason` is the same as in [`StatusError`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OpenError {
+    /// The connection did not start, or it stopped before the program.
+    #[error("cannot connect: {reason}")]
+    Unavailable { reason: String },
+    /// The program did not start in the directory of the target, or `bdm`
+    /// failed.
+    #[error("the command in the guest failed: {reason}")]
+    CommandFailed { code: Option<i32>, reason: String },
+}
+
+/// A connection to the guests.
+#[async_trait]
+pub trait Transport: Send + Sync {
+    /// Returns the output of `bdm ls --json` in the directory of `target`.
+    ///
+    /// The request has no terminal and no input, and it asks no question. It
+    /// obeys `limits`. To cancel it, drop the future: then no child process
+    /// stays on the host.
+    async fn status(&self, target: &Target, limits: StatusLimits) -> Result<Vec<u8>, StatusError>;
+
+    /// Runs `program` in the directory of `target`. The program owns the
+    /// terminal of the host until the future is ready.
+    ///
+    /// The caller restores the terminal before the call and does not read
+    /// input during the call. The end of a shell is `Ok` for each exit code,
+    /// because the code is that of the last command of the operator.
+    async fn open(&self, target: &Target, program: GuestProgram) -> Result<(), OpenError>;
+}

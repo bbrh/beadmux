@@ -11,9 +11,10 @@ Read [README.md](README.md), [docs/guide.md](docs/guide.md) and
 | `crates/beadmux-tmux` | Async wrapper over the tmux CLI. | none |
 | `crates/beadmux-core` | Config, paths, agent definitions, launch plan, hooks, status detection, session store, runtime. | `beadmux-tmux` (and `beadmux-beads` from wave 2) |
 | `crates/beadmux` | The binary: CLI and TUI. | all |
+| `crates/beadmux-bridge` | The binary `bdm-bridge`: selects a project on the host and runs `bdm` in its VM. | none |
 | `crates/beadmux-testutil` | Helpers for the tests of the other crates. | none |
 
-Only `crates/beadmux` can depend on `ratatui` or `crossterm`.
+Only `crates/beadmux` and `crates/beadmux-bridge` can depend on `ratatui` or `crossterm`.
 
 ## Commands
 
