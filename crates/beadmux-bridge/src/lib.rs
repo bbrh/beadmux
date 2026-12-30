@@ -5,4 +5,7 @@
 //! not read a repository and does not run a project command on the host.
 
 pub mod config;
+mod guest;
+mod process;
+pub mod tools;
 pub mod transport;
