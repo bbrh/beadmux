@@ -16,7 +16,7 @@
 //! The cache has no account data. A [`Reason`] is a fixed text of `bdm`,
 //! never a text of a provider. The functions get the time as a parameter.
 
-mod cache;
+pub(crate) mod cache;
 pub mod claude;
 pub mod codex;
 mod report;

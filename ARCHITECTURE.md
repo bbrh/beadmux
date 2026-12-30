@@ -156,9 +156,10 @@ again after its release uses `beadmux_testutil::until_free` or
 `until_free_async`. They try again for at most 10 seconds, so a lock that stays
 still fails the test.
 
-The running program starts children too. Thus the slot, queue, pull and run
-locks use the guard `Flock` (`crates/beadmux-core/src/flock.rs`): its drop
-unlocks the file explicitly and does not wait for the copies of a new child.
+The running program starts children too. Thus the slot, queue, pull, run
+and capacity locks use the guard `Flock` (`crates/beadmux-core/src/flock.rs`):
+its drop unlocks the file explicitly and does not wait for the copies of a new
+child.
 
 ```
 beadmux/

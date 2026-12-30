@@ -6,14 +6,15 @@
 //! ([`Paths::capacity_work_dir`]): read access is sufficient to hold a lock,
 //! and a sandboxed agent can get read access to the first directory.
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt as _;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::{Provider, Reason, WindowKind};
-use crate::error::{CoreError, Result, io_err};
+use crate::error::{Result, io_err};
+use crate::flock::Flock;
 use crate::fsutil::{create_private_dir, read_optional, write_private_json};
 use crate::paths::Paths;
 
@@ -120,28 +121,21 @@ pub(super) fn check_writable(paths: &Paths) -> Result<()> {
         .map_err(io_err("write in", dir))
 }
 
-/// Opens the lock file of the writers of one provider.
-pub(super) fn open_lock(paths: &Paths, provider: Provider) -> Result<File> {
+/// Takes the lock of the writers of one provider. `None`: another writer holds
+/// it.
+pub(crate) fn try_lock(paths: &Paths, provider: Provider) -> Result<Option<Flock>> {
     let dir = paths.capacity_work_dir();
     create_private_dir(&dir)?;
     let path = dir.join(format!("{}.lock", provider.id()));
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
         .open(&path)
-        .map_err(io_err("open", path))
-}
-
-/// Takes the lock when it is free. It stays until `file` closes.
-pub(super) fn try_lock(paths: &Paths, file: &File) -> Result<bool> {
+        .map_err(io_err("open", &path))?;
     match file.try_lock() {
-        Ok(()) => Ok(true),
-        Err(TryLockError::WouldBlock) => Ok(false),
-        Err(TryLockError::Error(source)) => Err(CoreError::Io {
-            op: "lock",
-            path: paths.capacity_work_dir(),
-            source,
-        }),
+        Ok(()) => Ok(Some(Flock::new(file))),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(io_err("lock", path)(error)),
     }
 }

@@ -49,6 +49,7 @@ mod tests {
     use std::process::Command;
     use std::time::Duration;
 
+    use crate::capacity::{Provider, cache};
     use crate::config::HeavyConfig;
     use crate::heavy::{self, Step, Waiter};
     use crate::paths::Paths;
@@ -75,9 +76,9 @@ mod tests {
         };
         heavy::prepare(&paths, &limits).unwrap();
 
-        // The locks that were busy: slot, count, starter, heavy and pull.
+        // The locks that were busy: slot, count, starter, heavy, pull and capacity.
         let rounds = || {
-            let mut busy = [0; 5];
+            let mut busy = [0; 6];
             for _ in 0..ROUNDS {
                 let count = slots.lock_count().unwrap();
                 drop(slots.reserve().unwrap());
@@ -99,6 +100,10 @@ mod tests {
 
                 drop(pull.announce_tui().unwrap());
                 busy[4] += usize::from(pull.is_tui_open().unwrap());
+
+                let capacity = || cache::try_lock(&paths, Provider::Codex).unwrap();
+                drop(capacity().unwrap());
+                busy[5] += usize::from(capacity().is_none());
             }
             busy
         };
@@ -109,6 +114,6 @@ mod tests {
             }
             rounds.join().unwrap()
         });
-        assert_eq!(busy, [0; 5], "slot, count, starter, heavy, pull");
+        assert_eq!(busy, [0; 6], "slot, count, starter, heavy, pull, capacity");
     }
 }

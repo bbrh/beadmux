@@ -338,9 +338,8 @@ async fn refreshes_at_the_same_time_run_one_probe() {
     // The clock went back.
     assert_eq!(codex.refresh(-500).await, Refresh::Done);
 
-    let lock = cache::open_lock(&codex.env.paths, Provider::Codex).unwrap();
     let paths = &codex.env.paths;
-    until_free_async(async || cache::try_lock(paths, &lock).unwrap().then_some(())).await;
+    let _lock = until_free_async(async || cache::try_lock(paths, Provider::Codex).unwrap()).await;
     let tool = Some(Tool {
         command: codex.path(),
         args: Vec::new(),
