@@ -1,0 +1,40 @@
+{
+  "accountId": "SECRET-account",
+  "ordinaryUsageAllowed": true,
+  "rateLimits": {
+    "limitId": "codex",
+    "limitName": null,
+    "primary": { "usedPercent": 25, "windowDurationMins": 300, "resetsAt": 1798632000 },
+    "secondary": { "usedPercent": 60, "windowDurationMins": 10080, "resetsAt": 1798992000 },
+    "credits": { "hasCredits": true, "unlimited": false, "balance": "SECRET-balance" },
+    "planType": "pro",
+    "rateLimitReachedType": null
+  },
+  "rateLimitsByLimitId": {
+    "codex": {
+      "limitId": "codex",
+      "limitName": null,
+      "primary": { "usedPercent": 25, "windowDurationMins": 300, "resetsAt": 1798632000 },
+      "secondary": { "usedPercent": 60, "windowDurationMins": 10080, "resetsAt": 1798992000 },
+      "credits": { "hasCredits": true, "unlimited": false, "balance": "SECRET-balance" },
+      "planType": "pro",
+      "rateLimitReachedType": null
+    },
+    "codex_small": {
+      "limitId": "codex_small",
+      "limitName": "Small model",
+      "primary": { "usedPercent": 100, "windowDurationMins": 60, "resetsAt": null },
+      "secondary": null,
+      "individualLimit": {
+        "limit": "500",
+        "remainingPercent": 30,
+        "resetsAt": 1798992000,
+        "unit": "usd",
+        "used": "350"
+      },
+      "rateLimitReachedType": "rate_limit_reached"
+    }
+  },
+  "rateLimitResetCredits": { "availableCount": 1, "credits": null },
+  "rateLimitUpsell": { "text": "SECRET-upsell" }
+}

@@ -192,6 +192,24 @@ impl Paths {
         self.data_dir.join("usage")
     }
 
+    /// `<data>/capacity`: the last limits of each provider
+    /// ([`crate::capacity`]).
+    pub fn capacity_dir(&self) -> PathBuf {
+        self.data_dir.join("capacity")
+    }
+
+    /// `<data>/capacity/<provider>.json`.
+    pub fn capacity_file(&self, provider: &str) -> PathBuf {
+        self.capacity_dir().join(format!("{provider}.json"))
+    }
+
+    /// `<data>/capacity-work`: the locks and the state of the writers of
+    /// [`Paths::capacity_dir`]. A sandboxed agent must not read it, because a
+    /// lock on a file needs only read access.
+    pub fn capacity_work_dir(&self) -> PathBuf {
+        self.data_dir.join("capacity-work")
+    }
+
     /// `<data>/projects/<hash>`. The hash comes from the canonical workspace path.
     pub fn project_dir(&self, workspace: &Path) -> PathBuf {
         self.data_dir

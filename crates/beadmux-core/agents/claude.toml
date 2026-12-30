@@ -80,6 +80,13 @@ stdin = '''
 '''
 format = "claude"
 
+# The usage limits: each session gets a status line command that records the
+# `rate_limits` of its input and then runs the status line command of the user
+# (ARCHITECTURE 8.35). From the docs of December 2026. Without this table, the
+# sessions get no such command.
+[capacity]
+source = "claude-status-line"
+
 # Claude Code hook event -> agent status. Each entry gives one matcher group
 # with one hook command in the settings file.
 [[hooks]]

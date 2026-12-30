@@ -1,0 +1,13 @@
+{
+  "session_id": "session-a",
+  "cost": { "total_api_duration_ms": 2300 },
+  "rate_limits": {
+    "spend_limit": {
+      "used_percentage": 104.5,
+      "resets_at": 1798675200,
+      "used_usd": 522.5,
+      "limit_usd": 500,
+      "period": "daily"
+    }
+  }
+}

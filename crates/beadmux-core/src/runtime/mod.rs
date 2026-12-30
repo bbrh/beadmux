@@ -89,7 +89,7 @@ use uuid::Uuid;
 pub use wait::{IDLE_SETTLE, WaitEnd, WaitState};
 
 use crate::agent::ancestry::ancestor_in;
-use crate::agent::def::WRITE_FILE_ENTRIES_PLACEHOLDER;
+use crate::agent::def::{AgentDef, WRITE_FILE_ENTRIES_PLACEHOLDER};
 use crate::agent::hook::delete_hook_record;
 use crate::agent::launch::{
     EffortChoice, LaunchMode, LaunchPlan, LaunchRequest, ModelChoice, check_bd_server,
@@ -106,10 +106,12 @@ use crate::agent::sandbox::{
 };
 use crate::agent::status::shows_dialog;
 use crate::agent::title::custom_name;
+use crate::capacity::{Provider, Source, status_line};
 use crate::delegate::deliver::{CheckRequest, proposal_branch};
 use crate::error::{CoreError, io_err};
 use crate::expected::{self, PathState, Permitted, SessionPaths};
 use crate::fsutil::blocking;
+use crate::history::CLAUDE_DIR_ENV;
 use crate::merged::{MergeCommits, MergedHeads};
 use crate::paths::{canonical_path, workspace_hash};
 use crate::promote::SessionPromotion;
@@ -1590,7 +1592,7 @@ impl Runtime {
         };
         let request = checks.map(|brief| CheckRequest::new(brief, &workdir));
         let plan = self
-            .write_launch_files(plan, &name, LaunchMode::Start, has_result, request)
+            .write_launch_files(plan, def, &name, LaunchMode::Start, has_result, request)
             .await?;
 
         let record = AgentSession {
@@ -1934,7 +1936,7 @@ impl Runtime {
         }
         self.clear_dead_session(&state, name).await?;
         let plan = self
-            .write_launch_files(plan, name, LaunchMode::Resume, has_result, None)
+            .write_launch_files(plan, def, name, LaunchMode::Resume, has_result, None)
             .await?;
 
         record.resumed_at = Some(Utc::now());
@@ -2964,17 +2966,37 @@ impl Runtime {
     /// record of the session, on a blocking thread. A sandboxed session also
     /// gets its Dolt root: bubblewrap cannot bind a path that does not exist.
     /// The result directory follows [`prepare_result_dir`]. `request` goes
-    /// into it for a validation session.
+    /// into it for a validation session. A Claude Code session also gets the
+    /// recorder of the usage limits ([`status_line`]).
     async fn write_launch_files(
         &self,
-        plan: LaunchPlan,
+        mut plan: LaunchPlan,
+        def: &AgentDef,
         name: &str,
         mode: LaunchMode,
         helper: bool,
         request: Option<CheckRequest>,
     ) -> Result<LaunchPlan> {
-        let (paths, name) = (self.inner.paths.clone(), name.to_owned());
+        let inner = self.inner.clone();
+        let (paths, name) = (inner.paths.clone(), name.to_owned());
+        // Another definition can use another account.
+        let records_limits = def.id == Provider::Claude.id()
+            && def
+                .capacity
+                .as_ref()
+                .is_some_and(|capacity| capacity.source == Source::ClaudeStatusLine);
         blocking(move || {
+            if records_limits {
+                let host = status_line::Host {
+                    bdm_exe: &inner.options.bdm_exe,
+                    project_root: &inner.options.project_root,
+                    home: inner.home.as_deref(),
+                    claude_dir: std::env::var_os(CLAUDE_DIR_ENV),
+                };
+                if !status_line::add_recorder(&mut plan, &host) {
+                    tracing::debug!(session = %name, "no recorder of the usage limits");
+                }
+            }
             plan.write_files()?;
             if plan.exec.is_some() {
                 let dir = paths.session_dolt_dir(&name);

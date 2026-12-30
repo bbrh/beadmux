@@ -3,7 +3,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::Path;
 
 use uuid::Uuid;
@@ -25,6 +25,30 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 /// so the caller needs another copy.
 pub(crate) fn write_private_unsynced(path: &Path, bytes: &[u8]) -> Result<()> {
     replace(path, bytes, 0o600, false)
+}
+
+/// Makes the directory `dir` and its missing parents. Only the user can open
+/// the new directories.
+pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(io_err("create directory", dir))
+}
+
+/// Writes `value` as JSON to `path`. Only the user can open the file and a new
+/// parent directory. `sync`: the write waits for the disk. Without it, the file
+/// can be empty or damaged after a power loss.
+pub(crate) fn write_private_json<T: serde::Serialize>(
+    path: &Path,
+    value: &T,
+    sync: bool,
+) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        create_private_dir(dir)?;
+    }
+    replace(path, &json_bytes(path, value)?, 0o600, sync)
 }
 
 /// `mode` is the mode before the umask. `sync`: the data is on the disk before
@@ -59,12 +83,16 @@ fn replace(path: &Path, bytes: &[u8], mode: u32, sync: bool) -> Result<()> {
 
 /// Writes `value` as JSON to `path` with [`atomic_write`].
 pub(crate) fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
+    atomic_write(path, &json_bytes(path, value)?)
+}
+
+fn json_bytes<T: serde::Serialize>(path: &Path, value: &T) -> Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(|source| CoreError::Json {
         path: path.to_owned(),
         source,
     })?;
     bytes.push(b'\n');
-    atomic_write(path, &bytes)
+    Ok(bytes)
 }
 
 fn write_new(path: &Path, bytes: &[u8], mode: u32, sync: bool) -> Result<()> {
@@ -141,6 +169,18 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["file.json".to_string()]);
+    }
+
+    #[test]
+    fn only_the_user_can_read_a_private_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a/file.json");
+        write_private_json(&path, &1, true).unwrap();
+        write_private_json(&path, &2, false).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"2\n");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&path), mode(&dir.path().join("a"))), (0o600, 0o700));
     }
 
     #[test]

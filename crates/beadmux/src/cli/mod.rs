@@ -3,6 +3,8 @@
 //! `bdm hook` is a fast path: it runs before the argument parser, without a
 //! tokio runtime, a configuration file, `bd` or tmux. `bdm agent-exec` also
 //! runs without a tokio runtime, and replaces the process with the agent.
+//! `bdm status-line` is a fast path too, and replaces the process with the
+//! status line command of the user.
 //! `bdm heavy`, `bdm resources`, `bdm usage` and `bdm run-checks` also run
 //! without `bd`, tmux and a log.
 //! All other commands run in a tokio runtime and log to
@@ -34,6 +36,7 @@ mod run_checks;
 mod send;
 mod set;
 pub(crate) mod slots;
+mod status_line;
 mod usage;
 mod wait;
 
@@ -42,6 +45,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use beadmux_core::capacity::status_line::{COMMAND_OPTION, STATUS_LINE_COMMAND};
 use beadmux_core::usage::Recorder;
 use beadmux_core::{EffortChoice, ModelChoice};
 use clap::{Parser, Subcommand};
@@ -513,6 +517,14 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
     },
+    /// Record the usage limits in the status line input of Claude Code, then
+    /// run the status line command of the user. Claude Code runs this command.
+    #[command(hide = true)]
+    StatusLine {
+        /// The status line command of the user, for `sh -c`.
+        #[arg(long, value_name = "COMMAND", allow_hyphen_values = true)]
+        command: Option<OsString>,
+    },
     /// Start a sandboxed agent from its plan file, with a reduced
     /// environment. The tmux pane of the agent runs this command.
     #[command(hide = true)]
@@ -534,10 +546,15 @@ pub fn main() -> ExitCode {
     if args.get(1).is_some_and(|arg| arg == "hook") {
         return hook::run(&args[2..]);
     }
+    if args.get(1).is_some_and(|arg| arg == STATUS_LINE_COMMAND) {
+        let given = args.get(2).is_some_and(|arg| arg == COMMAND_OPTION);
+        return status_line::run(args.get(3).filter(|_| given).map(OsString::as_os_str));
+    }
     let cli = Cli::parse_from(args);
     let count = Count::new(cli.command.as_ref());
     match &cli.command {
         Some(Command::Hook { args }) => return hook::run(args),
+        Some(Command::StatusLine { command }) => return status_line::run(command.as_deref()),
         Some(Command::AgentExec { plan }) => return agent_exec::run(plan),
         Some(Command::RunChecks) => return run_checks::run(),
         Some(Command::Heavy { command }) => {
@@ -771,6 +788,7 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
             slots::run(&ctx, json).await
         }
         Command::Hook { args } => Ok(hook::run(&args)),
+        Command::StatusLine { command } => Ok(status_line::run(command.as_deref())),
         Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),
         Command::RunChecks => Ok(run_checks::run()),
         Command::Heavy { command } => Ok(heavy::run(&command, None, &options.usage)),

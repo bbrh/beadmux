@@ -127,7 +127,7 @@ application state. Background tasks send messages to the main task through one
 | `AgentMonitor` | Reads the liveness of all agent sessions from tmux, reads the hook records, and runs pane parsing when it is necessary. A second loop in the same task reads the git state of the worktrees and of the project root (8.9). A third loop finds the session ids that OpenCode selects (8.1). | A 1 second timer, and a file change in `<data>/hooks/` (a `notify` watcher starts a tick after 20 ms). The worktree checks: a 5 second timer, a session with a worktree that starts, and a session that changes to `Idle` or `Exited`. The session id search: 2 seconds after the start of a session, then after 4, 8, 16 and 30 seconds, until it finds the id. |
 | `PaneStream` | Follows the pane of the agent in the right panel through a tmux control mode client and a `vt100` parser, and sends frames (8.7). It uses `capture-pane` for an exited session, the history view and the fallback. | The output of the pane, with one frame in 100 ms or less (33 ms with the live focus), only while the Agent view is visible. The fallback: a 100 ms timer. |
 
-Four more processes are part of the system:
+Five more processes are part of the system:
 
 - **The tmux server** on the socket `bdm`. It owns the agent processes.
 - **The agent** (`claude`) in a tmux pane.
@@ -135,6 +135,8 @@ Four more processes are part of the system:
   for the session in the Agent view (8.7).
 - **`bdm hook`**, a short-lived process that Claude Code starts for each hook
   event. It writes one hook record and exits.
+- **`bdm status-line`**, the status line command of Claude Code. It records the
+  usage limits, and then becomes the status line command of the user (8.35).
 
 ## 5. Source layout
 
@@ -215,6 +217,7 @@ beadmux/
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
 │   │       ├── resources.rs    # the memory, swap, CPU and disk of the machine and the past OOM kills (8.32)
+│   │       ├── capacity/       # the usage limits of the providers (8.35): the types and the snapshot (mod.rs), the files (cache.rs), the status line input of Claude Code (claude.rs) and its setting (status_line.rs), the app server of Codex (codex.rs)
 │   │       ├── usage/          # the local usage counts of the features: the catalog (catalog.rs), the recorder (recorder.rs), the file (store.rs) (8.34)
 │   │       ├── deployments.rs  # the deployment model: Deployment, DeploymentState, Environment (8.24)
 │   │       ├── vercel.rs       # the Vercel source of the deployments: the link file, the private directory and `vercel list` (8.24)
@@ -238,7 +241,7 @@ beadmux/
 │   └── beadmux/                # the binary bdm
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, slots, heavy, usage, doctor, hook, agent-exec, run-checks; count.rs has the usage rule of each command, and usage.rs the report (8.34)
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, slots, heavy, usage, doctor, hook, status-line, agent-exec, run-checks; count.rs has the usage rule of each command, and usage.rs the report (8.34)
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
 │           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
@@ -1432,7 +1435,8 @@ The command carries the event and the status, so `bdm hook` needs no table:
 ```
 
 The real file has one entry for each `[[hooks]]` entry of the agent
-definition.
+definition. A session of Claude Code also gets a `statusLine` that records the
+usage limits (8.35).
 
 ### 8.4 Prompt
 
@@ -7751,6 +7755,121 @@ The tests and the compiler name each command, key of the help and mouse target
 without a policy. A key that is not in the help is not visible to them. Two tests add
 an unknown command and an unknown key, and check that the audit finds them.
 
+### 8.35 The usage limits of the providers
+
+`crates/beadmux-core/src/capacity/` has one form for the usage limits of Claude
+Code and Codex. `capacity::snapshot` gives them for a time. It only reads files.
+`capacity::refresh` asks Codex first. Nothing asks Claude Code: its sessions
+record the limits. The two providers do not depend on each other.
+
+**The form.** `Snapshot` follows the JSON rules of 8.32: a `version`, and for
+each `null` an entry in `unavailable` with the path, a fixed `code` and a fixed
+`reason` of `bdm`. The exception is `problem`: `null` means no problem.
+
+| Part | Content |
+| --- | --- |
+| `ProviderCapacity` | `checked_at`, the time of the last read. `problem`, why this read gave no sample. `sample`, the last good sample, also after a failed read. |
+| `Observed` | `observed_at`, `age_seconds`, `ordinary_usage_allowed` (Codex only) and the limits. |
+| `LimitGroup` | The `id` of the limit. Two models with the same provider and the same id share the limit. `reported_reached`: the provider said that the limit is reached. |
+| `Window` | `kind`, `state`, `used_percent`, `duration_minutes`, `resets_at`, and its own `observed_at` and `age_seconds`. |
+
+The states of a window:
+
+| State | Meaning |
+| --- | --- |
+| `current` | The observation is at most 15 minutes old. |
+| `stale` | The value is the last good one, but it is older. A time in the future also gives this state. |
+| `reset` | The reset time passed. `used_percent` is `null` until a new observation. This does not mean that capacity is available. Without a reset time, the window ends one duration after the observation. |
+| `missing` | The provider did not give this window. |
+
+`ordinary_usage_allowed` and `reported_reached` stay until a new sample. The
+schema of Codex forbids a guess about them from a percentage or a reset time.
+
+**Claude Code.** The source is the JSON for the status line command
+(<https://code.claude.com/docs/en/statusline>): `rate_limits.five_hour`,
+`seven_day` and `spend_limit`. It costs no tokens. Before the start and the
+resume of a session, `status_line::add_recorder` adds this to its settings file:
+
+```json
+"statusLine": { "type": "command", "padding": 2,
+  "command": "/abs/path/bdm status-line --command '<the command of the user>'" }
+```
+
+- `bdm status-line` reads the input, records the limits, and replaces itself
+  (`exec`) with `sh -c <the command of the user>`. This command gets the same
+  input and environment, and its output and exit code stay. A failure of the
+  record goes only to the log file. The recorder waits at most 200 ms for a lock.
+- `--settings` wins over the settings of the user and of the project
+  (<https://code.claude.com/docs/en/settings>). Thus `bdm` takes the
+  `statusLine` of the user settings, keeps its other fields and changes no file.
+  It reads only this field of the settings files. A change of this field applies
+  to a session after its next resume.
+- The session gets no recorder when `bdm` cannot tell which status line it has:
+  a `statusLine` in a project or local settings file that the session loads, a
+  settings file that is not readable or not valid, a second `--settings`, an
+  unclear `--setting-sources`, or a wrapper (8.18). Its status line then stays as
+  it is, and it gives no samples.
+- Only the definition with the id `claude` gives samples, because another one can
+  use another account. `source` in its table `[capacity]` turns the recorder on.
+- With a status line command, Claude Code does not show some hints, for example
+  `? for shortcuts`. This now also applies to a user without a status line. The
+  pane rules use this hint only without a hook record (8.6).
+- `disableAllHooks` and managed settings can turn the recorder off.
+
+Claude Code also runs the command without a new answer of its API, and repeats
+the old numbers. `claude::record` accepts a sample only when the session got an
+answer since its last run: `cost.total_api_duration_ms` grew, or a number changed.
+The first run of a session gives only the values to compare with. Thus an idle
+session never replaces a newer sample. Claude Code drops a window at its reset,
+so an older window keeps its own time until its reset. The time of a sample is
+the time of the run, which can be later than the answer: Claude Code hides the
+status line during a dialog.
+
+**Codex.** The source is `account/rateLimits/read` of `codex app-server` over
+stdio (<https://learn.chatgpt.com/docs/app-server>). The probe:
+
+1. Starts the program of the definition, or `agents.codex.command` of the global
+   configuration, with `capacity.args`, in an empty directory of `bdm`. A project
+   can set neither, and no project configuration loads.
+2. Sends `initialize`, `initialized`, and `account/read` with `refreshToken`
+   false. It reads only the type of the login. A login other than `chatgpt` has
+   no such limits.
+3. Sends `account/rateLimits/read` with `excludeResetCreditDetails`. It never
+   sends `supportsLunaReserve`, because this lets the provider record an
+   experiment.
+4. Closes the input, waits at most 2 seconds, kills the process group and waits
+   for the process.
+
+The limit is 20 seconds and 1 MiB of output. At most one process probes, and at
+most one time in 60 seconds, also after a failure. When `rateLimitsByLimitId` is
+there, `rateLimits` is a copy of one of its limits, so the probe ignores it. A
+failed read keeps the last sample. A missing login, or a login without limits,
+removes it, because it belongs to another login.
+
+**The files.** `<data>/capacity/<provider>.json` has only the fields above. A
+reader needs no lock. The locks and the last values of each Claude Code session
+are in `<data>/capacity-work`, because read access is sufficient to hold a lock.
+The write of these last values waits for the disk, and it comes before the write of
+the limits: old values with new limits could make an old sample look new. The write of
+the limits does not wait. After a power loss, the file can be damaged. It then counts
+as no record, and the provider gives the values again.
+The files have mode 600. No file, log or error has an email, an account id, a
+credit or a text of a provider, except the id and the name of a limit.
+
+**In a sandbox.** An agent in the sandbox (8.13) cannot read `<data>`, and it
+cannot write there. `refresh` then gives an error, and `snapshot` gives
+`cache_unreadable` or `no_data`. No sandbox rule opens `<data>/capacity` yet.
+
+**Limits.** Nobody can tell from the status line that the login changed. An older
+window can then stay until its reset. No source gives limits of one Claude model.
+
+**Checked versions.** codex-cli 0.180.0: the JSON schema that it writes itself,
+the handshake, and the answers without a login (`account` is `null`, and the read
+of the limits gives an error). Claude Code: only its documentation, December 2026.
+Nobody checked these facts with a real login yet: the answer of Codex, and if the
+status line of `--settings` runs in place of the one of the user.
+`scripts/capacity-check.py` checks them outside the sandbox, without a prompt.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -9340,7 +9459,9 @@ not change the panel.
 | `<data>/slots/` | The agent slots of all projects (8.33): `count.lock`, and one lock file for each start at the same time. The files are empty. | `bdm`, and each command that starts an agent. |
 | `<data>/pool/` | The slot for heavy commands of all projects (8.31): the lock files `heavy-<n>` and the limits `limits.json`. A sandboxed agent can only read them. | `bdm`, `bdm start`, `bdm heavy`, `bdm run-checks`. |
 | `<data>/usage/` | The usage counts of the operator for all projects (8.34): `usage.json`, its backup `usage.json.backup` with the days before, the lock file `usage.lock`, and `usage.json.damaged` after a damaged file. Only with `usage.enabled = true`. The mode of the directory is 700. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm`. |
-| `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
+| `<data>/capacity/<provider>.json` | The last usage limits of one provider (8.35). The mode is 600. | `bdm status-line`, `bdm`. |
+| `<data>/capacity-work/` | The locks of these files, the last status line values of the Claude Code sessions, and the empty working directory of the Codex probe (8.35). | `bdm status-line`, `bdm`. |
+| `<data>/sessions/<name>/settings.json` | The Claude Code hook settings and the status line command (8.35) of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
 | `<data>/sessions/<name>/plugin/` | The Claude Code plugin `bdm` of a project session, with the skill `harvest` (8.12). Each start and each resume writes the files again. | `bdm`. |
 | `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed or a wrapped session (8.18): the argv, the variables and the names that pass (8.13). | `bdm`. |
 | `<data>/sessions/<name>/result/result.md` | The result file of a helper session (8.20). `bdm result` prints it. Each start removes the old `result` directory, and a start with an owner makes it again. The sandbox of a helper session can write this directory (8.13). For a validation session (8.21), the directory has `checks-request.json` and `checks.json` in place of the result file. | The agent of the session. `bdm` writes `checks-request.json`. |
@@ -9685,10 +9806,13 @@ escape applies to the system prompt of a project session.
 | Unit | The resources (8.32): an unlimited leaf below a limited parent, nested limits, the use of other processes, a normal VM, no usable cgroups, missing pressure files, new counters, a system without `/proc`, and the JSON and the text. | A file tree in place of `/proc` and `/sys`, and snapshots. |
 | Integration | `bdm resources` (8.32, `crates/beadmux/tests/resources.rs`): a live sample without a workspace, a `PATH` and a write, and the same missing values in the two forms. | The binary reads the machine that runs the tests. On macOS, the memory must be unavailable. |
 | Integration | `bdm beads` (`crates/beadmux/tests/beads.rs`): the counts as text and as JSON without tmux on the `PATH`, no beads, and a failure of `bd`. | A fake `bd` that records its calls. |
+| Unit | The usage limits (8.35): both formats, shared limits, missing windows, the reset, old samples, sessions at the same time, the status line of the user, the messages of the probe, logins without limits, a time limit, too much output and a missing program. | Cleaned fixtures in `tests/fixtures/capacity/`, temporary directories and fake app servers. |
+| Integration | `bdm status-line` (8.35, `crates/beadmux/tests/status_line.rs`): the input, the output and the exit code of the command of the user, also when the record fails. | The binary with small shell commands. |
+| Integration | The start of a session with and without the recorder of the usage limits (8.35, `crates/beadmux-core/tests/capacity.rs`). | A fake `tmux` that keeps its sessions in files. |
 | Unit | `bdm-bridge` (18): the targets, the counts, the resources, the checks of the overview, the keys and the screen. | A fake `Transport` with the tokio clock paused, and snapshots. |
 | Integration | `bdm-bridge` (18): both transports, and the binary in a pseudoterminal from an unrelated directory, with healthy targets next to unavailable ones. | A fake `orb` and a fake `ssh` that run the command in a temporary guest with a fake `bdm`. Stubs of `bdm`, `bd`, `git`, `gh`, `tmux`, the agent CLIs and `sh` on the `PATH` of the host record each run, and no run is permitted. The live checks are in `docs/bridge.md`. |
 
-The tests never start the real `claude`, `vercel`, `orb` or `ssh`, and never
+The tests never start the real `claude`, `codex`, `vercel`, `orb` or `ssh`, and never
 show a real desktop notification. The tests of the conversation history
 never read a real conversation file.
 

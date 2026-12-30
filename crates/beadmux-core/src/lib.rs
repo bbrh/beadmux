@@ -7,13 +7,15 @@
 //! branches, the list of the open pull requests, the heads of the merged
 //! pull requests, the delegated runs, the queue of the beads to start next,
 //! the agent slots of the machine, the slot for heavy commands, the free
-//! memory, the resources of the machine, the deployment model, the Vercel
-//! source of the deployments and the local usage counts of the features.
+//! memory, the resources of the machine, the usage limits of the agent
+//! providers, the deployment model, the Vercel source of the deployments and
+//! the local usage counts of the features.
 //!
 //! This crate has no terminal UI dependency.
 
 pub mod activity;
 pub mod agent;
+pub mod capacity;
 pub mod config;
 pub mod config_lock;
 pub mod decisions;

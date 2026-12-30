@@ -321,6 +321,9 @@ conversation of the agent continues.
   sandbox. When a command there runs a script of the repository, the agent
   can change that script in its worktree, and the next hook runs the
   changed script on the host.
+- `bdm status-line` runs outside the sandbox as the hooks do, and then runs
+  your status line command (see [agents.md](agents.md#the-usage-limits)). A
+  sandboxed agent cannot read or write the usage limits that it records.
 - An MCP server of `--mcp-config` in `agents.claude.args` runs outside the
   sandbox. Give `--mcp-config` an absolute path to a file that the agent
   cannot write. A relative path points into the worktree.

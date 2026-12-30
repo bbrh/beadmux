@@ -92,3 +92,32 @@
   status change can take up to one second longer. Before Codex submits the
   start prompt, its pane looks idle. `bdm` then shows `starting`, for at most
   5 minutes.
+
+## The usage limits
+
+`bdm` records how much of the usage limits of Claude Code and Codex is used. It
+sends no prompt for this, and it stores no account data. No command shows the
+values yet.
+
+- **Claude Code** gives its limits to its status line command. Thus each Claude
+  Code session of `bdm` gets the command `bdm status-line`. It records the limits
+  and then runs your own status line command, so your status line stays. `bdm`
+  does not change your settings.
+  - Claude Code gives limits only for a Pro, Max or Ultra plan, or behind a
+    gateway with a spend limit, and only after the first answer in a session.
+    With an API key, there are none.
+  - Without a status line of your own, the line is empty, and Claude Code hides
+    some hints, for example `? for shortcuts`.
+  - A change of your status line applies after the next resume of a session.
+  - A session with a status line in its project settings, or with a wrapper, does
+    not get the command.
+  - To turn it off, copy `crates/beadmux-core/agents/claude.toml` to
+    `<config>/agents/claude.toml` and remove the table `[capacity]`.
+- **Codex** gives its limits through `codex app-server`, only for a login with
+  ChatGPT. `bdm` uses the program of `agents.codex.command`.
+- A value is unknown after the reset of its window, until the agent gives a new
+  one. It is not zero.
+- The formats are from the documentation of Claude Code (December 2026) and from
+  the schema of codex-cli 0.180.0. Nobody checked them with a real login yet. Run
+  `scripts/capacity-check.py codex` and `scripts/capacity-check.py claude`
+  outside the sandbox. The start of the script tells what it sends and prints.

@@ -31,6 +31,7 @@ ratatui = { workspace = true }
 rustix = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
@@ -44,5 +45,4 @@ beadmux-beads = { workspace = true, features = ["fake"] }
 beadmux-core = { workspace = true, features = ["fake"] }
 insta = { workspace = true }
 rustix = { workspace = true, features = ["pty"] }
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
