@@ -1114,6 +1114,76 @@ fn the_operator_reads_and_accepts_a_proposal_of_a_plan_run() {
 }
 
 #[test]
+fn a_manual_blocker_holds_its_dependent_until_the_operator_releases_its_branch() {
+    let fx = Fixture::without_server();
+    // The runtime needs a tmux that answers, and it runs `gh`.
+    beadmux_testutil::write_executable(fx.base.join("bin/tmux"), NO_TMUX);
+    run_record(&fx, RunMode::Implement);
+    fx.bdm_ok(&["delegate", "takeover", "t-e.1"]);
+    // The operator closed the bead, and its branch has one commit.
+    let mut blocker = bead("t-e.1", "task", Some("t-e"), None);
+    blocker["status"] = json!("closed");
+    let mut dependent = bead("t-e.2", "task", Some("t-e"), None);
+    dependent["dependencies"] =
+        json!([{"issue_id": "t-e.2", "depends_on_id": "t-e.1", "type": "blocks"}]);
+    for bead in [blocker, dependent] {
+        let id = bead["id"].as_str().expect("id");
+        let file = fx.base.join(format!("bead-{id}.json"));
+        std::fs::write(file, bead.to_string()).expect("bead file");
+    }
+    git(&fx.project, &["checkout", "-q", "-b", "bead/t-e.1"]);
+    git(&fx.project, &["commit", "-q", "--allow-empty", "-m", "w"]);
+    let commit = git(&fx.project, &["rev-parse", "HEAD"]);
+    let commit = commit.trim();
+    git(&fx.project, &["checkout", "-q", "main"]);
+
+    let text_of = |gh: &str| {
+        beadmux_testutil::write_executable(fx.base.join("bin/gh"), gh);
+        let status = fx.json(&["delegate", "status", "--json"]);
+        let held = held(&status, "t-e.2");
+        assert_eq!(held["reason"], "unmerged");
+        assert_eq!(held["needs_operator"], true);
+        held["text"].as_str().expect("text").to_owned()
+    };
+    let text = text_of("#!/bin/sh\necho '[]'\n");
+    assert!(
+        text.starts_with("the branch bead/t-e.1 of the manual blocker t-e.1 has 1 commit"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("releases it with `bdm delegate release t-e.1`"),
+        "{text}"
+    );
+    let text = text_of("#!/bin/sh\necho 'HTTP 502' >&2\nexit 1\n");
+    assert!(text.contains("bdm cannot ask gh for a merge"), "{text}");
+    assert!(text.contains("HTTP 502"), "{text}");
+    // The merge is on the git host, but not in the local base.
+    let merge = "1".repeat(40);
+    let pulls = json!([{"headRefOid": commit, "mergeCommit": {"oid": merge}}]);
+    let text = text_of(&format!("#!/bin/sh\necho '{pulls}'\n"));
+    assert!(text.contains("merged on the git host"), "{text}");
+    assert!(text.contains("`git pull`"), "{text}");
+    let report = fx.bdm_ok(&["delegate", "status"]);
+    assert!(report.contains(&format!("  t-e.2: {text}\n")), "{report}");
+
+    // Only the operator releases a branch, and only of a bead that is manual.
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "release", "t-e.1"]);
+    assert_refused(&output, "only the operator can release a branch");
+    let output = fx.bdm(&["delegate", "release", "t-e.2"]);
+    assert_refused(&output, "the delegated run has no entry for the bead t-e.2");
+    let released = fx.bdm_ok(&["delegate", "release", "t-e.1"]);
+    assert!(
+        released.starts_with(&format!(
+            "The branch of the bead t-e.1 is released at the commit {commit}."
+        )),
+        "{released}"
+    );
+    let status = fx.json(&["delegate", "status", "--json"]);
+    assert_eq!(status["can_start"][0]["bead"], "t-e.2");
+    assert!(fx.writes().is_empty());
+}
+
+#[test]
 fn the_operator_takes_a_bead_over_and_ends_an_implement_run() {
     let fx = Fixture::without_server();
     let id = run_record(&fx, RunMode::Implement);
@@ -1162,15 +1232,6 @@ fn the_operator_takes_a_bead_over_and_ends_an_implement_run() {
     let expected = "The bead t-e.2 is now yours. The run does not touch it again.\n\
                     The run started no worker on it.\n";
     assert_eq!(taken, expected);
-    // Only the operator releases a bead, and only a bead that is manual.
-    let output = fx.bdm_from(COORDINATOR, &["delegate", "release", "t-e.2"]);
-    assert_refused(&output, "only the operator can release a bead");
-    let output = fx.bdm(&["delegate", "release", "t-e.1"]);
-    assert_refused(&output, "the delegated run has no entry for the bead t-e.1");
-    let released = fx.bdm_ok(&["delegate", "release", "t-e.2"]);
-    let expected =
-        "The bead t-e.2 is released. Its branch does not hold the beads that depend on it.\n";
-    assert_eq!(released, expected);
     let status = fx.json(&["delegate", "status", "--json"]);
     assert_eq!(status["beads"][0]["bead"], "t-e.2");
     assert_eq!(status["beads"][0]["state"], "manual");

@@ -73,7 +73,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use beadmux_beads::BeadsClient;
 use beadmux_tmux::{
@@ -105,12 +105,11 @@ use crate::agent::sandbox::{
     BdServer, SandboxInput, SandboxRules, home_dir, program_read_paths, socket_paths,
 };
 use crate::agent::title::custom_name;
-use crate::config::PrScope;
 use crate::delegate::deliver::{CheckRequest, proposal_branch};
 use crate::error::{CoreError, io_err};
 use crate::expected::{self, PathState, Permitted, SessionPaths};
 use crate::fsutil::blocking;
-use crate::merged::MergedHeads;
+use crate::merged::{MergeCommits, MergedHeads};
 use crate::paths::{canonical_path, workspace_hash};
 use crate::promote::SessionPromotion;
 use crate::promoter::{self, BeadFacts, Evaluator, Place, Release, Report, Work};
@@ -607,6 +606,8 @@ struct Inner {
     gh: SystemRunner,
     /// The heads of the merged pull requests for the worktree checks.
     merged: MergedHeads,
+    /// The merge commits of the branch heads of manual beads (8.21).
+    merge_commits: MergeCommits,
     /// The home directory, for the read rules of the sandbox.
     home: Option<PathBuf>,
 }
@@ -711,6 +712,7 @@ impl Runtime {
                 root_state,
                 gh,
                 merged: MergedHeads::default(),
+                merge_commits: MergeCommits::default(),
                 home: home_dir(),
             }),
         };
@@ -815,27 +817,21 @@ impl Runtime {
         .await
     }
 
-    /// The heads of the pull requests that were merged into the base branch
-    /// `base`, else into the setting `agent.base_branch`. `gh` runs at most
-    /// once in [`crate::merged::MERGED_INTERVAL`]. The setting
-    /// `ui.pull_requests = "off"` runs no `gh` and gives no head. An error also
-    /// gives no head.
-    pub async fn merged_heads(&self, base: Option<&str>) -> Vec<String> {
-        let (inner, root) = (&self.inner, &self.inner.options.project_root);
-        if inner.config.ui.pull_requests == PrScope::Off {
-            return Vec::new();
-        }
-        let base = base.or(inner.config.agent.base_branch.as_deref());
-        match worktree::base_branch(root, base).await {
-            Ok(base) => {
-                let merged = inner.merged.get(&inner.gh, root, &base, Instant::now());
-                merged.await.heads
-            }
-            Err(error) => {
-                tracing::debug!(%error, "merged pull requests not checked");
-                Vec::new()
-            }
-        }
+    /// The merge commits of the merged pull requests from `branch` with the
+    /// head `head` ([`crate::merged::merge_commits`]). `gh` runs at most once
+    /// in [`crate::merged::MERGED_INTERVAL`] for one head.
+    pub(crate) async fn merge_commits(
+        &self,
+        branch: &str,
+        head: &str,
+    ) -> std::result::Result<Vec<String>, String> {
+        let inner = &self.inner;
+        let (root, scope) = (&inner.options.project_root, inner.config.ui.pull_requests);
+        let now = std::time::Instant::now();
+        inner
+            .merge_commits
+            .get(&inner.gh, root, scope, (branch, head), now)
+            .await
     }
 
     /// Starts an agent on a bead. `size` is the pane size (columns, rows).

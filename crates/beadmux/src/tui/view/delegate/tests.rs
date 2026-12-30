@@ -1,7 +1,9 @@
 use beadmux_core::decisions::State;
-use beadmux_core::delegate::RunStatus;
 use beadmux_core::delegate::deliver::{
     CheckResult, Finding, FindingState, ProposalDecision, PullRequestRef, Severity,
+};
+use beadmux_core::delegate::{
+    HoldReason, HostMerge, ManualBlocker, RunStatus, UnmergedBranch, UnmergedWork,
 };
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
@@ -111,6 +113,29 @@ fn a_run_with_independent_held_and_verified_beads() {
     // The question before the end of the run.
     press(&mut app, 'H');
     assert_snapshot!("implement_run_handoff_question", draw(&app));
+}
+
+#[test]
+fn a_run_with_a_bead_that_an_unmerged_manual_blocker_holds() {
+    let mut status = implement_status();
+    status.selection.held.truncate(1);
+    status.selection.held[0].reason = HoldReason::Unmerged {
+        by: vec![UnmergedBranch {
+            blocker: ManualBlocker {
+                bead: "bdtest-hkd.7".to_owned(),
+                branch: "bead/bdtest-hkd.7".to_owned(),
+                released: None,
+            },
+            work: UnmergedWork::Commits {
+                count: 2,
+                base: "the base branch main".to_owned(),
+                host: HostMerge::NotInBase,
+            },
+        }],
+    };
+    let mut app = loaded(120, 44);
+    open(&mut app, "bdtest-hkd.2", Some(status));
+    assert_snapshot!("implement_run_unmerged_blocker", draw(&app));
 }
 
 #[test]

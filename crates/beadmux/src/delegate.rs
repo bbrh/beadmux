@@ -28,14 +28,15 @@ use beadmux_core::delegate::deliver::{
     proposal_branch, publish_hooks, publish_remotes, reject, verified_beads,
 };
 use beadmux_core::delegate::{
-    AdoptRequest, ApplyPlan, ApplyReport, BeadState, Checks, DelegateError, GitFacts, GitQuery,
-    Launched, MAX_SCOPE_BEADS, ManualBlockers, NewRun, Prerequisite, RestartError, RestartRequest,
-    ResultState, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunState, RunStatus, RunStore,
-    SeenSession, SessionFacts, SessionIdentity, StartPoint, StartPointError, StepCaller, Steps,
-    UnmergedBranch, VerifyReport, WorkerHost, WorkerOutcome, WorkerRequest, all_unknown, apply,
-    check_adopted_start, check_goal, check_plan_mode, check_worker_start, default_goal,
-    first_prompt, handoff, one_line, pause, prepare_start_point, preview, read_git_facts,
-    read_proposal, resume, scope_beads, scope_text, unmerged_branches, write_brief,
+    AdoptRequest, ApplyPlan, ApplyReport, BeadState, BranchRelease, Checks, DelegateError,
+    GitFacts, GitQuery, Launched, MAX_SCOPE_BEADS, ManualBlockers, NewRun, Prerequisite,
+    RestartError, RestartRequest, ResultState, RunAgent, RunLimits, RunMode, RunRecord, RunScope,
+    RunState, RunStatus, RunStore, SeenSession, SessionFacts, SessionIdentity, StartPoint,
+    StartPointError, StepCaller, Steps, UnmergedBranch, VerifyReport, WorkerHost, WorkerOutcome,
+    WorkerRequest, all_unknown, apply, check_adopted_start, check_goal, check_plan_mode,
+    check_worker_start, default_goal, first_prompt, handoff, one_line, pause, prepare_start_point,
+    preview, read_git_facts, read_proposal, resume, scope_beads, scope_text, unmerged_branches,
+    write_brief,
 };
 use beadmux_core::paths::{CHECK_REPORT_FILE_NAME, RESULT_FILE_NAME};
 use beadmux_core::promote::{PromoteConfig, StartValues};
@@ -1328,12 +1329,11 @@ impl<'a> Delegation<'a> {
         Ok(steps.takeover(&run.id, bead, Utc::now()).await?)
     }
 
-    /// Releases the manual bead `bead` of the run of the project: its branch
-    /// does not hold the beads that depend on it. Only the operator can do
-    /// this.
-    pub async fn release(&self, bead: &str) -> anyhow::Result<RunRecord> {
+    /// Releases the branch of the manual bead `bead` of the run of the project
+    /// at its present head ([`Steps::release`]). Only the operator can do this.
+    pub async fn release(&self, bead: &str) -> anyhow::Result<BranchRelease> {
         let (store, run) = self.open_run().await?;
-        let caller = self.require_operator(&run, "release a bead").await?;
+        let caller = self.require_operator(&run, "release a branch").await?;
         let host = self.host((0, 0));
         let steps = self.steps(&store, &host, &caller);
         Ok(steps.release(&run.id, bead, Utc::now()).await?)
@@ -1927,13 +1927,7 @@ impl WorkerHost for RuntimeHost<'_> {
             Err(error) => return all_unknown(manual, &error),
         };
         let base = values.promotion.as_ref().map(|p| p.base.as_str());
-        let merged = async {
-            match self.runtime {
-                Some(runtime) => runtime.merged_heads(base).await,
-                None => Vec::new(),
-            }
-        };
-        unmerged_branches(self.project_root, manual, base, merged).await
+        unmerged_branches(self.project_root, manual, base, &self.runtime).await
     }
 
     async fn launch(&self, request: WorkerRequest<'_>) -> Result<Launched, String> {

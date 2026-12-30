@@ -42,17 +42,17 @@ use chrono::{DateTime, Utc};
 
 use super::caller::{StepCaller, load_for_coordinator};
 use super::deliver::DeliverPart;
-use super::git_facts::{GitFacts, GitQuery};
+use super::git_facts::{BranchFact, GitFacts, GitQuery};
 use super::handoff::one_line;
 use super::outcome::{SessionFacts, WorkerFacts, WorkerOutcome, classify};
 use super::reconcile::{Finding, SeenSession, UnknownFact, given_at};
 use super::run::{
-    Attempt, AttemptCheck, AttemptKind, AttemptPhase, BeadEntry, BeadState, CheckOutcome, RunMode,
-    RunRecord, RunState, RunStore, SessionIdentity, StepLock,
+    Attempt, AttemptCheck, AttemptKind, AttemptPhase, BeadEntry, BeadState, BranchRelease,
+    CheckOutcome, RunMode, RunRecord, RunState, RunStore, SessionIdentity, StepLock,
 };
 use super::select::{
     Held, HoldReason, ManualBlockers, Prerequisite, SelectInput, Selection, Start, UnmergedBranch,
-    manual_blockers, scope_beads, select,
+    manual_blockers, manual_branch, scope_beads, select,
 };
 use super::start_point::{StartPoint, StartPointError};
 use super::{DelegateError, Result};
@@ -649,12 +649,13 @@ impl<H: WorkerHost> Steps<'_, H> {
             .await
     }
 
-    /// Releases the bead `bead` of the run `id` that the operator took over:
-    /// its branch does not hold the beads that depend on it. A bead that is
-    /// not manual gives [`DelegateError::WrongState`]. A second release changes
-    /// nothing. Only the operator can do this.
-    pub async fn release(&self, id: &str, bead: &str, now: DateTime<Utc>) -> Result<RunRecord> {
-        let (_steps, run) = self.begin_operator(id, "release a bead").await?;
+    /// Releases the branch of the bead `bead` of the run `id` that the
+    /// operator took over: its present head does not hold the beads that depend
+    /// on it. The record keeps this head, so a later commit holds again. A bead
+    /// that is not manual gives [`DelegateError::WrongState`]. A second release
+    /// of the same head changes nothing. Only the operator can do this.
+    pub async fn release(&self, id: &str, bead: &str, now: DateTime<Utc>) -> Result<BranchRelease> {
+        let (_steps, run) = self.begin_operator(id, "release a branch").await?;
         check_implement(&run)?;
         check_not_ended(&run)?;
         let entry = run.beads.get(bead).ok_or_else(|| DelegateError::NotInRun {
@@ -667,12 +668,30 @@ impl<H: WorkerHost> Steps<'_, H> {
                 step: "release",
             });
         }
-        if entry.released_at.is_some() {
-            return Ok(run);
+        let branch = manual_branch(bead, entry);
+        let query = GitQuery {
+            branch: Some(branch.clone()),
+            ..GitQuery::default()
+        };
+        let facts = self.host.git_facts(&[query]).await.into_iter().next();
+        let commit = match facts.map(|facts| facts.branch) {
+            Some(BranchFact::Head { commit, .. }) => commit,
+            Some(BranchFact::Missing) => {
+                return Err(DelegateError::NothingToRelease {
+                    bead: bead.to_owned(),
+                    branch,
+                });
+            }
+            _ => return Err(DelegateError::UnreadableBranch(branch)),
+        };
+        if let Some(released) = entry.released.as_ref().filter(|r| r.commit == commit) {
+            return Ok(released.clone());
         }
-        self.change_entry(id, bead, now, move |entry| entry.released_at = Some(now))
+        let release = BranchRelease { commit, at: now };
+        let stored = release.clone();
+        self.change_entry(id, bead, now, move |entry| entry.released = Some(stored))
             .await?;
-        self.store.load_async(id).await
+        Ok(release)
     }
 
     /// The run `id` with the current state of its work. This step changes

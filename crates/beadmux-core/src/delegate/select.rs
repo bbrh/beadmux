@@ -33,7 +33,7 @@ use std::fmt;
 
 use beadmux_beads::{Bead, BeadStatus, DepKind};
 
-use super::run::{BeadState, RunMode, RunRecord, RunScope, RunState};
+use super::run::{BeadEntry, BeadState, RunMode, RunRecord, RunScope, RunState};
 use crate::worktree::default_branch;
 
 /// The start of a label that names an area of the project, for example
@@ -62,8 +62,7 @@ pub struct SelectInput<'a> {
     pub unmerged: &'a BTreeMap<String, Vec<UnmergedBranch>>,
 }
 
-/// A bead with closed blockers that the operator took over and did not
-/// release.
+/// A bead with closed blockers that the operator took over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManualBlockers {
     /// The id of the bead that depends on the blockers.
@@ -81,6 +80,9 @@ pub struct ManualBlocker {
     pub bead: String,
     /// Its session branch. The repository possibly does not have it.
     pub branch: String,
+    /// The head of the branch that the operator released
+    /// ([`super::run::BranchRelease`]).
+    pub released: Option<String>,
 }
 
 /// The branch of a manual blocker with work that the worker of a dependent
@@ -93,6 +95,19 @@ pub struct UnmergedBranch {
     pub work: UnmergedWork,
 }
 
+/// What the git host knows about the head of a branch whose commits are not in
+/// the base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostMerge {
+    /// No merged pull request has this head.
+    NotMerged,
+    /// A pull request with this head is merged, but the base does not have the
+    /// merge. The worker would start without the commits.
+    NotInBase,
+    /// `bdm` cannot ask the git host. The text gives the reason.
+    Unknown(String),
+}
+
 /// The work on the branch of a manual blocker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnmergedWork {
@@ -102,6 +117,8 @@ pub enum UnmergedWork {
         count: u32,
         /// The base as a text, for example `the base branch main`.
         base: String,
+        /// What the git host knows about the branch head.
+        host: HostMerge,
     },
     /// `bdm` cannot compare the branch with the base. The text gives the
     /// reason.
@@ -110,24 +127,43 @@ pub enum UnmergedWork {
 
 impl fmt::Display for UnmergedBranch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let ManualBlocker { bead, branch } = &self.blocker;
-        write!(f, "the operator took the blocker {bead} over, and ")?;
-        match &self.work {
-            UnmergedWork::Commits { count: 1, base } => {
-                write!(f, "its branch {branch} has 1 commit that is not in {base}")?;
-            }
-            UnmergedWork::Commits { count, base } => write!(
-                f,
-                "its branch {branch} has {count} commits that are not in {base}"
-            )?,
+        let ManualBlocker { bead, branch, .. } = &self.blocker;
+        let release = format!("`bdm delegate release {bead}`");
+        let (count, base, host) = match &self.work {
+            UnmergedWork::Commits { count, base, host } => (count, base, host),
             UnmergedWork::Unknown(reason) => {
-                write!(f, "bdm cannot examine its branch {branch}: {reason}")?;
+                return write!(
+                    f,
+                    "bdm cannot compare the branch {branch} of the manual blocker {bead} with the \
+                     base: {reason}. The operator corrects this, or releases the branch with \
+                     {release}"
+                );
             }
+        };
+        let commits = match count {
+            1 => "1 commit that is".to_owned(),
+            count => format!("{count} commits that are"),
+        };
+        write!(
+            f,
+            "the branch {branch} of the manual blocker {bead} has {commits} not in {base}. "
+        )?;
+        if *host == HostMerge::NotInBase {
+            return write!(
+                f,
+                "Its pull request is merged on the git host, but the local repository does not \
+                 have the merge there. The operator updates {base}, for example with `git pull`, \
+                 or releases the branch with {release}"
+            );
         }
         write!(
             f,
-            ". The operator integrates the branch or runs `bdm delegate release {bead}`"
-        )
+            "The operator integrates the branch, or releases it with {release}"
+        )?;
+        if let HostMerge::Unknown(reason) = host {
+            write!(f, ". bdm cannot ask gh for a merge: {reason}")?;
+        }
+        Ok(())
     }
 }
 
@@ -487,13 +523,10 @@ pub fn manual_blockers(input: &SelectInput<'_>) -> Vec<ManualBlockers> {
             let manual: Vec<ManualBlocker> = blockers(bead)
                 .filter_map(|blocker| {
                     let entry = run.beads.get(blocker)?;
-                    let holds = entry.state == BeadState::Manual && entry.released_at.is_none();
-                    holds.then(|| ManualBlocker {
+                    (entry.state == BeadState::Manual).then(|| ManualBlocker {
                         bead: blocker.to_owned(),
-                        branch: entry
-                            .branch
-                            .clone()
-                            .unwrap_or_else(|| default_branch(blocker)),
+                        branch: manual_branch(blocker, entry),
+                        released: entry.released.as_ref().map(|r| r.commit.clone()),
                     })
                 })
                 .collect();
@@ -504,6 +537,13 @@ pub fn manual_blockers(input: &SelectInput<'_>) -> Vec<ManualBlockers> {
             })
         })
         .collect()
+}
+
+/// The session branch of the manual bead `bead` with the entry `entry`. The
+/// operator can work on a bead that the run did not start.
+pub(super) fn manual_branch(bead: &str, entry: &BeadEntry) -> String {
+    let branch = entry.branch.clone();
+    branch.unwrap_or_else(|| default_branch(bead))
 }
 
 /// The areas of the beads in the state `running`: the area and the bead that
@@ -652,7 +692,7 @@ mod tests {
     use chrono::{DateTime, TimeZone, Utc};
 
     use super::*;
-    use crate::delegate::run::{BeadEntry, RUN_VERSION, RunAgent, RunLimits};
+    use crate::delegate::run::{BranchRelease, RUN_VERSION, RunAgent, RunLimits};
 
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 20, 10, 0, 0).unwrap()
@@ -904,10 +944,12 @@ mod tests {
             blocker: ManualBlocker {
                 bead: bead.to_owned(),
                 branch: format!("bead/{bead}"),
+                released: None,
             },
             work: UnmergedWork::Commits {
                 count,
                 base: "the base branch main".to_owned(),
+                host: HostMerge::NotMerged,
             },
         }
     }
@@ -952,9 +994,27 @@ mod tests {
         assert!(held.needs_operator());
         assert_eq!(
             held.to_string(),
-            "the operator took the blocker x.1 over, and its branch bead/x.1 has 2 commits that \
-             are not in the base branch main. The operator integrates the branch or runs `bdm \
-             delegate release x.1`"
+            "the branch bead/x.1 of the manual blocker x.1 has 2 commits that are not in the base \
+             branch main. The operator integrates the branch, or releases it with `bdm delegate \
+             release x.1`"
+        );
+        let text = |host: HostMerge| {
+            let mut branch = unmerged("x.1", 1);
+            if let UnmergedWork::Commits { host: found, .. } = &mut branch.work {
+                *found = host;
+            }
+            branch.to_string()
+        };
+        assert_eq!(
+            text(HostMerge::NotInBase),
+            "the branch bead/x.1 of the manual blocker x.1 has 1 commit that is not in the base \
+             branch main. Its pull request is merged on the git host, but the local repository \
+             does not have the merge there. The operator updates the base branch main, for \
+             example with `git pull`, or releases the branch with `bdm delegate release x.1`"
+        );
+        assert!(
+            text(HostMerge::Unknown("gh is not installed".to_owned()))
+                .ends_with("release x.1`. bdm cannot ask gh for a merge: gh is not installed")
         );
 
         // The record gives the branch of the worker.
@@ -964,8 +1024,12 @@ mod tests {
         run.state = RunState::HandedOff;
         assert_eq!(examine(&run, &beads), []);
         run.state = RunState::Active;
-        run.beads.get_mut("x.1").unwrap().released_at = Some(now());
-        assert_eq!(examine(&run, &beads), []);
+        run.beads.get_mut("x.1").unwrap().released = Some(BranchRelease {
+            commit: "0123abc".to_owned(),
+            at: now(),
+        });
+        let found = examine(&run, &beads);
+        assert_eq!(found[0].blockers[0].released.as_deref(), Some("0123abc"));
     }
 
     #[test]
