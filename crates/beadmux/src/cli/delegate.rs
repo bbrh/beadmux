@@ -1,7 +1,7 @@
 //! `bdm delegate`: the opt-in delegated runs (ARCHITECTURE 8.21).
 //!
 //! The operator starts and controls a run: `plan`, `implement`, `status`,
-//! `pause`, `resume`, `takeover`, `handoff`, `proposal` and `apply`. After a
+//! `pause`, `resume`, `takeover`, `release`, `handoff`, `proposal` and `apply`. After a
 //! crash or a reboot, `recover` shows what is left, and the operator goes on
 //! with `replace-coordinator`, `restart`, `adopt` and `settle`. The
 //! coordinator session of the run does its steps: `propose`, `dispatch`,
@@ -385,6 +385,13 @@ pub enum DelegateCommand {
         /// The bead id.
         bead: String,
     },
+    /// Release a bead that you took over. The beads that depend on it do not
+    /// wait for its branch any more. Their worktrees start without the commits
+    /// that are not in the base branch.
+    Release {
+        /// The bead id of the bead that you took over.
+        bead: String,
+    },
     /// End the run and print its report. bdm stops no session, removes no
     /// worktree, and makes no push, no pull request and no merge.
     Handoff {
@@ -623,6 +630,13 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
         }
         DelegateCommand::Settle { bead, yes } => {
             recover(&delegation, RecoveryRequest::Settle(bead), None, yes).await
+        }
+        DelegateCommand::Release { bead } => {
+            delegation.release(&bead).await?;
+            println!(
+                "The bead {bead} is released. Its branch does not hold the beads that depend on it."
+            );
+            Ok(ExitCode::SUCCESS)
         }
         DelegateCommand::Takeover { bead } => {
             let run = delegation.takeover(&bead).await?;
@@ -1810,7 +1824,12 @@ mod tests {
         usage_error(&["settle"]);
         usage_error(&["adopt"]);
         usage_error(&["replace-coordinator", "x.1"]);
+        match parse(&["release", "x.1"]).unwrap() {
+            DelegateCommand::Release { bead } => assert_eq!(bead, "x.1"),
+            other => panic!("{other:?}"),
+        }
         usage_error(&["takeover"]);
+        usage_error(&["release"]);
         usage_error(&["pause", "run-0123abcd"]);
         usage_error(&["nope"]);
         usage_error(&[]);

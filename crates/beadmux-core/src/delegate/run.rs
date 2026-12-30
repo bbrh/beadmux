@@ -455,6 +455,11 @@ pub struct BeadEntry {
     /// verify. The text can come from an agent: it is untrusted.
     #[serde(default)]
     pub note: Option<String>,
+    /// The time when the operator released the manual bead: its branch does
+    /// not hold the beads that depend on it. `None`: not released. Then the
+    /// file does not have the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_at: Option<DateTime<Utc>>,
     /// The time of the last change of the entry.
     pub updated_at: DateTime<Utc>,
 }
@@ -472,6 +477,7 @@ impl BeadEntry {
             branch: None,
             commit: None,
             note: None,
+            released_at: None,
             updated_at: now,
         }
     }

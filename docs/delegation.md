@@ -336,6 +336,7 @@ their id.
 | `live_session` | An agent session runs on the bead |
 | `blocked` | A blocker is not closed |
 | `unverified` | The run worked on a blocker and did not verify it |
+| `unmerged` | You took a blocker over, and its branch has commits that are not in the base branch. See [The hold of a dependent bead](#the-hold-of-a-dependent-bead) |
 | `not_ready` | `bd ready` does not list the bead |
 | `attempts_spent` | The bead had all attempts of the run |
 | `plan_mode`, `deliver_mode`, `run_paused`, `run_ended` | The run starts no worker now |
@@ -1309,9 +1310,9 @@ In the Delegate window, select the bead in the tree first, then press `O` and
 - The session, the worktree, the branch and the claim stay. A live worker
   continues to work until you stop it.
 - The bead uses no worker slot of the run after the takeover.
-- A bead that depends on it can start when you close the bead. Its worktree has
-  your commits only when they are in the base branch. Integrate your branch
-  before you close the bead.
+- A bead that depends on it can start when you close the bead and your commits
+  are in the base branch. See
+  [The hold of a dependent bead](#the-hold-of-a-dependent-bead).
 
 To continue by hand:
 
@@ -1322,6 +1323,38 @@ To continue by hand:
 2. Commit the work on its branch, and examine it.
 3. Integrate the branch, for example with `u` or `bdm pr <session>`.
 4. Close the bead: `bd close <bead>`.
+
+#### The hold of a dependent bead
+
+The run did not verify your work, so a dependent worker does not start from your
+branch. Thus, after you close the bead, `bdm` compares its branch with the base
+branch of the dependent bead. When the branch has commits that are not there, the
+dependent bead stays free and has the hold reason `unmerged`. The status shows the
+branch and the number of commits. The hold ends when one of these is true:
+
+- The commits are in the local base branch, for example after a merge and a pull.
+- `gh` reports a pull request into the base branch as merged, and its head has
+  the commits. This also finds a squash merge and a rebase merge. `bdm` asks `gh`
+  only when git finds commits, and not with `ui.pull_requests = "off"`.
+- The branch does not exist, or it has no commits of its own.
+- You release the bead:
+
+```sh
+bdm delegate release app-32
+```
+
+The release is necessary, for example, after a local squash merge, or when the
+dependent bead does not need your commits. It stays in the run record, also for
+later commits on the branch. Only you can release a bead, not the coordinator. The
+bead stays `manual`.
+
+- **Pull after a merge on the git host.** A merged pull request ends the hold, also
+  when your local base branch does not have the merge. The worktree starts at the
+  local base branch. Thus pull first, or the worker does not have your commits.
+- `bdm` does not see changes that are not committed, and it does not see work on a
+  branch that you removed or on another branch than the session branch.
+- When `bdm` cannot read the branch or the base branch, the hold stays and shows the
+  reason.
 
 **A takeover or a handoff.** Take a bead over before the end of the run when the
 other beads must continue in the run. End the run when you want all beads. After

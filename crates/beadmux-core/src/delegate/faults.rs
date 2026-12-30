@@ -16,6 +16,7 @@ use super::fixture::{BEAD, CLAIMANT, COORDINATOR, Point, Stop, WORKER, World, gi
 use super::outcome::WorkerOutcome;
 use super::reconcile::{Action, CoordinatorFinding, Finding, InterruptedWorker, VerifiedChange};
 use super::run::{AttemptPhase, BeadEntry, BeadState, RunStore, SessionIdentity};
+use super::select::{HoldReason, ManualBlocker, UnmergedBranch, UnmergedWork};
 use super::{DelegateError, Result, RunState};
 use crate::session::model::AgentStatus;
 
@@ -1232,38 +1233,137 @@ async fn taken_over_with_a_commit() -> (Test, String) {
     (test, commit)
 }
 
-// This is the behavior of today. The operator decides in bdd-131 if a bead
-// must wait for the branch of a manual blocker.
+/// The branches that hold `x-3` in `report`.
+fn unmerged(report: &DispatchReport) -> &[UnmergedBranch] {
+    let held = report.held.iter().find(|held| held.bead == DEPENDENT);
+    match held.map(|held| &held.reason) {
+        Some(HoldReason::Unmerged { by }) => by,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The hold of `x-3` by `count` commits on the branch of `x-1`.
+fn hold_of(count: u32) -> [UnmergedBranch; 1] {
+    [UnmergedBranch {
+        blocker: ManualBlocker {
+            bead: BEAD.to_owned(),
+            branch: "bead/x-1".to_owned(),
+        },
+        work: UnmergedWork::Commits {
+            count,
+            base: "HEAD of the project root".to_owned(),
+        },
+    }]
+}
+
 #[tokio::test]
-async fn a_closed_manual_blocker_that_is_not_in_the_base_does_not_hold_its_dependent() {
-    let (test, commit) = taken_over_with_a_commit().await;
+async fn an_unmerged_manual_blocker_holds_its_dependent_until_the_release() {
+    let (mut test, commit) = taken_over_with_a_commit().await;
     let base = git(&test.host.repo, &["rev-parse", "main"]);
     test.close(BEAD).await;
+    for _ in 0..2 {
+        let report = test.dispatch().await;
+        assert!(report.started.is_empty());
+        assert_eq!(unmerged(&report), hold_of(2));
+        // The hold comes before the claim, so the bead stays free.
+        assert!(is_free(&test.bead_of(DEPENDENT).await));
+        assert!(!test.record().beads.contains_key(DEPENDENT));
+        test.reopen();
+    }
 
-    let report = test.dispatch().await;
-    assert_eq!(started(&report), [DEPENDENT]);
-    // The worker starts at the base, and the work of the blocker is not there.
+    let (id, now) = (test.id.clone(), test.host.now());
+    let released = test.operator().release(&id, BEAD, now).await.unwrap();
+    assert_eq!(released.beads[BEAD].released_at, Some(now));
+    // A second release changes nothing, and the release stays.
+    test.reopen();
+    let later = test.host.now();
+    let again = test.operator().release(&id, BEAD, later).await.unwrap();
+    assert_eq!(again, released);
+    test.is_done(BEAD);
+
+    assert_eq!(started(&test.dispatch().await), [DEPENDENT]);
     assert_eq!(test.head(DEPENDENT), base);
-    let tree = test.tree_of(DEPENDENT);
-    assert!(!tree.join("worker.txt").exists());
-    assert!(!tree.join("operator.txt").exists());
-    // The branch of the blocker still has the work, and the record of the run
-    // still has the name of the branch, but no commit.
     assert_eq!(test.head(BEAD), commit);
-    let entry = test.entry();
-    assert_eq!(entry.branch.as_deref(), Some("bead/x-1"));
-    assert_eq!(entry.commit, None);
     test.check().await;
 }
 
 #[tokio::test]
-async fn a_dependent_bead_has_the_commits_of_a_manual_blocker_that_is_in_the_base() {
+async fn a_manual_blocker_in_the_base_holds_nothing() {
     let (test, commit) = taken_over_with_a_commit().await;
-    git(&test.host.repo, &["merge", "-q", "--ff-only", "bead/x-1"]);
     test.close(BEAD).await;
+    assert_eq!(unmerged(&test.dispatch().await), hold_of(2));
 
+    git(&test.host.repo, &["merge", "-q", "--ff-only", "bead/x-1"]);
     assert_eq!(started(&test.dispatch().await), [DEPENDENT]);
     assert_eq!(test.head(DEPENDENT), commit);
     assert!(test.tree_of(DEPENDENT).join("operator.txt").exists());
     test.check().await;
+}
+
+#[tokio::test]
+async fn a_squash_merge_ends_the_hold_when_the_git_host_knows_the_head() {
+    let (mut test, commit) = taken_over_with_a_commit().await;
+    test.close(BEAD).await;
+    let repo = test.host.repo.clone();
+    git(&repo, &["merge", "-q", "--squash", "bead/x-1"]);
+    git(&repo, &["commit", "-q", "-m", "squash"]);
+    // git alone does not see the squash merge. A head that the repository does
+    // not have changes nothing.
+    *test.host.merged.lock().unwrap() = vec!["1".repeat(40)];
+    assert_eq!(unmerged(&test.dispatch().await), hold_of(2));
+
+    // A commit after the merged head is not merged.
+    *test.host.merged.lock().unwrap() = vec![commit];
+    let last = test.commit(BEAD, "late.txt");
+    assert_eq!(unmerged(&test.dispatch().await), hold_of(1));
+
+    *test.host.merged.lock().unwrap() = vec![last];
+    assert_eq!(started(&test.dispatch().await), [DEPENDENT]);
+    assert!(test.tree_of(DEPENDENT).join("operator.txt").exists());
+    test.check().await;
+}
+
+#[tokio::test]
+async fn a_manual_blocker_without_a_branch_or_without_commits_holds_nothing() {
+    // The run started no worker, so no branch exists.
+    let mut test = Test::new(3, 2).await;
+    test.take_over(BEAD).await;
+    test.close(BEAD).await;
+    assert_eq!(started(&test.dispatch().await), [SECOND, DEPENDENT]);
+
+    // The branch has no commit of its own.
+    let mut test = Test::new(3, 2).await;
+    test.dispatch().await;
+    test.take_over(BEAD).await;
+    test.close(BEAD).await;
+    assert_eq!(started(&test.dispatch().await), [DEPENDENT]);
+
+    // The operator removed the worktree and the branch.
+    let mut test = Test::new(3, 2).await;
+    test.dispatch().await;
+    test.take_over(BEAD).await;
+    let tree = test.tree_of(BEAD);
+    git(&tree, &["commit", "-q", "--allow-empty", "-m", "work"]);
+    test.close(BEAD).await;
+    assert_eq!(unmerged(&test.dispatch().await), hold_of(1));
+    let path = tree.to_str().unwrap();
+    git(&test.host.repo, &["worktree", "remove", "--force", path]);
+    git(&test.host.repo, &["branch", "-q", "-D", "bead/x-1"]);
+    assert_eq!(started(&test.dispatch().await), [DEPENDENT]);
+}
+
+#[tokio::test]
+async fn only_the_operator_releases_and_only_a_manual_bead() {
+    let mut test = Test::with_worker(2).await;
+    let (id, now) = (test.id.clone(), test.host.now());
+    let refused = test.operator().release(&id, BEAD, now).await;
+    assert_refused(refused, "cannot release the bead x-1");
+    let refused = test.operator().release(&id, SECOND, now).await;
+    assert!(matches!(refused, Err(DelegateError::NotInRun { .. })));
+
+    test.take_over(BEAD).await;
+    let coordinator = session(&test.record().coordinator_identity().unwrap());
+    let refused = test.steps(&coordinator).release(&id, BEAD, now).await;
+    assert!(matches!(refused, Err(DelegateError::OperatorOnly { .. })));
+    assert_eq!(test.entry().released_at, None);
 }

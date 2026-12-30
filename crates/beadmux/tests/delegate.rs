@@ -1162,6 +1162,15 @@ fn the_operator_takes_a_bead_over_and_ends_an_implement_run() {
     let expected = "The bead t-e.2 is now yours. The run does not touch it again.\n\
                     The run started no worker on it.\n";
     assert_eq!(taken, expected);
+    // Only the operator releases a bead, and only a bead that is manual.
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "release", "t-e.2"]);
+    assert_refused(&output, "only the operator can release a bead");
+    let output = fx.bdm(&["delegate", "release", "t-e.1"]);
+    assert_refused(&output, "the delegated run has no entry for the bead t-e.1");
+    let released = fx.bdm_ok(&["delegate", "release", "t-e.2"]);
+    let expected =
+        "The bead t-e.2 is released. Its branch does not hold the beads that depend on it.\n";
+    assert_eq!(released, expected);
     let status = fx.json(&["delegate", "status", "--json"]);
     assert_eq!(status["beads"][0]["bead"], "t-e.2");
     assert_eq!(status["beads"][0]["state"], "manual");

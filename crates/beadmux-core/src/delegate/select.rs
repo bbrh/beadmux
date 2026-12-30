@@ -14,13 +14,16 @@
 //! 5. A blocker of the bead is not closed.
 //! 6. The run worked on a blocker, and the blocker is not verified. A worker
 //!    closes its bead itself, so a closed blocker is not sufficient.
-//! 7. `bd ready` does not list the bead. `bd` decides the readiness.
-//! 8. The bead had all attempts of the run.
-//! 9. The run is a plan run, is paused or is ended.
-//! 10. A bead that runs, or a bead that starts before it, has the same
+//! 7. The operator took a blocker over, and its branch has commits that the
+//!    worker would not get ([`UnmergedBranch`]). The operator can release the
+//!    blocker.
+//! 8. `bd ready` does not list the bead. `bd` decides the readiness.
+//! 9. The bead had all attempts of the run.
+//! 10. The run is a plan run, is paused or is ended.
+//! 11. A bead that runs, or a bead that starts before it, has the same
 //!     `area:` label. Beads with a shared area change the same files, so
 //!     they do not run at the same time.
-//! 11. All worker slots are in use.
+//! 12. All worker slots are in use.
 //!
 //! The beads start in the order of their priority, then of their id. The
 //! functions of this module do no I/O.
@@ -31,6 +34,7 @@ use std::fmt;
 use beadmux_beads::{Bead, BeadStatus, DepKind};
 
 use super::run::{BeadState, RunMode, RunRecord, RunScope, RunState};
+use crate::worktree::default_branch;
 
 /// The start of a label that names an area of the project, for example
 /// `area:cli`. Two beads with the same area do not run at the same time.
@@ -53,6 +57,78 @@ pub struct SelectInput<'a> {
     pub live: &'a BTreeMap<String, String>,
     /// The beads that the caller asks for. Empty: all beads of the scope.
     pub wanted: &'a [String],
+    /// The branches of manual blockers that hold a bead: the id of the bead
+    /// and the branches. [`manual_blockers`] gives the beads to examine.
+    pub unmerged: &'a BTreeMap<String, Vec<UnmergedBranch>>,
+}
+
+/// A bead with closed blockers that the operator took over and did not
+/// release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualBlockers {
+    /// The id of the bead that depends on the blockers.
+    pub bead: String,
+    /// The manual blockers.
+    pub blockers: Vec<ManualBlocker>,
+    /// The verified blockers of the bead with a commit.
+    pub after: Vec<Prerequisite>,
+}
+
+/// A blocker that the operator took over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualBlocker {
+    /// The id of the blocker.
+    pub bead: String,
+    /// Its session branch. The repository possibly does not have it.
+    pub branch: String,
+}
+
+/// The branch of a manual blocker with work that the worker of a dependent
+/// bead would not get.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmergedBranch {
+    /// The manual blocker.
+    pub blocker: ManualBlocker,
+    /// What is not in the base.
+    pub work: UnmergedWork,
+}
+
+/// The work on the branch of a manual blocker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnmergedWork {
+    /// Commits that are not in the base.
+    Commits {
+        /// The number of commits.
+        count: u32,
+        /// The base as a text, for example `the base branch main`.
+        base: String,
+    },
+    /// `bdm` cannot compare the branch with the base. The text gives the
+    /// reason.
+    Unknown(String),
+}
+
+impl fmt::Display for UnmergedBranch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ManualBlocker { bead, branch } = &self.blocker;
+        write!(f, "the operator took the blocker {bead} over, and ")?;
+        match &self.work {
+            UnmergedWork::Commits { count: 1, base } => {
+                write!(f, "its branch {branch} has 1 commit that is not in {base}")?;
+            }
+            UnmergedWork::Commits { count, base } => write!(
+                f,
+                "its branch {branch} has {count} commits that are not in {base}"
+            )?,
+            UnmergedWork::Unknown(reason) => {
+                write!(f, "bdm cannot examine its branch {branch}: {reason}")?;
+            }
+        }
+        write!(
+            f,
+            ". The operator integrates the branch or runs `bdm delegate release {bead}`"
+        )
+    }
 }
 
 /// A blocker of a bead that the run verified. The worker of the bead needs
@@ -140,6 +216,12 @@ pub enum HoldReason {
         /// The ids of these blockers.
         by: Vec<String>,
     },
+    /// The operator took some blockers over, and the worker would not get the
+    /// commits of their branches.
+    Unmerged {
+        /// The branches of these blockers.
+        by: Vec<UnmergedBranch>,
+    },
     /// `bd ready` does not list the bead.
     NotReady,
     /// The bead had all attempts of the run.
@@ -187,6 +269,7 @@ impl HoldReason {
             Self::LiveSession { .. } => "live_session",
             Self::Blocked { .. } => "blocked",
             Self::Unverified { .. } => "unverified",
+            Self::Unmerged { .. } => "unmerged",
             Self::NotReady => "not_ready",
             Self::AttemptsSpent { .. } => "attempts_spent",
             Self::PlanMode => "plan_mode",
@@ -202,7 +285,7 @@ impl HoldReason {
     pub fn needs_operator(&self) -> bool {
         matches!(
             self,
-            Self::Failed | Self::Escalated | Self::AttemptsSpent { .. }
+            Self::Failed | Self::Escalated | Self::Unmerged { .. } | Self::AttemptsSpent { .. }
         )
     }
 }
@@ -234,6 +317,10 @@ impl fmt::Display for HoldReason {
                     "the run did not verify these blockers: {}",
                     by.join(", ")
                 )
+            }
+            Self::Unmerged { by } => {
+                let texts: Vec<String> = by.iter().map(ToString::to_string).collect();
+                f.write_str(&texts.join("; "))
             }
             Self::NotReady => write!(f, "bd does not list the bead as ready"),
             Self::AttemptsSpent { attempts } => {
@@ -377,6 +464,48 @@ pub fn select(input: &SelectInput<'_>) -> Selection {
     selection
 }
 
+/// The beads that only a manual blocker can hold now, with these blockers.
+/// The caller examines the branches for [`SelectInput::unmerged`]. An ended
+/// run gives no bead, because it starts nothing.
+pub fn manual_blockers(input: &SelectInput<'_>) -> Vec<ManualBlockers> {
+    let run = input.run;
+    if run.state == RunState::HandedOff {
+        return Vec::new();
+    }
+    let by_id: HashMap<&str, &Bead> = input
+        .beads
+        .iter()
+        .map(|bead| (bead.id.as_str(), bead))
+        .collect();
+    scope_beads(&run.scope, input.beads)
+        .into_iter()
+        .filter(|bead| {
+            input.wanted.is_empty() || input.wanted.iter().any(|id| id == bead.id.as_str())
+        })
+        .filter(|bead| own_reason(bead, input, &by_id).is_none())
+        .filter_map(|bead| {
+            let manual: Vec<ManualBlocker> = blockers(bead)
+                .filter_map(|blocker| {
+                    let entry = run.beads.get(blocker)?;
+                    let holds = entry.state == BeadState::Manual && entry.released_at.is_none();
+                    holds.then(|| ManualBlocker {
+                        bead: blocker.to_owned(),
+                        branch: entry
+                            .branch
+                            .clone()
+                            .unwrap_or_else(|| default_branch(blocker)),
+                    })
+                })
+                .collect();
+            (!manual.is_empty()).then(|| ManualBlockers {
+                bead: bead.id.as_str().to_owned(),
+                blockers: manual,
+                after: prerequisites(bead, run),
+            })
+        })
+        .collect()
+}
+
 /// The areas of the beads in the state `running`: the area and the bead that
 /// has it.
 fn areas_in_use<'a>(run: &RunRecord, beads: &'a [Bead]) -> BTreeMap<&'a str, &'a str> {
@@ -434,7 +563,7 @@ fn prerequisites(bead: &Bead, run: &RunRecord) -> Vec<Prerequisite> {
 }
 
 /// The reason that comes from the bead itself and from its blockers: the
-/// rules 1 to 8 of the module.
+/// rules 1 to 9 of the module.
 fn own_reason(
     bead: &Bead,
     input: &SelectInput<'_>,
@@ -501,6 +630,9 @@ fn own_reason(
         .collect();
     if !unverified.is_empty() {
         return Some(HoldReason::Unverified { by: unverified });
+    }
+    if let Some(by) = input.unmerged.get(id).filter(|by| !by.is_empty()) {
+        return Some(HoldReason::Unmerged { by: by.clone() });
     }
     if !input.ready.contains(id) {
         return Some(HoldReason::NotReady);
@@ -635,6 +767,7 @@ mod tests {
             ready: &ready_of(beads),
             live: &BTreeMap::new(),
             wanted: &wanted,
+            unmerged: &BTreeMap::new(),
         })
     }
 
@@ -755,8 +888,8 @@ mod tests {
         }];
         assert_eq!(start.map(|start| &start.after), Some(&expected));
 
-        // A blocker that the operator closed by hand, or took over, holds
-        // nothing.
+        // A blocker that the operator closed by hand holds nothing. A manual
+        // blocker holds only with an unmerged branch.
         run.beads
             .insert("x.1".to_owned(), entry(BeadState::Manual, 1, None));
         assert!(starts(&select_in(&run, &beads)).contains(&"x.5"));
@@ -764,6 +897,75 @@ mod tests {
         let selection = select_in(&run, &beads);
         assert!(starts(&selection).contains(&"x.5"));
         assert_eq!(reason(&selection, "x.1"), &HoldReason::Closed);
+    }
+
+    fn unmerged(bead: &str, count: u32) -> UnmergedBranch {
+        UnmergedBranch {
+            blocker: ManualBlocker {
+                bead: bead.to_owned(),
+                branch: format!("bead/{bead}"),
+            },
+            work: UnmergedWork::Commits {
+                count,
+                base: "the base branch main".to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_manual_blocker_holds_with_an_unmerged_branch_until_its_release() {
+        let mut beads = fixture();
+        let mut run = run(8, 2);
+        run.beads
+            .insert("x.1".to_owned(), entry(BeadState::Manual, 1, None));
+        let examine = |run: &RunRecord, beads: &[Bead]| {
+            manual_blockers(&SelectInput {
+                run,
+                beads,
+                ready: &ready_of(beads),
+                live: &BTreeMap::new(),
+                wanted: &[],
+                unmerged: &BTreeMap::new(),
+            })
+        };
+        // The open blocker holds the bead itself.
+        assert_eq!(examine(&run, &beads), []);
+
+        set(&mut beads, "x.1", |bead| bead.status = BeadStatus::Closed);
+        let expected = ManualBlockers {
+            bead: "x.5".to_owned(),
+            blockers: vec![unmerged("x.1", 1).blocker],
+            after: Vec::new(),
+        };
+        assert_eq!(examine(&run, &beads), [expected]);
+        let by = vec![unmerged("x.1", 2)];
+        let selection = select(&SelectInput {
+            run: &run,
+            beads: &beads,
+            ready: &ready_of(&beads),
+            live: &BTreeMap::new(),
+            wanted: &[],
+            unmerged: &BTreeMap::from([("x.5".to_owned(), by.clone())]),
+        });
+        let held = reason(&selection, "x.5");
+        assert_eq!(held, &HoldReason::Unmerged { by });
+        assert!(held.needs_operator());
+        assert_eq!(
+            held.to_string(),
+            "the operator took the blocker x.1 over, and its branch bead/x.1 has 2 commits that \
+             are not in the base branch main. The operator integrates the branch or runs `bdm \
+             delegate release x.1`"
+        );
+
+        // The record gives the branch of the worker.
+        let entry = run.beads.get_mut("x.1").unwrap();
+        entry.branch = Some("bead/other".to_owned());
+        assert_eq!(examine(&run, &beads)[0].blockers[0].branch, "bead/other");
+        run.state = RunState::HandedOff;
+        assert_eq!(examine(&run, &beads), []);
+        run.state = RunState::Active;
+        run.beads.get_mut("x.1").unwrap().released_at = Some(now());
+        assert_eq!(examine(&run, &beads), []);
     }
 
     #[test]
@@ -808,6 +1010,7 @@ mod tests {
             ready: &ready_of(&beads),
             live: &live,
             wanted: &[],
+            unmerged: &BTreeMap::new(),
         });
         assert_eq!(
             reason(&selection, "x.2"),
@@ -956,6 +1159,7 @@ mod tests {
             ready: &ready,
             live: &BTreeMap::new(),
             wanted: &[],
+            unmerged: &BTreeMap::new(),
         });
         assert_eq!(reason(&selection, "x.2"), &HoldReason::NotReady);
 
@@ -1006,6 +1210,9 @@ mod tests {
             },
             HoldReason::Unverified {
                 by: vec!["a".to_owned()],
+            },
+            HoldReason::Unmerged {
+                by: vec![unmerged("a", 1)],
             },
             HoldReason::NotReady,
             HoldReason::AttemptsSpent { attempts: 2 },

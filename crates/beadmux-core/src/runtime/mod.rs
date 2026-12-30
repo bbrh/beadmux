@@ -73,7 +73,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use beadmux_beads::BeadsClient;
 use beadmux_tmux::{
@@ -105,6 +105,7 @@ use crate::agent::sandbox::{
     BdServer, SandboxInput, SandboxRules, home_dir, program_read_paths, socket_paths,
 };
 use crate::agent::title::custom_name;
+use crate::config::PrScope;
 use crate::delegate::deliver::{CheckRequest, proposal_branch};
 use crate::error::{CoreError, io_err};
 use crate::expected::{self, PathState, Permitted, SessionPaths};
@@ -812,6 +813,29 @@ impl Runtime {
             &self.root_mount_points(),
         )
         .await
+    }
+
+    /// The heads of the pull requests that were merged into the base branch
+    /// `base`, else into the setting `agent.base_branch`. `gh` runs at most
+    /// once in [`crate::merged::MERGED_INTERVAL`]. The setting
+    /// `ui.pull_requests = "off"` runs no `gh` and gives no head. An error also
+    /// gives no head.
+    pub async fn merged_heads(&self, base: Option<&str>) -> Vec<String> {
+        let (inner, root) = (&self.inner, &self.inner.options.project_root);
+        if inner.config.ui.pull_requests == PrScope::Off {
+            return Vec::new();
+        }
+        let base = base.or(inner.config.agent.base_branch.as_deref());
+        match worktree::base_branch(root, base).await {
+            Ok(base) => {
+                let merged = inner.merged.get(&inner.gh, root, &base, Instant::now());
+                merged.await.heads
+            }
+            Err(error) => {
+                tracing::debug!(%error, "merged pull requests not checked");
+                Vec::new()
+            }
+        }
     }
 
     /// Starts an agent on a bead. `size` is the pane size (columns, rows).

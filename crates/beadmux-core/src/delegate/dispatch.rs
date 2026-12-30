@@ -51,7 +51,8 @@ use super::run::{
     RunRecord, RunState, RunStore, SessionIdentity, StepLock,
 };
 use super::select::{
-    Held, HoldReason, Prerequisite, SelectInput, Selection, Start, scope_beads, select,
+    Held, HoldReason, ManualBlockers, Prerequisite, SelectInput, Selection, Start, UnmergedBranch,
+    manual_blockers, scope_beads, select,
 };
 use super::start_point::{StartPoint, StartPointError};
 use super::{DelegateError, Result};
@@ -152,6 +153,12 @@ pub trait WorkerHost: Sync {
         bead: &str,
         after: &[Prerequisite],
     ) -> impl Future<Output = std::result::Result<StartPoint, StartPointError>> + Send;
+
+    /// The branches of `manual` with commits that the worker of the bead
+    /// would not get ([`super::start_point::unmerged_branches`]). The read
+    /// changes nothing.
+    fn unmerged(&self, manual: &ManualBlockers)
+    -> impl Future<Output = Vec<UnmergedBranch>> + Send;
 
     /// Starts a worker on the bead of `request` in a new worktree, never
     /// in the project root. `Err` gives the reason: the start failed, or
@@ -642,6 +649,32 @@ impl<H: WorkerHost> Steps<'_, H> {
             .await
     }
 
+    /// Releases the bead `bead` of the run `id` that the operator took over:
+    /// its branch does not hold the beads that depend on it. A bead that is
+    /// not manual gives [`DelegateError::WrongState`]. A second release changes
+    /// nothing. Only the operator can do this.
+    pub async fn release(&self, id: &str, bead: &str, now: DateTime<Utc>) -> Result<RunRecord> {
+        let (_steps, run) = self.begin_operator(id, "release a bead").await?;
+        check_implement(&run)?;
+        check_not_ended(&run)?;
+        let entry = run.beads.get(bead).ok_or_else(|| DelegateError::NotInRun {
+            bead: bead.to_owned(),
+        })?;
+        if entry.state != BeadState::Manual {
+            return Err(DelegateError::WrongState {
+                bead: bead.to_owned(),
+                state: entry.state,
+                step: "release",
+            });
+        }
+        if entry.released_at.is_some() {
+            return Ok(run);
+        }
+        self.change_entry(id, bead, now, move |entry| entry.released_at = Some(now))
+            .await?;
+        self.store.load_async(id).await
+    }
+
     /// The run `id` with the current state of its work. This step changes
     /// nothing and takes no lock.
     pub async fn status(&self, id: &str) -> Result<RunStatus> {
@@ -703,12 +736,27 @@ impl<H: WorkerHost> Steps<'_, H> {
             .map(|bead| bead.id.0)
             .collect();
         let live = self.host.live_sessions().await;
+        let mut unmerged = BTreeMap::new();
+        let input = SelectInput {
+            run,
+            beads,
+            ready: &ready,
+            live: &live,
+            wanted,
+            unmerged: &unmerged,
+        };
+        let examine = manual_blockers(&input);
+        for manual in examine {
+            let found = self.host.unmerged(&manual).await;
+            unmerged.insert(manual.bead, found);
+        }
         Ok(select(&SelectInput {
             run,
             beads,
             ready: &ready,
             live: &live,
             wanted,
+            unmerged: &unmerged,
         }))
     }
 
@@ -1380,6 +1428,10 @@ mod tests {
                 },
                 None => StartPoint::Base,
             })
+        }
+
+        async fn unmerged(&self, _: &ManualBlockers) -> Vec<UnmergedBranch> {
+            Vec::new()
         }
 
         async fn launch(
