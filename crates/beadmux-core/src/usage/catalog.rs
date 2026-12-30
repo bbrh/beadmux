@@ -192,7 +192,7 @@ features! {
     SessionAttach("session.attach", "Attach to an agent or a terminal", TMUX),
     /// A prompt goes to an idle agent with `bdm send`.
     SessionSend("session.send", "Send a prompt from a file", TMUX),
-    /// `bdm wait`, or `bdm send --wait`, gets to the end of the wait.
+    /// `bdm wait`, or `bdm send --wait`, gets to the end of the wait. The time limit does not count.
     SessionWait("session.wait", "Wait for an agent", TMUX),
     /// `bdm result` prints a result file.
     SessionResult("session.result", "Read the result of a helper session", ALWAYS),
@@ -303,6 +303,8 @@ features! {
     DelegateHandoff("delegate.handoff", "End a delegated run", DELEGATE),
     /// The operator takes a bead of the run over.
     DelegateTakeover("delegate.takeover", "Take over a bead of a run", DELEGATE),
+    /// The operator releases the branch of a bead that they took over, with `bdm delegate release`.
+    DelegateRelease("delegate.release", "Release the branch of a bead that you took over", DELEGATE),
     /// `bdm delegate proposal` shows the proposal of a plan run. The TUI shows it only as a part of
     /// the question before the accept, and this does not count.
     DelegateProposal("delegate.proposal", "Show the proposal of a plan run", DELEGATE),
@@ -487,6 +489,7 @@ commands! {
     "delegate adopt" => Policy::Counts(&[Feature::DelegateAdopt]),
     "delegate settle" => Policy::Counts(&[Feature::DelegateSettle]),
     "delegate takeover" => Policy::Counts(&[Feature::DelegateTakeover]),
+    "delegate release" => Policy::Counts(&[Feature::DelegateRelease]),
     "delegate handoff" => Policy::Counts(&[Feature::DelegateHandoff]),
     "delegate proposal" => Policy::Counts(&[Feature::DelegateProposal]),
     "delegate apply" => Policy::Counts(&[Feature::DelegateApply]),

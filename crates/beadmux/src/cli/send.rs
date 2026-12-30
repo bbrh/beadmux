@@ -12,11 +12,13 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use beadmux_core::agent::prompt::{SEND_LIMIT, check_send_prompt};
+use beadmux_core::usage::Feature;
 
 use super::agent::{PromptRule, Want, caller, read_prompt, resolve};
 use super::wait::wait_and_print;
 use crate::context::AppContext;
 use crate::delegate::guard_send;
+use crate::usage;
 
 /// A follow-up prompt of `bdm send`.
 const FOLLOW_UP: PromptRule = PromptRule {
@@ -54,8 +56,17 @@ pub async fn run(
     // one attempt (8.21).
     guard_send(ctx, caller.as_deref(), name).await?;
     runtime.send_prompt(name, text).await?;
+    ctx.usage.record(Feature::SessionSend);
     match wait {
-        Some(timeout) => wait_and_print(runtime, name, timeout, json).await,
+        Some(timeout) => {
+            // Ctrl-C can end the wait and this process.
+            usage::save(&ctx.usage);
+            let code = wait_and_print(runtime, name, timeout, json).await?;
+            if code == ExitCode::SUCCESS {
+                ctx.usage.record(Feature::SessionWait);
+            }
+            Ok(code)
+        }
         None => {
             println!("Sent the prompt to the agent session {name}.");
             Ok(ExitCode::SUCCESS)

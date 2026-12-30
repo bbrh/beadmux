@@ -14,6 +14,7 @@ use beadmux_core::queue::{
 };
 use beadmux_core::runtime::{Runtime, StartOptions};
 use beadmux_core::slots::Full;
+use beadmux_core::usage::Feature;
 use chrono::{DateTime, Utc};
 use clap::Subcommand;
 use serde::Serialize;
@@ -97,11 +98,17 @@ pub async fn run(ctx: &AppContext, command: QueueCommand) -> anyhow::Result<Exit
         QueueCommand::Pause => {
             let caller = caller_of(ctx, queue::PAUSE).await?;
             let changed = store.run(move |s| s.set_paused(&caller, true)).await?;
+            if changed {
+                ctx.usage.record(Feature::QueuePause);
+            }
             println!("The queue {} paused.", if changed { "is" } else { "was" });
         }
         QueueCommand::Resume => {
             let caller = caller_of(ctx, queue::RESUME).await?;
             let changed = store.run(move |s| s.set_paused(&caller, false)).await?;
+            if changed {
+                ctx.usage.record(Feature::QueueResume);
+            }
             let text = if changed {
                 "continues"
             } else {
@@ -175,14 +182,23 @@ async fn approve_all(
 ) -> anyhow::Result<ExitCode> {
     if let [bead] = beads {
         approve(ctx, store, bead).await?;
+        ctx.usage.record(Feature::QueueApprove);
         return Ok(ExitCode::SUCCESS);
     }
     let mut code = ExitCode::SUCCESS;
+    let mut approved = false;
     for bead in beads {
-        if let Err(error) = approve(ctx, store, bead).await {
-            eprintln!("bdm: {error:#}");
-            code = ExitCode::FAILURE;
+        match approve(ctx, store, bead).await {
+            Ok(()) => approved = true,
+            Err(error) => {
+                eprintln!("bdm: {error:#}");
+                code = ExitCode::FAILURE;
+            }
         }
+    }
+    // One use for the command, not for each bead.
+    if approved {
+        ctx.usage.record(Feature::QueueApprove);
     }
     Ok(code)
 }

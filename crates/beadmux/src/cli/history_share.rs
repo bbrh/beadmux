@@ -67,7 +67,7 @@ pub struct ShareArgs {
     to: Option<String>,
     /// Show the text and send nothing. This needs no tmux and no agent.
     #[arg(long)]
-    dry_run: bool,
+    pub(super) dry_run: bool,
     /// Send without a confirmation. Without a terminal, bdm asks for this
     /// option.
     #[arg(short, long)]

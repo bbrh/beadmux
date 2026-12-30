@@ -18,6 +18,7 @@ use anyhow::Context as _;
 use beadmux_core::Paths;
 use beadmux_core::heavy::{self, HELD_EXIT_CODE, Slot, Step, Waiter};
 use beadmux_core::memory::free_memory;
+use beadmux_core::usage::{Feature, Recorder};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use tokio::signal::unix::{Signal as SignalStream, SignalKind, signal};
 
@@ -28,19 +29,23 @@ const NOT_FOUND: u8 = 127;
 const CANNOT_EXEC: u8 = 126;
 
 /// Runs `command` in the directory `dir`, else in the current directory.
-pub fn run(command: &[OsString], dir: Option<&Path>) -> ExitCode {
+pub fn run(command: &[OsString], dir: Option<&Path>, usage: &Recorder) -> ExitCode {
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("cannot start tokio")
-        .and_then(|runtime| runtime.block_on(run_in_slot(command, dir)));
+        .and_then(|runtime| runtime.block_on(run_in_slot(command, dir, usage)));
     result.unwrap_or_else(|error| {
         eprintln!("bdm heavy: the command did not run: {error:#}");
         ExitCode::FAILURE
     })
 }
 
-async fn run_in_slot(command: &[OsString], dir: Option<&Path>) -> anyhow::Result<ExitCode> {
+async fn run_in_slot(
+    command: &[OsString],
+    dir: Option<&Path>,
+    usage: &Recorder,
+) -> anyhow::Result<ExitCode> {
     let mut signals = Signals::new()?;
     // The outer `bdm heavy` or `bdm run-checks` has the slot for this command.
     let slot = if heavy::in_slot() {
@@ -66,7 +71,10 @@ async fn run_in_slot(command: &[OsString], dir: Option<&Path>) -> anyhow::Result
         None => child.spawn(),
     };
     match started {
-        Ok(child) => Ok(exit_code(wait(child, &mut signals).await?)),
+        Ok(child) => {
+            usage.record(Feature::MachineHeavy);
+            Ok(exit_code(wait(child, &mut signals).await?))
+        }
         Err(error) => {
             eprintln!(
                 "bdm heavy: cannot start {}: {error}",

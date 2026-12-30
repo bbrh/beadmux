@@ -32,6 +32,7 @@ use beadmux_core::delegate::{
     ApplyReport, BeadState, Checks, DispatchReport, GOAL_LIMIT, MAX_PROPOSAL_BYTES, RetryReport,
     RunAgent, RunMode, RunStore, StepCaller, Steps, one_line, propose, report,
 };
+use beadmux_core::usage::Feature;
 use chrono::Utc;
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -570,7 +571,8 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
     match command {
         DelegateCommand::Plan(run) => {
             let request = request(RunMode::Plan, &run).await?;
-            start(&delegation, &run.into(), request).await
+            let started = start(&delegation, &run.into(), request).await?;
+            Ok(count(ctx, Feature::DelegatePlan, started))
         }
         DelegateCommand::Implement {
             run,
@@ -588,7 +590,8 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
                 model: worker_model,
                 effort: worker_effort,
             };
-            start(&delegation, &run.into(), request).await
+            let started = start(&delegation, &run.into(), request).await?;
+            Ok(count(ctx, Feature::DelegateImplement, started))
         }
         DelegateCommand::Deliver(args) => {
             let request = deliver_request(&args).await?;
@@ -597,9 +600,13 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
                 yes: args.yes,
                 json: args.json,
             };
-            start(&delegation, &options, request).await
+            let started = start(&delegation, &options, request).await?;
+            Ok(count(ctx, Feature::DelegateDeliver, started))
         }
-        DelegateCommand::Status { run, json } => status(&delegation, run.as_deref(), json).await,
+        DelegateCommand::Status { run, json } => {
+            let shown = status(&delegation, run.as_deref(), json).await?;
+            Ok(count(ctx, Feature::DelegateShow, shown))
+        }
         DelegateCommand::Pause => {
             let run = delegation.pause().await?;
             let (what, who) = match run.mode {
@@ -618,18 +625,29 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             println!("The delegated run {} is active again.", run.id);
             Ok(ExitCode::SUCCESS)
         }
-        DelegateCommand::Recover { run, json } => recovery(&delegation, run.as_deref(), json).await,
+        DelegateCommand::Recover { run, json } => {
+            let shown = recovery(&delegation, run.as_deref(), json).await?;
+            Ok(count(ctx, Feature::DelegateShow, shown))
+        }
         DelegateCommand::ReplaceCoordinator { size, yes } => {
-            recover(&delegation, RecoveryRequest::ReplaceCoordinator, size, yes).await
+            let request = RecoveryRequest::ReplaceCoordinator;
+            let done = recover(&delegation, request, size, yes).await?;
+            Ok(count(ctx, Feature::DelegateReplaceCoordinator, done))
         }
         DelegateCommand::Restart { bead, size, yes } => {
-            recover(&delegation, RecoveryRequest::Restart(bead), size, yes).await
+            let request = RecoveryRequest::Restart(bead);
+            let done = recover(&delegation, request, size, yes).await?;
+            Ok(count(ctx, Feature::DelegateRestart, done))
         }
         DelegateCommand::Adopt { bead, yes } => {
-            recover(&delegation, RecoveryRequest::Adopt(bead), None, yes).await
+            let request = RecoveryRequest::Adopt(bead);
+            let done = recover(&delegation, request, None, yes).await?;
+            Ok(count(ctx, Feature::DelegateAdopt, done))
         }
         DelegateCommand::Settle { bead, yes } => {
-            recover(&delegation, RecoveryRequest::Settle(bead), None, yes).await
+            let request = RecoveryRequest::Settle(bead);
+            let done = recover(&delegation, request, None, yes).await?;
+            Ok(count(ctx, Feature::DelegateSettle, done))
         }
         DelegateCommand::Release { bead } => {
             let commit = delegation.release(&bead).await?.commit;
@@ -657,10 +675,14 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
         }
         DelegateCommand::Handoff { json } => {
             let run = delegation.handoff().await?;
-            status(&delegation, Some(&run.id), json).await
+            status(&delegation, Some(&run.id), json).await?;
+            Ok(ExitCode::SUCCESS)
         }
         DelegateCommand::Proposal { path } => proposal(&delegation, path).await,
-        DelegateCommand::Apply { yes } => accept(&delegation, yes).await,
+        DelegateCommand::Apply { yes } => {
+            let accepted = accept(&delegation, yes).await?;
+            Ok(count(ctx, Feature::DelegateApply, accepted))
+        }
         DelegateCommand::Propose { file } => {
             let text = read_proposal_file(&file).await?;
             let (store, run) = delegation.open_run().await?;
@@ -730,7 +752,8 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
         }
         DelegateCommand::Reject { reason_file, yes } => {
             let reason = optional_text(reason_file, NOTE).await?;
-            reject(&delegation, reason.as_deref(), yes).await
+            let rejected = reject(&delegation, reason.as_deref(), yes).await?;
+            Ok(count(ctx, Feature::DelegateReject, rejected))
         }
         DelegateCommand::Integrate { json } => {
             let report = delegation.integrate().await?;
@@ -782,7 +805,8 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             };
             let (run, report) = delegation.fix(&bead, choice).await?;
             print_untrusted(&fix_text(&bead, run.limits.max_attempts, &report))?;
-            Ok(ExitCode::SUCCESS)
+            let changed = !matches!(report, FixReport::NeedsOperator { .. });
+            Ok(count(ctx, Feature::DelegateStep, changed))
         }
         DelegateCommand::Check {
             session: Some(session),
@@ -827,6 +851,15 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             Ok(held_code(held))
         }
     }
+}
+
+/// Counts one use of `feature` when `done`: the action took effect, and the
+/// operator did not cancel it. Both cases have the exit status 0.
+fn count(ctx: &AppContext, feature: Feature, done: bool) -> ExitCode {
+    if done {
+        ctx.usage.record(feature);
+    }
+    ExitCode::SUCCESS
 }
 
 /// The exit status of a step that a hold can stop.
@@ -895,17 +928,17 @@ async fn deliver_request(args: &DeliverArgs) -> anyhow::Result<StartRequest> {
     })
 }
 
-/// `bdm delegate reject`.
+/// `bdm delegate reject`. `false`: the operator cancelled it.
 async fn reject(
     delegation: &Delegation<'_>,
     reason: Option<&str>,
     yes: bool,
-) -> anyhow::Result<ExitCode> {
+) -> anyhow::Result<bool> {
     let run = delegation.run_to_reject().await?;
     println!("{}", reject_text(&run.id));
     if !yes && !confirm(REJECT_QUESTION).await? {
         println!("Nothing changed.");
-        return Ok(ExitCode::SUCCESS);
+        return Ok(false);
     }
     let run = delegation.reject(&run.id, reason).await?;
     println!(
@@ -913,7 +946,7 @@ async fn reject(
          status {}",
         run.id
     );
-    Ok(ExitCode::SUCCESS)
+    Ok(true)
 }
 
 /// `bdm delegate findings`.
@@ -1248,24 +1281,25 @@ impl From<RunArgs> for StartOutput {
 
 /// `bdm delegate plan`, `bdm delegate implement` and `bdm delegate deliver`:
 /// shows the run, asks for the confirmation, and starts the coordinator.
+/// `false`: the operator cancelled the start.
 async fn start(
     delegation: &Delegation<'_>,
     args: &StartOutput,
     request: StartRequest,
-) -> anyhow::Result<ExitCode> {
+) -> anyhow::Result<bool> {
     let plan = delegation.plan_start(&request).await?;
     if !args.json {
         print_untrusted(&plan.summary)?;
     }
     if !args.yes && !confirm(plan.question()).await? {
         println!("Nothing changed.");
-        return Ok(ExitCode::SUCCESS);
+        return Ok(false);
     }
     let size = args.size.unwrap_or_else(PaneSize::of_terminal);
     let run = delegation.start(plan, (size.cols, size.rows)).await?;
     if args.json {
         println!("{}", serde_json::to_string(&run)?);
-        return Ok(ExitCode::SUCCESS);
+        return Ok(true);
     }
     let session = run.coordinator_session.as_deref().unwrap_or_default();
     println!(
@@ -1274,38 +1308,39 @@ async fn start(
     );
     println!("Attach with: bdm attach {session}");
     println!("See the run with: bdm delegate status");
-    Ok(ExitCode::SUCCESS)
+    Ok(true)
 }
 
-/// `bdm delegate status`.
+/// `bdm delegate status`. `false`: there is no run to show.
 async fn status(
     delegation: &Delegation<'_>,
     run: Option<&str>,
     json: bool,
-) -> anyhow::Result<ExitCode> {
+) -> anyhow::Result<bool> {
     let Some(status) = delegation.status(run).await? else {
         if json {
             println!("null");
         } else {
             println!("This project has no delegated run.");
         }
-        return Ok(ExitCode::SUCCESS);
+        return Ok(false);
     };
     if json {
         print_json(&status_json(&status))?;
     } else {
         print_untrusted(&report(&status))?;
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(true)
 }
 
 /// `bdm delegate recover`. The text counts as a visit of the operator after
-/// the print. The JSON does not: a program reads it.
+/// the print. The JSON does not: a program reads it. `false`: there is no run
+/// to show.
 async fn recovery(
     delegation: &Delegation<'_>,
     run: Option<&str>,
     json: bool,
-) -> anyhow::Result<ExitCode> {
+) -> anyhow::Result<bool> {
     let Some(found) = delegation.recovery(run).await? else {
         if json {
             println!("null");
@@ -1316,23 +1351,21 @@ async fn recovery(
                  `bdm delegate status` shows the newest run."
             );
         }
-        return Ok(ExitCode::SUCCESS);
+        return Ok(false);
     };
     if json {
         let value = serde_json::to_string(&recovery_json(&found))?;
         println!("{}", escape_json(&value));
-        return Ok(ExitCode::SUCCESS);
+        return Ok(true);
     }
     print_untrusted(&recovery_text(&found))?;
     delegation
         .record_visit(&found)
         .await
         .context("cannot record your visit, so the next summary shows these changes again")?;
-    Ok(ExitCode::SUCCESS)
+    Ok(true)
 }
 
-/// A recovery action: shows what it does, asks, and does it with the finding
-/// that the operator saw.
 /// Gives a warning when the machine has more agents than the recommended
 /// number after a start of the run. The run does not wait for a free slot: the
 /// operator started it, and its own limit applies.
@@ -1348,22 +1381,25 @@ async fn warn_above_limit(delegation: &Delegation<'_>) {
     }
 }
 
+/// A recovery action: shows what it does, asks, and does it with the finding
+/// that the operator saw.
+/// `false`: the operator cancelled it.
 async fn recover(
     delegation: &Delegation<'_>,
     request: RecoveryRequest,
     size: Option<PaneSize>,
     yes: bool,
-) -> anyhow::Result<ExitCode> {
+) -> anyhow::Result<bool> {
     let plan = delegation.plan_recovery(request).await?;
     print_untrusted(&plan.summary)?;
     if !yes && !confirm(plan.question).await? {
         println!("Nothing changed.");
-        return Ok(ExitCode::SUCCESS);
+        return Ok(false);
     }
     let size = size.unwrap_or_else(PaneSize::of_terminal);
     let done = delegation.recover(&plan, (size.cols, size.rows)).await?;
     print_untrusted(&done)?;
-    Ok(ExitCode::SUCCESS)
+    Ok(true)
 }
 
 /// `bdm delegate proposal`.
@@ -1383,17 +1419,18 @@ async fn proposal(delegation: &Delegation<'_>, path: bool) -> anyhow::Result<Exi
 
 /// `bdm delegate apply`: the accept of the operator. The command reads
 /// the proposal file one time, shows what it writes, and then writes this
-/// text, so a later change of the file has no effect.
-async fn accept(delegation: &Delegation<'_>, yes: bool) -> anyhow::Result<ExitCode> {
+/// text, so a later change of the file has no effect. `false`: the operator
+/// cancelled it.
+async fn accept(delegation: &Delegation<'_>, yes: bool) -> anyhow::Result<bool> {
     let (text, plan) = delegation.proposal_to_accept().await?;
     print_untrusted(&plan.summary())?;
     if !yes && !confirm("Write these beads and dependencies?").await? {
         println!("Nothing changed.");
-        return Ok(ExitCode::SUCCESS);
+        return Ok(false);
     }
     let report = delegation.accept(&text).await?;
     print_untrusted(&apply_text(&report))?;
-    Ok(ExitCode::SUCCESS)
+    Ok(true)
 }
 
 /// The result of an accept as text.

@@ -10,6 +10,7 @@
 
 pub(crate) mod agent;
 mod agent_exec;
+mod count;
 mod decisions;
 mod delegate;
 mod doctor;
@@ -39,12 +40,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use beadmux_core::usage::Recorder;
 use beadmux_core::{EffortChoice, ModelChoice};
 use clap::{Parser, Subcommand};
 
 use crate::context::{AppContext, LoadOptions};
 pub(crate) use agent::caller as session_caller;
 use agent::{PaneSize, StartArgs, StartTarget};
+use count::Count;
 use review::{ReviewArgs, ReviewSubject};
 
 /// A terminal UI for beads that runs coding agents on beads in tmux.
@@ -514,12 +517,18 @@ pub fn main() -> ExitCode {
         return hook::run(&args[2..]);
     }
     let cli = Cli::parse_from(args);
+    let count = Count::new(cli.command.as_ref());
     match &cli.command {
         Some(Command::Hook { args }) => return hook::run(args),
         Some(Command::AgentExec { plan }) => return agent_exec::run(plan),
         Some(Command::RunChecks) => return run_checks::run(),
-        Some(Command::Heavy { command }) => return heavy::run(command, cli.dir.as_deref()),
-        Some(Command::Resources { json }) => return resources::run(*json, cli.dir.as_deref()),
+        Some(Command::Heavy { command }) => {
+            let code = heavy::run(command, cli.dir.as_deref(), count.recorder());
+            return count.end(Ok(code));
+        }
+        Some(Command::Resources { json }) => {
+            return count.end(Ok(resources::run(*json, cli.dir.as_deref())));
+        }
         _ => {}
     }
     let _log_guard = logging::init();
@@ -530,10 +539,8 @@ pub fn main() -> ExitCode {
         Ok(runtime) => runtime,
         Err(err) => return fail(&anyhow::Error::new(err).context("cannot start tokio")),
     };
-    match runtime.block_on(run(cli)) {
-        Ok(code) => code,
-        Err(err) => fail(&err),
-    }
+    let result = runtime.block_on(run(cli, count.recorder().clone()));
+    count.end(result)
 }
 
 fn fail(err: &anyhow::Error) -> ExitCode {
@@ -542,7 +549,7 @@ fn fail(err: &anyhow::Error) -> ExitCode {
     ExitCode::FAILURE
 }
 
-async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
     let options = LoadOptions {
         dir: match cli.dir {
             Some(dir) => dir,
@@ -552,6 +559,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         bd: cli.bd,
         agent: None,
         no_sandbox: cli.no_sandbox,
+        usage,
     };
     let Some(command) = cli.command else {
         let ctx = AppContext::load(&options).await?;
@@ -746,7 +754,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Hook { args } => Ok(hook::run(&args)),
         Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),
         Command::RunChecks => Ok(run_checks::run()),
-        Command::Heavy { command } => Ok(heavy::run(&command, None)),
+        Command::Heavy { command } => Ok(heavy::run(&command, None, &options.usage)),
         Command::Resources { json } => Ok(resources::run(json, Some(&options.dir))),
     }
 }

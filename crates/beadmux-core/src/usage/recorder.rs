@@ -25,7 +25,8 @@ pub(super) type Pending = BTreeMap<(NaiveDate, Feature), u64>;
 /// action, at the start, at the exit and each few minutes, always off the async
 /// threads and never from the draw of the screen. Thus a day without an action
 /// also counts as a measured day.
-#[derive(Clone)]
+/// The default recorder never counts and never touches a file.
+#[derive(Clone, Default)]
 pub struct Recorder {
     /// `None`: the collection is off.
     inner: Option<Arc<Inner>>,
