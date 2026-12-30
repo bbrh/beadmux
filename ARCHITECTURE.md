@@ -944,9 +944,9 @@ mode, so the fallback timer is the only signal of a Dolt pull.
 - `list_some` loads all beads.
 - `HttpClient` does not write metadata: `create` and `edit` give
   `BeadsError::Unsupported`, and `writes_metadata` is false. The executor
-  then runs the whole write with `BdCli`. The contract test with
-  a real `bd serve` checks that its list has the metadata. This check needs
-  `dolt`, and it did not run with `bd` 1.3.4.
+  then runs the whole write with `BdCli`. The contract test passed with
+  `bd` 1.3.4 and `dolt` 2.9.1, confirming that the list from `bd serve`
+  includes custom metadata such as `bdm_promote`.
 
 ## 8. Agent integration
 
