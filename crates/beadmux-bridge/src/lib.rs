@@ -6,6 +6,8 @@
 
 pub mod config;
 mod guest;
+pub mod overview;
 mod process;
+pub mod summary;
 pub mod tools;
 pub mod transport;
