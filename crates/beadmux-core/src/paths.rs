@@ -181,6 +181,11 @@ impl Paths {
         self.data_dir.join("slots")
     }
 
+    /// `<data>/usage`: the usage counts of all projects ([`crate::usage`]).
+    pub fn usage_dir(&self) -> PathBuf {
+        self.data_dir.join("usage")
+    }
+
     /// `<data>/projects/<hash>`. The hash comes from the canonical workspace path.
     pub fn project_dir(&self, workspace: &Path) -> PathBuf {
         self.data_dir

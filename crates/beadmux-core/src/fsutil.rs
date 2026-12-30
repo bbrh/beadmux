@@ -3,6 +3,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use uuid::Uuid;
@@ -16,6 +17,16 @@ pub(crate) const TEMP_SUFFIX: &str = ".tmp";
 /// Writes `bytes` to `path` atomically: it writes a temporary file in the same
 /// directory, then renames it. It creates the parent directories.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    replace(path, bytes, 0o666)
+}
+
+/// As [`atomic_write`], but only the user can read the file.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    replace(path, bytes, 0o600)
+}
+
+/// `mode` is the mode before the umask.
+fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
@@ -29,7 +40,7 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         "{TEMP_PREFIX}{name}.{}{TEMP_SUFFIX}",
         Uuid::new_v4().simple()
     ));
-    let result = write_new(&tmp, bytes).and_then(|()| {
+    let result = write_new(&tmp, bytes, mode).and_then(|()| {
         fs::rename(&tmp, path).map_err(|source| CoreError::Io {
             op: "rename",
             path: path.to_path_buf(),
@@ -53,10 +64,11 @@ pub(crate) fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<
     atomic_write(path, &bytes)
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+fn write_new(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(mode)
         .open(path)
         .map_err(io_err("create", path))?;
     file.write_all(bytes).map_err(io_err("write", path))?;

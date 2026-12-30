@@ -44,6 +44,9 @@
 //! projects of the machine share the slot and its limits. In `[queue]`, a
 //! project file can only lower `max_agents`, and only for its own agents.
 //!
+//! The loader also ignores the whole section `[usage]` in a project file: only
+//! the operator decides about the usage counts, for all projects.
+//!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
 //! an error. A value out of its range, for example `ui.tree_width`, is also an
 //! error. The key `beads.sort` is different: a value that is not a sort mode
@@ -267,6 +270,8 @@ pub struct Config {
     pub heavy: HeavyConfig,
     /// The `[queue]` section ([`crate::slots`]).
     pub queue: QueueConfig,
+    /// The `[usage]` section ([`crate::usage`]).
+    pub usage: UsageConfig,
 }
 
 impl Default for Config {
@@ -282,6 +287,7 @@ impl Default for Config {
             promote: PromoteConfig::default(),
             heavy: HeavyConfig::default(),
             queue: QueueConfig::default(),
+            usage: UsageConfig::default(),
         }
     }
 }
@@ -1088,6 +1094,15 @@ impl QueueConfig {
     }
 }
 
+/// The `[usage]` section: the local usage counts ([`crate::usage`]). Only the
+/// global file can set it. The default is off.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UsageConfig {
+    /// Count the actions of the operator on this machine.
+    pub enabled: bool,
+}
+
 /// Values from the command line. They override all files.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigOverrides {
@@ -1184,6 +1199,7 @@ enum Layer {
 
 const TOP_KEYS: &[&str] = &[
     "beads", "tmux", "agent", "agents", "ui", "history", "delegate", "promote", "heavy", "queue",
+    "usage",
 ];
 const BEADS_KEYS: &[&str] = &[
     "bd_path",
@@ -1250,6 +1266,9 @@ const QUEUE_KEYS: &[&str] = &["max_agents", "need_mib", "reserve_mib", "quiet_se
 /// `max_agents` for itself.
 const PROJECT_FORBIDDEN_QUEUE: &[&str] = &["need_mib", "reserve_mib", "quiet_secs"];
 const QUEUE_LIMIT_KEYS: &[&str] = &["max_agents"];
+/// The counts are of the operator and of all projects, so only the global file
+/// sets `[usage]`.
+const USAGE_KEYS: &[&str] = &["enabled"];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
     "args",
@@ -1463,6 +1482,7 @@ fn remove_forbidden(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Con
         ("delegate", PROJECT_FORBIDDEN_DELEGATE),
         ("heavy", HEAVY_KEYS),
         ("queue", PROJECT_FORBIDDEN_QUEUE),
+        ("usage", USAGE_KEYS),
     ] {
         if let Some(toml::Value::Table(inner)) = table.get_mut(section) {
             for key in keys {
@@ -1577,6 +1597,7 @@ fn remove_unknown(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Confi
                     "promote" => PromoteConfig::KEYS,
                     "heavy" => HEAVY_KEYS,
                     "queue" => QUEUE_KEYS,
+                    "usage" => USAGE_KEYS,
                     _ => UI_KEYS,
                 };
                 retain_known(inner, known, &format!("{name}."), &mut unknown);
@@ -2748,6 +2769,7 @@ mod tests {
                 "promote" => PromoteConfig::KEYS,
                 "heavy" => HEAVY_KEYS,
                 "queue" => QUEUE_KEYS,
+                "usage" => USAGE_KEYS,
                 _ => UI_KEYS,
             };
             for key in value.as_table().unwrap().keys() {
@@ -2833,6 +2855,29 @@ mod tests {
             );
             let error = error.unwrap_err().to_string();
             assert!(error.contains(key), "{error}");
+        }
+    }
+
+    #[test]
+    fn only_the_global_file_turns_the_usage_counts_on() {
+        assert!(!load("", "").0.usage.enabled);
+        assert!(load("[usage]\nenabled = true\n", "").0.usage.enabled);
+        for (global, value, expected) in [("", "true", false), ("true", "false", true)] {
+            let global = match global {
+                "" => String::new(),
+                on => format!("[usage]\nenabled = {on}\n"),
+            };
+            let project = format!("[usage]\nenabled = {value}\ndir = \"/tmp/x\"\n");
+            let (config, warnings) = load(&global, &project);
+            assert_eq!(config.usage.enabled, expected);
+            let warnings: Vec<_> = warnings.iter().map(|w| (w.key.as_str(), w.kind)).collect();
+            assert_eq!(
+                warnings,
+                [
+                    ("usage.enabled", ConfigWarningKind::IgnoredInProject),
+                    ("usage.dir", ConfigWarningKind::UnknownKey),
+                ]
+            );
         }
     }
 

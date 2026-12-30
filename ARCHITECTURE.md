@@ -209,6 +209,7 @@ beadmux/
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
 │   │       ├── resources.rs    # the memory, swap, CPU and disk of the machine and the past OOM kills (8.32)
+│   │       ├── usage/          # the local usage counts of the features: the catalog (catalog.rs), the recorder (recorder.rs), the file (store.rs) (8.34)
 │   │       ├── deployments.rs  # the deployment model: Deployment, DeploymentState, Environment (8.24)
 │   │       ├── vercel.rs       # the Vercel source of the deployments: the link file, the private directory and `vercel list` (8.24)
 │   │       ├── notify.rs       # desktop notifications: the notification program and the OSC 9 sequence (8.11)
@@ -7262,6 +7263,75 @@ read that directory, and read access is sufficient for a lock.
 `queue` with the reason. The system prompt of a project session names it (8.12).
 The answer reserves nothing, so the next start can still get the warning.
 
+### 8.34 The usage counts
+
+`crates/beadmux-core/src/usage/` counts which features the operator uses. The
+counts help the operator to decide which features to keep. The collection is
+off by default. Only `usage.enabled = true` in the global file turns it on (11).
+Without it, `bdm` makes no file and no directory for it.
+
+**The catalog** (`catalog.rs`). `Feature` is an enum, so code can count only a
+known feature. Each feature has a stable id, a name and an availability. The
+comment of each feature is its rule: which result counts as one use.
+
+- Equivalent keys, mouse actions, menus and commands have one feature. The start
+  window and `bdm start <bead>` are both `agent.start`.
+- An action counts one time when it takes effect, also for some beads. A
+  cancelled or refused action does not count.
+- `Availability::When` has a condition that can be absent for a full period, for
+  example `gh` or a setting. The store does not record the condition, so a report
+  must show it next to a zero.
+- `PASSIVE` has the elements that only show and the automatic steps, with the
+  reason. They are not a `Feature`, so nothing can count them.
+- `COMMANDS` has a `Policy` for each command: the features that it can count, or
+  the reason why it never counts. An automatic start of the queue (8.30) is not an
+  action of the operator.
+- An id never changes, and no other feature gets it later.
+
+**The recorder** (`recorder.rs`). `Recorder::record(feature)` changes only the
+memory. `Recorder::flush()` saves the counts and marks today as measured. It
+blocks the thread, so the TUI calls it off the async threads, and never from the
+draw. A command calls it before its exit. Only a process that the operator started
+makes a recorder. An agent, a hook, a script and a probe make none.
+
+A failure gives `false` and a line in the log. The counts stay in the memory for
+the next call. The result of the action does not change. When the process ends
+before a save works, these counts are lost.
+
+**The file** (`store.rs`) is `<data>/usage/usage.json`, one for all projects:
+
+```json
+{"version":1,"days":{"2026-12-30":{"agent.start":2,"tree.sort":0}}}
+```
+
+- It has only days, ids of features and counts. It has no time of day, project,
+  bead, session, path, key, command or text.
+- A day is in the file when `bdm` ran for the operator on this day with the
+  collection on, also without an action. The day then has each feature of this
+  `bdm`, also with a zero.
+- Thus a zero is a measured zero. No entry means that `bdm` did not measure: the
+  collection was off, `bdm` did not run, or this `bdm` did not have the feature.
+  A new feature has no zero for the days before it. This rule needs no list of
+  periods, and it is also correct with two versions of `bdm`.
+- A day is measured also when the collection was on for only a part of it.
+- A day starts at midnight in the time zone of the machine. A use counts on the
+  day of the action, not on the day of the save. After a change of the time zone,
+  the old days do not change.
+- The file keeps the 366 newest measured days. The limit is a number of days and
+  not an age, so a wrong clock cannot remove all days.
+
+**Safety.** The mode of the directory is 700, and the mode of the file is 600. Each
+save takes the lock `usage.lock`, reads the file, adds the counts and renames a
+temporary file. The wait for the lock is at most 250 ms. The next save removes the
+temporary file of a save that did not end. A damaged file becomes
+`usage.json.damaged`, and the measurement starts again: the days before are then
+a gap and not a zero. `bdm` does not change the file of a newer version.
+
+`UsageStore::load` reads the counts, and `UsageStore::reset` removes them with the
+measured days and the damaged file. Both work also with the collection off. A
+change of the setting removes nothing. Nothing here uses the network, `bd`, git or
+tmux.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -8832,6 +8902,7 @@ not change the panel.
 | `<data>/projects/<hash>/queue-starter.lock` | The lock of the TUI that starts the entries of the queue (8.30). | `bdm`. |
 | `<data>/slots/` | The agent slots of all projects (8.33): `count.lock`, and one lock file for each start at the same time. The files are empty. | `bdm`, and each command that starts an agent. |
 | `<data>/pool/` | The slot for heavy commands of all projects (8.31): the lock files `heavy-<n>` and the limits `limits.json`. A sandboxed agent can only read them. | `bdm`, `bdm start`, `bdm heavy`, `bdm run-checks`. |
+| `<data>/usage/` | The usage counts of the operator for all projects (8.34): `usage.json`, the lock file `usage.lock`, and `usage.json.damaged` after a damaged file. Only with `usage.enabled = true`. The mode of the directory is 700. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm`. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
 | `<data>/sessions/<name>/plugin/` | The Claude Code plugin `bdm` of a project session, with the skill `harvest` (8.12). Each start and each resume writes the files again. | `bdm`. |
 | `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed or a wrapped session (8.18): the argv, the variables and the names that pass (8.13). | `bdm`. |
@@ -8990,6 +9061,9 @@ need_mib = 512                 # the free memory that the start of an agent need
 reserve_mib = 1024             # the free memory that must stay next to need_mib, in MiB
 quiet_secs = 180               # the time without output after which an agent is finished or parked (1 to 3600)
 
+[usage]                        # the local usage counts (8.34); only the global file sets this section
+enabled = false                # true: count the actions of the operator, only on this machine
+
 [promote]
 always_permitted = ["Cargo.lock"]  # the paths that each session can change without an acceptance (8.26); the default is an empty list
 on_finish = false              # true: the TUI runs `bdm promote` when an agent stops (8.27); only the global file sets true
@@ -9064,6 +9138,10 @@ still applies to the machine. `bdm` ignores the other keys there, with a warning
 
 `bdm` ignores the section `[heavy]` in `.bdm.toml`, with a warning: all projects
 of the machine share the slot and its limits (8.31).
+
+`bdm` ignores the section `[usage]` in `.bdm.toml`, with a warning: a repository
+must not start or stop the counts of the operator (8.34). No key selects the place
+of the counts.
 
 `bdm` ignores each value of `promote.on_finish` in `.bdm.toml` that is not
 `false`, with a warning: with `true`, the TUI pushes branches and opens pull
@@ -9144,6 +9222,7 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm delegate deliver` (8.21, `crates/beadmux/tests/deliver.rs`): a ready proposal without a remote call, a finding with its fix, stale evidence, a conflict, a check that cannot run, a failed check, a failed publishing that continues with one pull request, reject, escalation, takeover, the refusal of each recovery command, and the start text. | The binary with temporary git repositories and a fake `bd`, `gh`, `ssh`, `tmux` and agent. Three live tests use a private tmux server. No network. |
 | Unit | The queue (8.30): writers at the same time, the approval, the stage, the callers of each change, the version, the refused beads, the wait reasons, the attempts and the entry of a bead that got an agent. | Temporary directories. No tmux. |
 | Unit | The agent slots (8.33): the sign for a finished agent, the count, each reason, and starts at the same time. | Temporary directories and pane values. No tmux. |
+| Unit | The usage counts (8.34): the collection off, a project file, the day boundary, a day without an action, a new feature, the limit of days, a reset, writers at the same time, a busy lock, a storage that does not work, a damaged file, a newer version, the content and the modes of the files, and the ids of the catalog. | Temporary directories and a clock that the test sets. |
 | Unit | The start of the queue entries (8.30, `queue_starter/tests.rs`): an agent that ends, an idle moment, starts of other processes, little memory, a pause, two TUIs, a failed start, a claim of another person, and a crash before and after the start. | A fake `tmux` script that keeps its sessions in files. No agent and no tmux server. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 | Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |
