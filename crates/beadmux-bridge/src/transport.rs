@@ -43,7 +43,8 @@ pub enum StatusError {
     #[error("cannot connect: {reason}")]
     Unavailable { reason: String },
     /// The connection was good, but the command in the guest failed. `code`
-    /// is `None` when a signal stopped the command.
+    /// is the exit code of `bdm`. It is `None` when `bdm` did not start, when
+    /// a signal stopped it or when the code is not known.
     #[error("the command in the guest failed: {reason}")]
     CommandFailed { code: Option<i32>, reason: String },
     #[error("no reply in the time limit")]
@@ -68,7 +69,7 @@ pub enum OpenError {
     #[error("cannot connect: {reason}")]
     Unavailable { reason: String },
     /// The program did not start in the directory of the target, or `bdm`
-    /// failed.
+    /// failed. The rule for `code` is the same as in [`StatusError`].
     #[error("the command in the guest failed: {reason}")]
     CommandFailed { code: Option<i32>, reason: String },
 }
@@ -87,7 +88,10 @@ pub trait Transport: Send + Sync {
     /// terminal of the host until the future is ready.
     ///
     /// The caller restores the terminal before the call and does not read
-    /// input during the call. The end of a shell is `Ok` for each exit code,
-    /// because the code is that of the last command of the operator.
+    /// input during the call. After the first call, SIGINT and SIGQUIT do not
+    /// end the process of the host, because Ctrl-C is for the program.
+    ///
+    /// The end of a shell is `Ok` for each exit code, because the code is that
+    /// of the last command of the operator.
     async fn open(&self, target: &Target, program: GuestProgram) -> Result<(), OpenError>;
 }
