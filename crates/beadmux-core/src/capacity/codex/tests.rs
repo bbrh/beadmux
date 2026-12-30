@@ -1,4 +1,4 @@
-use beadmux_testutil::write_executable;
+use beadmux_testutil::{until_free_async, write_executable};
 
 use super::super::tests::{Env, env, fixture, t, why};
 use super::super::{LimitGroup, ProviderCapacity, Window, WindowState};
@@ -339,13 +339,8 @@ async fn refreshes_at_the_same_time_run_one_probe() {
     assert_eq!(codex.refresh(-500).await, Refresh::Done);
 
     let lock = cache::open_lock(&codex.env.paths, Provider::Codex).unwrap();
-    // A process that another test starts holds a copy of the old lock until
-    // its `exec`.
-    let start = Instant::now();
-    while !cache::try_lock(&codex.env.paths, &lock).unwrap() {
-        assert!(start.elapsed() < LIMIT, "the lock is not free");
-        tokio::time::sleep(LOCK_POLL).await;
-    }
+    let paths = &codex.env.paths;
+    until_free_async(async || cache::try_lock(paths, &lock).unwrap().then_some(())).await;
     let tool = Some(Tool {
         command: codex.path(),
         args: Vec::new(),
