@@ -38,6 +38,7 @@ use beadmux_beads::{Bead, BeadStatus, DepKind};
 
 use super::route::{Classification, hold_text};
 use super::run::{BeadEntry, BeadState, RunMode, RunRecord, RunScope, RunState};
+use super::text::printable;
 use crate::routing::{Advice, Outcome, Recommendation};
 use crate::worktree::default_branch;
 
@@ -410,10 +411,10 @@ impl fmt::Display for HoldReason {
             ),
             Self::UnknownTask { given, types } => write!(
                 f,
-                "the approved policy of the run has no list for the type {:?} with the complexity \
-                 {:?}. The types are {}, and the complexity is routine or complex",
-                given.kind,
-                given.complexity,
+                "the approved policy of the run has no list for the type \"{}\" with the complexity \
+                 \"{}\". The types are {}, and the complexity is routine or complex",
+                printable(&given.kind),
+                printable(&given.complexity),
                 types.join(", ")
             ),
             Self::Capacity(answer) => f.write_str(&hold_text(answer)),

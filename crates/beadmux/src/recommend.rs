@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use beadmux_core::capacity::left_text;
-use beadmux_core::decisions::clean_line;
+use beadmux_core::delegate::one_line;
 use beadmux_core::resources::time_text;
 use beadmux_core::routing::{
     AgentTraits, NotChecked, Outcome, Profile, ProfileCheck, Recommendation, RoutingMode,
@@ -12,7 +12,7 @@ use beadmux_core::routing::{
 use beadmux_core::runtime::agent_models;
 use beadmux_core::{AgentRegistry, Config, ModelEntry, Paths};
 
-use crate::capacity::{Tone, ViewLine, line};
+use crate::capacity::{self, Tone, ViewLine};
 
 /// What the check of the candidates needs: the agent definitions, and the model
 /// lists of the agents.
@@ -44,6 +44,12 @@ impl Checks {
         };
         profile.check(agent, models)
     }
+}
+
+/// A line with untrusted text, for example the task of an agent. The text stays
+/// on its line, and an escape shows each hidden character.
+fn line(indent: usize, tone: Tone, text: impl AsRef<str>) -> ViewLine {
+    capacity::line(indent, tone, one_line(text.as_ref(), usize::MAX))
 }
 
 /// The first line of the text: the answer without its reasons.
@@ -98,7 +104,7 @@ pub fn view(answer: &Recommendation) -> Vec<ViewLine> {
         lines.extend(warnings.map(|w| line(2, Tone::Warn, format!("warning: {w}"))));
     }
     for rejected in &answer.rejected {
-        let name = clean_line(&rejected.name);
+        let name = &rejected.name;
         let text = match &rejected.profile {
             Some(profile) => format!("Rejected: {name} ({profile})"),
             None => format!("Rejected: {name}"),

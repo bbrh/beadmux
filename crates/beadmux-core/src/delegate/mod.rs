@@ -139,15 +139,16 @@ pub enum DelegateError {
     },
     /// A classification of a bead that the dispatch does not examine.
     #[error(
-        "the bead {bead} of `--task` is not a bead of this dispatch. Nothing started. Give a bead \
-         of the scope, and when you name the beads to start, name it too"
+        "the bead {} of `--task` is not a bead of this dispatch. Nothing started. Give a bead \
+         of the scope, and when you name the beads to start, name it too",
+        text::printable(bead)
     )]
     TaskWithoutBead {
         /// The bead id.
         bead: String,
     },
     /// The host cannot read what the choice of a profile needs.
-    #[error("bdm cannot select a profile for the workers, and nothing started: {0}")]
+    #[error("bdm cannot select a profile for the workers, and nothing started: {}", text::printable(.0))]
     RouteFacts(String),
     /// The step needs an implement run, and the run is a plan run.
     #[error("the delegated run {id} is a plan run. A plan run starts no worker")]

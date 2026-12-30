@@ -13,6 +13,7 @@ use beadmux_beads::{Bead, BeadId};
 use beadmux_core::agent::hook::SESSION_ENV;
 use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, check_prompt};
 use beadmux_core::decisions::clean_line;
+use beadmux_core::delegate::one_line;
 use beadmux_core::promote::SessionPromotion;
 use beadmux_core::routing::{AgentTraits, NotChecked};
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
@@ -312,7 +313,9 @@ async fn with_profile(
     }
     if let Some(reason) = start.not_checked {
         let detail = match &listed {
-            Err(err) if reason == NotChecked::ListFailed => format!(" ({err})"),
+            Err(err) if reason == NotChecked::ListFailed => {
+                format!(" ({})", one_line(&err.to_string(), 300))
+            }
             _ => String::new(),
         };
         eprintln!("warning: bdm could not check the profile {name}: {reason}{detail}");

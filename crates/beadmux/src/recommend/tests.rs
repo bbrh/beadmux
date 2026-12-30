@@ -81,3 +81,20 @@ fn the_text_tells_the_choice_and_each_reason() {
     let hold = text(&routing, &old, Complexity::Complex, None);
     insta::assert_snapshot!([recommended, pinned, hold].join("---\n"));
 }
+
+#[test]
+fn the_text_shows_a_hidden_character_and_makes_no_line_of_the_task() {
+    let mut answer = hold();
+    answer.rejected[0].name = "qu\u{200b}ick\nHold".to_owned();
+    let task = Task {
+        kind: "fix\u{202e}\nRecommended: x\u{e0041}\u{1b}[31m".to_owned(),
+        complexity: Complexity::Routine,
+    };
+    answer.task = task;
+    let lines = view(&answer);
+    let text = plain_text(&lines);
+    assert_eq!(text.lines().count(), lines.len(), "{text}");
+    assert!(text.contains("Rejected: qu\\u{200b}ick Hold ("), "{text}");
+    let bad = |c: char| (c.is_control() && c != '\n') || matches!(c, '\u{200b}' | '\u{202e}');
+    assert!(!text.contains(bad), "{text:?}");
+}
