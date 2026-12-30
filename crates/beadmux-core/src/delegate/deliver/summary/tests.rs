@@ -54,6 +54,7 @@ fn run(id: &str, mode: RunMode, goal: &str) -> RunRecord {
         applied: BTreeMap::new(),
         decisions: Vec::new(),
         last_visit: None,
+        routing: None,
     }
 }
 

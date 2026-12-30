@@ -1,13 +1,13 @@
 //! The recommendation of a profile for `bdm recommend` and for the start window
 //! (ARCHITECTURE 8.37): the checks of the profiles, and the text that both show.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use beadmux_core::capacity::left_text;
 use beadmux_core::decisions::clean_line;
 use beadmux_core::resources::time_text;
 use beadmux_core::routing::{
-    AgentTraits, NotChecked, Outcome, Profile, ProfileCheck, Recommendation, RoutingMode, Task,
+    AgentTraits, NotChecked, Outcome, Profile, ProfileCheck, Recommendation, RoutingMode,
 };
 use beadmux_core::runtime::agent_models;
 use beadmux_core::{AgentRegistry, Config, ModelEntry, Paths};
@@ -23,16 +23,10 @@ pub struct Checks {
 }
 
 impl Checks {
-    /// Asks the CLI of each agent that a candidate for `task` uses for its
-    /// models, as `bdm start --profile` does.
-    pub async fn load(
-        paths: &Paths,
-        config: &Config,
-        task: &Task,
-        pin: Option<&str>,
-    ) -> anyhow::Result<Self> {
+    /// Asks the CLI of each agent of `ids` for its models, as
+    /// `bdm start --profile` does.
+    pub async fn load(paths: &Paths, config: &Config, ids: BTreeSet<&str>) -> anyhow::Result<Self> {
         let (agents, _) = AgentRegistry::load(paths)?;
-        let ids = config.routing.candidate_agents(task, pin);
         let lists = ids.into_iter().map(async |id| {
             let listed = agent_models(&agents, config, paths, id).await;
             (id.to_owned(), listed.map_err(|err| NotChecked::from(&err)))

@@ -24,6 +24,9 @@
 //!     `area:` label. Beads with a shared area change the same files, so
 //!     they do not run at the same time.
 //! 12. All worker slots are in use.
+//! 13. In a routed run, the bead has no classification that the run knows, or
+//!     no approved profile qualifies ([`super::route`]). Such a bead uses no
+//!     slot and no area, so another bead can start in its place.
 //!
 //! The beads start in the order of their priority, then of their id. The
 //! functions of this module do no I/O.
@@ -33,7 +36,9 @@ use std::fmt;
 
 use beadmux_beads::{Bead, BeadStatus, DepKind};
 
+use super::route::{Classification, hold_text};
 use super::run::{BeadEntry, BeadState, RunMode, RunRecord, RunScope, RunState};
+use crate::routing::{Advice, Outcome, Recommendation};
 use crate::worktree::default_branch;
 
 /// The start of a label that names an area of the project, for example
@@ -191,7 +196,7 @@ pub struct Start {
 }
 
 /// A bead that the run does not start now.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Held {
     /// The bead id.
     pub bead: String,
@@ -202,7 +207,7 @@ pub struct Held {
 }
 
 /// Why a bead does not start.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum HoldReason {
     /// `bd` has no bead with this id.
     UnknownBead,
@@ -285,6 +290,20 @@ pub enum HoldReason {
         /// The limit of the run.
         max_workers: u8,
     },
+    /// Routed run: the dispatch gave no classification of the bead.
+    NotClassified {
+        /// The types of the approved policy.
+        types: Vec<String>,
+    },
+    /// Routed run: the approved policy has no list for the classification.
+    UnknownTask {
+        /// The classification of the coordinator.
+        given: Classification,
+        /// The types of the approved policy.
+        types: Vec<String>,
+    },
+    /// Routed run: no approved profile qualifies now.
+    Capacity(Box<Recommendation>),
 }
 
 impl HoldReason {
@@ -314,15 +333,25 @@ impl HoldReason {
             Self::RunEnded => "run_ended",
             Self::Overlap { .. } => "overlap",
             Self::NoSlot { .. } => "no_slot",
+            Self::NotClassified { .. } => "not_classified",
+            Self::UnknownTask { .. } => "unknown_task",
+            Self::Capacity(_) => "capacity",
         }
     }
 
     /// Returns true when only the operator can move the bead on.
     pub fn needs_operator(&self) -> bool {
-        matches!(
-            self,
-            Self::Failed | Self::Escalated | Self::Unmerged { .. } | Self::AttemptsSpent { .. }
-        )
+        match self {
+            Self::Failed | Self::Escalated | Self::Unmerged { .. } | Self::AttemptsSpent { .. } => {
+                true
+            }
+            // Without a wait that helps.
+            Self::Capacity(answer) => matches!(
+                &answer.outcome,
+                Outcome::Hold { reason, .. } if reason.advice() != Advice::WaitOrChoose
+            ),
+            _ => false,
+        }
     }
 }
 
@@ -372,12 +401,28 @@ impl fmt::Display for HoldReason {
             Self::NoSlot { max_workers } => {
                 write!(f, "all {max_workers} worker slots are in use")
             }
+            Self::NotClassified { types } => write!(
+                f,
+                "the bead has no classification. Give it with `--task \
+                 <bead>=<type>:<complexity>`. The types are {}, and the complexity is routine or \
+                 complex",
+                types.join(", ")
+            ),
+            Self::UnknownTask { given, types } => write!(
+                f,
+                "the approved policy of the run has no list for the type {:?} with the complexity \
+                 {:?}. The types are {}, and the complexity is routine or complex",
+                given.kind,
+                given.complexity,
+                types.join(", ")
+            ),
+            Self::Capacity(answer) => f.write_str(&hold_text(answer)),
         }
     }
 }
 
 /// The result of [`select`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Selection {
     /// The beads to start, in the order of the starts.
     pub starts: Vec<Start>,
@@ -433,6 +478,15 @@ pub fn scope_beads<'a>(scope: &RunScope, beads: &'a [Bead]) -> Vec<&'a Bead> {
 /// Selects the beads that the run can start a worker on now. See the rules
 /// of the module.
 pub fn select(input: &SelectInput<'_>) -> Selection {
+    select_with(input, &mut |_| None)
+}
+
+/// [`select`] with the last rule. `gate` gets each bead that can start, in the
+/// order of the starts, and can give a reason to hold it.
+pub(super) fn select_with(
+    input: &SelectInput<'_>,
+    gate: &mut dyn FnMut(&Bead) -> Option<HoldReason>,
+) -> Selection {
     let run = input.run;
     let by_id: HashMap<&str, &Bead> = input
         .beads
@@ -477,7 +531,8 @@ pub fn select(input: &SelectInput<'_>) -> Selection {
                 (running + selection.starts.len() >= max_workers).then_some(HoldReason::NoSlot {
                     max_workers: run.limits.max_workers,
                 })
-            });
+            })
+            .or_else(|| gate(bead));
         match reason {
             Some(reason) => selection.held.push(Held {
                 bead: id.to_owned(),
@@ -730,6 +785,7 @@ mod tests {
             applied: BTreeMap::new(),
             decisions: Vec::new(),
             last_visit: None,
+            routing: None,
         }
     }
 

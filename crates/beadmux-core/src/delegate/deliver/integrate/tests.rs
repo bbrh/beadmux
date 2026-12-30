@@ -181,6 +181,7 @@ impl World {
             worker: RunAgent::default(),
             claimant: "Operator".to_owned(),
             project_root: self.root.clone(),
+            routing: None,
         };
         self.runs.create(new, at(0)).unwrap()
     }

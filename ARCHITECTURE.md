@@ -4947,6 +4947,7 @@ the description for the operator.
 | `text.rs` | The text of a proposal without hidden characters: `clean_line`, `clean_block`, `printable`. |
 | `prompt.rs` | The text for the coordinator: `first_prompt`, `brief`, `write_brief`, `default_goal`, `check_goal`. |
 | `handoff.rs` | The report of a run: `report`. |
+| `route.rs` | The choice of a profile for each bead (8.38): `Router`, `Route`, `RouteFacts`. No I/O. |
 | `deliver/record.rs` | The proposal record: `ProposalRecord` and `ProposalStore`. |
 | `deliver/verdict.rs` | The verdict: `verdict`, `Verdict`, `NotReadyReason`. No I/O. |
 | `deliver/facts.rs` | The facts for the verdict: the records, the branch heads and the decisions. |
@@ -5020,6 +5021,7 @@ The fields of `RunRecord`:
 | `goal` | The goal of the operator. |
 | `scope` | The approved scope: `epic` and `beads`. |
 | `limits` | `max_workers` and `max_attempts`. |
+| `routing` | The approved policy of a routed run (8.38). Another run does not have the field. |
 | `coordinator`, `worker` | The agent choice of each: an agent id, a model and an effort level. In a deliver run, `worker` is the choice for the reviews and the checks. |
 | `coordinator_session` | The session name of the coordinator. |
 | `coordinator_start` | The identity of the coordinator session. |
@@ -5065,7 +5067,7 @@ callers").
 **The attempts.** `history` has one `Attempt` for each start and each retry:
 `number`, `kind` (`start` or `retry`), `phase` with its time `phase_at`,
 `session`, `worktree`, `branch`, `base_commit`, `result_commit` and `check`
-(`passed` or `failed`, with its time).
+(`passed` or `failed`, with its time). In a routed run, it also has `route` (8.38).
 
 - `base_commit` is the head of the worktree at the start or at the prompt. A
   restart keeps the base commit of the first start. In the phase `launching`,
@@ -5106,7 +5108,7 @@ with the session in `Data::session`.
 `Delegation::record_visit` calls it, after the operator saw the recovery
 summary. `status` changes nothing.
 
-**The versions.** `RUN_VERSION` is 2. A record of version 1 loads, and the
+**The versions.** `RUN_VERSION` is 2. Only a routed run has version 3 (8.38). A record of version 1 loads, and the
 next write stores it as version 2. Its session identities are unknown and
 its `history` is empty: `bdm` does not guess them. The names, the counts and
 the commits stay. A newer version gives `UnsupportedVersion`.
@@ -5127,6 +5129,8 @@ does no I/O and refuses a request in these conditions:
 - A run limit is 0 or is more than its setting. A request can only make a
   limit lower.
 - An agent id has no agent definition.
+- The request selects a profile for each bead (8.38), and `RoutingConfig::approve` gives an
+  error, the run is not an implement run, or it also has a fixed worker.
 - The goal has more than `GOAL_LIMIT` (2000) bytes or a control character.
 - The run is an implement run, and the agent of the workers has the
   setting `agents.<id>.actor`. `bd` 1.3 refuses a close from an actor that
@@ -5319,6 +5323,8 @@ its `HoldReason`:
 11. A bead that runs, or a bead that starts before it, has the same
     `area:` label.
 12. `max_workers` beads have the state `running`.
+13. In a routed run, the bead has no known classification, or no approved
+    profile qualifies (8.38).
 
 `select` does no I/O. For rule 7, `manual_blockers` gives the beads that only a
 manual blocker can hold, and `WorkerHost::unmerged` examines the branches
@@ -8042,13 +8048,70 @@ the Capacity window (8.35), and `App::load_models` loads the model lists of the
 candidates. Each drawing makes a new answer from this state. Only the key `a` changes
 the fields, with `select_profile` (8.36).
 
-**A dispatch for each bead** does not exist yet. Such a caller gives `recommend` the
-approved profiles in `routing`, one `report` for the batch, and the workers that it
-already started in `started`. `started` must not have a worker that a new `report`
-counts.
+**A delegated run** can select a profile for each bead (8.38). `started` must not have a
+worker that `report` counts.
 
 The system prompt of a project session does not name the command: the prompt has the
 largest size that tmux permits (8.12).
+
+### 8.38 A profile for each bead of a delegated run
+
+An implement run (8.21) is routed when `RunRecord::routing` has a policy. Else each worker
+has the fixed choice `RunRecord::worker`, and no code of this section runs.
+[docs/delegation.md](docs/delegation.md#a-profile-for-each-bead) is the description for
+the operator.
+
+**The opt-in** is `StartRequest::route_workers`: `--route-workers`, or the field `Profiles`
+of the start form. No setting has this value, so a project and a coordinator cannot turn it on.
+
+**The policy.** `RoutingConfig::approve` makes it from the configuration of the start: a
+`RoutingConfig` with only the profiles of the lists that can start a worker, and with their
+names in `allowed_profiles`. `Delegation::refused_profiles` gives the reasons against a
+profile: `Profile::check` (8.36), the actor of the agent, its CLI and its sandbox. A list
+that gets empty stays empty, because `RoutingConfig::list` would replace a missing one. The
+start text has the policy (`policy_lines`) and the profiles that are left out. Nothing
+writes the policy again after `RunStore::create`.
+
+**The dispatch.** `Steps::dispatch` gets the classifications (`Tasks`) and does these steps
+while it holds the step lock:
+
+1. The selection of 8.21, with the classification as the last rule (`route::classified`). A
+   bead without a start and without a known task never causes a read of the limits.
+2. `WorkerHost::route_facts`, one time: `RuntimeHost` refreshes and reads the limits, counts
+   the agents and checks the profiles of the needed lists, all at the same time.
+3. The selection again, with `Router::choose` as the last rule. It calls
+   `recommend_from_list` (8.37) with the policy. `RoutingConfig::narrowed` first removes the
+   names that the project does not permit now. A chosen worker goes into `started`.
+4. The starts, as in 8.21. The intent `claiming` has the choice (`Attempt::route`), so the
+   record has it before the claim and the launch.
+
+A reason of the last rule (`HoldReason::NotClassified`, `UnknownTask` or `Capacity`) uses no
+slot and no area, so a later bead can start. It writes nothing to `bd` or to the record. The
+step lock is held during the read of the limits, as during the git calls and the launches.
+An error of `route_facts` starts nothing.
+
+**The recorded choice.** A `Route` has the profile name, the agent, the model, the effort, the
+task, a code, a reason and the time. The reason is a text of `bdm`, on one line and with a
+limit. `BeadEntry::route` gives the choice of the present worker.
+
+| Step | Choice |
+| --- | --- |
+| `retry` | The same session, so a copy of its choice. |
+| `restart` | The recorded choice, without a new examination of the limits. Without a recorded choice, the step refuses. |
+| `adopt` | The agent, the model and the effort of the session record (`Launched::choice`). |
+| A dispatch after `failed` | A new choice. |
+
+`options_of` makes the start options. In a routed run without a choice it gives an error,
+and never the fixed choice.
+
+**The version.** A routed record has `ROUTED_RUN_VERSION` (3), and each other record keeps
+`RUN_VERSION` (2). A `bdm` that knows only the version 2 gives `UnsupportedVersion`. Without
+the higher version, it would ignore the policy and use the fixed choice. A record of version
+3 without a policy gives `NoPolicy`.
+
+**The brief** of a routed run has the classification, the policy and the rules for a hold
+(`routing_part`). The brief, the record and the output of a run without a policy have the
+same bytes as before. Snapshots from the code before this change test this.
 
 ## 9. TUI
 
@@ -10023,6 +10086,7 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm beads` (`crates/beadmux/tests/beads.rs`): the counts as text and as JSON without tmux on the `PATH`, no beads, and a failure of `bd`. | A fake `bd` that records its calls. |
 | Unit | The usage limits (8.35): both formats, shared limits, missing windows, the reset, old samples, sessions at the same time, the status line of the user, the messages of the probe, logins without limits, a time limit, too much output and a missing program. | Cleaned fixtures in `tests/fixtures/capacity/`, temporary directories and fake app servers. |
 | Unit | The recommendation of a profile (8.37): the two complexities, the reserve, the resets, agents that work, shared limits, data that is not fresh, pins, a project restriction, the JSON form, and the same text in the command and in the start window. | Reports with a fixed clock. |
+| Unit | A profile for each bead of a run (8.38): two profiles, a fallback, a hold and its end, the shared limit, a changed configuration, a retry, a restart, an interrupted launch, the callers, old records, and a run without the opt-in. | The fixture of the delegated runs with reports of a fixed clock, and snapshots from the code before the change. |
 | Integration | `bdm status-line` (8.35, `crates/beadmux/tests/status_line.rs`): the input, the output and the exit code of the command of the user, also when the record fails. | The binary with small shell commands. |
 | Integration | The start of a session with and without the recorder of the usage limits (8.35, `crates/beadmux-core/tests/capacity.rs`). | A fake `tmux` that keeps its sessions in files. |
 | Unit | `bdm-bridge` (18): the targets, the counts, the resources, the checks of the overview, the keys and the screen. | A fake `Transport` with the tokio clock paused, and snapshots. |

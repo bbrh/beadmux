@@ -6,7 +6,7 @@
 //! start, except [`guard_start`] for a start that an agent session asks
 //! for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use anyhow::{Context as _, bail};
 use beadmux_beads::{Bead, BeadDetail, BeadId, BeadStatus, BeadsClient, bd_actor};
 use beadmux_core::agent::launch::check_validation;
 use beadmux_core::agent::root_lock::check_operator;
+use beadmux_core::capacity::{Reason, check_writable};
 use beadmux_core::config::CheckConfig;
 use beadmux_core::decisions::printable;
 use beadmux_core::delegate::deliver::{
@@ -28,19 +29,22 @@ use beadmux_core::delegate::deliver::{
     proposal_branch, publish_hooks, publish_remotes, reject, verified_beads,
 };
 use beadmux_core::delegate::{
-    AdoptRequest, ApplyPlan, ApplyReport, BeadState, BranchRelease, Checks, DelegateError,
-    GitFacts, GitQuery, Launched, MAX_SCOPE_BEADS, ManualBlockers, NewRun, Prerequisite,
-    RestartError, RestartRequest, ResultState, RunAgent, RunLimits, RunMode, RunRecord, RunScope,
-    RunState, RunStatus, RunStore, SeenSession, SessionFacts, SessionIdentity, StartPoint,
-    StartPointError, StepCaller, Steps, UnmergedBranch, VerifyReport, WorkerHost, WorkerOutcome,
-    WorkerRequest, all_unknown, apply, check_adopted_start, check_goal, check_plan_mode,
-    check_worker_start, default_goal, first_prompt, handoff, one_line, pause, prepare_start_point,
-    preview, read_git_facts, read_proposal, resume, scope_beads, scope_text, unmerged_branches,
-    write_brief,
+    AdoptRequest, ApplyPlan, ApplyReport, AttemptKind, BeadEntry, BeadState, BranchRelease, Checks,
+    DelegateError, GitFacts, GitQuery, HoldReason, Launched, MAX_SCOPE_BEADS, ManualBlockers,
+    NewRun, Prerequisite, RestartError, RestartRequest, ResultState, Route, RouteFacts, RunAgent,
+    RunLimits, RunMode, RunRecord, RunScope, RunState, RunStatus, RunStore, SeenSession,
+    SessionFacts, SessionIdentity, StartPoint, StartPointError, StepCaller, Steps, UnmergedBranch,
+    VerifyReport, WorkerHost, WorkerOutcome, WorkerRequest, all_unknown, apply,
+    check_adopted_start, check_goal, check_plan_mode, check_worker_start, default_goal,
+    first_prompt, handoff, one_line, pause, policy_lines, prepare_start_point, preview,
+    read_git_facts, read_proposal, resume, scope_beads, scope_text, unmerged_branches, write_brief,
 };
 use beadmux_core::paths::{CHECK_REPORT_FILE_NAME, RESULT_FILE_NAME};
-use beadmux_core::promote::{PromoteConfig, StartValues};
+use beadmux_core::promote::StartValues;
 use beadmux_core::pull_request::SystemRunner;
+use beadmux_core::routing::{
+    AgentTraits, Approval, Profile, ProfileCheck, RoutingConfig, Task, Unsupported,
+};
 use beadmux_core::runtime::{EarlierWork, Runtime, SessionView, StartOptions};
 use beadmux_core::slots::Room;
 use beadmux_core::worktree::{base_branch, review_base};
@@ -52,9 +56,11 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
+use crate::capacity;
 use crate::cli::result::{ResultError, read_result, read_result_file, read_untrusted_file};
 use crate::context::{AgentCli, AppContext, check_agent_start, workspace_bd};
 use crate::promotion::read_for_session;
+use crate::recommend::Checks as ProfileChecks;
 
 pub mod recovery;
 
@@ -66,6 +72,9 @@ const START_RUN: &str = "start a delegated run";
 
 /// The longest title of a bead in the start question, in characters.
 const TITLE_CHARS: usize = 100;
+
+/// The longest reason for a profile that a run cannot use, in characters.
+const LEFT_OUT_CHARS: usize = 300;
 
 /// What a publishing authorization covers after the start. The start
 /// question and the start form have this sentence.
@@ -359,6 +368,10 @@ pub struct StartRequest {
     /// The agent choice of the workers. In a deliver run: of the review
     /// sessions and of the validation sessions.
     pub worker: RunAgent,
+    /// Implement: select a profile for each bead from the lists of the
+    /// configuration, and not one choice for all workers. Only the operator
+    /// sets this, for one run. No setting does it.
+    pub route_workers: bool,
     /// Deliver: the id of the source run. `None`: the newest implement run.
     pub source: Option<String>,
     /// Deliver: the base branch. `None`: the setting `agent.base_branch`,
@@ -412,6 +425,7 @@ impl StartRequest {
             max_attempts: None,
             coordinator: RunAgent::default(),
             worker: RunAgent::default(),
+            route_workers: false,
             source: None,
             base: None,
             publish: None,
@@ -491,6 +505,9 @@ pub struct StartFacts<'a> {
     pub known_agent: &'a (dyn Fn(&str) -> bool + Sync),
     /// The facts of a deliver run.
     pub deliver: Option<&'a DeliverFacts>,
+    /// The profiles that cannot start a worker, with the reason. Only for
+    /// [`StartRequest::route_workers`].
+    pub refused_profiles: &'a BTreeMap<String, String>,
 }
 
 /// The facts for the start of a deliver run.
@@ -544,7 +561,12 @@ pub fn check_start(facts: &StartFacts<'_>, request: &StartRequest) -> Result<Sta
     let default_agent = &facts.config.agent.default;
     let coordinator = checked_agent(&request.coordinator, facts.known_agent)?;
     let worker = checked_agent(&request.worker, facts.known_agent)?;
-    if mode == RunMode::Implement {
+    let approval = if request.route_workers {
+        Some(approve(facts, mode, &worker)?)
+    } else {
+        None
+    };
+    if mode == RunMode::Implement && approval.is_none() {
         check_worker_actor(facts.config, &worker)?;
     }
     let goal = match request.goal.as_deref().map(str::trim) {
@@ -561,13 +583,32 @@ pub fn check_start(facts: &StartFacts<'_>, request: &StartRequest) -> Result<Sta
         worker,
         claimant: facts.claimant.to_owned(),
         project_root: facts.project_root.to_path_buf(),
+        routing: approval.as_ref().map(|approval| approval.policy.clone()),
     };
-    let summary = summary(&new, facts.beads, default_agent, facts.deliver);
+    let left_out = approval.map(|approval| approval.left_out);
+    let left_out = left_out.unwrap_or_default();
+    let summary = summary(&new, facts.beads, default_agent, facts.deliver, &left_out);
     Ok(StartPlan {
         new,
         proposal: facts.deliver.map(|deliver| deliver.proposal.clone()),
         summary,
     })
+}
+
+/// The policy that the operator approves with the start of a routed run.
+fn approve(facts: &StartFacts<'_>, mode: RunMode, worker: &RunAgent) -> Result<Approval, String> {
+    if mode != RunMode::Implement {
+        return Err("only an implement run can select a profile for each bead".to_owned());
+    }
+    if *worker != RunAgent::default() {
+        return Err(
+            "a run has one agent choice for all workers, or a profile for each bead. Remove the \
+             agent, the model and the effort of the workers"
+                .to_owned(),
+        );
+    }
+    let approval = facts.config.routing.approve(facts.refused_profiles);
+    approval.map_err(|error| format!("the run cannot select a profile for each bead: {error}"))
 }
 
 /// Checks that the settings, the caller and the runs of the project permit a
@@ -707,6 +748,7 @@ fn summary(
     beads: &[Bead],
     default_agent: &str,
     deliver: Option<&DeliverFacts>,
+    left_out: &BTreeMap<String, String>,
 ) -> String {
     let agent = |agent: &RunAgent| {
         format!(
@@ -768,11 +810,16 @@ fn summary(
                 scope.len(),
                 open.count()
             );
-            let _ = writeln!(
-                text,
-                "  Workers:     {}. Each worker in a new git worktree.",
-                agent(&new.worker)
-            );
+            match &new.routing {
+                None => {
+                    let _ = writeln!(
+                        text,
+                        "  Workers:     {}. Each worker in a new git worktree.",
+                        agent(&new.worker)
+                    );
+                }
+                Some(policy) => routing_summary(&mut text, policy, left_out),
+            }
             let _ = writeln!(
                 text,
                 "  Limits:      {} workers at the same time, {} attempts for each bead",
@@ -783,6 +830,14 @@ fn summary(
                 "  Claimant:    {} (the bd actor that claims the beads)",
                 new.claimant
             );
+            if new.routing.is_some() {
+                text.push_str(
+                    "The coordinator classifies each bead, and bdm takes the first profile of its \
+                     list with sufficient capacity.\n\
+                     These profiles, lists and percentages stay for the full run. A later change \
+                     of the configuration can only remove a choice.\n",
+                );
+            }
             text.push_str(
                 "bdm makes no push, no pull request and no merge.\n\
                  You can pause the run, take a bead over, or end the run at each moment.\n",
@@ -790,6 +845,21 @@ fn summary(
         }
     }
     text
+}
+
+/// The policy that the operator approves: the numbers, the profiles and the
+/// lists, and what the run cannot use.
+fn routing_summary(text: &mut String, policy: &RoutingConfig, left_out: &BTreeMap<String, String>) {
+    text.push_str(
+        "  Workers:     an approved profile for each bead. Each worker in a new git worktree.\n",
+    );
+    for line in policy_lines(policy) {
+        let _ = writeln!(text, "               {line}");
+    }
+    for (name, reason) in left_out {
+        let reason = one_line(reason, LEFT_OUT_CHARS);
+        let _ = writeln!(text, "               not approved: {name}: {reason}");
+    }
 }
 
 /// The part of the start question for a deliver run: the source, the beads
@@ -1023,6 +1093,13 @@ impl<'a> Delegation<'a> {
         } else {
             None
         };
+        let refused_profiles = if request.route_workers {
+            // No agent CLI starts for another caller.
+            check_permitted(self.config, &caller, open.as_ref()).map_err(anyhow::Error::msg)?;
+            self.refused_profiles(runtime).await?
+        } else {
+            BTreeMap::new()
+        };
         let claimant = bd_actor(self.project_root).await;
         let known_agent = |id: &str| runtime.agents().get(id).is_some();
         let facts = StartFacts {
@@ -1034,9 +1111,12 @@ impl<'a> Delegation<'a> {
             claimant: &claimant,
             known_agent: &known_agent,
             deliver: deliver.as_ref(),
+            refused_profiles: &refused_profiles,
         };
         let plan = check_start(&facts, request).map_err(anyhow::Error::msg)?;
-        let worker = (plan.new.mode == RunMode::Implement).then_some(&plan.new.worker);
+        // The approval has the checks of the workers of a routed run.
+        let has_fixed_worker = plan.new.mode == RunMode::Implement && plan.new.routing.is_none();
+        let worker = has_fixed_worker.then_some(&plan.new.worker);
         self.check_agents(runtime, Some(&plan.new.coordinator), worker)
             .await?;
         if let Some(deliver) = &deliver {
@@ -1044,6 +1124,27 @@ impl<'a> Delegation<'a> {
                 .await?;
         }
         Ok(plan)
+    }
+
+    /// The profiles of the lists that cannot start a worker now, with the
+    /// reason.
+    async fn refused_profiles(
+        &self,
+        runtime: &Runtime,
+    ) -> anyhow::Result<BTreeMap<String, String>> {
+        let routing = &self.config.routing;
+        let names = routing.listed().into_iter();
+        // The approval gives the reason for a name without a valid definition.
+        let profiles: Vec<(&str, &Profile)> = names
+            .filter_map(|name| Some((name, routing.resolve(name).ok()?)))
+            .collect();
+        let ids = profiles.iter().map(|(_, profile)| profile.agent.as_str());
+        let checks = WorkerChecks::load(self.config, self.paths, runtime, ids.collect()).await?;
+        let refused = profiles.into_iter().filter_map(|(name, profile)| {
+            let reason = checks.refusal(profile)?;
+            Some((name.to_owned(), reason))
+        });
+        Ok(refused.collect())
     }
 
     /// Checks that the agent CLIs of the sessions that start can run.
@@ -1214,7 +1315,7 @@ impl<'a> Delegation<'a> {
             paths: self.paths,
             project_root: self.project_root,
             beads: self.beads,
-            promote: &self.config.promote,
+            config: self.config,
             store: self.store(),
             size,
             owner: None,
@@ -1829,6 +1930,123 @@ fn worker_options(
     }
 }
 
+/// The start options of a worker of `run`. In a routed run, the recorded choice
+/// `route` gives the agent, the model and the effort, and never the fixed
+/// choice of the run.
+fn options_of(
+    runtime: &Runtime,
+    run: &RunRecord,
+    route: Option<&Route>,
+    size: (u16, u16),
+    values: StartValues,
+) -> Result<StartOptions, String> {
+    let owner = owner_of(run);
+    let Some(route) = route else {
+        return match run.routing {
+            None => Ok(worker_options(&run.worker, size, owner, values)),
+            Some(_) => Err("the run record does not have the profile of the worker".to_owned()),
+        };
+    };
+    let traits = runtime.agents().get(&route.choice.agent);
+    let traits = traits.map(AgentTraits::from);
+    Ok(route_options(&route.choice, traits, size, owner, values))
+}
+
+/// The start options of a worker with the profile `profile`. The settings of
+/// the agent give no model and no effort.
+fn route_options(
+    profile: &Profile,
+    traits: Option<AgentTraits<'_>>,
+    size: (u16, u16),
+    owner: Option<String>,
+    values: StartValues,
+) -> StartOptions {
+    let (model, effort) = profile.choices(traits);
+    StartOptions {
+        agent: Some(profile.agent.clone()),
+        model: Some(model),
+        effort: Some(effort),
+        ..worker_options(&RunAgent::default(), size, owner, values)
+    }
+}
+
+/// The checks of the profiles for a worker of a run: those of
+/// `bdm start --profile`, and those of the start of a run with a fixed agent.
+struct WorkerChecks {
+    profiles: ProfileChecks,
+    /// The agents that cannot start a worker.
+    agents: BTreeMap<String, (Unsupported, String)>,
+}
+
+impl WorkerChecks {
+    async fn load(
+        config: &Config,
+        paths: &Paths,
+        runtime: &Runtime,
+        ids: BTreeSet<&str>,
+    ) -> anyhow::Result<Self> {
+        let of_agents = ids.iter().map(async |id| {
+            let refused = refused_worker(config, runtime, id).await?;
+            Some(((*id).to_owned(), refused))
+        });
+        let of_agents = futures::future::join_all(of_agents);
+        let profiles = ProfileChecks::load(paths, config, ids.clone());
+        let (agents, profiles) = tokio::join!(of_agents, profiles);
+        Ok(Self {
+            profiles: profiles?,
+            agents: agents.into_iter().flatten().collect(),
+        })
+    }
+
+    fn check(&self, profile: &Profile) -> ProfileCheck {
+        let of_agent = self.agents.get(&profile.agent);
+        match (self.profiles.check(profile), of_agent) {
+            (ProfileCheck::Unsupported(reason), _) => ProfileCheck::Unsupported(reason),
+            (_, Some((reason, _))) => ProfileCheck::Unsupported(*reason),
+            (check, None) => check,
+        }
+    }
+
+    /// Why the profile cannot start a worker, with the error of the agent.
+    fn refusal(&self, profile: &Profile) -> Option<String> {
+        let ProfileCheck::Unsupported(reason) = self.check(profile) else {
+            return None;
+        };
+        let of_agent = self.agents.get(&profile.agent);
+        Some(match of_agent.filter(|(found, _)| *found == reason) {
+            Some((_, error)) => error.clone(),
+            None => reason.to_string(),
+        })
+    }
+}
+
+/// Why the agent `id` cannot start a worker of a run: the reason for the
+/// output, and the error.
+async fn refused_worker(
+    config: &Config,
+    runtime: &Runtime,
+    id: &str,
+) -> Option<(Unsupported, String)> {
+    let worker = RunAgent {
+        agent: Some(id.to_owned()),
+        ..RunAgent::default()
+    };
+    if let Err(error) = check_worker_actor(config, &worker) {
+        return Some((Unsupported::WorkerActor, error));
+    }
+    let cli = AgentCli::of(config, runtime.agents(), id)
+        .ok_or_else(|| format!("no agent definition has the id {id}"));
+    // The profile has its model and its effort, not the settings.
+    let options = StartOptions {
+        model: Some(ModelChoice::NoFlag),
+        effort: Some(EffortChoice::NoFlag),
+        ..worker_options(&worker, (0, 0), None, StartValues::default())
+    };
+    let error = check_agent_start(runtime, cli, &options).await.err()?;
+    tracing::warn!(agent = id, %error, "this agent cannot start a worker");
+    Some((Unsupported::CannotStart, error))
+}
+
 /// The owner of the workers of `run`. A worker is a helper session of the
 /// coordinator (8.20), also when the operator runs the step.
 fn owner_of(run: &RunRecord) -> Option<String> {
@@ -1863,7 +2081,7 @@ pub struct RuntimeHost<'a> {
     paths: &'a Paths,
     project_root: &'a Path,
     beads: &'a dyn BeadsClient,
-    promote: &'a PromoteConfig,
+    config: &'a Config,
     store: RunStore,
     size: (u16, u16),
     /// The owner of a review or validation session.
@@ -1892,7 +2110,7 @@ impl RuntimeHost<'_> {
 
     /// The promotion and the expected paths of a worker on `bead` (8.25, 8.26).
     async fn start_values(&self, bead: &BeadId) -> Result<StartValues, String> {
-        read_for_session(self.promote, self.beads, bead).await
+        read_for_session(&self.config.promote, self.beads, bead).await
     }
 }
 
@@ -1908,6 +2126,38 @@ impl WorkerHost for RuntimeHost<'_> {
             .filter(|view| view.is_live() && !view.session.bead_id.is_empty())
             .map(|view| (view.session.bead_id.clone(), view.session.name.clone()))
             .collect()
+    }
+
+    async fn route_facts(&self, run: &RunRecord, tasks: &[Task]) -> Result<RouteFacts, String> {
+        let runtime = self.runtime.ok_or("the agent runtime is not available")?;
+        let policy = run.routing.as_ref();
+        let policy = policy.ok_or("the run has no approved profiles")?;
+        // A process in the sandbox of an agent only reads, as `bdm capacity`.
+        let writable = check_writable(self.paths).await.is_ok();
+        let refresh = async {
+            if writable {
+                capacity::refresh(self.paths, self.config).await;
+            }
+        };
+        let workers = async {
+            if writable {
+                capacity::workers(Some(runtime)).await
+            } else {
+                Err(Reason::NoAccess)
+            }
+        };
+        let ids = tasks
+            .iter()
+            .flat_map(|task| policy.candidate_agents(task, None));
+        let checks = WorkerChecks::load(self.config, self.paths, runtime, ids.collect());
+        let ((), workers, checks) = tokio::join!(refresh, workers, checks);
+        let checks = checks.map_err(|error| format!("{error:#}"))?;
+        let report = capacity::read(self.paths, workers).await;
+        Ok(RouteFacts {
+            report: report.map_err(|error| format!("{error:#}"))?,
+            allowed: self.config.routing.allowed_profiles.clone(),
+            check: Box::new(move |profile| checks.check(profile)),
+        })
     }
 
     async fn start_point(
@@ -1935,12 +2185,7 @@ impl WorkerHost for RuntimeHost<'_> {
         let detail = request.bead;
         let brief = worker_brief(detail, false);
         let values = self.start_values(&detail.id).await?;
-        let options = worker_options(
-            &request.run.worker,
-            self.size,
-            owner_of(request.run),
-            values,
-        );
+        let options = options_of(runtime, request.run, request.route, self.size, values)?;
         let started = runtime
             .start_agent_with(detail.id.as_str(), &brief, options)
             .await
@@ -1984,6 +2229,7 @@ impl WorkerHost for RuntimeHost<'_> {
             worktree: Some(tree.path),
             branch: Some(tree.branch),
             base_commit: Some(base_commit),
+            choice: None,
         })
     }
 
@@ -1997,7 +2243,8 @@ impl WorkerHost for RuntimeHost<'_> {
             runtime.ok_or_else(|| failed("the agent runtime is not available".to_owned()))?;
         let (run, detail) = (request.run, request.bead);
         let values = self.start_values(&detail.id).await.map_err(failed)?;
-        let options = worker_options(&run.worker, self.size, owner_of(run), values);
+        let options = options_of(runtime, run, request.route, self.size, values);
+        let options = options.map_err(failed)?;
         let earlier = EarlierWork {
             session: request.gone.name.clone(),
             worktree: Worktree {
@@ -2026,6 +2273,7 @@ impl WorkerHost for RuntimeHost<'_> {
             worktree: Some(earlier.worktree.path),
             branch: Some(earlier.worktree.branch),
             base_commit: Some(earlier.start_commit),
+            choice: None,
         })
     }
 
@@ -2061,6 +2309,11 @@ impl WorkerHost for RuntimeHost<'_> {
             worktree: Some(tree.path.clone()),
             branch: Some(tree.branch.clone()),
             base_commit: session.start_commit.clone(),
+            choice: Some(Profile {
+                agent: session.agent.clone(),
+                model: session.model.clone().unwrap_or_default(),
+                effort: session.effort.clone().unwrap_or_default(),
+            }),
         })
     }
 
@@ -2310,7 +2563,7 @@ pub fn status_json(status: &RunStatus) -> Value {
                 Some(WorkerOutcome::ReadyForCheck { commit }) => Some(commit.as_str()),
                 _ => None,
             };
-            json!({
+            let mut value = json!({
                 "bead": worker.bead,
                 "title": worker.title,
                 "state": worker.entry.state.as_str(),
@@ -2324,7 +2577,9 @@ pub fn status_json(status: &RunStatus) -> Value {
                 "branch": worker.entry.branch,
                 "commit": worker.entry.commit,
                 "note": worker.entry.note,
-            })
+            });
+            add_launches(&mut value, &status.run, Some(&worker.entry));
+            value
         })
         .collect();
     let can_start: Vec<Value> = status
@@ -2348,6 +2603,9 @@ pub fn status_json(status: &RunStatus) -> Value {
         "held": held_json(&status.selection.held),
         "applied": status.run.applied,
     });
+    if let Some(policy) = &status.run.routing {
+        value["routing"] = json!(policy);
+    }
     if status.run.mode == RunMode::Deliver {
         value["source_run"] = json!(status.run.source_run);
         value["deliver"] = match &status.deliver {
@@ -2357,6 +2615,24 @@ pub fn status_json(status: &RunStatus) -> Value {
         };
     }
     value
+}
+
+/// Adds the choice of each launch of a bead to its JSON object `value`, only
+/// in a routed run. A retry goes to the session of the launch before it.
+fn add_launches(value: &mut Value, run: &RunRecord, entry: Option<&BeadEntry>) {
+    if run.routing.is_none() {
+        return;
+    }
+    let history = entry.map_or(&[][..], |entry| &entry.history);
+    let launches = history
+        .iter()
+        .filter(|attempt| attempt.kind != AttemptKind::Retry)
+        .filter_map(|attempt| {
+            let mut launch = json!(attempt.route.as_ref()?);
+            launch["attempt"] = json!(attempt.number);
+            Some(launch)
+        });
+    value["launches"] = launches.collect();
 }
 
 /// The proposal, the verdict with all reasons, the evidence and the next
@@ -2410,17 +2686,27 @@ fn deliver_json(status: &DeliverStatus) -> Value {
     })
 }
 
-/// The held beads as JSON: the bead, the name of the reason and its text.
+/// The held beads as JSON: the bead, the name of the reason and its text. A
+/// capacity hold also has its candidates and the next known reset.
 pub fn held_json(held: &[beadmux_core::delegate::Held]) -> Vec<Value> {
     held.iter()
         .map(|held| {
-            json!({
+            let mut value = json!({
                 "bead": held.bead,
                 "title": held.title,
                 "reason": held.reason.name(),
                 "text": held.reason.to_string(),
                 "needs_operator": held.reason.needs_operator(),
-            })
+            });
+            if let HoldReason::Capacity(answer) = &held.reason {
+                let mut answer = json!(answer);
+                let parts = ["sampled_at", "task", "rejected", "next_reset", "gaps"];
+                if let Some(fields) = answer.as_object_mut() {
+                    fields.retain(|name, _| parts.contains(&name.as_str()));
+                }
+                value["capacity"] = answer;
+            }
+            value
         })
         .collect()
 }
@@ -2441,10 +2727,11 @@ pub mod fixtures {
     use beadmux_core::delegate::{
         Action, Attempt, AttemptKind, AttemptPhase, BeadEntry, BeadReport, BeadState, BranchFact,
         CoordinatorFinding, CoordinatorReport, Finding, GitFacts, Held, HoldReason,
-        PendingQuestion, QuestionState, RUN_VERSION, Reconciliation, Relation, RunAgent, RunLimits,
-        RunMode, RunRecord, RunScope, RunState, RunStatus, SeenSession, Selection, SessionIdentity,
-        Start, TreeFact, WorkerOutcome, WorkerStatus, summarize,
+        PendingQuestion, QuestionState, RUN_VERSION, Reconciliation, Relation, Route, RouteCode,
+        RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunState, RunStatus, SeenSession,
+        Selection, SessionIdentity, Start, TreeFact, WorkerOutcome, WorkerStatus, summarize,
     };
+    use beadmux_core::routing::{Complexity, Profile, Task};
     use beadmux_core::{AgentStatus, Config};
     use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 
@@ -2494,6 +2781,7 @@ pub mod fixtures {
             applied: BTreeMap::new(),
             decisions: Vec::new(),
             last_visit: None,
+            routing: None,
         }
     }
 
@@ -2744,6 +3032,49 @@ pub mod fixtures {
         }
     }
 
+    /// The recorded choice of a worker.
+    pub fn route() -> Route {
+        Route {
+            profile: "deep".to_owned(),
+            choice: Profile {
+                agent: "claude".to_owned(),
+                model: "model-a".to_owned(),
+                effort: "high".to_owned(),
+            },
+            task: Task {
+                kind: "fix".to_owned(),
+                complexity: Complexity::Complex,
+            },
+            code: RouteCode::Preferred,
+            reason: "the first profile of the list has capacity".to_owned(),
+            at: now(),
+        }
+    }
+
+    /// [`implement_status`] of a routed run: the worker of `bdtest-hkd.2` has
+    /// its second attempt, which is a retry.
+    pub fn routed_status() -> RunStatus {
+        let mut status = implement_status();
+        let approval = crate::recommend::tests::fix_routing().approve(&BTreeMap::new());
+        status.run.routing = Some(approval.unwrap().policy);
+        status.run.version = beadmux_core::delegate::ROUTED_RUN_VERSION;
+        let session = SessionIdentity::unknown("bdm-bdtest-hkd_2");
+        let attempt = |number: u8, kind: AttemptKind| Attempt {
+            session: Some(session.clone()),
+            route: Some(route()),
+            ..Attempt::new(number, kind, AttemptPhase::Launched, now())
+        };
+        let entry = &mut status.workers[1].entry;
+        entry.attempts = 2;
+        entry.history = vec![
+            attempt(1, AttemptKind::Start),
+            attempt(2, AttemptKind::Retry),
+        ];
+        let entry = entry.clone();
+        status.run.beads.insert("bdtest-hkd.2".to_owned(), entry);
+        status
+    }
+
     pub fn oid(digit: char) -> String {
         digit.to_string().repeat(40)
     }
@@ -2824,6 +3155,7 @@ pub mod fixtures {
             claimant: "Operator",
             known_agent: &|_| true,
             deliver: Some(&deliver),
+            refused_profiles: &BTreeMap::new(),
         };
         check_start(&facts, &StartRequest::new(RunMode::Deliver)).unwrap()
     }
@@ -3062,6 +3394,7 @@ mod tests {
                     claimant: "Operator",
                     known_agent: &known_agent,
                     deliver: self.deliver.as_ref(),
+                    refused_profiles: &BTreeMap::new(),
                 },
                 request,
             )
@@ -3104,6 +3437,124 @@ You can pause the run, take a bead over, or end the run at each moment.
         assert_eq!(plan.new.worker.effort.as_deref(), Some("high"));
         assert_eq!(plan.new.claimant, "Operator");
         assert_eq!(plan.new.project_root, Path::new("/repo"));
+    }
+
+    /// The snapshot is from the `bdm` before the profiles for each bead.
+    #[test]
+    fn a_run_with_a_fixed_worker_keeps_its_options_and_its_output() {
+        let worker = RunAgent {
+            agent: Some("codex".to_owned()),
+            model: Some("m".to_owned()),
+            effort: Some("high".to_owned()),
+        };
+        let owner = Some("bdm-root-demo".to_owned());
+        let options = |worker: &RunAgent| {
+            worker_options(worker, (80, 24), owner.clone(), StartValues::default())
+        };
+        let found = fixtures::reconciliation();
+        let status = fixtures::implement_status();
+        let parts = [
+            format!("{:#?}", options(&worker)),
+            format!("{:#?}", options(&RunAgent::default())),
+            status_json(&status).to_string(),
+            beadmux_core::delegate::report(&status),
+            recovery::recovery_json(&found).to_string(),
+            recovery::recovery_text(&found),
+        ];
+        insta::assert_snapshot!("fixed_worker", parts.join("\n---\n"));
+    }
+
+    #[test]
+    fn a_routed_run_shows_its_policy_and_each_choice() {
+        let status = fixtures::routed_status();
+        let text = beadmux_core::delegate::report(&status);
+        insta::assert_snapshot!("routed_report", text);
+        let value = status_json(&status);
+        assert_eq!(value["routing"]["reserve_percent"], 15);
+        assert_eq!(value["routing"]["profiles"]["deep"]["model"], "model-a");
+        let launches = value["beads"][1]["launches"].as_array().unwrap();
+        // The retry has no launch of its own.
+        assert_eq!(launches.len(), 1);
+        assert_eq!(launches[0]["profile"], "deep");
+        assert_eq!(launches[0]["attempt"], 1);
+        assert_eq!(value["beads"][0]["launches"], json!([]));
+
+        let mut found = fixtures::reconciliation();
+        found.run = status.run;
+        let text = recovery::recovery_text(&found);
+        assert!(
+            text.contains("Worker:   profile deep (agent claude, model model-a"),
+            "{text}"
+        );
+        let value = recovery::recovery_json(&found);
+        let beads = value["beads"].as_array().unwrap();
+        let bead = beads.iter().find(|bead| bead["bead"] == "bdtest-hkd.2");
+        assert_eq!(bead.unwrap()["launches"][0]["profile"], "deep");
+    }
+
+    #[test]
+    fn only_the_start_request_turns_the_choice_of_profiles_on() {
+        let mut facts = Facts::new();
+        facts.config.routing = crate::recommend::tests::fix_routing();
+        // The lists and the mode of the configuration change nothing.
+        let fixed = facts.check(&request(RunMode::Implement)).unwrap();
+        assert_eq!(fixed.new.routing, None);
+        assert_eq!(fixed.summary, {
+            let without = Facts::new().check(&request(RunMode::Implement));
+            without.unwrap().summary
+        });
+
+        let mut routed = request(RunMode::Implement);
+        routed.route_workers = true;
+        let plan = facts.check(&routed).unwrap();
+        let policy = plan.new.routing.as_ref().unwrap();
+        let names: Vec<&String> = policy.profiles.keys().collect();
+        assert_eq!(names, ["deep", "quick"]);
+        insta::assert_snapshot!("routed_start", plan.summary);
+
+        // One choice for all workers, another mode, no list, and an agent
+        // session.
+        let mut both = routed.clone();
+        both.worker.agent = Some("codex".to_owned());
+        assert!(facts.check(&both).unwrap_err().contains("one agent choice"));
+        let mut planned = request(RunMode::Plan);
+        planned.route_workers = true;
+        assert!(
+            facts
+                .check(&planned)
+                .unwrap_err()
+                .contains("only an implement run")
+        );
+        let refused = Facts::new().check(&routed).unwrap_err();
+        assert!(refused.contains("has no list of profiles"), "{refused}");
+        facts.caller = StepCaller::Unknown("bdm-root-demo".to_owned());
+        facts.check(&routed).unwrap_err();
+    }
+
+    #[test]
+    fn a_routed_worker_has_exactly_the_recorded_choice() {
+        let agents = beadmux_core::AgentRegistry::load(&Paths::new("/none", "/none"));
+        let (agents, _) = agents.unwrap();
+        let options = |model: &str, effort: &str| {
+            let profile = Profile {
+                agent: "claude".to_owned(),
+                model: model.to_owned(),
+                effort: effort.to_owned(),
+            };
+            let traits = agents.get("claude").map(AgentTraits::from);
+            let owner = Some("bdm-root-demo".to_owned());
+            route_options(&profile, traits, (80, 24), owner, StartValues::default())
+        };
+        let given = options("m", "high");
+        assert_eq!(given.agent.as_deref(), Some("claude"));
+        assert_eq!(given.model, Some(ModelChoice::Model("m".to_owned())));
+        assert_eq!(given.effort, Some(EffortChoice::Level("high".to_owned())));
+        assert_eq!(given.caller.as_deref(), Some("bdm-root-demo"));
+        assert_eq!(given.worktree, Some(true));
+        // An empty value never becomes the value of the settings.
+        let none = options("", "");
+        assert_eq!(none.model, Some(ModelChoice::NoFlag));
+        assert_eq!(none.effort, Some(EffortChoice::NoFlag));
     }
 
     #[test]
@@ -3410,6 +3861,7 @@ A plan run starts no worker.
             worker: RunAgent::default(),
             claimant: "Operator".to_owned(),
             project_root: root.clone(),
+            routing: None,
         };
         let run = store.create(new, now()).unwrap();
         // The process that starts the coordinator.
@@ -3919,6 +4371,7 @@ A plan run starts no worker.
                 worker: RunAgent::default(),
                 claimant: record.claimant,
                 project_root: root.clone(),
+                routing: None,
             };
             store.create(new, now()).unwrap().id
         };

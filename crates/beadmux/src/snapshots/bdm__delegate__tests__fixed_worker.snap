@@ -1,0 +1,155 @@
+---
+source: crates/beadmux/src/delegate.rs
+expression: "parts.join(\"\\n---\\n\")"
+---
+StartOptions {
+    size: (
+        80,
+        24,
+    ),
+    worktree: Some(
+        true,
+    ),
+    allow_more: false,
+    agent: Some(
+        "codex",
+    ),
+    no_wrapper: false,
+    branch: None,
+    no_prompt: false,
+    project_prompt: None,
+    model: Some(
+        Model(
+            "m",
+        ),
+    ),
+    effort: Some(
+        Level(
+            "high",
+        ),
+    ),
+    caller: Some(
+        "bdm-root-demo",
+    ),
+    promotion: None,
+    stage_confirmed: false,
+    paths: None,
+    unlock: false,
+    slot: None,
+}
+---
+StartOptions {
+    size: (
+        80,
+        24,
+    ),
+    worktree: Some(
+        true,
+    ),
+    allow_more: false,
+    agent: None,
+    no_wrapper: false,
+    branch: None,
+    no_prompt: false,
+    project_prompt: None,
+    model: None,
+    effort: None,
+    caller: Some(
+        "bdm-root-demo",
+    ),
+    promotion: None,
+    stage_confirmed: false,
+    paths: None,
+    unlock: false,
+    slot: None,
+}
+---
+{"applied":{},"beads":[{"attempts":1,"bead":"bdtest-hkd.1","branch":"bead/bdtest-hkd.1","commit":"0123abc","facts":"the result is ready for the check (commit 0123abc)","head":"0123abc","note":null,"outcome":"ready_for_check","session":"bdm-bdtest-hkd_1","state":"verified","status":"idle","title":"Login form","worktree":"/repo/.bdm/worktrees/bdm-bdtest-hkd_1"},{"attempts":1,"bead":"bdtest-hkd.2","branch":"bead/bdtest-hkd.2","commit":null,"facts":"the worker works","head":null,"note":null,"outcome":"working","session":"bdm-bdtest-hkd_2","state":"running","status":"running","title":"Session store","worktree":"/repo/.bdm/worktrees/bdm-bdtest-hkd_2"}],"can_start":[{"attempt":1,"bead":"bdtest-hkd.4","title":"Password reset"}],"coordinator_session":"bdm-root-demo","coordinator_status":"running","goal":"Do the epic.","held":[{"bead":"bdtest-hkd.3","needs_operator":false,"reason":"unverified","text":"the run did not verify these blockers: bdtest-hkd.2","title":"Logout button"},{"bead":"bdtest-hkd.5","needs_operator":false,"reason":"overlap","text":"the bead bdtest-hkd.2 works in the same area (store)","title":"Session expiry"},{"bead":"bdtest-hkd.6","needs_operator":false,"reason":"owned","text":"the bead has the assignee alice","title":"Audit log"}],"id":"run-0123abcd","limits":{"max_attempts":2,"max_workers":2},"mode":"implement","note":null,"scope":{"beads":[],"epic":"bdtest-hkd"},"state":"active"}
+---
+Delegated run run-0123abcd (implement): active
+Goal: Do the epic.
+Scope: the epic bdtest-hkd
+Limits: 2 workers at the same time, 2 attempts for each bead
+Coordinator: the default agent, session bdm-root-demo (Running)
+Workers: the default agent
+Claimant: Operator
+
+Beads of the run: 2
+  bdtest-hkd.1  verified  attempts 1  Login form
+      session: bdm-bdtest-hkd_1 (Idle)
+      worktree: /repo/.bdm/worktrees/bdm-bdtest-hkd_1
+      branch: bead/bdtest-hkd.1, verified commit 0123abc
+  bdtest-hkd.2  running  attempts 1  Session store
+      session: bdm-bdtest-hkd_2 (Running)
+      worktree: /repo/.bdm/worktrees/bdm-bdtest-hkd_2
+      branch: bead/bdtest-hkd.2
+      facts: the worker works
+
+A dispatch can start now: bdtest-hkd.4
+
+Beads that do not start now: 3
+  bdtest-hkd.3: the run did not verify these blockers: bdtest-hkd.2
+  bdtest-hkd.5: the bead bdtest-hkd.2 works in the same area (store)
+  bdtest-hkd.6: the bead has the assignee alice
+
+---
+{"active":["bdtest-hkd.2"],"beads":[{"actions":[{"action":"restart","command":"bdm delegate restart bdtest-hkd.3","text":"start a worker again in the same worktree"},{"action":"takeover","command":"bdm delegate takeover bdtest-hkd.3","text":"take the bead over"}],"attempts":1,"bead":"bdtest-hkd.3","branch":"bead/bdtest-hkd.3","commit":null,"commits":1,"finding":"worker_gone","head":"4567def","needs_operator":true,"note":null,"session":"bdm-bdtest-hkd_3","state":"running","status":"gone","text":"the worker is gone, and its worktree or its branch has work","title":"Logout button","uncommitted_files":2,"worktree":"/repo/.bdm/worktrees/bdm-bdtest-hkd_3"},{"actions":[{"action":"inspect","command":null,"text":"look at the worktree and the branch: they have the work of the run. The session bdm-bdtest-hkd_4 has only the name of the worker (`bdm ls`)"},{"action":"takeover","command":"bdm delegate takeover bdtest-hkd.4","text":"take the bead over"}],"attempts":1,"bead":"bdtest-hkd.4","branch":"bead/bdtest-hkd.4","commit":null,"commits":null,"finding":"reused_name","head":null,"needs_operator":true,"note":null,"session":"bdm-bdtest-hkd_4","state":"running","status":null,"text":"another session has the name bdm-bdtest-hkd_4 now, and it is not the worker","title":"Password reset","uncommitted_files":null,"worktree":"/repo/.bdm/worktrees/bdm-bdtest-hkd_4"},{"actions":[],"attempts":1,"bead":"bdtest-hkd.1","branch":"bead/bdtest-hkd.1","commit":"0123abc","commits":null,"finding":"verified","head":null,"needs_operator":false,"note":null,"session":"bdm-bdtest-hkd_1","state":"verified","status":null,"text":"the bead is verified","title":"Login form","uncommitted_files":null,"worktree":"/repo/.bdm/worktrees/bdm-bdtest-hkd_1"},{"actions":[{"action":"attach","command":"bdm attach bdm-bdtest-hkd_2","text":"look at the session"},{"action":"takeover","command":"bdm delegate takeover bdtest-hkd.2","text":"take the bead over"}],"attempts":1,"bead":"bdtest-hkd.2","branch":"bead/bdtest-hkd.2","commit":null,"commits":null,"finding":"working","head":null,"needs_operator":false,"note":null,"session":"bdm-bdtest-hkd_2","state":"running","status":"running","text":"the worker works","title":"Session store","uncommitted_files":null,"worktree":"/repo/.bdm/worktrees/bdm-bdtest-hkd_2"},{"actions":[],"attempts":1,"bead":"bdtest-hkd.5","branch":"bead/bdtest-hkd.5","commit":null,"commits":null,"finding":"manual","head":null,"needs_operator":false,"note":null,"session":"bdm-bdtest-hkd_5","state":"manual","status":null,"text":"the operator took the bead over","title":"Session expiry","uncommitted_files":null,"worktree":"/repo/.bdm/worktrees/bdm-bdtest-hkd_5"}],"blockers":[{"bead":"bdtest-hkd.3","reason":"the worker is gone, and its worktree or its branch has work"},{"bead":"bdtest-hkd.4","reason":"another session has the name bdm-bdtest-hkd_4 now, and it is not the worker"}],"changes":[{"at":"2026-12-20T10:15:00Z","bead":"bdtest-hkd.3","change":"launched"},{"at":"2026-12-20T10:20:00Z","bead":"bdtest-hkd.4","change":"launched"},{"at":"2026-12-20T10:25:00Z","bead":"bdtest-hkd.5","change":"launched"}],"completed":["bdtest-hkd.1"],"coordinator":{"actions":[{"action":"replace_coordinator","command":"bdm delegate replace-coordinator","text":"give the run a new coordinator"},{"action":"handoff","command":"bdm delegate handoff","text":"end the run"}],"finding":"gone","session":"bdm-root-demo","status":"gone","text":"the coordinator is gone"},"goal":"Do the epic.","id":"run-0123abcd","last_visit":"2026-12-20T10:10:00Z","manual":["bdtest-hkd.5"],"mode":"implement","needs_attention":true,"questions":[{"asked_at":"2026-12-20T10:20:00Z","bead":"bdtest-hkd.2","record":"bdtest-q1","state":"open","title":"Which format?"}],"read_at":"2026-12-20T11:00:00Z","state":"active","step_active":false,"unresolved":[]}
+---
+Delegated run run-0123abcd (implement): active
+Goal: Do the epic.
+This run needs you. bdm starts nothing by itself.
+
+Completed work:    bdtest-hkd.1
+Active workers:    bdtest-hkd.2
+Blockers:          bdtest-hkd.3, bdtest-hkd.4
+Unresolved checks: none
+Taken over:        bdtest-hkd.5
+Pending questions: 1
+
+Coordinator: bdm-root-demo
+      the coordinator is gone
+      > give the run a new coordinator: bdm delegate replace-coordinator
+      > end the run: bdm delegate handoff
+
+Beads of the run: 5
+  bdtest-hkd.3  running  attempts 1  Logout button
+      the worker is gone, and its worktree or its branch has work
+      Session:  bdm-bdtest-hkd_3 (its tmux session is gone)
+      Worktree: /repo/.bdm/worktrees/bdm-bdtest-hkd_3 (2 files with changes that are not committed)
+      Branch:   bead/bdtest-hkd.3 at 4567def (1 commit after the start of the work)
+      > start a worker again in the same worktree: bdm delegate restart bdtest-hkd.3
+      > take the bead over: bdm delegate takeover bdtest-hkd.3
+  bdtest-hkd.4  running  attempts 1  Password reset
+      another session has the name bdm-bdtest-hkd_4 now, and it is not the worker
+      Session:  bdm-bdtest-hkd_4 (another session has this name now)
+      Worktree: /repo/.bdm/worktrees/bdm-bdtest-hkd_4
+      Branch:   bead/bdtest-hkd.4
+      > look at the worktree and the branch: they have the work of the run. The session bdm-bdtest-hkd_4 has only the name of the worker (`bdm ls`)
+      > take the bead over: bdm delegate takeover bdtest-hkd.4
+  bdtest-hkd.1  verified  attempts 1  Login form
+      the bead is verified
+      Session:  bdm-bdtest-hkd_1 (not found)
+      Worktree: /repo/.bdm/worktrees/bdm-bdtest-hkd_1
+      Branch:   bead/bdtest-hkd.1
+      Verified: 0123abc
+  bdtest-hkd.2  running  attempts 1  Session store
+      the worker works
+      Session:  bdm-bdtest-hkd_2 (Running)
+      Worktree: /repo/.bdm/worktrees/bdm-bdtest-hkd_2
+      Branch:   bead/bdtest-hkd.2
+      > look at the session: bdm attach bdm-bdtest-hkd_2
+      > take the bead over: bdm delegate takeover bdtest-hkd.2
+  bdtest-hkd.5  manual  attempts 1  Session expiry
+      the operator took the bead over
+      Session:  bdm-bdtest-hkd_5 (not found)
+      Worktree: /repo/.bdm/worktrees/bdm-bdtest-hkd_5
+      Branch:   bead/bdtest-hkd.5
+
+Pending questions:
+  bdtest-q1 for bdtest-hkd.2 (waits for your answer): Which format?
+      > bdm decisions show bdtest-q1
+
+Changes since your last visit (2026-12-20 10:10 UTC): 3
+  2026-12-20 10:15 UTC  bdtest-hkd.3: a worker started
+  2026-12-20 10:20 UTC  bdtest-hkd.4: a worker started
+  2026-12-20 10:25 UTC  bdtest-hkd.5: a worker started

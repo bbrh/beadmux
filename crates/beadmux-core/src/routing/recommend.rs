@@ -58,12 +58,18 @@ impl fmt::Display for Complexity {
 }
 
 /// The classification of a task. The caller gives it: `bdm` asks no model.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     /// A name of the operator, for example `implementation`.
     #[serde(rename = "type")]
     pub kind: String,
     pub complexity: Complexity,
+}
+
+impl fmt::Display for Task {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.kind, self.complexity)
+    }
 }
 
 /// The input of [`recommend`].
@@ -255,47 +261,42 @@ pub enum Gap {
 /// Recommends a profile for the task. The error is only for a pin that no start
 /// can use: `bdm start --profile` gives the same one.
 pub fn recommend(request: &Request<'_>) -> Result<Recommendation, ProfileError> {
-    let Request { routing, task, .. } = *request;
-    let mut answer = Recommendation {
-        sampled_at: request.report.snapshot.sampled_at,
-        task: task.clone(),
-        settings: Some(Settings {
-            mode: routing.mode,
-            reserve_percent: routing.reserve_percent,
-            worker_margin_percent: routing.worker_margin_percent,
-        }),
-        list: None,
-        outcome: hold(HoldReason::EmptyList),
-        rejected: Vec::new(),
-        gaps: Vec::new(),
+    let Some(name) = request.pin else {
+        return Ok(recommend_from_list(request));
     };
-    if let Some(name) = request.pin {
-        let profile = routing.resolve(name)?;
-        let warnings = match (request.check)(profile) {
-            ProfileCheck::Unsupported(reason) => vec![Rejection::Unsupported(reason)],
-            ProfileCheck::NotChecked(reason) => {
-                answer.gaps.push(Gap::NotChecked(reason));
-                Vec::new()
-            }
-            ProfileCheck::Supported => Vec::new(),
-        };
-        answer.gaps.extend(request.workers_gap());
-        answer.gaps.extend(request.read_gap(&profile.agent));
-        let choice = request.choice(name, profile);
-        let warnings = [warnings, request.capacity(profile)].concat();
-        answer.outcome = Outcome::Pinned { choice, warnings };
-        return Ok(answer);
-    }
+    let mut answer = request.empty();
+    let profile = request.routing.resolve(name)?;
+    let warnings = match (request.check)(profile) {
+        ProfileCheck::Unsupported(reason) => vec![Rejection::Unsupported(reason)],
+        ProfileCheck::NotChecked(reason) => {
+            answer.gaps.push(Gap::NotChecked(reason));
+            Vec::new()
+        }
+        ProfileCheck::Supported => Vec::new(),
+    };
+    answer.gaps.extend(request.workers_gap());
+    answer.gaps.extend(request.read_gap(&profile.agent));
+    let choice = request.choice(name, profile);
+    let warnings = [warnings, request.capacity(profile)].concat();
+    answer.outcome = Outcome::Pinned { choice, warnings };
+    Ok(answer)
+}
+
+/// The answer of [`recommend`] without a pin: the first profile of the list
+/// that qualifies. It ignores [`Request::pin`].
+pub fn recommend_from_list(request: &Request<'_>) -> Recommendation {
+    let Request { routing, task, .. } = *request;
+    let mut answer = request.empty();
     let Some((source, names)) = routing.list(task) else {
         let types = routing.task_types().into_iter().map(str::to_owned);
         answer.outcome = hold(HoldReason::NoList {
             types: types.collect(),
         });
-        return Ok(answer);
+        return answer;
     };
     answer.list = Some(source);
     if names.is_empty() {
-        return Ok(answer);
+        return answer;
     }
     answer.gaps.extend(request.workers_gap());
     for (index, name) in names.iter().enumerate() {
@@ -312,7 +313,7 @@ pub fn recommend(request: &Request<'_>) -> Result<Recommendation, ProfileError> 
             Ok((profile, not_checked)) => {
                 answer.gaps.extend(not_checked.map(Gap::NotChecked));
                 answer.outcome = Outcome::Recommended(request.choice(name, profile));
-                return Ok(answer);
+                return answer;
             }
             Err(rejected) => answer.rejected.push(*rejected),
         }
@@ -330,7 +331,7 @@ pub fn recommend(request: &Request<'_>) -> Result<Recommendation, ProfileError> 
         // The first one of the list for equal times.
         next_reset: resets.min_by_key(|reset| reset.at),
     };
-    Ok(answer)
+    answer
 }
 
 fn hold(reason: HoldReason) -> Outcome {
@@ -341,6 +342,23 @@ fn hold(reason: HoldReason) -> Outcome {
 }
 
 impl<'a> Request<'a> {
+    /// The answer before the examination of a profile.
+    fn empty(&self) -> Recommendation {
+        Recommendation {
+            sampled_at: self.report.snapshot.sampled_at,
+            task: self.task.clone(),
+            settings: Some(Settings {
+                mode: self.routing.mode,
+                reserve_percent: self.routing.reserve_percent,
+                worker_margin_percent: self.routing.worker_margin_percent,
+            }),
+            list: None,
+            outcome: hold(HoldReason::EmptyList),
+            rejected: Vec::new(),
+            gaps: Vec::new(),
+        }
+    }
+
     fn workers_gap(&self) -> Option<Gap> {
         if self.report.workers.is_some() {
             return None;
@@ -984,4 +1002,4 @@ fn optional_time<S: Serializer>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

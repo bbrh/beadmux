@@ -280,8 +280,15 @@ has a different scope and form: see
 | `Tab` `↓` or `Shift-Tab` `↑` | Go to the next or previous field |
 | `←` `→` | Change the value of the field. In a field that is not a text field, `h` `l` `j` `k` and `Space` also change the value |
 | Text keys in a text field | Write the text. The text fields are `Goal`, and in a deliver run also `Base branch` and `Target branch`. An empty field gives the default value that the form shows. A paste also goes into the field |
-| `Enter` | Start the run with the values that the form shows. In the mode `Deliver`, show the start text first |
+| `Enter` | Start the run with the values that the form shows. In the mode `Deliver`, and with a profile for each bead, show the start text first |
 | `Esc` | Close the window. No run starts. In a field that is not a text field, `q` also closes the window |
+
+The field `Profiles` is in the form of an implement run when the configuration has a
+list of profiles. `One agent for all workers` is the default. With
+`A profile for each bead`, the form has no field `Workers`, and `Enter` shows the start
+text with the profiles to approve. The keys of the start text are those of
+[a deliver run](#the-form-of-a-deliver-run). A change of the mode sets the default
+again. See [A profile for each bead](delegation.md#a-profile-for-each-bead).
 
 The fields `Workers` and `Max workers` are only in the form of an implement
 run. A deliver run also has the field `Max attempts`. A run limit cannot be

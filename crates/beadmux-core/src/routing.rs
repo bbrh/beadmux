@@ -24,10 +24,14 @@ use serde::{Deserialize, Serialize};
 use crate::agent::def::AgentDef;
 use crate::agent::launch::{EffortChoice, ModelChoice};
 use crate::agent::models::{ModelEntry, is_level, is_valid_model};
+use crate::capacity::Provider;
 use crate::runtime::ModelListError;
+#[cfg(test)]
+pub(crate) use recommend::tests as samples;
 pub use recommend::{
     Advice, Choice, Complexity, Gap, HoldReason, Needed, NextReset, Outcome, Recommendation,
     Rejected, Rejection, Request, Settings, Task, Tightest, WindowCause, recommend,
+    recommend_from_list,
 };
 
 const NAME_MAX: usize = 64;
@@ -201,6 +205,45 @@ pub enum ProfileError {
     },
 }
 
+/// The policy that the operator approves for a delegated run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Approval {
+    /// The settings with only the profiles that a worker can use.
+    pub policy: RoutingConfig,
+    /// The other profiles of the lists, with the reason.
+    pub left_out: BTreeMap<String, String>,
+}
+
+/// Why the settings give no policy for a delegated run.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ApprovalError {
+    #[error(
+        "routing.reserve_percent or routing.worker_margin_percent in the global configuration \
+         file is not valid"
+    )]
+    Percent,
+    #[error(
+        "the global configuration file has no list of profiles. Add routing.preferred.<type> or \
+         routing.preferred_by_complexity.<type>"
+    )]
+    NoList,
+    #[error(
+        "no profile of the lists can start a worker:{}",
+        left_out_text(left_out)
+    )]
+    NoProfile {
+        /// The reason for each profile.
+        left_out: BTreeMap<String, String>,
+    },
+}
+
+fn left_out_text(left_out: &BTreeMap<String, String>) -> String {
+    let lines = left_out.iter();
+    lines
+        .map(|(name, reason)| format!("\n  {name}: {reason}"))
+        .collect()
+}
+
 fn known_text(names: &[String]) -> String {
     if names.is_empty() {
         "no profile is available".to_owned()
@@ -240,6 +283,14 @@ pub enum Unsupported {
     EffortNotOfAgent,
     #[error("the model does not have the effort level")]
     EffortNotOfModel,
+    /// Only for the worker of a delegated run.
+    #[error(
+        "the setting agents.<id>.actor gives a worker another bd actor than the claimant of the run"
+    )]
+    WorkerActor,
+    /// Only for the worker of a delegated run.
+    #[error("the agent CLI or its sandbox cannot start now. `bdm doctor` examines them")]
+    CannotStart,
 }
 
 /// Why `bdm` cannot check a combination.
@@ -308,7 +359,8 @@ impl RoutingConfig {
             .map(|(name, profile)| (name.as_str(), profile))
     }
 
-    fn permits(&self, name: &str) -> bool {
+    /// True when `routing.allowed_profiles` does not stop the profile.
+    pub fn permits(&self, name: &str) -> bool {
         let allowed = self.allowed_profiles.as_ref();
         allowed.is_none_or(|names| names.iter().any(|allowed| allowed == name))
     }
@@ -347,6 +399,70 @@ impl RoutingConfig {
             .into_iter()
             .filter_map(|name| Some(self.resolve(name).ok()?.agent.as_str()))
             .collect()
+    }
+
+    /// The policy of a delegated run from these settings: each list, without
+    /// the profiles that cannot start a worker. `refused` has the reasons of
+    /// the caller by profile name. A list stays when it gets empty, because
+    /// another list would replace a missing one.
+    pub fn approve(&self, refused: &BTreeMap<String, String>) -> Result<Approval, ApprovalError> {
+        if self.reserve_percent > PERCENT_MAX || self.worker_margin_percent > PERCENT_MAX {
+            return Err(ApprovalError::Percent);
+        }
+        if self.task_types().is_empty() {
+            return Err(ApprovalError::NoList);
+        }
+        let mut policy = Self {
+            profiles: BTreeMap::new(),
+            invalid: BTreeMap::new(),
+            ..self.clone()
+        };
+        let mut left_out = BTreeMap::new();
+        for name in self.listed() {
+            let has_limits = |agent: &str| Provider::ALL.iter().any(|p| p.id() == agent);
+            let reason = match (self.resolve(name), refused.get(name)) {
+                (Err(error), _) => error.to_string(),
+                (Ok(_), Some(reason)) => reason.clone(),
+                (Ok(profile), None) if !has_limits(&profile.agent) => format!(
+                    "bdm reads no usage limits of the agent {}, so the profile never qualifies",
+                    profile.agent
+                ),
+                (Ok(profile), None) => {
+                    policy.profiles.insert(name.to_owned(), profile.clone());
+                    continue;
+                }
+            };
+            left_out.insert(name.to_owned(), reason);
+        }
+        if policy.profiles.is_empty() {
+            return Err(ApprovalError::NoProfile { left_out });
+        }
+        let by_complexity = policy.preferred_by_complexity.values_mut();
+        let lists = by_complexity.flat_map(BTreeMap::values_mut);
+        for list in lists.chain(policy.preferred.values_mut()) {
+            list.retain(|name| policy.profiles.contains_key(name));
+        }
+        policy.allowed_profiles = Some(policy.profiles.keys().cloned().collect());
+        Ok(Approval { policy, left_out })
+    }
+
+    /// The names in all lists.
+    pub fn listed(&self) -> BTreeSet<&str> {
+        let by_complexity = self.preferred_by_complexity.values();
+        let lists = by_complexity.flat_map(BTreeMap::values);
+        let names = lists.chain(self.preferred.values()).flatten();
+        names.map(String::as_str).collect()
+    }
+
+    /// These settings with only the profiles that `allowed` has too. `None`:
+    /// no other limit.
+    pub fn narrowed(&self, allowed: Option<&[String]>) -> Self {
+        let mut settings = self.clone();
+        if let Some(allowed) = allowed {
+            let names = allowed.iter().filter(|name| self.permits(name));
+            settings.allowed_profiles = Some(names.cloned().collect());
+        }
+        settings
     }
 
     /// The profile `name`, when a start in this project can use it.
@@ -516,24 +632,32 @@ impl Profile {
                 });
             }
         };
-        // The level can come from the model list, or `bdm` cannot check it.
-        let of_agent = agent.is_some_and(|agent| agent.efforts.contains(&self.effort));
+        let (model, effort) = self.choices(agent);
         Ok(ProfileStart {
             agent: self.agent.clone(),
-            model: if self.model.is_empty() {
-                ModelChoice::NoFlag
-            } else {
-                ModelChoice::Model(self.model.clone())
-            },
-            effort: if self.effort.is_empty() {
-                EffortChoice::NoFlag
-            } else if of_agent {
-                EffortChoice::Level(self.effort.clone())
-            } else {
-                EffortChoice::ModelLevel(self.effort.clone())
-            },
+            model,
+            effort,
             not_checked,
         })
+    }
+
+    /// The choices of the model and of the effort for a start.
+    pub fn choices(&self, agent: Option<AgentTraits<'_>>) -> (ModelChoice, EffortChoice) {
+        // The level can come from the model list, or `bdm` cannot check it.
+        let of_agent = agent.is_some_and(|agent| agent.efforts.contains(&self.effort));
+        let model = if self.model.is_empty() {
+            ModelChoice::NoFlag
+        } else {
+            ModelChoice::Model(self.model.clone())
+        };
+        let effort = if self.effort.is_empty() {
+            EffortChoice::NoFlag
+        } else if of_agent {
+            EffortChoice::Level(self.effort.clone())
+        } else {
+            EffortChoice::ModelLevel(self.effort.clone())
+        };
+        (model, effort)
     }
 }
 
@@ -729,5 +853,54 @@ mod tests {
         routing.allowed_profiles = Some(Vec::new());
         assert!(names(&routing).is_empty());
         assert!(error(&routing, "zeta").ends_with("no profile is available"));
+    }
+
+    #[test]
+    fn an_approval_has_only_the_profiles_of_the_lists_that_can_start() {
+        let mut settings = samples::routing();
+        let list = samples::names(&["open", "gone", "other"]);
+        settings.preferred.insert("x".to_owned(), list);
+        settings
+            .preferred
+            .insert("y".to_owned(), samples::names(&["open"]));
+        let refused = BTreeMap::from([("deep".to_owned(), "no".to_owned())]);
+        let Approval { policy, left_out } = settings.approve(&refused).unwrap();
+        let names: Vec<&String> = policy.profiles.keys().collect();
+        assert_eq!(names, ["other", "quick"]);
+        assert_eq!(
+            policy.allowed_profiles,
+            Some(samples::names(&["other", "quick"]))
+        );
+        let left: Vec<&String> = left_out.keys().collect();
+        assert_eq!(left, ["deep", "gone", "open"]);
+        assert_eq!(left_out["deep"], "no");
+        let lists = &policy.preferred_by_complexity["fix"];
+        assert_eq!(lists[&Complexity::Complex], ["quick"]);
+        assert_eq!(policy.preferred["x"], ["other"]);
+        // An empty list stays, so that no other list replaces it.
+        assert!(policy.preferred["y"].is_empty());
+
+        // A later restriction only removes.
+        let later = policy.narrowed(Some(&samples::names(&["quick", "deep"])));
+        assert_eq!(later.allowed_profiles, Some(samples::names(&["quick"])));
+        assert_eq!(policy.narrowed(None), policy);
+    }
+
+    #[test]
+    fn an_approval_needs_a_list_a_profile_and_valid_percentages() {
+        let none = BTreeMap::new();
+        let settings = RoutingConfig::default();
+        assert_eq!(settings.approve(&none), Err(ApprovalError::NoList));
+        let settings = RoutingConfig {
+            allowed_profiles: Some(Vec::new()),
+            ..samples::routing()
+        };
+        let refused = settings.approve(&none).unwrap_err();
+        assert!(matches!(&refused, ApprovalError::NoProfile { left_out } if left_out.len() == 3));
+        let settings = RoutingConfig {
+            reserve_percent: PERCENT_HOLD,
+            ..samples::routing()
+        };
+        assert_eq!(settings.approve(&none), Err(ApprovalError::Percent));
     }
 }

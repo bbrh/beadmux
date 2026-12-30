@@ -27,6 +27,7 @@ use super::git_facts::{GitFacts, GitQuery, read_git_facts};
 use super::outcome::{ResultState, SessionFacts};
 use super::reconcile::{CoordinatorFinding, Finding, SeenSession};
 use super::recover::Settled;
+use super::route::{Route, RouteFacts};
 use super::run::{
     Attempt, AttemptKind, AttemptPhase, BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunMode,
     RunRecord, RunScope, RunStore, SessionIdentity,
@@ -36,6 +37,8 @@ use super::start_point::{
     HostMerges, StartPoint, StartPointError, check_adopted_start, check_worker_start,
     prepare_start_point, unmerged_branches,
 };
+use crate::capacity::Report;
+use crate::routing::{Profile, ProfileCheck, Task, Unsupported};
 use crate::session::model::{AgentStatus, Worktree};
 use crate::worktree::{self, StateCheck};
 
@@ -282,6 +285,24 @@ pub struct Host {
     /// The merged pull requests on the git host: the head and the merge
     /// commit. An error makes each question fail.
     pub merged: Mutex<HostResult<Vec<(String, String)>>>,
+    pub routing: Mutex<Routing>,
+    /// The choice of each start: the bead and the profile of a routed run.
+    pub choices: Mutex<Vec<(String, Option<Profile>)>>,
+}
+
+/// What a fake host knows for the choice of a profile.
+#[derive(Default)]
+pub struct Routing {
+    /// `None`: the host cannot read the usage limits.
+    pub report: Option<Report>,
+    /// The present `routing.allowed_profiles` of the project.
+    pub allowed: Option<Vec<String>>,
+    /// The agents without a definition.
+    pub removed: Vec<String>,
+    /// The tasks of each read.
+    pub reads: Vec<Vec<Task>>,
+    /// The choice in the session record of an adopted worker.
+    pub adopted: Option<Profile>,
 }
 
 impl Host {
@@ -298,7 +319,14 @@ impl Host {
             exits_at_once: Mutex::default(),
             adoption: Mutex::new(Ok(())),
             merged: Mutex::new(Ok(Vec::new())),
+            routing: Mutex::default(),
+            choices: Mutex::default(),
         }
+    }
+
+    fn chose(&self, bead: &str, route: Option<&Route>) {
+        let choice = route.map(|route| route.choice.clone());
+        self.choices.lock().unwrap().push((bead.to_owned(), choice));
     }
 
     /// Adds a live session. A worker has the first coordinator as its owner,
@@ -439,6 +467,23 @@ impl WorkerHost for Host {
             .collect()
     }
 
+    async fn route_facts(&self, _: &RunRecord, tasks: &[Task]) -> HostResult<RouteFacts> {
+        let mut routing = self.routing.lock().unwrap();
+        routing.reads.push(tasks.to_vec());
+        let removed = routing.removed.clone();
+        Ok(RouteFacts {
+            report: routing.report.clone().ok_or("no usage limits")?,
+            allowed: routing.allowed.clone(),
+            check: Box::new(move |profile| {
+                if removed.contains(&profile.agent) {
+                    ProfileCheck::Unsupported(Unsupported::UnknownAgent)
+                } else {
+                    ProfileCheck::Supported
+                }
+            }),
+        })
+    }
+
     async fn start_point(
         &self,
         bead: &str,
@@ -458,6 +503,7 @@ impl WorkerHost for Host {
         assert_eq!(request.bead.status, BeadStatus::InProgress);
         assert_eq!(request.bead.assignee.as_deref(), Some(CLAIMANT));
         self.machine.pass(Stop::Before(Point::Worktree)).await;
+        self.chose(bead, request.route);
         let name = format!("bdm-{bead}");
         let made = worktree::prepare(&self.repo, Path::new(WORKTREES), &name, bead, None, None);
         let tree = made.await.map_err(|error| error.to_string())?.worktree;
@@ -471,6 +517,7 @@ impl WorkerHost for Host {
             worktree: Some(tree.path),
             branch: Some(tree.branch),
             base_commit: Some(base),
+            choice: None,
         })
     }
 
@@ -491,6 +538,7 @@ impl WorkerHost for Host {
         reused.map_err(|error| failed(error.to_string()))?;
         let owner = request.run.coordinator_session.clone();
         let bead = request.bead.id.as_str();
+        self.chose(bead, request.route);
         let started = self.start(&request.gone.name, bead, Some(tree), owner);
         let session = started.await.map_err(failed)?;
         if *self.exits_at_once.lock().unwrap() {
@@ -505,6 +553,7 @@ impl WorkerHost for Host {
             worktree: Some(request.worktree.to_path_buf()),
             branch: Some(request.branch.to_owned()),
             base_commit: None,
+            choice: None,
         })
     }
 
@@ -529,6 +578,7 @@ impl WorkerHost for Host {
             worktree: Some(tree.path),
             branch: Some(tree.branch),
             base_commit: Some(start),
+            choice: self.routing.lock().unwrap().adopted.clone(),
         })
     }
 
@@ -632,6 +682,7 @@ impl World {
             worker: RunAgent::default(),
             claimant: CLAIMANT.to_owned(),
             project_root: repo.clone(),
+            routing: None,
         };
         let id = store.create(new, at).unwrap().id;
         let machine = Machine::new();

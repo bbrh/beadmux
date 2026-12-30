@@ -1103,6 +1103,7 @@ async fn a_question_of_a_delegated_run_goes_to_its_record() {
         worker: RunAgent::default(),
         claimant: "Operator".to_owned(),
         project_root: PathBuf::from("/repo"),
+        routing: None,
     };
     let runs = f.env.runs.clone();
     let run = runs.create(new, f.env.now).unwrap();

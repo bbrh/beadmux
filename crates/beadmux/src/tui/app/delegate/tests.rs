@@ -105,6 +105,61 @@ fn epic_scope() -> RunScope {
 }
 
 #[test]
+fn a_profile_for_each_bead_is_off_and_needs_the_start_text() {
+    // Without a list, the form has no such choice.
+    let mut app = loaded(110, 30);
+    open(&mut app, EPIC, None);
+    press(&mut app, 'l');
+    assert!(!form(&app).fields().contains(&DelegateField::Profiles));
+
+    let mut app = loaded(110, 30);
+    app.project.routing = crate::recommend::tests::fix_routing();
+    open(&mut app, EPIC, None);
+    assert!(!form(&app).fields().contains(&DelegateField::Profiles));
+    press(&mut app, 'l');
+    assert_eq!(form(&app).mode, RunMode::Implement);
+    assert!(form(&app).fields().contains(&DelegateField::Profiles));
+    assert!(!form(&app).routes() && !form(&app).request().route_workers);
+
+    for _ in 0..3 {
+        update(&mut app, key(KeyCode::Tab));
+    }
+    assert_eq!(form(&app).field, DelegateField::Profiles);
+    press(&mut app, 'l');
+    assert!(form(&app).routes());
+    assert!(!form(&app).fields().contains(&DelegateField::Workers));
+
+    // A change of the mode turns it off.
+    for _ in 0..3 {
+        update(&mut app, key(KeyCode::BackTab));
+    }
+    press(&mut app, 'l');
+    press(&mut app, 'l');
+    assert_eq!(form(&app).mode, RunMode::Implement);
+    assert!(!form(&app).routes());
+    for _ in 0..3 {
+        update(&mut app, key(KeyCode::Tab));
+    }
+    press(&mut app, ' ');
+
+    // `Enter` starts nothing. Only `y` below the start text does.
+    let DelegateCmd::Plan(request) = sent(update(&mut app, key(KeyCode::Enter))) else {
+        panic!("no plan");
+    };
+    assert!(request.route_workers);
+    assert_eq!(request.worker, RunAgent::default());
+    let mut plan = deliver_plan(false, |_| {});
+    plan.new.mode = RunMode::Implement;
+    delegate(&mut app, DelegateMsg::Planned(Box::new(plan.clone())));
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    update(&mut app, key(KeyCode::End));
+    let DelegateCmd::StartPlan { plan: started, .. } = sent(press(&mut app, 'y')) else {
+        panic!("no start");
+    };
+    assert_eq!(*started, plan);
+}
+
+#[test]
 fn o_opens_the_form_with_the_defaults_of_the_settings() {
     let mut app = loaded(110, 30);
     open(&mut app, EPIC, None);

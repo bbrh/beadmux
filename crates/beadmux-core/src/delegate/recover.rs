@@ -243,7 +243,9 @@ impl<H: WorkerHost> Steps<'_, H> {
     /// Starts a worker again on the bead `bead` of the run `id`, whose worker
     /// is gone. `seen` is the finding that the operator saw. The new worker
     /// goes on in the worktree and on the branch of the old one, with all
-    /// commits and all changes. The start counts one attempt.
+    /// commits and all changes. The start counts one attempt. In a routed run,
+    /// it has the recorded choice of the old worker, and the usage limits do
+    /// not hold it.
     ///
     /// The coordinator is the owner of the worker. It can be exited, but it must
     /// have a session record.
@@ -325,12 +327,21 @@ impl<H: WorkerHost> Steps<'_, H> {
                     .to_owned(),
             ));
         };
+        // The worker goes on with its recorded choice, and never with the fixed
+        // one.
+        let route = entry.route();
+        if run.routing.is_some() && route.is_none() {
+            return Err(refuse(
+                "the run record does not have the profile of its worker".to_owned(),
+            ));
+        }
         let now = self.host.now();
         let attempt = entry.attempts.saturating_add(1);
         let intent = Attempt {
             worktree: Some(worktree.clone()),
             branch: Some(branch.clone()),
             base_commit: Some(base.to_owned()),
+            route: route.cloned(),
             ..Attempt::new(attempt, AttemptKind::Start, AttemptPhase::Launching, now)
         };
         self.change_entry(id, bead, now, move |entry| {
@@ -348,6 +359,7 @@ impl<H: WorkerHost> Steps<'_, H> {
             branch,
             head,
             base_commit: base,
+            route,
         };
         match self.host.restart(request).await {
             Ok(worker) => {
@@ -361,6 +373,7 @@ impl<H: WorkerHost> Steps<'_, H> {
                     bead: bead.to_owned(),
                     attempt,
                     worker,
+                    route: route.cloned(),
                 })
             }
             Err(error) => {
@@ -662,6 +675,7 @@ mod tests {
     use crate::delegate::fixture::{
         BEAD, CLAIMANT, COORDINATOR, WORKER, World, claimed, git, session,
     };
+    use crate::delegate::route::Tasks;
     use crate::delegate::run::{AttemptCheck, CheckOutcome, RunMode, SessionIdentity};
     use crate::session::model::AgentStatus;
 
@@ -714,7 +728,10 @@ mod tests {
             let steps = world.steps(&caller);
             let note = || "why".to_owned();
             let errors = [
-                steps.dispatch(id, &[], now).await.unwrap_err(),
+                steps
+                    .dispatch(id, &[], &Tasks::new(), now)
+                    .await
+                    .unwrap_err(),
                 steps
                     .verify(id, BEAD, Checks::Failed, None, now)
                     .await
@@ -742,7 +759,7 @@ mod tests {
             .unwrap();
         assert_eq!(world.entry().state, BeadState::Escalated);
         // The dispatch of the new coordinator starts the next bead.
-        let report = steps.dispatch(id, &[], now).await.unwrap();
+        let report = steps.dispatch(id, &[], &Tasks::new(), now).await.unwrap();
         assert_eq!(report.started[0].bead, "x-2");
     }
 
@@ -1396,7 +1413,7 @@ mod tests {
             let wanted = [BEAD.to_owned()];
             assert!(
                 steps
-                    .dispatch(id, &wanted, now)
+                    .dispatch(id, &wanted, &Tasks::new(), now)
                     .await
                     .unwrap()
                     .started
@@ -1441,7 +1458,7 @@ mod tests {
             let wanted = [BEAD.to_owned()];
             assert!(
                 steps
-                    .dispatch(id, &wanted, now)
+                    .dispatch(id, &wanted, &Tasks::new(), now)
                     .await
                     .unwrap()
                     .started

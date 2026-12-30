@@ -518,6 +518,7 @@ fn run_record(fx: &Fixture, mode: RunMode) -> String {
         worker: RunAgent::default(),
         claimant: ACTOR.to_owned(),
         project_root: fx.project.clone(),
+        routing: None,
     };
     let run = store.create(new, Utc::now()).expect("run record");
     store
@@ -1532,6 +1533,94 @@ fn an_implement_run_starts_workers_only_with_the_dispatch_and_in_the_limit() {
     assert_refused(
         &output,
         "this project has no delegated run that is not ended",
+    );
+}
+
+/// The limits of Claude Code with 60 percent left, and the lists. Codex gives
+/// no limits: its fake CLI does not know the question.
+fn lists_and_limits(fx: &Fixture) {
+    let window = |kind: &str, minutes: u32| {
+        json!({
+            "kind": kind,
+            "observed_at": Utc::now(),
+            "used_percent": 40.0,
+            "duration_minutes": minutes,
+            "resets_at": Utc::now() + TimeDelta::hours(4),
+        })
+    };
+    let limit = json!({
+        "id": "account",
+        "name": "account",
+        "reached": false,
+        "windows": [window("five_hour", 300), window("seven_day", 10080)],
+    });
+    let stored = json!({
+        "format": 1,
+        "checked_at": Utc::now(),
+        "problem": null,
+        "sample": {
+            "observed_at": Utc::now(),
+            "ordinary_usage_allowed": null,
+            "limits": [limit],
+        },
+    });
+    let dir = fx.base.join("data/capacity");
+    std::fs::create_dir_all(&dir).expect("capacity directory");
+    std::fs::write(dir.join("claude.json"), stored.to_string()).expect("stored limits");
+    let path = fx.base.join("config/config.toml");
+    let mut config = std::fs::read_to_string(&path).expect("config file");
+    config += "[routing.profiles]\n\
+               deep = { agent = \"claude\", model = \"model-a\", effort = \"high\" }\n\
+               quick = { agent = \"codex\", model = \"model-b\", effort = \"low\" }\n\
+               [routing.preferred]\n\
+               fix = [\"quick\", \"deep\"]\n\
+               docs = [\"quick\"]\n";
+    std::fs::write(&path, config).expect("config file");
+}
+
+#[test]
+fn a_routed_run_gives_each_worker_its_profile_and_holds_without_capacity() {
+    let fx = Fixture::new();
+    lists_and_limits(&fx);
+    let implement = ["delegate", "implement", "--epic", "t-e", "--route-workers"];
+    let start = [&implement[..], &["--yes", "--json", "--size", SIZE]].concat();
+    let run = fx.json(&start);
+    assert_eq!(run["version"], 3, "{run}");
+    assert_eq!(run["routing"]["profiles"]["deep"]["agent"], "claude");
+
+    // The coordinator classifies. A project setting that comes later cannot
+    // add a profile.
+    let project = "[routing]\nallowed_profiles = [\"deep\", \"quick\", \"other\"]\n";
+    std::fs::write(fx.project.join(".bdm.toml"), project).expect("project file");
+    let dispatch = ["delegate", "dispatch", "--json", "--size", SIZE];
+    let tasks = [
+        "--task",
+        "t-e.1=docs:routine",
+        "--task",
+        "t-e.2=fix:complex",
+    ];
+    let args = [&dispatch[..], &tasks[..]].concat();
+    let output = fx.bdm_from(COORDINATOR, &args);
+    let report: Value = serde_json::from_str(&stdout_of(&output, &args)).expect("dispatch json");
+    let started = report["started"].as_array().expect("started");
+    assert_eq!(started.len(), 1, "{report}");
+    assert_eq!(started[0]["bead"], "t-e.2");
+    assert_eq!(started[0]["route"]["profile"], "deep");
+    assert_eq!(started[0]["route"]["code"], "fallback");
+    let hold = held(&report, "t-e.1");
+    assert_eq!(hold["reason"], "capacity", "{report}");
+    assert_eq!(hold["capacity"]["rejected"][0]["profile"], "quick");
+    // The held bead has no claim and no entry.
+    assert!(fx.writes().iter().all(|line| !line.contains("t-e.1")));
+    let record = fx.run();
+    assert!(!record.beads.contains_key("t-e.1"));
+    let route = record.beads["t-e.2"].route().expect("recorded choice");
+    assert_eq!(route.choice.model, "model-a");
+    let argv = fx.argv("bdm-t-e_2");
+    let has = |flag: &str, value: &str| argv.windows(2).any(|pair| pair == [flag, value]);
+    assert!(
+        has("--model", "model-a") && has("--effort", "high"),
+        "{argv:?}"
     );
 }
 

@@ -299,6 +299,7 @@ impl World {
             worker: RunAgent::default(),
             claimant: "Operator".to_owned(),
             project_root: self.root.clone(),
+            routing: None,
         };
         let source = self.runs.create(new(RunMode::Implement, None), at(0));
         let source = source.unwrap().id;

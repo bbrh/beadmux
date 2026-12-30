@@ -12,6 +12,7 @@
 
 use std::fmt::Write as _;
 
+use anyhow::Context as _;
 use beadmux_core::decisions::printable;
 use beadmux_core::delegate::{
     Action, AttemptPhase, BeadReport, BeadState, BranchChange, BranchFact, Change, ChangeKind,
@@ -22,7 +23,7 @@ use beadmux_core::delegate::{
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-use super::{Delegation, check_enabled, check_worker_actor};
+use super::{Delegation, add_launches, check_enabled, check_worker_actor, refused_worker};
 
 /// What a recovery action does, for the check of the caller.
 const RECOVER: &str = "recover a delegated run";
@@ -156,23 +157,44 @@ impl Delegation<'_> {
         let plan = plan(&found, request).map_err(shown_error)?;
         match &plan.request {
             RecoveryRequest::ReplaceCoordinator => {
-                self.check_recovery_start(&found.run, true).await?;
+                self.check_recovery_start(&found.run, None).await?;
             }
-            RecoveryRequest::Restart(_) => self.check_recovery_start(&found.run, false).await?,
+            RecoveryRequest::Restart(bead) => {
+                self.check_recovery_start(&found.run, Some(bead)).await?;
+            }
             RecoveryRequest::Adopt(_) | RecoveryRequest::Settle(_) => {}
         }
         Ok(plan)
     }
 
     /// The checks before a recovery action starts a session of `run`.
-    async fn check_recovery_start(&self, run: &RunRecord, coordinator: bool) -> anyhow::Result<()> {
+    /// `bead` is the bead of a worker that starts again. `None`: the
+    /// coordinator starts. A routed run has no fixed worker to check, only the
+    /// recorded choice of `bead`.
+    async fn check_recovery_start(
+        &self,
+        run: &RunRecord,
+        bead: Option<&String>,
+    ) -> anyhow::Result<()> {
         check_enabled(self.config).map_err(anyhow::Error::msg)?;
         let runtime = self.require_runtime()?;
-        let worker = (run.mode == RunMode::Implement).then_some(&run.worker);
+        if run.routing.is_some()
+            && let Some(bead) = bead
+        {
+            let route = run.beads.get(bead).and_then(|entry| entry.route());
+            let route = route.context("the run record does not have the profile of the worker")?;
+            let refused = refused_worker(self.config, runtime, &route.choice.agent).await;
+            return match refused {
+                Some((_, error)) => Err(anyhow::Error::msg(error).context("a worker cannot start")),
+                None => Ok(()),
+            };
+        }
+        let has_fixed_worker = run.mode == RunMode::Implement && run.routing.is_none();
+        let worker = has_fixed_worker.then_some(&run.worker);
         if let Some(worker) = worker {
             check_worker_actor(self.config, worker).map_err(anyhow::Error::msg)?;
         }
-        let coordinator = coordinator.then_some(&run.coordinator);
+        let coordinator = bead.is_none().then_some(&run.coordinator);
         self.check_agents(runtime, coordinator, worker).await
     }
 
@@ -456,6 +478,9 @@ fn facts(run: &RunRecord, report: &BeadReport) -> Vec<String> {
     if let Some((name, status)) = session.or_else(recorded) {
         lines.push(format!("Session:  {} ({status})", shown(name)));
     }
+    if let Some(route) = entry.route() {
+        lines.push(format!("Worker:   {}", shown(&route.to_string())));
+    }
     let git = report.git.as_ref();
     let tree = report.worker.as_ref().and_then(|w| w.worktree.as_ref());
     let path = entry.worktree.as_ref().or(tree.map(|tree| &tree.path));
@@ -563,7 +588,7 @@ fn examine(report: &BeadReport) -> String {
 }
 
 /// The commands and examinations that are possible for the bead of `report`.
-pub fn bead_steps(report: &BeadReport) -> Vec<NextStep> {
+pub fn bead_steps(run: &RunRecord, report: &BeadReport) -> Vec<NextStep> {
     let bead = shown(&report.bead);
     let session = match (&report.worker, &report.finding) {
         (_, Finding::UnrecordedSession { session }) => shown(session),
@@ -575,7 +600,12 @@ pub fn bead_steps(report: &BeadReport) -> Vec<NextStep> {
             Action::Attach => ("look at the session", format!("bdm attach {session}")),
             Action::Dispatch => (
                 "start a new worker",
-                format!("bdm delegate dispatch {bead}"),
+                match run.routing {
+                    None => format!("bdm delegate dispatch {bead}"),
+                    Some(_) => {
+                        format!("bdm delegate dispatch {bead} --task {bead}=<TYPE>:<COMPLEXITY>")
+                    }
+                },
             ),
             Action::Verify => match &report.finding {
                 Finding::Complete { commit } => (
@@ -810,7 +840,7 @@ pub fn recovery_text(found: &Reconciliation) -> String {
         for line in facts(run, report) {
             let _ = writeln!(text, "      {line}");
         }
-        write_steps(&mut text, "      ", &bead_steps(report));
+        write_steps(&mut text, "      ", &bead_steps(run, report));
     }
 
     if let Some(questions) = summary.questions.as_ref().filter(|q| !q.is_empty()) {
@@ -874,7 +904,7 @@ fn bead_json(found: &Reconciliation, report: &BeadReport) -> Value {
         }
         _ => (None, None),
     };
-    json!({
+    let mut value = json!({
         "bead": report.bead,
         "title": report.title,
         "state": report.state.as_str(),
@@ -891,8 +921,10 @@ fn bead_json(found: &Reconciliation, report: &BeadReport) -> Value {
         "commits": commits,
         "commit": entry.and_then(|entry| entry.commit.as_ref()),
         "note": entry.and_then(|entry| entry.note.as_ref()),
-        "actions": steps_json(&bead_steps(report)),
-    })
+        "actions": steps_json(&bead_steps(&found.run, report)),
+    });
+    add_launches(&mut value, &found.run, entry);
+    value
 }
 
 /// The recovery summary of a run as JSON, for `bdm delegate recover --json`.

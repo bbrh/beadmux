@@ -1,0 +1,35 @@
+---
+source: crates/beadmux/src/delegate.rs
+expression: text
+---
+Delegated run run-0123abcd (implement): active
+Goal: Do the epic.
+Scope: the epic bdtest-hkd
+Limits: 2 workers at the same time, 2 attempts for each bead
+Coordinator: the default agent, session bdm-root-demo (Running)
+Workers: an approved profile for each bead
+  keep 15% of each usage limit, and 2% more for each worker that works
+  profile deep: agent claude, model model-a, effort high
+  profile quick: agent codex, model model-b, effort low
+  fix, routine: quick, then deep
+  fix, complex: deep
+Claimant: Operator
+
+Beads of the run: 2
+  bdtest-hkd.1  verified  attempts 1  Login form
+      session: bdm-bdtest-hkd_1 (Idle)
+      worktree: /repo/.bdm/worktrees/bdm-bdtest-hkd_1
+      branch: bead/bdtest-hkd.1, verified commit 0123abc
+  bdtest-hkd.2  running  attempts 2  Session store
+      session: bdm-bdtest-hkd_2 (Running)
+      worktree: /repo/.bdm/worktrees/bdm-bdtest-hkd_2
+      branch: bead/bdtest-hkd.2
+      attempt 1: profile deep (agent claude, model model-a, effort high) for fix (complex), preferred: the first profile of the list has capacity
+      facts: the worker works
+
+A dispatch can start now, with a classification and a profile that qualifies: bdtest-hkd.4
+
+Beads that do not start now: 3
+  bdtest-hkd.3: the run did not verify these blockers: bdtest-hkd.2
+  bdtest-hkd.5: the bead bdtest-hkd.2 works in the same area (store)
+  bdtest-hkd.6: the bead has the assignee alice

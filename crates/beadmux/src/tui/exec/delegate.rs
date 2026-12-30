@@ -280,6 +280,7 @@ mod tests {
             worker: RunAgent::default(),
             claimant: "Operator".to_owned(),
             project_root: env.project_root.clone(),
+            routing: None,
         };
         store.create(new, Utc::now()).unwrap().id
     }

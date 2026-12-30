@@ -31,16 +31,22 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::route::Route;
 use super::{DelegateError, Result};
 use crate::error::{CoreError, io_err};
 use crate::flock::Flock;
 use crate::fsutil::{read_optional, write_json};
 use crate::paths::Paths;
+use crate::routing::RoutingConfig;
 use crate::session::model::AgentSession;
 
 /// The version of the run record that this program writes. Version 1 has no
 /// session identities, no attempts, no decision references and no visit.
 pub const RUN_VERSION: u32 = 2;
+/// The version of the record of a run with [`RunRecord::routing`]. A `bdm`
+/// without this field refuses the record. Else it would start each worker with
+/// the fixed choice.
+pub const ROUTED_RUN_VERSION: u32 = 3;
 /// The file name of the instructions of the coordinator in a run directory.
 pub const BRIEF_FILE: &str = "brief.md";
 /// The file name of the proposal of a plan run in a run directory.
@@ -371,6 +377,10 @@ pub struct Attempt {
     /// The check of the result. `None`: no check.
     #[serde(default)]
     pub check: Option<AttemptCheck>,
+    /// The choice of the worker in a routed run. In another run, the file does
+    /// not have the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<Route>,
 }
 
 impl Attempt {
@@ -387,6 +397,7 @@ impl Attempt {
             base_commit: None,
             result_commit: None,
             check: None,
+            route: None,
         }
     }
 
@@ -510,6 +521,17 @@ impl BeadEntry {
         )
     }
 
+    /// The choice of the worker session [`BeadEntry::session`]. `None` also in
+    /// a run that is not routed.
+    pub fn route(&self) -> Option<&Route> {
+        let name = self.session.as_deref()?;
+        let of_worker = |attempt: &&Attempt| {
+            let session = attempt.session.as_ref();
+            session.is_some_and(|session| session.name == name)
+        };
+        self.history.iter().rev().find(of_worker)?.route.as_ref()
+    }
+
     /// The last attempt when its step did not come to its end
     /// ([`AttemptPhase::is_open`]).
     pub fn open_attempt(&self) -> Option<&Attempt> {
@@ -522,7 +544,7 @@ impl BeadEntry {
 /// The run record: what the operator approved, and what the run did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunRecord {
-    /// The version of the record ([`RUN_VERSION`]).
+    /// The version of the record ([`RUN_VERSION`] or [`ROUTED_RUN_VERSION`]).
     pub version: u32,
     /// The run id, for example `run-1a2b3c4d`.
     pub id: String,
@@ -562,6 +584,12 @@ pub struct RunRecord {
     /// The agent choice of the workers.
     #[serde(default)]
     pub worker: RunAgent,
+    /// The policy that the operator approved for the choice of a profile for
+    /// each bead ([`super::route`]). It does not change after the start, and
+    /// the run then does not use [`RunRecord::worker`]. `None`: each worker
+    /// has the fixed choice, and the file does not have the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<RoutingConfig>,
     /// The `bd` actor that claims the beads of the run.
     pub claimant: String,
     /// The project root of the run.
@@ -749,6 +777,8 @@ pub struct NewRun {
     pub coordinator: RunAgent,
     /// The agent choice of the workers.
     pub worker: RunAgent,
+    /// The approved policy of a routed run.
+    pub routing: Option<RoutingConfig>,
     /// The `bd` actor that claims the beads of the run.
     pub claimant: String,
     /// The project root of the run.
@@ -814,13 +844,18 @@ impl RunStore {
     /// rename makes each write atomic.
     ///
     /// A record of an older version gets the current version, and the next
-    /// write stores it. What the older version does not have stays unknown.
+    /// write stores it. What the older version does not have stays unknown. The
+    /// version of a routed run without its policy gives
+    /// [`DelegateError::NoPolicy`].
     pub fn load(&self, id: &str) -> Result<RunRecord> {
         let path = self.record_file(id)?;
-        let Some(mut record) = read_versioned::<RunRecord>(&path, RUN_VERSION)? else {
+        let Some(mut record) = read_versioned::<RunRecord>(&path, ROUTED_RUN_VERSION)? else {
             return Err(DelegateError::UnknownRun(id.to_owned()));
         };
-        record.version = RUN_VERSION;
+        if record.version == ROUTED_RUN_VERSION && record.routing.is_none() {
+            return Err(DelegateError::NoPolicy { id: id.to_owned() });
+        }
+        record.version = version_of(record.routing.as_ref());
         Ok(record)
     }
 
@@ -884,7 +919,7 @@ impl RunStore {
             id = new_run_id();
         }
         let record = RunRecord {
-            version: RUN_VERSION,
+            version: version_of(new.routing.as_ref()),
             id,
             mode: new.mode,
             source_run: new.source_run,
@@ -898,6 +933,7 @@ impl RunStore {
             coordinator_intent: None,
             replaced: Vec::new(),
             worker: new.worker,
+            routing: new.routing,
             claimant: new.claimant,
             project_root: new.project_root,
             created_at: now,
@@ -1069,6 +1105,15 @@ impl RunStore {
     }
 }
 
+/// Only a routed run has the higher version, so an older `bdm` can still read
+/// the other records.
+fn version_of(routing: Option<&RoutingConfig>) -> u32 {
+    match routing {
+        Some(_) => ROUTED_RUN_VERSION,
+        None => RUN_VERSION,
+    }
+}
+
 /// Reads the JSON record `path`. A missing file gives `None`.
 pub(super) fn read_record<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     match read_optional(path)? {
@@ -1177,6 +1222,7 @@ mod tests {
             },
             claimant: "Operator".to_owned(),
             project_root: PathBuf::from("/repo"),
+            routing: None,
         }
     }
 
@@ -1378,6 +1424,15 @@ mod tests {
         }
     }
 
+    /// The text is from the `bdm` before the profiles for each bead.
+    #[test]
+    fn a_new_run_with_a_fixed_worker_has_the_same_bytes_as_before() {
+        let (_dir, store) = store();
+        let run = store.create(new_run(RunMode::Implement), at(0)).unwrap();
+        let text = fs::read_to_string(store.record_file(&run.id).unwrap()).unwrap();
+        insta::assert_snapshot!("fixed_worker_record", text.replace(&run.id, "run-0123abcd"));
+    }
+
     #[test]
     fn a_deliver_run_keeps_its_source_run() {
         let (_dir, store) = store();
@@ -1534,27 +1589,57 @@ mod tests {
 
         let path = store.record_file(&run.id).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        let newer = text.replace("\"version\": 2", "\"version\": 3");
+        let newer = text.replace("\"version\": 2", "\"version\": 4");
         assert_ne!(newer, text);
         fs::write(&path, newer).unwrap();
         match store.load(&run.id) {
             Err(DelegateError::UnsupportedVersion {
                 found, supported, ..
-            }) => assert_eq!((found, supported), (3, RUN_VERSION)),
+            }) => assert_eq!((found, supported), (4, ROUTED_RUN_VERSION)),
             other => panic!("{other:?}"),
         }
         assert!(store.list().is_err());
         // A newer version can change the type of a field.
-        fs::write(&path, r#"{"version": 3, "goal": ["other"]}"#).unwrap();
+        fs::write(&path, r#"{"version": 4, "goal": ["other"]}"#).unwrap();
         assert!(matches!(
             store.load(&run.id),
-            Err(DelegateError::UnsupportedVersion { found: 3, .. })
+            Err(DelegateError::UnsupportedVersion { found: 4, .. })
         ));
         fs::write(&path, "{ not json").unwrap();
         assert!(matches!(
             store.load(&run.id),
             Err(DelegateError::Core(CoreError::Json { .. }))
         ));
+    }
+
+    #[test]
+    fn a_bdm_without_the_choice_of_profiles_refuses_a_routed_record() {
+        let (_dir, store) = store();
+        let new = NewRun {
+            routing: Some(RoutingConfig::default()),
+            ..new_run(RunMode::Implement)
+        };
+        let run = store.create(new, at(0)).unwrap();
+        assert_eq!(run.version, ROUTED_RUN_VERSION);
+        assert_eq!(store.load(&run.id).unwrap(), run);
+        // An older `bdm` supports the version 2.
+        let path = store.record_file(&run.id).unwrap();
+        assert!(matches!(
+            read_versioned::<RunRecord>(&path, RUN_VERSION),
+            Err(DelegateError::UnsupportedVersion {
+                found: 3,
+                supported: 2,
+                ..
+            })
+        ));
+
+        // Without its policy, the run does not use the fixed choice.
+        let text = fs::read_to_string(&path).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value.as_object_mut().unwrap().remove("routing");
+        fs::write(&path, value.to_string()).unwrap();
+        let refused = store.load(&run.id);
+        assert!(matches!(refused, Err(DelegateError::NoPolicy { .. })));
     }
 
     /// A record that a `bdm` with the record version 1 wrote.

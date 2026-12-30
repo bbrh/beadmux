@@ -16,11 +16,14 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use super::handoff::one_line;
 use super::proposal::{MAX_PROPOSED_BEADS, PROPOSAL_EXAMPLE, PROPOSED_TYPES};
+use super::route::policy_lines;
 use super::run::{BeadState, RunMode, RunRecord, RunScope, RunStore};
 use super::{DelegateError, Result};
 use crate::agent::prompt::PROMPT_LIMIT;
 use crate::fsutil::{atomic_write, blocking};
+use crate::routing::RoutingConfig;
 
 /// The largest goal of a run, in bytes.
 pub const GOAL_LIMIT: usize = 2000;
@@ -430,7 +433,48 @@ The limit is {max_beads} beads for each proposal.
     )
 }
 
+/// The part of the brief of a routed run.
+fn routing_part(policy: &RoutingConfig) -> String {
+    let mut text = "\
+## The profile of each worker
+
+The operator approved a list of profiles for each type of task. You classify each bead,
+and bdm selects the profile from the list, the usage limits and the workers that work now.
+You cannot select an agent, a model, an effort or a profile, and you cannot change the lists.
+
+- Read each bead before its dispatch. Then give its type and its complexity with
+  `--task <bead>=<type>:<complexity>`, one time for each bead.
+- The complexity is `routine` or `complex`. A task is complex when it needs design decisions,
+  changes many parts, or has a high risk. When no type agrees with the bead, ask the operator.
+- Classify the work as it is. Do not change a classification to get another profile.
+- The hold reasons `not_classified` and `unknown_task` need a correct classification from you.
+- The hold reason `capacity` says that no approved profile qualifies now. The bead stays free,
+  and the hold counts no attempt. The output gives the reasons and the next known reset.
+  Continue with the other beads. Dispatch the bead again after the reset, or after a worker ends.
+- Do not go around a hold: do not do the work yourself, do not start another agent, and do not
+  give the bead to a worker of another bead. When only held beads are left, tell the operator
+  the beads, the reasons and the next known reset.
+- A retry goes to the same session, so it keeps the profile.
+
+The approved policy:
+
+"
+    .to_owned();
+    for line in policy_lines(policy) {
+        let _ = writeln!(text, "- {}", one_line(&line, 1000));
+    }
+    text.push('\n');
+    text
+}
+
 fn implement_brief(run: &RunRecord) -> String {
+    let (dispatch, routing) = match &run.routing {
+        None => ("bdm delegate dispatch --json", String::new()),
+        Some(policy) => (
+            "bdm delegate dispatch --task <bead>=<type>:<complexity> --json",
+            routing_part(policy),
+        ),
+    };
     format!(
         "\
 # Instructions for the coordinator of the delegated run {id} (implement)
@@ -464,7 +508,7 @@ Limits: {workers} workers at the same time, {attempts} attempts for each bead.
 ## The loop
 
 1. `bdm delegate status --json` shows the run, each bead of the run and what can start.
-2. `bdm delegate dispatch --json` starts the workers. The output gives each new session,
+2. `{dispatch}` starts the workers. The output gives each new session,
    and the reason for each bead that did not start.
    `bdm capacity --json` shows the usage limits of Claude Code and Codex. It only reads, and it
    changes no limit of the run. A value that is stale or not known is not free capacity.
@@ -503,7 +547,7 @@ Limits: {workers} workers at the same time, {attempts} attempts for each bead.
 - Beads with the same label `area:<name>` do not run at the same time.
 - A bead that somebody claimed, or a bead with a live agent session, never starts.
 
-## The end
+{routing}## The end
 
 bdm makes no push, no pull request and no merge. The handoff stops no session and removes no worktree.
 The operator examines the branches and integrates them.
@@ -558,6 +602,7 @@ mod tests {
             applied: BTreeMap::new(),
             decisions: Vec::new(),
             last_visit: None,
+            routing: None,
         }
     }
 
@@ -570,6 +615,13 @@ mod tests {
         assert!(text.contains("Scope: the epic x and the beads y.1, y.2."));
         assert!(text.contains("You change no file"));
         insta::assert_snapshot!("deliver_brief", text);
+    }
+
+    /// The snapshot is from the `bdm` before the profiles for each bead.
+    #[test]
+    fn the_brief_of_a_run_with_a_fixed_worker_does_not_change() {
+        let text = brief(&run(RunMode::Implement, "Do the epic."));
+        insta::assert_snapshot!("implement_brief", text);
     }
 
     #[test]
@@ -809,6 +861,7 @@ The run started work on these beads, and they are not completed. Read their stat
             worker: RunAgent::default(),
             claimant: record.claimant.clone(),
             project_root: record.project_root.clone(),
+            routing: None,
         };
         let created = store.create(new, record.created_at).unwrap();
         let path = write_brief(&store, &created).await.unwrap();

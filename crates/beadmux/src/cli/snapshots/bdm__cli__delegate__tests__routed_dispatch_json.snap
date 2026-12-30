@@ -1,0 +1,119 @@
+---
+source: crates/beadmux/src/cli/delegate.rs
+expression: json
+---
+{
+  "failed": [],
+  "held": [
+    {
+      "bead": "x.2",
+      "capacity": {
+        "gaps": [
+          {
+            "code": "workers_unknown",
+            "detail": "no_tmux",
+            "reason": "the number of agents that work is not known, so they add no margin: tmux does not work"
+          }
+        ],
+        "next_reset": null,
+        "rejected": [
+          {
+            "agent": "codex",
+            "effort": "low",
+            "model": "model-b",
+            "next_reset": null,
+            "profile": "quick",
+            "reasons": [
+              {
+                "code": "provider_problem",
+                "detail": "timed_out",
+                "limit": null,
+                "needed_percent": null,
+                "reason": "the last read of the usage limits failed: the agent program did not answer in time",
+                "remaining_percent": null,
+                "resets_at": null,
+                "window": null
+              },
+              {
+                "code": "window_exhausted",
+                "detail": null,
+                "limit": "codex",
+                "needed_percent": null,
+                "reason": "limit codex, 5-hour window: nothing is left, resets at 2026-12-30T12:00:30Z",
+                "remaining_percent": 0.0,
+                "resets_at": "2026-12-30T12:00:30Z",
+                "window": "5-hour window"
+              },
+              {
+                "code": "window_stale",
+                "detail": null,
+                "limit": "codex",
+                "needed_percent": null,
+                "reason": "limit codex, 7-day window: the last value is too old, resets at 2027-01-03T14:30:00Z",
+                "remaining_percent": 40.0,
+                "resets_at": "2027-01-03T14:30:00Z",
+                "window": "7-day window"
+              },
+              {
+                "code": "limit_reached",
+                "detail": null,
+                "limit": "codex_small",
+                "needed_percent": null,
+                "reason": "limit codex_small: the provider said that it is reached",
+                "remaining_percent": null,
+                "resets_at": null,
+                "window": null
+              },
+              {
+                "code": "window_stale",
+                "detail": null,
+                "limit": "codex_small",
+                "needed_percent": null,
+                "reason": "limit codex_small, 4-hour window: the last value is too old",
+                "remaining_percent": 88.0,
+                "resets_at": null,
+                "window": "4-hour window"
+              }
+            ]
+          }
+        ],
+        "sampled_at": "2026-12-30T10:20:00Z",
+        "task": {
+          "complexity": "routine",
+          "type": "fix"
+        }
+      },
+      "needs_operator": false,
+      "reason": "capacity",
+      "text": "no approved profile qualifies now for fix (routine); no reset is known; not quick: the last read of the usage limits failed: the agent program did not answer in time, limit codex, 5-hour window: nothing is left, resets at 2026-12-30T12:00:30Z, limit codex, 7-day window: the last value is too old, resets at 2027-01-03T14:30:00Z, limit codex_small: the provider said that it is reached, limit codex_small, 4-hour window: the last value is too old",
+      "title": "Title x.2"
+    }
+  ],
+  "max_workers": 2,
+  "run": "run-0123abcd",
+  "running": 0,
+  "skipped": [],
+  "started": [
+    {
+      "attempt": 1,
+      "bead": "x.1",
+      "branch": null,
+      "route": {
+        "agent": "claude",
+        "at": "2026-12-20T10:00:00Z",
+        "code": "preferred",
+        "effort": "high",
+        "model": "model-a",
+        "profile": "deep",
+        "reason": "the first profile of the list has capacity",
+        "task": {
+          "complexity": "complex",
+          "type": "fix"
+        }
+      },
+      "session": "bdm-x_1",
+      "worktree": null
+    }
+  ],
+  "state": "active"
+}

@@ -639,6 +639,7 @@ impl Fixture {
             worker: RunAgent::default(),
             claimant: ACTOR.to_owned(),
             project_root: self.project.clone(),
+            routing: None,
         }
     }
 

@@ -8,7 +8,8 @@
 use std::fmt::Write as _;
 
 use super::dispatch::{RunStatus, WorkerStatus};
-use super::run::{BeadState, RunAgent, RunMode, RunRecord, RunState};
+use super::route::policy_lines;
+use super::run::{AttemptKind, BeadState, RunAgent, RunMode, RunRecord, RunState};
 use super::select::HoldReason;
 use super::text::printable;
 
@@ -56,7 +57,17 @@ pub fn report(status: &RunStatus) -> String {
         let _ = writeln!(text, "Reviews and checks: {}", agent_text(&run.worker));
     }
     if run.mode == RunMode::Implement {
-        let _ = writeln!(text, "Workers: {}", agent_text(&run.worker));
+        match &run.routing {
+            None => {
+                let _ = writeln!(text, "Workers: {}", agent_text(&run.worker));
+            }
+            Some(policy) => {
+                text.push_str("Workers: an approved profile for each bead\n");
+                for line in policy_lines(policy) {
+                    let _ = writeln!(text, "  {}", one_line(&line, NOTE_CHARS));
+                }
+            }
+        }
         let _ = writeln!(text, "Claimant: {}", one_line(&run.claimant, NOTE_CHARS));
     }
     if let Some(note) = &run.note {
@@ -169,7 +180,13 @@ fn implement_part(text: &mut String, status: &RunStatus) {
     let selection = &status.selection;
     if !selection.starts.is_empty() {
         let ids: Vec<&str> = selection.starts.iter().map(|s| s.bead.as_str()).collect();
-        let _ = writeln!(text, "\nA dispatch can start now: {}", ids.join(", "));
+        let can_start = match run.routing {
+            None => "A dispatch can start now",
+            Some(_) => {
+                "A dispatch can start now, with a classification and a profile that qualifies"
+            }
+        };
+        let _ = writeln!(text, "\n{can_start}: {}", ids.join(", "));
     }
     // The beads with an entry are in the list above. But their entry does not
     // show an unmerged blocker, for example after a launch that failed.
@@ -245,6 +262,15 @@ fn worker_part(text: &mut String, worker: &WorkerStatus) {
             let _ = writeln!(text, "      branch: {branch}");
         }
         (None, _) => {}
+    }
+    for attempt in &entry.history {
+        // A retry goes to the session of the attempt before it.
+        if let Some(route) = &attempt.route
+            && attempt.kind != AttemptKind::Retry
+        {
+            let route = one_line(&route.to_string(), HELD_CHARS);
+            let _ = writeln!(text, "      attempt {}: {route}", attempt.number);
+        }
     }
     // The outcome of a verified bead and of a bead of the operator says
     // nothing new.
@@ -324,6 +350,7 @@ mod tests {
             applied: BTreeMap::new(),
             decisions: Vec::new(),
             last_visit: None,
+            routing: None,
         }
     }
 
