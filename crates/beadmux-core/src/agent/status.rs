@@ -14,6 +14,15 @@ use crate::session::model::{AgentStatus, TmuxState};
 pub const STARTING_PERIOD: TimeDelta = TimeDelta::seconds(30);
 /// The time after which a `running` hook with no `Running` pane match gives `Idle`.
 pub const RUNNING_STALE_AFTER: TimeDelta = TimeDelta::seconds(10);
+/// The longest time that an idle pane gives `Starting` for a run with a start
+/// prompt. In a trial with a slow sandbox, Codex started the turn 137 seconds
+/// after its start.
+pub const START_PROMPT_LIMIT: TimeDelta = TimeDelta::minutes(5);
+/// A tracker follows the run from its start when its first capture comes
+/// before this time. No turn ends so early.
+const FOLLOW_FROM: TimeDelta = TimeDelta::seconds(3);
+/// A longer time between two captures can hide a complete turn.
+const FOLLOW_GAP: TimeDelta = TimeDelta::seconds(10);
 
 /// The status that a pane rule gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -126,6 +135,20 @@ pub fn shows_dialog(def: &AgentDef, text: &str) -> bool {
     matches(PaneStatus::Waiting, None) && !input_line
 }
 
+/// Tells if a pane capture shows an agent without a conversation
+/// ([`crate::agent::def::StartScreenDef`]). `false` for an agent without this
+/// definition.
+fn shows_start_screen(def: &AgentDef, text: &str) -> bool {
+    let Some(screen) = &def.start_screen else {
+        return false;
+    };
+    let plain = strip_ansi(text).to_lowercase();
+    let prefix = screen.input_prefix.to_lowercase();
+    let contains = |p: &String| plain.contains(&p.to_lowercase());
+    screen.contains_all.iter().all(contains)
+        && plain.lines().filter(|l| l.starts_with(&prefix)).count() == 1
+}
+
 /// The lines of `text` that are not empty.
 fn filled_lines(text: &str) -> Vec<&str> {
     text.lines()
@@ -149,6 +172,19 @@ pub enum PaneSample {
     NotCaptured,
     /// A pane capture, with the result of [`detect_pane_status`].
     Captured(Option<AgentStatus>),
+    /// A pane capture that gives `Idle` and shows no conversation: the agent
+    /// did not submit a prompt yet.
+    StartScreen,
+}
+
+impl PaneSample {
+    /// The sample of the pane capture `text`.
+    pub fn of(def: &AgentDef, text: &str) -> Self {
+        match detect_pane_status(def, text) {
+            Some(AgentStatus::Idle) if shows_start_screen(def, text) => Self::StartScreen,
+            status => Self::Captured(status),
+        }
+    }
 }
 
 /// The input of one [`StatusTracker::observe`] call.
@@ -175,7 +211,12 @@ pub struct Observation<'a> {
 ///    runs); a hook `running` without a pane `Running` match for 10 seconds
 ///    gives `Idle`. A hook `exited` counts as no record, because tmux decides
 ///    the exit.
-/// 3. Without a hook record, the last pane match gives the status.
+/// 3. Without a hook record, the last pane match gives the status. For a run
+///    with a start prompt ([`StatusTracker::with_start_prompt`]), a pane
+///    `Idle` before the first `Running` gives `Starting`, for at most 5
+///    minutes. This needs a proof: the pane shows no conversation, or the
+///    tracker follows the run from its start. Without a proof, the turn can
+///    be at its end already, and the status is `Idle`.
 /// 4. `Starting` during the first 30 seconds.
 /// 5. `Unknown`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,6 +226,15 @@ pub struct StatusTracker {
     last_pane: Option<AgentStatus>,
     last_capture_at: Option<DateTime<Utc>>,
     last_running_at: Option<DateTime<Utc>>,
+    /// The run got a start prompt that its agent submits with a delay.
+    start_prompt: bool,
+    /// The captures follow the run from its start without a long gap.
+    follows: bool,
+    /// The last capture shows no conversation.
+    start_screen: bool,
+    /// The run start, or the last dialog. The agent can wait for the answer
+    /// of a start dialog before it submits the prompt.
+    submit_from: DateTime<Utc>,
 }
 
 impl StatusTracker {
@@ -197,7 +247,18 @@ impl StatusTracker {
             last_pane: None,
             last_capture_at: None,
             last_running_at: None,
+            start_prompt: false,
+            follows: true,
+            start_screen: false,
+            submit_from: run_started_at,
         }
+    }
+
+    /// Sets if the run got a start prompt and its agent can show an idle pane
+    /// before it submits the prompt.
+    pub fn with_start_prompt(mut self, start_prompt: bool) -> Self {
+        self.start_prompt = start_prompt;
+        self
     }
 
     /// The start time of the run.
@@ -223,11 +284,23 @@ impl StatusTracker {
     /// Applies one observation. Returns the new status only when it changed.
     /// The first call always returns a status.
     pub fn observe(&mut self, obs: Observation<'_>) -> Option<AgentStatus> {
-        if let PaneSample::Captured(status) = obs.pane {
+        let capture = match obs.pane {
+            PaneSample::NotCaptured => None,
+            PaneSample::Captured(status) => Some(status),
+            PaneSample::StartScreen => Some(Some(AgentStatus::Idle)),
+        };
+        if let Some(status) = capture {
+            self.follows &= match self.last_capture_at {
+                Some(last) => obs.now - last <= FOLLOW_GAP,
+                None => obs.now - self.run_started_at <= FOLLOW_FROM,
+            };
+            self.start_screen = obs.pane == PaneSample::StartScreen;
             self.last_pane = status;
             self.last_capture_at = Some(obs.now);
-            if status == Some(AgentStatus::Running) {
-                self.last_running_at = Some(obs.now);
+            match status {
+                Some(AgentStatus::Running) => self.last_running_at = Some(obs.now),
+                Some(AgentStatus::Waiting) => self.submit_from = obs.now,
+                _ => {}
             }
         }
         let next = self.calculate(obs.tmux, obs.hook, obs.now);
@@ -265,10 +338,21 @@ impl StatusTracker {
             };
         }
         match self.last_pane {
+            Some(AgentStatus::Idle) if self.prompt_is_pending(hook, now) => AgentStatus::Starting,
             Some(status) => status,
             None if now - self.run_started_at < STARTING_PERIOD => AgentStatus::Starting,
             None => AgentStatus::Unknown,
         }
+    }
+
+    /// True when the agent did not start the turn of its start prompt yet.
+    /// A hook record of the run, also `exited`, shows that the agent worked.
+    fn prompt_is_pending(&self, hook: Option<&HookRecord>, now: DateTime<Utc>) -> bool {
+        self.start_prompt
+            && self.last_running_at.is_none()
+            && hook.is_none_or(|h| h.at < self.run_started_at)
+            && now - self.submit_from < START_PROMPT_LIMIT
+            && (self.start_screen || self.follows)
     }
 
     /// The last pane match, when the capture is not older than `at`.
@@ -333,7 +417,7 @@ mod tests {
     }
 
     use AgentStatus::{Idle, Running, Starting, Unknown, Waiting};
-    use PaneSample::{Captured, NotCaptured};
+    use PaneSample::{Captured, NotCaptured, StartScreen};
     use TmuxState::Alive;
 
     #[test]
@@ -734,5 +818,150 @@ mod tests {
             tracker.observe(obs(Alive, Some(&running), NotCaptured, 60)),
             None
         );
+    }
+
+    /// The Codex screen before the submission of the start prompt: the
+    /// capture of an idle pane without its conversation. It is not a capture.
+    fn codex_start_screen() -> String {
+        let idle = pane("codex/idle.txt");
+        let (header, rest) = idle.split_once("› List the files").unwrap();
+        let (_, input) = rest.split_once("› Ask Codex").unwrap();
+        format!("{header}› Ask Codex{input}")
+    }
+
+    /// The Codex screen between the submission and the turn.
+    fn codex_submitted() -> String {
+        codex_start_screen().replace("› Ask Codex", "› Work on t.1.\n\n\n› Ask Codex")
+    }
+
+    fn prompted() -> StatusTracker {
+        StatusTracker::new(t(0)).with_start_prompt(true)
+    }
+
+    fn sample(text: &str) -> PaneSample {
+        PaneSample::of(&AgentDef::builtin("codex").unwrap().unwrap(), text)
+    }
+
+    /// Gives captures to `tracker` and returns the status after each one.
+    fn statuses(tracker: &mut StatusTracker, captures: &[(i64, PaneSample)]) -> Vec<AgentStatus> {
+        captures
+            .iter()
+            .map(|(at, pane)| {
+                tracker.observe(obs(Alive, None, *pane, *at));
+                tracker.status().unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_a_codex_pane_without_a_conversation_is_a_start_screen() {
+        assert_eq!(sample(&codex_start_screen()), StartScreen);
+        for text in [
+            codex_submitted(),
+            pane("codex/idle.txt"),
+            pane("codex/idle.ans"),
+            pane("codex/restricted_quoted_reply.txt"),
+            // The header is not visible: the conversation is long.
+            codex_start_screen().replace(">_ OpenAI Codex", ""),
+        ] {
+            assert_eq!(sample(&text), Captured(Some(Idle)), "{text}");
+        }
+        let running = sample(&pane("codex/running.txt"));
+        assert_eq!(running, Captured(Some(Running)));
+        let dialog = sample(&pane("codex/restricted_folder.txt"));
+        assert_eq!(dialog, Captured(Some(Waiting)));
+        // Another agent has no start screen.
+        let text = pane("opencode/start_screen.txt");
+        let opencode = AgentDef::builtin("opencode").unwrap().unwrap();
+        assert_eq!(PaneSample::of(&opencode, &text), Captured(Some(Idle)));
+    }
+
+    #[test]
+    fn a_start_prompt_gives_starting_until_the_first_turn() {
+        let (start, submitted) = (sample(&codex_start_screen()), sample(&codex_submitted()));
+        let mut captures: Vec<_> = (1..77).map(|at| (at, start)).collect();
+        captures.extend((77..137).map(|at| (at, submitted)));
+        let got = statuses(&mut prompted(), &captures);
+        assert!(got.iter().all(|status| *status == Starting), "{got:?}");
+
+        let mut tracker = prompted();
+        statuses(&mut tracker, &captures);
+        let turn = [(137, Captured(Some(Running))), (138, submitted)];
+        assert_eq!(statuses(&mut tracker, &turn), [Running, Idle]);
+        // `/clear` shows the start screen again.
+        assert_eq!(statuses(&mut tracker, &[(139, start)]), [Idle]);
+    }
+
+    #[test]
+    fn a_run_without_a_start_prompt_is_idle_on_the_start_screen() {
+        let mut tracker = StatusTracker::new(t(0));
+        assert_eq!(statuses(&mut tracker, &[(1, StartScreen)]), [Idle]);
+    }
+
+    #[test]
+    fn a_new_tracker_gives_starting_only_without_a_conversation() {
+        let idle = Captured(Some(Idle));
+        assert_eq!(
+            statuses(&mut prompted(), &[(60, StartScreen), (61, idle)]),
+            [Starting, Idle]
+        );
+        // The turn can be at its end already.
+        assert_eq!(statuses(&mut prompted(), &[(4, idle)]), [Idle]);
+        assert_eq!(statuses(&mut prompted(), &[(3, idle)]), [Starting]);
+        // A long gap can hide a turn.
+        let gap = [(1, idle), (11, idle), (22, idle), (23, idle)];
+        assert_eq!(
+            statuses(&mut prompted(), &gap),
+            [Starting, Starting, Idle, Idle]
+        );
+    }
+
+    #[test]
+    fn starting_before_the_first_turn_has_a_time_limit() {
+        for pane in [StartScreen, Captured(Some(Idle))] {
+            let captures: Vec<_> = (1..=300).map(|at| (at, pane)).collect();
+            let got = statuses(&mut prompted(), &captures);
+            assert_eq!(got[298], Starting, "{pane:?}");
+            assert_eq!(got[299], Idle, "{pane:?}");
+        }
+    }
+
+    #[test]
+    fn a_start_dialog_starts_the_time_limit_again() {
+        let mut captures = vec![(1, StartScreen)];
+        captures.extend((2..=600).map(|at| (at, Captured(Some(Waiting)))));
+        captures.extend((601..=900).map(|at| (at, StartScreen)));
+        let got = statuses(&mut prompted(), &captures);
+        assert_eq!((got[0], got[1], got[599]), (Starting, Waiting, Waiting));
+        assert_eq!((got[600], got[898], got[899]), (Starting, Starting, Idle));
+    }
+
+    #[test]
+    fn a_hook_record_of_the_run_ends_the_wait_for_the_start_prompt() {
+        let ended = hook(HookStatus::Exited, 2);
+        let mut tracker = prompted();
+        tracker.observe(obs(Alive, Some(&ended), StartScreen, 3));
+        assert_eq!(tracker.status(), Some(Idle));
+        let old = hook(HookStatus::Exited, -5);
+        let mut tracker = prompted();
+        tracker.observe(obs(Alive, Some(&old), StartScreen, 3));
+        assert_eq!(tracker.status(), Some(Starting));
+    }
+
+    #[test]
+    fn a_wait_does_not_end_before_the_start_prompt() {
+        let start = std::time::Instant::now();
+        let mut tracker = prompted();
+        let mut wait = WaitState::default();
+        let mut tick = |at: i64, pane| {
+            tracker.observe(obs(Alive, None, pane, at));
+            let now = start + std::time::Duration::from_secs(at.unsigned_abs());
+            wait.observe(tracker.status().unwrap(), now)
+        };
+        for at in 20..90 {
+            assert_eq!(tick(at, StartScreen), None, "{at}");
+        }
+        assert_eq!(tick(90, Captured(Some(Running))), None);
+        assert_eq!(tick(91, Captured(Some(Idle))), Some(WaitEnd::Idle));
     }
 }

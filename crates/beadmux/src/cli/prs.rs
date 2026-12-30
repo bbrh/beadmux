@@ -350,6 +350,7 @@ mod tests {
                 agent_session_id: None,
                 created_at,
                 resumed_at: None,
+                start_prompt: false,
                 ended_at: None,
                 exit_code: None,
                 review: review.map(|number| Review {

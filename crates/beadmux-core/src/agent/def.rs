@@ -91,6 +91,10 @@ const BUILTIN: &[(&str, &str)] = &[
 /// [pane]
 /// last_lines = 15                   # default region of the pane rules
 ///
+/// [start_screen]                    # optional, see StartScreenDef
+/// contains_all = ["my agent v"]
+/// input_prefix = "›"
+///
 /// [[pane_rules]]                    # the first match wins, case is ignored
 /// status = "waiting"                # running, waiting or idle
 /// contains_any = ["do you want to proceed?"]  # one of these strings
@@ -158,6 +162,10 @@ pub struct AgentDef {
     /// The pane rule defaults.
     #[serde(default)]
     pub pane: PaneDef,
+    /// The screen before the agent submits its start prompt. `None`: an idle
+    /// pane always gives the status `Idle`.
+    #[serde(default)]
+    pub start_screen: Option<StartScreenDef>,
     /// The hook events and their agent status.
     #[serde(default)]
     pub hooks: Vec<HookDef>,
@@ -761,6 +769,21 @@ fn default_last_lines() -> usize {
     15
 }
 
+/// The `[start_screen]` table: an agent whose pane matches an `Idle` rule
+/// before it submits the start prompt (ARCHITECTURE 8.6). The screen has no
+/// conversation when it contains all strings of `contains_all`, and when
+/// exactly one line, the input line, starts with `input_prefix`. The agent
+/// must also use this prefix for each prompt in the conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartScreenDef {
+    /// The text above the conversation, for example the name of the agent.
+    /// Case is ignored.
+    pub contains_all: Vec<String>,
+    /// The start of the input line and of each submitted prompt.
+    pub input_prefix: String,
+}
+
 /// One `[[hooks]]` entry: a hook event, an optional matcher and the status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -988,6 +1011,20 @@ impl AgentDef {
         }
         if self.pane.last_lines == 0 {
             return fail("pane.last_lines must be 1 or more".to_string());
+        }
+        if let Some(screen) = &self.start_screen {
+            let texts = &screen.contains_all;
+            if texts.is_empty()
+                || texts.iter().any(String::is_empty)
+                || screen.input_prefix.is_empty()
+            {
+                return fail("start_screen has an empty pattern".to_string());
+            }
+            // Only a Running match ends the wait for the start prompt.
+            let running = |rule: &PaneRule| rule.status == PaneStatus::Running;
+            if !self.pane_rules.iter().any(running) {
+                return fail("start_screen needs a running pane rule".to_string());
+            }
         }
         for (i, rule) in self.pane_rules.iter().enumerate() {
             if rule.contains_any.is_empty() && rule.contains_all.is_empty() {
@@ -1334,6 +1371,8 @@ mod tests {
             base.replace("prompt_args = [\"{prompt}\"]", "prompt_args = [\"x\"]"),
             base.replace("event = \"Stop\"", "event = \"St op\""),
             base.replace("last_lines = 15", "last_lines = 0"),
+            format!("{base}\n[start_screen]\ncontains_all = []\ninput_prefix = \">\"\n"),
+            format!("{base}\n[start_screen]\ncontains_all = [\"x\"]\ninput_prefix = \"\"\n"),
             base.replace(
                 "status = \"idle\"\ncontains_any",
                 "status = \"idle\"\ncontains_al",

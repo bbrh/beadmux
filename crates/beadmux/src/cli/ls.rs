@@ -329,6 +329,7 @@ mod tests {
                 agent_session_id: Some(SESSION_ID.to_owned()),
                 created_at: now() - age,
                 resumed_at: None,
+                start_prompt: false,
                 ended_at: None,
                 exit_code: None,
                 review: None,

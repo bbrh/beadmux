@@ -89,4 +89,6 @@
 - Codex has hooks, but each new hook needs a review in the Codex screen, and
   the review writes to `~/.codex/config.toml`. Thus `bdm` uses no Codex
   hooks. The status of Codex and OpenCode comes from pane parsing only, so a
-  status change can take up to one second longer.
+  status change can take up to one second longer. Before Codex submits the
+  start prompt, its pane looks idle. `bdm` then shows `starting`, for at most
+  5 minutes.

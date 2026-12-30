@@ -354,6 +354,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         agent_session_id: Some(Uuid::new_v4().to_string()),
         created_at: Utc::now() - TimeDelta::minutes(5),
         resumed_at: None,
+        start_prompt: false,
         ended_at: None,
         exit_code: None,
         review: None,
@@ -1404,6 +1405,75 @@ async fn a_codex_start_has_no_session_id_and_resumes_the_last_session() {
     let argv = env.wait_argv("bdm-t_1").await;
     assert_eq!(&argv[..2], ["resume", "--last"]);
     assert!(!argv.iter().any(|arg| arg == &prompt));
+}
+
+/// The idle screen of Codex before it submits the start prompt. A line of the
+/// test starts the turn, and a second line ends it.
+const SLOW_CODEX: &str = r#"
+input='› Ask Codex to do anything'
+printf '  >_ OpenAI Codex (v0.180.0)\n\n%s\n' "$input"
+IFS= read -r line
+printf '\033[H\033[2J'
+printf '› Work on it.\n\n• Working (1s • esc to interrupt)\n\n%s\n' "$input"
+IFS= read -r line
+printf '\033[H\033[2J'
+printf '› Work on it.\n\n• Done.\n\n%s\n' "$input"
+while IFS= read -r line; do echo "got: $line"; done
+"#;
+
+#[tokio::test]
+async fn a_codex_session_is_starting_until_its_first_turn() {
+    let env = TestEnv::new(SLOW_CODEX);
+    let config = config_with_all_agents(&env);
+    let interval = Duration::from_secs(1);
+    let runtime = env.open_with(config.clone(), interval).await;
+    let start = StartOptions {
+        agent: Some("codex".to_owned()),
+        ..options(Some(false), false)
+    };
+    let name = "bdm-t_1";
+    runtime
+        .start_agent_with("t.1", &brief("One"), start.clone())
+        .await
+        .expect("start");
+    assert!(env.store().load().expect("load store")[0].start_prompt);
+    wait_pane(&runtime, name, "Ask Codex").await;
+    // Another process sees the same status, and sends no prompt.
+    let second = env.open_with(config, interval).await;
+    for runtime in [&runtime, &second] {
+        runtime.refresh().await.expect("refresh");
+        assert_eq!(status_of(runtime, name), Some(AgentStatus::Starting));
+        let result = runtime.send_prompt(name, "hi").await;
+        assert!(
+            matches!(
+                &result,
+                Err(CoreError::SessionNotIdle {
+                    status: AgentStatus::Starting,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+    }
+    send_line(&runtime, name, "").await;
+    wait_status(&runtime, name, |status| status == AgentStatus::Running).await;
+    send_line(&runtime, name, "").await;
+    wait_status(&runtime, name, |status| status == AgentStatus::Idle).await;
+
+    // Without a prompt, the same screen is idle.
+    let no_prompt = StartOptions {
+        no_prompt: true,
+        ..start
+    };
+    runtime
+        .start_agent_with("t.2", &brief("Two"), no_prompt)
+        .await
+        .expect("start without a prompt");
+    let record = env.store().load().expect("load store");
+    let record = record.iter().find(|r| r.bead_id == "t.2").expect("record");
+    assert!(!record.start_prompt);
+    let name = record.name.clone();
+    wait_status(&runtime, &name, |status| status == AgentStatus::Idle).await;
 }
 
 #[tokio::test]

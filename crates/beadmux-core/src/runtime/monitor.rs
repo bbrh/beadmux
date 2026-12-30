@@ -35,7 +35,7 @@ use super::{
 };
 use crate::agent::def::AgentRegistry;
 use crate::agent::hook::{read_hook_record, session_of_record_path};
-use crate::agent::status::{Observation, PaneSample, StatusTracker, detect_pane_status};
+use crate::agent::status::{Observation, PaneSample, StatusTracker};
 use crate::agent::title::session_title;
 use crate::expected::SessionPaths;
 use crate::fsutil::blocking;
@@ -224,12 +224,18 @@ impl Runtime {
     ) -> (AgentStatus, DateTime<Utc>) {
         let session = &item.session;
         let run_started_at = session.run_started_at();
+        let new_tracker = || {
+            let def = self.inner.agents.get(&session.agent);
+            let start_screen = def.is_some_and(|def| def.start_screen.is_some());
+            StatusTracker::new(run_started_at)
+                .with_start_prompt(session.start_prompt && start_screen)
+        };
         let tracker = state
             .trackers
             .entry(session.name.clone())
-            .or_insert_with(|| StatusTracker::new(run_started_at));
+            .or_insert_with(new_tracker);
         if tracker.run_started_at() != run_started_at {
-            *tracker = StatusTracker::new(run_started_at);
+            *tracker = new_tracker();
         }
         let pane = if capture && tracker.needs_pane(item.tmux, hook.as_ref()) {
             self.pane_sample(session).await
@@ -313,7 +319,7 @@ impl Runtime {
             .capture(&session.name, &CaptureOpts::default())
             .await
         {
-            Ok(text) => PaneSample::Captured(detect_pane_status(def, &text)),
+            Ok(text) => PaneSample::of(def, &text),
             Err(err) => {
                 tracing::debug!(session = %session.name, %err, "pane capture failed");
                 PaneSample::NotCaptured
@@ -764,6 +770,7 @@ mod tests {
             agent_session_id: None,
             created_at: Utc::now(),
             resumed_at: None,
+            start_prompt: false,
             ended_at: None,
             exit_code: None,
             review: None,

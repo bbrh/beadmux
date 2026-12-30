@@ -1601,6 +1601,7 @@ impl Runtime {
             agent_session_id: plan.agent_session_id.clone(),
             created_at: Utc::now(),
             resumed_at: None,
+            start_prompt: plan.prompt.is_some(),
             ended_at: None,
             exit_code: None,
             review: match review {
@@ -1937,6 +1938,7 @@ impl Runtime {
             .await?;
 
         record.resumed_at = Some(Utc::now());
+        record.start_prompt = false;
         record.ended_at = None;
         record.exit_code = None;
         record.wrapper = Some(wrapper);
@@ -1951,6 +1953,7 @@ impl Runtime {
                 match records.iter_mut().find(|r| r.name == resumed.name) {
                     Some(stored) => {
                         stored.resumed_at = resumed.resumed_at;
+                        stored.start_prompt = resumed.start_prompt;
                         stored.wrapper.clone_from(&resumed.wrapper);
                         stored.sandbox = resumed.sandbox;
                         stored.root_start.clone_from(&resumed.root_start);
@@ -3260,6 +3263,7 @@ mod tests {
             agent_session_id: None,
             created_at: Utc.with_ymd_and_hms(2026, 12, 4, 10, 0, 0).unwrap(),
             resumed_at: None,
+            start_prompt: false,
             ended_at: None,
             exit_code: None,
             review: None,

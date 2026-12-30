@@ -157,6 +157,7 @@ mod tests {
             agent_session_id: Some("5f0c3c1e-4b7a-4b8e-9d3a-0e6f2f1d9a10".to_owned()),
             created_at: Utc.with_ymd_and_hms(2026, 12, 4, 10, 0, 0).unwrap(),
             resumed_at: None,
+            start_prompt: false,
             ended_at: None,
             exit_code: None,
             review: None,

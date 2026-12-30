@@ -150,6 +150,14 @@ trust_level = "untrusted"
 [pane]
 last_lines = 15
 
+# Before Codex submits the start prompt, its screen matches the idle rule
+# below. With slow repository skills, this takes more than one minute
+# (docs/sandbox.md). The header is above the conversation, and each submitted
+# prompt starts with the character of the input line.
+[start_screen]
+contains_all = [">_ openai codex"]
+input_prefix = "›"
+
 # Codex shows "esc to interrupt" only while a turn runs. The approval
 # dialogs hide it, so this rule comes first.
 [[pane_rules]]

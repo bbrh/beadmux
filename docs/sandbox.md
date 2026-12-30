@@ -608,7 +608,9 @@ Claude Code. These are the differences:
   `beads` skill of `bd setup codex`) makes the start slow. In a trial, Codex
   submitted the start prompt after 71 seconds and started the turn 60 seconds
   later. In the first of these waits, the input line is empty and `bdm` shows
-  `idle`. The prompt is not lost: do not type it again.
+  `starting`, for at most 5 minutes. In the second wait, a `bdm` that you
+  started after the session shows `idle`. The prompt is not lost: do not type
+  it again.
   - The cause is in Codex, and not in a time limit. The profile has denied
     paths, so Codex reads the skills of the repository through its sandbox.
     The profile also has write paths, so on Linux Codex starts a new sandbox

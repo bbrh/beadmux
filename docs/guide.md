@@ -1488,7 +1488,8 @@ the TUI. `Waiting` and `Exited` end the wait at once, also when the agent
 has this status before the wait. `Idle` ends the wait after the status
 `Running`, or after 5 seconds of `Idle` at each check. The pane of Codex
 and OpenCode can show the idle text before the first turn starts, so a
-short `Idle` does not end the wait.
+short `Idle` does not end the wait. A Codex session that did not submit its
+start prompt yet has the status `Starting`, and the wait continues.
 
 The exit status is 0 when the wait ends, 2 at the time limit, and 1 for an
 error, for example a session that does not exist. The output is one line,
@@ -1520,7 +1521,8 @@ is 1 when the file does not exist, is a symbolic link, is not a regular file,
 has more than one hard link, or is larger than 1 MiB.
 
 `bdm send` gives a follow-up prompt to an agent session with the status
-`Idle`. It reads the status first. Each other status gives exit status 1
+`Idle`. It reads the status first. Each other status, for example `Starting`
+before Codex submits its start prompt, gives exit status 1
 and a message with the status, and the agent gets no key. When the agent
 shows a dialog (`Waiting`), only the operator answers it: attach to the
 session, or use the live focus of the TUI. Then `bdm` pastes the text into
