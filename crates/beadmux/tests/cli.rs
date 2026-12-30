@@ -2193,6 +2193,8 @@ fn send_gives_a_prompt_only_to_an_idle_session() {
          an idle agent session. Wait with `bdm wait {name}` first\n"
     );
     assert_refused(&output, &expected);
+    // The screen has no Codex header, so a new process gives Idle from 3
+    // seconds after the start.
     type_line(&fx, name, "ask codex to do anything");
     wait_for_status(&fx, name, "idle");
 
@@ -2472,6 +2474,7 @@ fn session_record(
         agent_session_id: None,
         created_at: "2026-12-05T08:00:00Z".parse().expect("time"),
         resumed_at: None,
+        start_prompt: false,
         ended_at: None,
         exit_code: None,
         review: review.map(|number| Review {

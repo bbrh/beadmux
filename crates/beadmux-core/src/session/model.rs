@@ -53,6 +53,11 @@ pub struct AgentSession {
     /// The time of the last resume, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_at: Option<DateTime<Utc>>,
+    /// The current run got a start prompt. The status can then be `Starting`
+    /// until the agent submits it (ARCHITECTURE 8.6). `false` for a start
+    /// without a prompt, a resume, an adopted session and an old record.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start_prompt: bool,
     /// The time when `bdm` saw that the agent exited.
     #[serde(default)]
     pub ended_at: Option<DateTime<Utc>>,

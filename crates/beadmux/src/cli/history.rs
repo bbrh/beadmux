@@ -871,6 +871,7 @@ pub(super) mod tests {
             agent_session_id: id.map(str::to_owned),
             created_at: Utc.with_ymd_and_hms(2026, 10, 2, 8, 59, 0).unwrap(),
             resumed_at: None,
+            start_prompt: false,
             ended_at: None,
             exit_code: None,
             review: None,

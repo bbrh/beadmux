@@ -1654,6 +1654,8 @@ in this order:
      when the user stops a turn with `Esc`.
 3. **Pane status**: no hook record exists. The first pane rule that matches
    gives the status. This level is the fallback when the hooks do not work.
+   For a run with a start prompt, an `Idle` match can give `Starting` (see
+   "The start prompt of Codex" below).
 4. **Starting**: no hook record and no pane match during the first 30 seconds.
 5. **Unknown**: in all other cases.
 
@@ -1711,7 +1713,53 @@ but the input area below the reply fills these lines. A narrow or low pane
 wraps or cuts the key line of the dialog, so the rule does not use it. `bdm`
 does not answer the dialog: `bdm wait` gives `waiting`, and `bdm send`
 refuses the prompt. Codex can show its idle screen for some seconds before
-the dialog. During this time the status is `Idle`.
+the dialog. For a run with a start prompt, the status is `Starting` during
+this time, else `Idle`.
+
+**The start prompt of Codex.** Before Codex submits the start prompt, its
+screen matches the `Idle` rule. With slow repository skills, this took 77
+seconds in a trial, and the turn started 60 seconds later (docs/sandbox.md).
+A pane rule cannot correct this, because a session without a prompt shows
+the same screen, and `Idle` is correct there. Thus the record of the session
+has the field `start_prompt`: the current run got a start prompt. A resume
+sets it to `false`. The `StatusTracker` gives `Starting` in place of `Idle`
+when all these conditions are true:
+
+- The agent definition has a `[start_screen]` table. Only Codex has it.
+- The run got a start prompt, and has no hook record.
+- The tracker saw no `Running` match in this run.
+- Less than 5 minutes (`START_PROMPT_LIMIT`) passed since the start of the
+  run, or since the last capture with a dialog. The agent can wait for the
+  answer to the "Folder access" dialog before it submits the prompt.
+- There is a proof that the turn did not end yet. One of these is
+  sufficient:
+  - The screen shows no conversation. It contains all texts of
+    `contains_all` (the header `>_ OpenAI Codex`), and exactly one line
+    starts with `input_prefix` (`›`). Codex puts this character before the
+    input line and before each submitted prompt.
+  - The tracker follows the run from its start: its first capture came at
+    most 3 seconds after the start, and no two captures have more than 10
+    seconds between them.
+
+Without a proof, the status is `Idle`. A new process (`bdm ls`, `bdm wait`,
+`bdm send`, a restart of the TUI) has a new tracker. The results:
+
+- A turn that already ended shows `Idle` after a restart of `bdm`, because
+  its screen shows the conversation, or its header is not visible.
+- Between the submission and the start of the turn, a new tracker shows
+  `Idle`, because it cannot know if the turn ended. In this time, `bdm wait`
+  can end with `idle` when it did not start in the first 3 seconds of the run.
+- `Starting` can stay until the time limit when no turn will come or `bdm`
+  did not see the turn: the operator deletes the prompt or stops the turn
+  before a capture shows `Running`, the complete turn is between two
+  captures, or a new tracker sees the empty screen after `/clear` or `/new`
+  in the first 5 minutes.
+
+The header text comes from the captures of Codex 0.170.0 and from the strings
+of the program of Codex 0.180.0. No capture of the screen before the
+submission is in the fixtures. `scripts/codex-start-screens.sh` makes these
+captures without a login and without a model. When the header is not on this
+screen, only a tracker that follows the run shows `Starting`.
 
 Each `SessionView` also has the time of the last agent activity
 (`last_activity`): the newest of the run start, the end of the session and
@@ -4676,7 +4724,8 @@ to wait for a helper session. The command needs no TUI.
 
 The 5 seconds have two reasons. Codex and OpenCode get their status from
 the pane rules (8.6), and their pane can show the idle text before the first
-turn starts. Also, a turn can end before the wait starts. Then the wait
+turn starts. For Codex, the status is `Starting` during most of this time.
+Also, a turn can end before the wait starts. Then the wait
 sees no `Running`, and the 5 seconds end the wait.
 
 - `--timeout <SECONDS>` sets the time limit. The default is 1800 seconds (30

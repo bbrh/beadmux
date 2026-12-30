@@ -550,6 +550,7 @@ pub(crate) mod tests {
             agent_session_id: id.map(str::to_owned),
             created_at: Utc.with_ymd_and_hms(2026, 11, 5, 8, 29, 58).unwrap(),
             resumed_at: None,
+            start_prompt: false,
             ended_at: None,
             exit_code: None,
             review: None,
