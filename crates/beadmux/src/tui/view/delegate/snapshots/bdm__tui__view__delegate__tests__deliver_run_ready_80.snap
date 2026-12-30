@@ -7,7 +7,7 @@ expression: draw(&app)
 "│   + Start in the project root                                                │"
 "│ ◷ Activity                                                                   │"
 "│ ──────────────────────────────────────────────────────────────────────────── │"
-"│ ▾ ○ P1 bdtest-hkd    Epic: auth                                 ◆1 ●1 bd  2d │"
+"│ ▾ ○ P1 bdtest-hkd    Epic: auth                                    ◆1 ●1  2d │"
 "│ ╭ Delegated run run-0123abcd ──────────────────────────────────────────────╮ │"
 "│ │ Delegated run run-0123abcd (deliver): active                             │ │"
 "│ │ Goal: Do the epic.                                                       │ │"

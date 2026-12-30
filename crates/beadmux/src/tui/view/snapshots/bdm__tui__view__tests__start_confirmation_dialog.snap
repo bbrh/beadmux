@@ -10,7 +10,7 @@ expression: draw(&app)
 "│ ▾ ○ P1 bdtest-hkd    │ The bead has 1 live agent. The new agent runs in the project │                      │"
 "│     ◐ P2 bdtest-hkd.2│ root.                                                        │                      │"
 "│     ○ P2 bdtest-hkd.1╰──────────────────────────────────────────────────────────────╯                      │"
-"│     ⊘ P3 bdtest-hkd.3  Logout button      │                                                                │"
+"│     ⊘ P3 bdtest-hkd.3  Logout button   5h │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
 "│ y start the agent  n cancel                                                                   bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

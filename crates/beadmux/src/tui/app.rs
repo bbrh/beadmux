@@ -45,7 +45,7 @@ use super::editor::{self, EditResult};
 use super::hit::{self, Target, TreeLine};
 use super::input::{self, AgentInput, HotKey};
 use super::keymap;
-use super::last_update::{self, LastUpdate};
+use super::last_update;
 use super::layout::{self, Areas, Panel, pane_area};
 use super::mark::AgentMark;
 use super::select::{self, Edge, Selection, Source};
@@ -1994,8 +1994,8 @@ impl App {
             .collect()
     }
 
-    /// The last change of the bead of each row, as shown in the tree.
-    pub fn last_updates(&self, rows: &[TreeRow<AgentMark>]) -> Vec<Option<LastUpdate>> {
+    /// The age of the last change of the bead of each row, as shown in the tree.
+    pub fn last_updates(&self, rows: &[TreeRow<AgentMark>]) -> Vec<Option<String>> {
         match &self.tree {
             Some(tree) => last_update::last_updates(tree, rows, &self.sessions, self.clock),
             None => Vec::new(),
