@@ -3,7 +3,8 @@
 //! `bdm hook` is a fast path: it runs before the argument parser, without a
 //! tokio runtime, a configuration file, `bd` or tmux. `bdm agent-exec` also
 //! runs without a tokio runtime, and replaces the process with the agent.
-//! `bdm heavy` and `bdm run-checks` also run without `bd`, tmux and a log.
+//! `bdm heavy`, `bdm resources` and `bdm run-checks` also run without `bd`,
+//! tmux and a log.
 //! All other commands run in a tokio runtime and log to
 //! `<data>/logs/bdm.log`, never to the terminal.
 
@@ -24,6 +25,7 @@ mod promote;
 mod prs;
 mod pull_root;
 mod queue;
+mod resources;
 pub(crate) mod result;
 mod review;
 mod run_checks;
@@ -462,6 +464,17 @@ enum Command {
         #[arg(last = true, required = true, value_name = "COMMAND")]
         command: Vec<OsString>,
     },
+    /// Show the memory, the swap, the CPU and the disk of this machine now,
+    /// and the past OOM kills.
+    ///
+    /// The command only reads. It needs no beads workspace and starts
+    /// nothing. Each value has its scope. A value that the system does not
+    /// give is unavailable, never zero.
+    Resources {
+        /// Write JSON instead of tables. The sizes are in bytes.
+        #[arg(long)]
+        json: bool,
+    },
     /// Write a hook record. The agent runs this command.
     #[command(hide = true)]
     Hook {
@@ -495,6 +508,7 @@ pub fn main() -> ExitCode {
         Some(Command::AgentExec { plan }) => return agent_exec::run(plan),
         Some(Command::RunChecks) => return run_checks::run(),
         Some(Command::Heavy { command }) => return heavy::run(command, cli.dir.as_deref()),
+        Some(Command::Resources { json }) => return resources::run(*json, cli.dir.as_deref()),
         _ => {}
     }
     let _log_guard = logging::init();
@@ -718,6 +732,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),
         Command::RunChecks => Ok(run_checks::run()),
         Command::Heavy { command } => Ok(heavy::run(&command, None)),
+        Command::Resources { json } => Ok(resources::run(json, Some(&options.dir))),
     }
 }
 

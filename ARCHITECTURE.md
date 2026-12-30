@@ -200,6 +200,7 @@ beadmux/
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons (8.30)
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
+│   │       ├── resources.rs    # the memory, swap, CPU and disk of the machine and the past OOM kills (8.32)
 │   │       ├── deployments.rs  # the deployment model: Deployment, DeploymentState, Environment (8.24)
 │   │       ├── vercel.rs       # the Vercel source of the deployments: the link file, the private directory and `vercel list` (8.24)
 │   │       ├── notify.rs       # desktop notifications: the notification program and the OSC 9 sequence (8.11)
@@ -275,7 +276,7 @@ input and the output of `vercel list --json` (8.24).
 | `directories` | Platform paths. |
 | `fd-lock` | File lock for the session store. |
 | `rustix` (`fs`) | `bdm result` opens the result file with `openat` and `O_NOFOLLOW` (8.20). `crossterm` uses the same crate. |
-| `rustix` (`fs`, `process`) | The lock of the slot for heavy commands, its inheritance, and the process group of a heavy command (8.31). |
+| `rustix` (`fs`, `process`) | The lock of the slot for heavy commands, its inheritance, and the process group of a heavy command (8.31). The size of a file system (8.32). |
 | `rustix` (`process`, `termios`) | `bdm-bridge`: the process group of a check and the mode of the terminal (18). |
 | `tracing`, `tracing-appender` | Logs to a file. |
 | `thiserror` (core), `anyhow` (binary) | Errors. |
@@ -7074,6 +7075,35 @@ slot. A process that leaves the process group keeps the slot until it ends.
 
 `scripts/heavy-slot-probe.sh` checks the slot from the sandbox of an agent.
 
+### 8.32 The resources of the machine
+
+`bdm resources` (`cli/resources.rs`) shows one `Snapshot`
+(`crates/beadmux-core/src/resources.rs`) as text or as JSON. The JSON is a
+contract with other programs. [docs/resources.md](docs/resources.md) has its
+fields, units and limits.
+
+- The command runs before the log and before tokio starts. It needs no
+  workspace, no `bd`, no tmux and no special rights. It runs no program and
+  writes no file. It reads some small files for each cgroup level, so a caller
+  can poll it.
+- The values are of the machine. They do not include the slots of agents or the
+  capacity of a subscription.
+- `MemoryReading` in `memory.rs` is the only reader of the memory.
+  `free_memory` (8.31) and `memory.headroom_bytes` use the same calculation, so
+  they never disagree about the rule.
+- The memory values are of the level with the smallest headroom. A limit is only
+  combined with the use at the same level. `effective_limit` is the smallest
+  limit, which can be at another level.
+- An unknown value is `None`, and `unavailable` has its reason. A unit test
+  compares the `null` values of the JSON with this list.
+- The past events come from one level and are never a sum, because
+  `memory.events` includes the cgroups below. In a machine with a shared kernel,
+  this is the top level. On a normal VM, it is `/proc/vmstat`, because the
+  cgroup of `bdm` does not see the kills of other cgroups.
+- `counters_id` has the boot id and the inode of the cgroup. The inode is the id
+  that the kernel gives to a cgroup. A new id tells a caller that the counters
+  started again. `bdm` keeps no earlier sample.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -8946,6 +8976,8 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 | Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |
 | Integration | `bdm heavy` (8.31, `crates/beadmux/tests/heavy.rs`): two projects, a busy slot, too little memory, a killed owner, signals, exit codes, a nested command and a project file with limits. | The binary with commands that only sleep. The need is larger than the memory of each machine. |
+| Unit | The resources (8.32): an unlimited leaf below a limited parent, nested limits, the use of other processes, a normal VM, no usable cgroups, missing pressure files, new counters, a system without `/proc`, and the JSON and the text. | A file tree in place of `/proc` and `/sys`, and snapshots. |
+| Integration | `bdm resources` (8.32, `crates/beadmux/tests/resources.rs`): a live sample without a workspace, a `PATH` and a write, and the same missing values in the two forms. | The binary reads the machine that runs the tests. On macOS, the memory must be unavailable. |
 | Unit | `bdm-bridge` (18): the targets, the counts, the checks of the overview, the keys and the screen. | A fake `Transport` with the tokio clock paused, and snapshots. |
 | Integration | `bdm-bridge` (18): both transports, and the binary in a pseudoterminal from an unrelated directory, with healthy targets next to unavailable ones. | A fake `orb` and a fake `ssh` that run the command in a temporary guest with a fake `bdm`. Stubs of `bdm`, `bd`, `git`, `gh`, `tmux`, the agent CLIs and `sh` on the `PATH` of the host record each run, and no run is permitted. The live checks are in `docs/bridge.md`. |
 
