@@ -1194,7 +1194,8 @@ async fn a_start_with_the_largest_bead_content_gives_the_prompt_unchanged() {
             Some(tree) => tree.branch.clone(),
             None => default_branch(id),
         };
-        assert_eq!(prompt, &render_prompt(template, id, &branch, &bead));
+        let text = render_prompt(template, id, &branch, &bead);
+        assert_eq!(without_heavy_note(prompt), text);
         assert!(prompt.contains("bdm claimed the bead for you."), "{prompt}");
         assert!(prompt.contains("\n\n## Design\n\nLine with"), "{prompt}");
         assert!(
@@ -1259,7 +1260,8 @@ async fn a_codex_start_has_no_session_id_and_resumes_the_last_session() {
     assert_eq!(started.view.session.agent_session_id, None);
     let argv = env.wait_argv("bdm-t_1").await;
     let prompt = render_prompt(DEFAULT_PROMPT, "t.1", "bead/t.1", &brief("One"));
-    assert_eq!(argv.last(), Some(&prompt));
+    let last = argv.last().expect("prompt");
+    assert_eq!(without_heavy_note(last), prompt);
     assert_eq!(argv[argv.len() - 2], "--");
     assert_eq!(argv[0], "-c");
     assert!(argv[1].starts_with("developer_instructions=\"You run as an agent under bdm"));
@@ -1314,7 +1316,8 @@ async fn an_opencode_resume_finds_the_session_id_and_opens_that_session() {
     assert_eq!(started.view.session.agent_session_id, None);
     let argv = env.wait_argv("bdm-t_1").await;
     let prompt = render_prompt(DEFAULT_PROMPT, "t.1", "bead/t.1", &brief("One"));
-    assert_eq!(argv, vec![format!("--prompt={prompt}")]);
+    assert_eq!(argv.len(), 1, "{argv:?}");
+    assert_eq!(without_heavy_note(&argv[0]), format!("--prompt={prompt}"));
     let id = env.fake_opencode_session();
 
     runtime.stop_agent("bdm-t_1").await.expect("stop");
@@ -3911,6 +3914,13 @@ async fn open_sandboxed(env: &TestEnv, config: Config) -> Runtime {
     .expect("open runtime")
 }
 
+/// The prompt before the note about heavy commands.
+fn without_heavy_note(prompt: &str) -> &str {
+    let (text, note) = prompt.split_once("\n\nHeavy commands: ").expect("note");
+    assert!(note.contains(" heavy -- <command>`"), "{note}");
+    text
+}
+
 fn read_json(path: &Path) -> serde_json::Value {
     let bytes = std::fs::read(path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
     serde_json::from_slice(&bytes).expect("json")
@@ -4017,7 +4027,10 @@ async fn a_sandboxed_worktree_session_runs_through_agent_exec_with_narrow_write_
         "{deny_write:?}"
     );
     let read = strings(&settings["sandbox"]["filesystem"]["allowRead"]);
+    let pool = env.paths.pool_dir();
+    assert!(pool.join("heavy-0").is_file() && pool.join("limits.json").is_file());
     if !read.is_empty() {
+        assert!(read.contains(&path(&pool)), "{read:?}");
         assert!(read.contains(&path(&env.root)), "{read:?}");
         assert!(read.contains(&path(&tree)), "{read:?}");
     }
@@ -4272,6 +4285,7 @@ async fn a_sandboxed_codex_worktree_session_gets_the_permission_profile() {
     let admin = &admins[0];
     let filesystem = &profile["filesystem"];
     let access = |path: &Path| filesystem.get(path_text(path)).and_then(|v| v.as_str());
+    assert_eq!(access(&env.paths.pool_dir()), Some("read"), "{filesystem}");
     for path in [
         &tree,
         admin,

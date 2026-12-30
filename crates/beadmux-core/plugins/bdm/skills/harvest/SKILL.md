@@ -134,6 +134,8 @@ checks in the worktree, and it changes no file of the work.
    1. Read the bead and its children: the description and the acceptance criteria.
    2. Read the changes: git status and git diff in the worktree.
    3. Run the quality gates of the project in the worktree, with BEADS_DIR not set.
+      Run a build or a test with `bdm heavy -- <command>`. Exit code 75: it did not
+      run, so try again later.
       Run each check that the handoff names as not run.
    4. Run a failed check again alone. If it fails again, find out if it also fails on
       the base branch.
@@ -367,7 +369,9 @@ below.
    `git cherry-pick --abort`, keep the session out, and report it. After a resolution,
    stage only the files of the conflict (`git add <file>...`), not `git add -A`: a test
    run can leave temporary files in the worktree.
-4. Run the quality gates of the project in the integration worktree. Run a failed test
+4. Run the quality gates of the project in the integration worktree. Run a build or a
+   test with `bdm heavy -- <command>`: all projects of the machine share its slot. Exit
+   code 75: the command did not run, so try again later. Run a failed test
    again alone before you judge it, and find out if it also fails on the base branch:
    other agents can load the machine, and then a test with a time limit fails. When a
    failure comes from one session and the correction is not clear, remove its commits

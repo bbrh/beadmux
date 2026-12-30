@@ -1418,14 +1418,11 @@ impl Runtime {
             Some(ReviewTarget::Checks(brief)) => Some(brief),
             _ => None,
         };
-        let access = Access {
-            result: owner.is_some() || checks.is_some(),
-            bdm: checks.is_some(),
-        };
+        let has_result = owner.is_some() || checks.is_some();
         let rules = if sandboxed {
             let (tree, git) = (worktree.as_ref(), git_dirs.as_ref());
             Some(
-                self.sandbox_rules(def, &name, &workdir, tree, git, access)
+                self.sandbox_rules(def, &name, &workdir, tree, git, has_result)
                     .await?,
             )
         } else {
@@ -1474,7 +1471,7 @@ impl Runtime {
         };
         let request = checks.map(|brief| CheckRequest::new(brief, &workdir));
         let plan = self
-            .write_launch_files(plan, &name, LaunchMode::Start, access.result, request)
+            .write_launch_files(plan, &name, LaunchMode::Start, has_result, request)
             .await?;
 
         let record = AgentSession {
@@ -1744,10 +1741,7 @@ impl Runtime {
             record.agent_session_id = Some(id);
         }
         let agent_config = inner.config.agent_config(&record.agent);
-        let access = Access {
-            result: record.owner.is_some() || record.is_validation(),
-            bdm: record.is_validation(),
-        };
+        let has_result = record.owner.is_some() || record.is_validation();
         let rules = if self.sandboxed(&record) {
             let git = match sandbox_git {
                 Some(git) => git,
@@ -1759,7 +1753,7 @@ impl Runtime {
             let tree = record.worktree.as_ref();
             let workdir = &record.workdir;
             Some(
-                self.sandbox_rules(def, name, workdir, tree, git.as_ref(), access)
+                self.sandbox_rules(def, name, workdir, tree, git.as_ref(), has_result)
                     .await?,
             )
         } else {
@@ -1821,7 +1815,7 @@ impl Runtime {
         }
         self.clear_dead_session(&state, name).await?;
         let plan = self
-            .write_launch_files(plan, name, LaunchMode::Resume, access.result, None)
+            .write_launch_files(plan, name, LaunchMode::Resume, has_result, None)
             .await?;
 
         record.resumed_at = Some(Utc::now());
@@ -2718,8 +2712,8 @@ impl Runtime {
     /// A worktree session gets the directories of the branch refs and the
     /// reflogs that the sandbox opens ([`make_branch_dirs`]). A helper
     /// session (a session with an owner) can also write its result
-    /// directory ([`Paths::session_result_dir`]). A validation session can
-    /// also read `bdm`, which runs the checks.
+    /// directory ([`Paths::session_result_dir`]). Each session can also
+    /// read `bdm` and the slot files for `bdm heavy` ([`crate::heavy`]).
     async fn sandbox_rules(
         &self,
         def: &crate::AgentDef,
@@ -2727,13 +2721,13 @@ impl Runtime {
         workdir: &Path,
         tree: Option<&Worktree>,
         git: Option<&worktree::GitDirs>,
-        access: Access,
+        has_result: bool,
     ) -> Result<SandboxRules> {
         let inner = &self.inner;
         let branch = tree
             .filter(|tree| tree.chosen)
             .map(|tree| tree.branch.as_str());
-        let result_dir = access.result.then(|| inner.paths.session_result_dir(name));
+        let result_dir = has_result.then(|| inner.paths.session_result_dir(name));
         if let (Some(_), Some(git)) = (tree, git) {
             let (common, branch) = (git.common.clone(), branch.map(str::to_owned));
             blocking(move || make_branch_dirs(&common, branch.as_deref())).await?;
@@ -2750,6 +2744,7 @@ impl Runtime {
             workspace: &inner.options.workspace,
             dolt_root: &inner.paths.session_dolt_dir(name),
             result_dir: result_dir.as_deref(),
+            pool_dir: &inner.paths.pool_dir(),
             worktree: tree.map(|tree| tree.path.as_path()),
             branch,
             git,
@@ -2763,9 +2758,12 @@ impl Runtime {
         let (sandbox, home) = (def.sandbox.clone(), inner.home.clone());
         let host_bdm = inner.options.bdm_exe.clone();
         let wrapper_bdm = inner.config.agent.wrapper_bdm.clone();
+        let (paths, heavy) = (inner.paths.clone(), inner.config.heavy.clone());
         blocking(move || {
+            // bubblewrap cannot bind a path that does not exist.
+            crate::heavy::prepare(&paths, &heavy)?;
             let search = std::env::var_os("PATH");
-            if let Some(home) = home.as_deref().filter(|_| access.bdm) {
+            if let Some(home) = home.as_deref() {
                 let mut paths = program_read_paths(&path_text(&host_bdm)?, None, home);
                 paths.extend(wrapper_bdm);
                 rules.allow_program(&paths)?;
@@ -2938,15 +2936,6 @@ struct Held {
     name: Option<locks::NameLock>,
     /// The worktree that a review start made.
     review_tree: Option<PathBuf>,
-}
-
-/// The extra access of the sandbox of a session.
-#[derive(Debug, Clone, Copy)]
-struct Access {
-    /// The session can write its result directory.
-    result: bool,
-    /// The session can read the `bdm` program.
-    bdm: bool,
 }
 
 /// The sandbox of the plan of a validation session. A plan without one stops

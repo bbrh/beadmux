@@ -198,6 +198,8 @@ beadmux/
 │   │       ├── decisions/      # the decision records: format (record.rs), operations (service.rs), the `bd` calls (backend.rs), a fake for tests (memory.rs) (8.22)
 │   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report, and the deliver run in deliver/ (8.21)
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons (8.30)
+│   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
+│   │       ├── memory.rs       # the free memory of the machine (8.31)
 │   │       ├── deployments.rs  # the deployment model: Deployment, DeploymentState, Environment (8.24)
 │   │       ├── vercel.rs       # the Vercel source of the deployments: the link file, the private directory and `vercel list` (8.24)
 │   │       ├── notify.rs       # desktop notifications: the notification program and the OSC 9 sequence (8.11)
@@ -219,7 +221,7 @@ beadmux/
 │   └── beadmux/                # the binary bdm
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, doctor, hook, agent-exec, run-checks
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, heavy, doctor, hook, agent-exec, run-checks
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
 │           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
@@ -273,6 +275,7 @@ input and the output of `vercel list --json` (8.24).
 | `directories` | Platform paths. |
 | `fd-lock` | File lock for the session store. |
 | `rustix` (`fs`) | `bdm result` opens the result file with `openat` and `O_NOFOLLOW` (8.20). `crossterm` uses the same crate. |
+| `rustix` (`fs`, `process`) | The lock of the slot for heavy commands, its inheritance, and the process group of a heavy command (8.31). |
 | `rustix` (`process`, `termios`) | `bdm-bridge`: the process group of a check and the mode of the terminal (18). |
 | `tracing`, `tracing-appender` | Logs to a file. |
 | `thiserror` (core), `anyhow` (binary) | Errors. |
@@ -1547,6 +1550,11 @@ name is not known before the start. The agent still closes the bead itself,
 so the beads audit trail records the agent session (`bd close` records
 `CLAUDE_SESSION_ID`).
 
+After the template, `bdm` adds notes that a template cannot leave out: the
+earlier work, the promotion (8.25), the expected paths (8.26), the slot for
+heavy commands (8.31) and the result file (8.20). A review prompt (8.17) also
+gets the last two.
+
 The system prompt tells the agent that it runs under `bdm`, and that the
 operator can see its output. Codex gets it as `developer_instructions`.
 OpenCode has no flag for a system prompt, so it gets only the prompt. A
@@ -2776,7 +2784,7 @@ worktree and `bd` need. `worktree::git_dirs` gets the git directories with
 | In a worktree | `<common>/objects`, `<common>/refs/heads/bead`, `<common>/logs/refs/heads/bead`, `<common>/packed-refs.lock`, the administrative directory `<common>/worktrees/<dir>`; for a chosen branch (8.9), the directory of its ref, for example `<common>/refs/heads/bug` and `<common>/logs/refs/heads/bug` for `bug/abc-123` | `commondir`, `gitdir`, `config.worktree` and `modules` of the administrative directory, and the `.git` file of the worktree |
 | In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>`; the worktree directory of all sessions; `.claude` and `.mcp.json` of the project root and the git top level |
 | A helper session (8.20) | The result directory `<data>/sessions/<name>/result`, after the Dolt root | - |
-| A validation session (8.21) | The result directory, as a helper session. It can also read the `bdm` program, because it runs `bdm run-checks` | - |
+| A validation session (8.21) | The result directory, as a helper session. The agent runs `bdm run-checks` | - |
 
 `agent.sandbox_write` comes after these paths. A helper session can write
 only the result directory of its session directory
@@ -2918,7 +2926,9 @@ could otherwise widen its own sandbox.
 **The read paths.** `denyRead` has the home directory. `allowRead` has the
 project root, the git top level, the common git directory, the worktree,
 the working directory, the write paths, `~/.gitconfig`, `~/.config/git`,
-`~/.cargo`, `~/.rustup` and `agent.sandbox_read`. The narrower path wins.
+`~/.cargo`, `~/.rustup`, `agent.sandbox_read`, the directory of the slot for
+heavy commands `<data>/pool` (8.31) and the `bdm` program, because each agent
+runs `bdm heavy`. The narrower path wins.
 Without a home directory there are no read rules.
 
 A manual install on Linux puts `bd` in `~/.local/bin`, which the agent
@@ -5424,7 +5434,8 @@ proposal comes from agents, so `bdm` runs no check on the host.
 4. The agent runs the hidden command `bdm run-checks` in its sandbox. The
    command refuses to run when it can open the plan file of the session for
    a write, because then it is not in a sandbox. It runs each command as
-   argv elements in its own process group, with the time limit, and writes
+   argv elements in its own process group, with the time limit, in the slot
+   for heavy commands (8.31), and writes
    `checks.json` with the exit, the time and the last 8 KiB of the output.
    A change of a tracked file or of `HEAD` stops the later checks.
 5. `Steps::complete_validation` reads `checks.json` with the rules of
@@ -6990,6 +7001,78 @@ the question, because an agent can change the bead later.
 during the question, the result is `QueueError::Changed` and nothing changes. An
 approved entry gets no second approval: to change its stage, remove it and add
 it again.
+
+### 8.31 The slot for heavy commands
+
+Builds and tests are the load of the machine, not the agents: one build of
+this repository needs about half of a machine with 8 GiB. Thus all projects
+share one slot for heavy commands. The purpose is to prevent an overload. It is
+not a hard limit: a command that does not use the slot still runs.
+[docs/research/machine-pool.md](docs/research/machine-pool.md) has the
+measurements and the reasons.
+
+**The lock.** The slot `<n>` is an `flock` lock on the file
+`<data>/pool/heavy-<n>` (`crates/beadmux-core/src/heavy.rs`). The command and
+its children inherit the open file. The kernel releases the lock when the last
+of them ends, also after a crash. Thus no record of the slots needs a repair.
+Read access is sufficient for the lock. A sandboxed agent gets only read access
+(8.13), so it cannot replace a file.
+
+**The limits.** Only the global configuration sets `[heavy]` (11). A sandboxed
+agent cannot read that file. Thus `heavy::prepare` writes the limits to
+`<data>/pool/limits.json` at each start of a sandboxed session, and
+`heavy::limits` does it for each `bdm heavy` on the host. A process that cannot
+write the slot files uses `limits.json`. The working directory and `.bdm.toml`
+have no effect on the place of the lock or on the limits.
+
+**The memory.** `memory::free_memory` is the only function that reads the free
+memory. The value is the smallest of `MemAvailable` and, for each level of the
+cgroup (version 2) with a limit, `memory.max - memory.current + active_file +
+inactive_file`. `MemAvailable` alone is wrong in an OrbStack machine, because
+all machines share it. The files of a `tmpfs` do not count as free. macOS has no
+`/proc` and no cgroup: there the function gives no value, and `bdm` uses the
+slot without the memory check.
+
+**The wait.** `Waiter::step` looks one time: first at the slot, then at the
+memory. A command with too little memory keeps the slot while it waits, so two
+commands never count the same memory. The next look is after 0.5 seconds. The
+order of the waiting commands is not guaranteed.
+
+**`bdm heavy -- <command>`** (`cli/heavy.rs`):
+
+- It waits at most `heavy.max_wait_secs`. Then it gives the reason and the exit
+  code 75, and does not run the command. Else its exit code is that of the
+  command, or 128 plus the signal. When the slot files cannot open, the command
+  does not run, and the exit code is 1.
+- The command gets its own process group. SIGINT, SIGTERM and SIGHUP go to the
+  group. At the end of the command, `bdm` stops the rest of the group, so a
+  process in the background does not keep the slot. When SIGKILL ends `bdm`, the
+  command continues and keeps the slot, because it still uses the memory.
+- A command in the background group cannot read the terminal, so it gets no
+  input from one. A pipe still works.
+- The command gets `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS` from the settings,
+  unless the environment has them. On Linux, it also gets the `oom_score_adj`
+  500: the kernel then prefers it, and not an agent, as the victim.
+- The command gets `BDM_HEAVY_SLOT`. A `bdm heavy` with this variable uses the
+  slot of the outer command.
+
+**`bdm run-checks`** (8.21) takes the slot for each check and releases it
+between two checks. The time limit of a check starts after the wait. A
+validation runs in the background, so a check can wait as long as its own time
+limit, or `heavy.max_wait_secs` when this is longer. After that, the result is
+`could_not_run`. When the slot files cannot open, the checks run without a slot.
+
+**The prompt.** The first prompt of a bead agent and of a review agent ends with
+a note (`HEAVY_NOTE`): the command with the absolute path of `bdm`, and the
+exit code 75. The system prompt of a project session does not have it, because
+its size is at the limit of one tmux command (8.12). The skill `harvest` names
+the command.
+
+**Limits.** The slot has no effect on a command that an agent runs directly. An
+agent can hold the slot for a long time. Two OrbStack machines do not share a
+slot. A process that leaves the process group keeps the slot until it ends.
+
+`scripts/heavy-slot-probe.sh` checks the slot from the sandbox of an agent.
 
 ## 9. TUI
 
@@ -8558,6 +8641,7 @@ not change the panel.
 | `<data>/projects/<hash>/pull/` | The request for a pull of the project root (8.29): `request.json`, `answer.json`, and the lock files `request.lock` and `tui.lock`. | `bdm pull-root`, `bdm`. |
 | `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, the proposal record `deliver.json` and the summary `summary.md` of a deliver run, and the lock files `run.lock`, `step.lock` and `deliver.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
 | `<data>/projects/<hash>/queue.json` | The queue of the beads to start next (8.30). `queue.lock` is its lock file. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm queue`. |
+| `<data>/pool/` | The slot for heavy commands of all projects (8.31): the lock files `heavy-<n>` and the limits `limits.json`. A sandboxed agent can only read them. | `bdm`, `bdm start`, `bdm heavy`, `bdm run-checks`. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
 | `<data>/sessions/<name>/plugin/` | The Claude Code plugin `bdm` of a project session, with the skill `harvest` (8.12). Each start and each resume writes the files again. | `bdm`. |
 | `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed or a wrapped session (8.18): the argv, the variables and the names that pass (8.13). | `bdm`. |
@@ -8702,6 +8786,14 @@ max_attempts = 2               # the limit of starts and retries of one bead in 
 # timeout_secs = 1800          # 1 to 14400
 # project = "/src/app"         # the project root; without it, the check is for all projects
 
+[heavy]                        # the slot for heavy commands of the machine (8.31); only the global file sets this section
+slots = 1                      # the heavy commands that run at one time (1 to 16)
+cargo_jobs = 0                 # CARGO_BUILD_JOBS of a heavy command; 0: not set
+test_threads = 0               # RUST_TEST_THREADS of a heavy command; 0: not set
+need_mib = 0                   # the free memory that a heavy command needs, in MiB; 0: no memory check
+reserve_mib = 0                # the free memory that must stay next to need_mib, in MiB
+max_wait_secs = 90             # the longest wait of bdm heavy (0 to 86400)
+
 [promote]
 always_permitted = ["Cargo.lock"]  # the paths that each session can change without an acceptance (8.26); the default is an empty list
 on_finish = false              # true: the TUI runs `bdm promote` when an agent stops (8.27); only the global file sets true
@@ -8769,6 +8861,9 @@ is an error.
 decide if the work of agents is ready, and an agent can change the project
 file. No section of the global file is for one project, so a check has the
 key `project` (`DelegateConfig::checks_for`).
+
+`bdm` ignores the section `[heavy]` in `.bdm.toml`, with a warning: all projects
+of the machine share the slot and its limits (8.31).
 
 `bdm` ignores each value of `promote.on_finish` in `.bdm.toml` that is not
 `false`, with a warning: with `true`, the TUI pushes branches and opens pull
@@ -8849,6 +8944,8 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm delegate deliver` (8.21, `crates/beadmux/tests/deliver.rs`): a ready proposal without a remote call, a finding with its fix, stale evidence, a conflict, a check that cannot run, a failed check, a failed publishing that continues with one pull request, reject, escalation, takeover, the refusal of each recovery command, and the start text. | The binary with temporary git repositories and a fake `bd`, `gh`, `ssh`, `tmux` and agent. Three live tests use a private tmux server. No network. |
 | Unit | The queue (8.30): writers at the same time, the approval, the stage, the callers of each change, the version, the refused beads and the wait reasons. | Temporary directories. No tmux. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
+| Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |
+| Integration | `bdm heavy` (8.31, `crates/beadmux/tests/heavy.rs`): two projects, a busy slot, too little memory, a killed owner, signals, exit codes, a nested command and a project file with limits. | The binary with commands that only sleep. The need is larger than the memory of each machine. |
 | Unit | `bdm-bridge` (18): the targets, the counts, the checks of the overview, the keys and the screen. | A fake `Transport` with the tokio clock paused, and snapshots. |
 | Integration | `bdm-bridge` (18): both transports, and the binary in a pseudoterminal from an unrelated directory, with healthy targets next to unavailable ones. | A fake `orb` and a fake `ssh` that run the command in a temporary guest with a fake `bdm`. Stubs of `bdm`, `bd`, `git`, `gh`, `tmux`, the agent CLIs and `sh` on the `PATH` of the host record each run, and no run is permitted. The live checks are in `docs/bridge.md`. |
 

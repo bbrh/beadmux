@@ -6,6 +6,9 @@
 //! directory of the session, runs each command as argv elements without a
 //! shell, and writes the results file after each check.
 //!
+//! Each check runs in the slot of the machine for heavy commands
+//! (ARCHITECTURE 8.31). The time limit of the check starts after the wait.
+//!
 //! The commands run code of agents. Thus the command first examines that it
 //! is in a sandbox, and refuses to run a check outside one. The results are
 //! a report of a sandboxed session, not a proof: `bdm` on the host compares
@@ -23,7 +26,9 @@ use anyhow::{Context as _, bail};
 use beadmux_core::agent::hook::SESSION_ENV;
 use beadmux_core::config::CheckConfig;
 use beadmux_core::delegate::deliver::{CheckEntry, CheckExit, CheckReport, CheckRequest};
-use beadmux_core::{Paths, is_valid_session_name, strip_ansi};
+use beadmux_core::heavy::{self, Slot, Step, Waiter};
+use beadmux_core::memory::free_memory;
+use beadmux_core::{HeavyConfig, Paths, is_valid_session_name, strip_ansi};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 
 /// The part of the output that the results file keeps, in bytes.
@@ -58,7 +63,7 @@ fn run_session() -> anyhow::Result<()> {
     let dir = paths.session_result_dir(&session);
     let request = CheckRequest::read(&dir)?
         .context("the session has no list of checks. It is not a validation session")?;
-    run_all(&request, &dir)?;
+    run_all(&request, &dir, &SlotSource::find(&paths))?;
     println!("The results of all checks are in the results file of the session {session}.");
     Ok(())
 }
@@ -73,11 +78,62 @@ fn check_sandbox(plan: &Path) -> anyhow::Result<()> {
     }
 }
 
+/// Where a check gets the slot for heavy commands.
+enum SlotSource<'a> {
+    /// The slot files and their limits.
+    Machine(&'a Paths, HeavyConfig),
+    /// The checks run without a slot of their own.
+    None,
+}
+
+impl<'a> SlotSource<'a> {
+    /// The slot prevents an overload, and is not a condition for a result.
+    /// Thus the checks also run when the slot files cannot open.
+    fn find(paths: &'a Paths) -> Self {
+        if heavy::in_slot() {
+            return Self::None;
+        }
+        match heavy::limits(paths) {
+            Ok(limits) => Self::Machine(paths, limits),
+            Err(error) => {
+                eprintln!("bdm run-checks: the checks run without the heavy slot: {error}");
+                Self::None
+            }
+        }
+    }
+
+    /// Waits for the slot. A validation runs in the background, so a check
+    /// can wait longer than `bdm heavy`: as long as its own time limit. `Err`
+    /// gives the reason why the check must not run.
+    fn wait(&self, check: &CheckConfig) -> Result<Option<Slot>, String> {
+        let Self::Machine(paths, limits) = self else {
+            return Ok(None);
+        };
+        let longest = Duration::from_secs(check.timeout_secs.max(limits.max_wait_secs).into());
+        let mut waiter = Waiter::new(paths, limits.clone(), longest, free_memory);
+        loop {
+            match waiter.step().map_err(|error| error.to_string())? {
+                Step::Ready(slot) => return Ok(Some(slot)),
+                Step::GiveUp(held) => {
+                    let waited = longest.as_secs();
+                    return Err(format!("no heavy slot after {waited} seconds: {held}"));
+                }
+                Step::Wait { news, pause } => {
+                    if let Some(held) = news {
+                        println!("{}: waits: {held}", check.name);
+                    }
+                    std::thread::sleep(pause);
+                }
+            }
+        }
+    }
+}
+
 /// Runs the checks of `request` in their order, and writes the report to
 /// `dir` before the first check and after each check. A check that changes
 /// the worktree stops the later checks: they would examine other files than
 /// the files of the commit.
-fn run_all(request: &CheckRequest, dir: &Path) -> anyhow::Result<()> {
+fn run_all(request: &CheckRequest, dir: &Path, slots: &SlotSource<'_>) -> anyhow::Result<()> {
     let mut report = CheckReport {
         version: request.version,
         run: request.run.clone(),
@@ -89,7 +145,7 @@ fn run_all(request: &CheckRequest, dir: &Path) -> anyhow::Result<()> {
     let mut problem = tree_problem(&request.worktree, &request.commit);
     for check in &request.checks {
         let mut entry = match &problem {
-            None => run_check(check, &request.worktree),
+            None => run_check(check, &request.worktree, slots),
             Some(reason) => entry(
                 check,
                 CheckExit::NotRun {
@@ -165,11 +221,15 @@ fn tree_problem(worktree: &Path, commit: &str) -> Option<String> {
 }
 
 /// Runs the command of `check` in `worktree` and waits for its end, at most
-/// for its time limit.
-fn run_check(check: &CheckConfig, worktree: &Path) -> CheckEntry {
+/// for its time limit. The time limit starts when the command has the slot.
+fn run_check(check: &CheckConfig, worktree: &Path, slots: &SlotSource<'_>) -> CheckEntry {
+    let slot = match slots.wait(check) {
+        Ok(slot) => slot,
+        Err(reason) => return entry(check, CheckExit::NotRun { reason }),
+    };
     let started = Instant::now();
     let limit = Duration::from_secs(u64::from(check.timeout_secs));
-    let (exit, output) = match start(&check.command, worktree) {
+    let (exit, output) = match start(&check.command, worktree, slot.as_ref()) {
         Ok((child, output)) => {
             let exit = wait(child, started + limit);
             (exit, Some(output))
@@ -233,7 +293,7 @@ impl Output {
 
 /// Starts `command` in its own process group, with stdout and stderr in one
 /// pipe. No shell reads the arguments.
-fn start(command: &[String], worktree: &Path) -> io::Result<(Child, Output)> {
+fn start(command: &[String], worktree: &Path, slot: Option<&Slot>) -> io::Result<(Child, Output)> {
     let Some((program, args)) = command.split_first() else {
         return Err(io::Error::other("the command is empty"));
     };
@@ -245,14 +305,20 @@ fn start(command: &[String], worktree: &Path) -> io::Result<(Child, Output)> {
         PathBuf::from(program)
     };
     let (reader, writer) = io::pipe()?;
-    let child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .current_dir(worktree)
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
         .stderr(writer)
-        .process_group(0)
-        .spawn()?;
+        .process_group(0);
+    let child = match slot {
+        Some(slot) => slot.spawn(&mut command)?,
+        None => command.spawn()?,
+    };
+    // `command` has the write end of the pipe.
+    drop(command);
     Ok((child, Output::read(reader)))
 }
 
@@ -348,6 +414,10 @@ mod tests {
         }
 
         fn run(&self, checks: Vec<CheckConfig>) -> CheckReport {
+            self.run_in(checks, &SlotSource::None)
+        }
+
+        fn run_in(&self, checks: Vec<CheckConfig>, slots: &SlotSource<'_>) -> CheckReport {
             let request = CheckRequest {
                 version: 1,
                 run: "run-1".to_owned(),
@@ -355,7 +425,7 @@ mod tests {
                 worktree: self.tree.clone(),
                 checks,
             };
-            run_all(&request, &self.dir).unwrap();
+            run_all(&request, &self.dir, slots).unwrap();
             let file = self.dir.join(beadmux_core::paths::CHECK_REPORT_FILE_NAME);
             let report: CheckReport =
                 serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
@@ -439,6 +509,62 @@ mod tests {
         assert_eq!(report.checks[0].exit, CheckExit::TimedOut);
         assert_eq!(report.checks[0].output.as_deref(), Some("begin"));
         assert_eq!(report.checks[1].exit, CheckExit::Code { code: 0 });
+    }
+
+    #[test]
+    fn the_time_limit_starts_after_the_wait_for_the_slot() {
+        let world = World::new();
+        let paths = Paths::new(world.dir.join("config"), world.dir.join("data"));
+        let limits = HeavyConfig {
+            max_wait_secs: 60,
+            test_threads: 3,
+            ..HeavyConfig::default()
+        };
+        heavy::prepare(&paths, &limits).unwrap();
+        let mut other = Waiter::new(&paths, limits.clone(), Duration::ZERO, || None);
+        let Step::Ready(slot) = other.step().unwrap() else {
+            panic!("the slot is in use");
+        };
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(slot);
+        });
+        // The wait is longer than the time limit of the check.
+        let mut short = check("short", &["sh", "-c", "echo $BDM_HEAVY_SLOT"]);
+        short.timeout_secs = 1;
+        let started = Instant::now();
+        let machine = SlotSource::Machine(&paths, limits);
+        let report = world.run_in(vec![short, check("next", &["true"])], &machine);
+        assert!(started.elapsed() >= Duration::from_millis(1400));
+        release.join().unwrap();
+        assert_eq!(report.checks[0].exit, CheckExit::Code { code: 0 });
+        assert_eq!(report.checks[0].output.as_deref(), Some("1"));
+        assert!(report.checks[0].duration_ms.unwrap() < 1000);
+        // The first check released the slot.
+        assert_eq!(report.checks[1].exit, CheckExit::Code { code: 0 });
+    }
+
+    #[test]
+    fn a_check_without_a_slot_did_not_run() {
+        let world = World::new();
+        let paths = Paths::new(world.dir.join("config"), world.dir.join("data"));
+        let limits = HeavyConfig {
+            max_wait_secs: 0,
+            ..HeavyConfig::default()
+        };
+        heavy::prepare(&paths, &limits).unwrap();
+        let mut other = Waiter::new(&paths, limits.clone(), Duration::ZERO, || None);
+        let Step::Ready(_slot) = other.step().unwrap() else {
+            panic!("the slot is in use");
+        };
+        let mut held = check("held", &["touch", "made"]);
+        held.timeout_secs = 1;
+        let report = world.run_in(vec![held], &SlotSource::Machine(&paths, limits));
+        let CheckExit::NotRun { reason } = &report.checks[0].exit else {
+            panic!("{report:?}");
+        };
+        assert!(reason.contains("another heavy command"), "{reason}");
+        assert!(!world.tree.join("made").exists());
     }
 
     #[test]
