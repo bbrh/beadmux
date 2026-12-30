@@ -8,7 +8,7 @@ use beadmux_core::promoter::{Hold, Outcome, Report, Wait};
 use beadmux_core::usage::Feature;
 use serde::Serialize;
 
-use super::agent::{ask, caller};
+use super::agent::{ask, find_caller};
 use super::pr::pick;
 use crate::context::{AppContext, workspace_bd};
 use crate::promoter::{promote, summary};
@@ -22,7 +22,7 @@ const HELD: u8 = 3;
 pub async fn run(ctx: &AppContext, target: &str, json: bool) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
     let view = pick(runtime, target)?;
-    let caller = caller();
+    let caller = find_caller(runtime).await?;
     let caller = caller.as_deref();
     let beads = ctx.beads.as_ref();
     let bd = workspace_bd(&ctx.config, &ctx.workspace.path);

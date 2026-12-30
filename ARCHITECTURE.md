@@ -4562,15 +4562,47 @@ sessions gives its name to the next project session. A new session on a bead
 can take the name of an exited helper session on the same bead (8.2), and
 then the old result goes away.
 
-**The caller check.** `bdm start` and `bdm review` (8.17) read `BDM_SESSION`
-of their own process and give it to the runtime as the caller
-(`StartOptions::caller`). The function
+**How `bdm` finds the caller.** `find_caller` (`cli/agent.rs`) gives the caller
+of each command with a caller check. `bdm delegate` and `bdm queue` use the same
+search with more results (8.21):
+
+1. The agent session whose pane runs the command
+   (`Runtime::session_of_this_process`, 8.21). The panes of all workspaces count,
+   because an agent can name a different project with `-C`. A terminal of `bdm`
+   (8.14) is not an agent session: its shell is of the operator.
+2. Else the session name in `BDM_SESSION`.
+3. Else the caller is the operator.
+
+A search that fails is an error, and the command stops. A command that changes
+something also stops when tmux does not work, because `bdm` then cannot look for
+the pane.
+
+| Command | What the check protects | Caller before bdd-dbj | An agent without `BDM_SESSION` passed before | An agent without `BDM_SESSION` now |
+| --- | --- | --- | --- | --- |
+| `start`, `review` | No sessions from a helper session, the owner, the rules of a coordinator (8.21), the question for the stage (8.25) | `BDM_SESSION` | Yes | Has the rules of its session |
+| `start --project --unlock`, `resume --unlock` | The lock of the project root (8.29) | `BDM_SESSION` and the write access | Yes, when it can write in the project root | Has the rules of its session |
+| `send`, `stop`, `resume`, `remove`, `pull-root` | No control of sessions from a helper session | `BDM_SESSION` | Yes | Has the rules of its session |
+| `set` with a change | The promotion and the expected paths of a bead | `BDM_SESSION`, and no check without tmux | Yes | Has the rules of its session. Without tmux, `bdm` refuses each caller. |
+| `paths --accept` | The acceptance of the operator (8.26) | `BDM_SESSION` and a terminal | Yes, on a terminal that it made | Has the rules of its session |
+| `promote` | The release of a hold (8.27) | `BDM_SESSION` and a terminal | Yes, on a terminal that it made | No question and no release |
+| `decisions answer`, `defer`, `resume`, `reject`, `take-over` | The answer of the operator (8.22) | `BDM_SESSION` | Yes | Has the rules of its session. Without tmux, `bdm` refuses each caller. |
+| `decisions ask`, `deliver` | Nothing: the caller is only the default of `--session` | `BDM_SESSION` | Not applicable | The pane gives the default. Without tmux, `BDM_SESSION` gives it. |
+| `history` | The conversations of the operator (8.23) | `BDM_SESSION` | Yes | Has the rules of its session. Without tmux, the reads go by `BDM_SESSION`, and a share that sends stops. |
+| `U`, the approval of a pull and the acceptance of paths in the TUI | As for the commands | `BDM_SESSION`, and the write access for `U` and the pull | Yes, in a TUI that it started | Has the rules of its session |
+| `delegate`, `queue` | See 8.21 and 8.30 | The agent pane, then `BDM_SESSION` | No. Without tmux, `delegate` goes by `BDM_SESSION` and the write access. | The same rules. The agents of other projects count too. |
+| `usage reset` | The usage counts (8.34) | `BDM_SESSION` | Yes | Not changed: the command starts no program, thus not tmux |
+
+`ls`, `wait`, `result`, `attach`, `prs`, `slots`, `paths` without `--accept` and
+`set` without a change have no caller check. `bdm pr` has none either.
+
+**The caller check.** `bdm start` and `bdm review` (8.17) give the result of
+`find_caller` to the runtime as the caller (`StartOptions::caller`). The function
 `Runtime::check_caller` decides from the caller, with the session list of
 the last monitor tick:
 
 | Caller | Result |
 | --- | --- |
-| Not set, or not a session of this workspace | No owner. The start works as today. |
+| The operator, or not a session of this workspace | No owner. The start works as today. |
 | A project session of this workspace without an owner | The new session gets this name as its owner. |
 | A session with an owner (a helper session) | The start fails with `CoreError::HelperCaller`, and nothing starts. A helper session cannot start sessions. |
 | A bead session or a review session | No owner. The start works as today. |
@@ -4595,7 +4627,7 @@ the last monitor tick:
   Its start does not need `allow_more` (`--another`): the owner is a live
   project session, so the test for a live project session (8.12) would
   always refuse.
-- The TUI does not read `BDM_SESSION`. `P`, `t`, `w` and `S` start sessions
+- The TUI is the operator for its starts. `P`, `t`, `w` and `S` start sessions
   without an owner, because the operator starts them. `x`, `r` and `D` run no
   check.
 - The TUI shows the row of a helper session in the project root below the
@@ -4762,8 +4794,7 @@ question that a helper session wrote as text, or to ask for more work.
 - `bdm send` changes a session, so it runs the caller check
   (`Runtime::check_caller`) before the send. A helper session as the
   caller fails with `CoreError::HelperCaller`, and nothing goes to a pane.
-  Without `BDM_SESSION`, for example in a shell of the operator, the
-  command works.
+  In a shell of the operator, the command works.
 - Without `--wait`, stdout gets one line, for example `Sent the prompt to
   the agent session bdm-root-demo-2.`, and the exit status is 0.
 - `--wait` then waits as `bdm wait` does, with the same code
@@ -4810,7 +4841,7 @@ the description for the operator.
   `bdm delegate deliver` or the start form of the Delegate window (`O`). No other key, command,
   prompt or default value changes.
 - The manual starts do not read the run record: `bdm start` and
-  `bdm review` without `BDM_SESSION`, and the keys `t`, `Enter`, `w`, `P`
+  `bdm review` of the operator, and the keys `t`, `Enter`, `w`, `P`
   and `S`. `guard_start` returns at once for a caller that is not set.
 - There is no daemon (principle 3). Each `bdm delegate` command reads the
   run record, `bd`, tmux and git, does one step and ends. Nothing stays in
@@ -5064,7 +5095,7 @@ stored its session record and its identity. `caller_of` then waits for the step
 lock of the start and reads the identity again.
 
 `Runtime::session_of_this_process` gives the agent pane: the live agent pane
-of the workspace with a `pane_pid` that is an ancestor of `bdm`
+of a workspace on the tmux server with a `pane_pid` that is an ancestor of `bdm`
 (`agent/ancestry.rs`):
 
 - On Linux, the search goes up from `bdm` with `/proc/<pid>/stat`.
@@ -5104,9 +5135,10 @@ its pane, for example with `tmux run-shell`. It is also the operator when its
 sandbox hides tmux or the process ids of the host, and it can write in the
 project root.
 
-The scope of this rule is `bdm delegate` and `bdm queue` (8.30). The other
-commands with a caller check do not look at the agent pane. For the commands of 8.20, an unknown
-name gives no owner.
+It is the operator too when it gives `bdm` a different tmux socket (`--socket`).
+
+The other commands with a caller check use the same search (8.20). For these
+commands, an unknown name gives no owner.
 
 **The guards of the manual commands.** `bdm start` and `bdm review` call
 `guard_start` after `Runtime::check_caller`. `guard` refuses only the
@@ -5886,8 +5918,9 @@ change the order of the text on the screen.
   escape, and the JSON value does not change.
 
 **The operator commands.** `answer`, `defer`, `resume`, `reject` and
-`take-over` refuse to run when `BDM_SESSION` is set. This guard prevents
-a mistake of an agent. It is not a security limit.
+`take-over` refuse to run in an agent session (8.20). They also stop when `bdm`
+cannot look for the agent pane, for example without tmux (`Env::unproven`). This
+guard prevents a mistake of an agent. It is not a security limit.
 
 **Dialogs of a provider.** A session with the status `Waiting` (8.6) is
 not a record. `bdm decisions list` and the inbox show it as a link. The
@@ -5964,8 +5997,10 @@ features.
 - The read commands and the share are separate code paths. Only
   `history::excerpt` and `history::share` prepare and send text for an
   agent. Only the share command and the share window call them.
-- An agent session cannot use `bdm history`: with `BDM_SESSION` in the
-  environment, each subcommand fails before a read. The feature adds no
+- An agent session cannot use `bdm history`: each subcommand looks for its
+  caller (8.20) and fails before a read. `history_caller` reads only the pane list
+  of tmux and opens no runtime. Without tmux, `BDM_SESSION` decides for a command
+  that sends nothing. The feature adds no
   path to the sandbox of an agent (8.13) and no line to a prompt.
 
 **Code.** `beadmux-core/src/history/` has the logic, without a UI
@@ -6672,7 +6707,7 @@ paths <bead|session> --accept`.
 
 - The acceptance has the exact paths that the operator saw. A new path
   outside needs a new acceptance. A new change of an accepted file does not.
-- A caller with `BDM_SESSION` gets `CoreError::AcceptCaller`. This applies to
+- An agent session as the caller (8.20) gets `CoreError::AcceptCaller`. This applies to
   each agent session, not only to a helper session. `bdm paths --accept`
   needs a terminal, and there is no option that accepts without the question.
   A session without a sandbox can run as the operator, so this is not a
@@ -6859,7 +6894,7 @@ it does not change the local branch. No one can release the others:
   evaluator. There is no option that releases without the question.
 - A release applies to one run, one step, one commit and the holds that the
   operator saw. A new commit or a new hold needs a new question.
-- A caller with `BDM_SESSION` can run the command, but it gets no question, and
+- An agent session (8.20) can run the command, but it gets no question, and
   the runtime refuses its release (`CoreError::ReleaseCaller`). `--json` never asks.
 - A session without a sandbox can run as the operator, so this is not a
   security limit for it.
@@ -7046,7 +7081,7 @@ operations of the operator:
 - There is no setting for the unlock, because an agent can write the
   settings files.
 - `check_operator` refuses an agent for the unlocked start, the unlock and
-  the approval of a pull. It refuses a caller with `BDM_SESSION`. It also
+  the approval of a pull. It refuses an agent session as the caller (8.20). It also
   makes a file in the project root and removes it: a `bdm` in a locked
   session cannot do this, also with `env -u BDM_SESSION`.
 - A helper session in the project root is locked too.
@@ -9558,6 +9593,7 @@ escape applies to the system prompt of a project session.
 | Integration | The usage counts of the commands (8.34, `crates/beadmux/tests/usage.rs`): successful, failed and cancelled commands, a batch, a long attach, pipes, probes and agents, a save that fails or hangs, the same output with and without the counts, and the content of the file. The report and the reset: a key of the TUI and a command in one row, no change by an agent, a probe, a hook and the report, no project, no program, a fresh install, the collection off, a damaged file and a newer version. | The binary on a pseudoterminal with a fake `bd`, a fake agent and a fake `tmux`. No tmux server. |
 | Unit | The start of the queue entries (8.30, `queue_starter/tests.rs`): an agent that ends, an idle moment, starts of other processes, little memory, a pause, two TUIs, a failed start, a claim of another person, and a crash before and after the start. | A fake `tmux` script that keeps its sessions in files. No agent and no tmux server. |
 | Unit | The queue window (8.30, `tui/app/queue_tests.rs`): snapshots of each state, the form, the approvals in the status bar, a change of another process, each key against the record, and the refused changes. | `TestBackend`, and the fake `tmux` script of the starter. No tmux server. |
+| Integration | The caller checks (8.20, `crates/beadmux/tests/caller.rs`): a helper session and a bead agent that remove or change `BDM_SESSION`, an agent of a different project, a tmux that does not work, and the operator in a shell and in a terminal of `bdm`. | The binary with a fake `bd` script and a fake `tmux` script, as for `bdm queue`. No tmux server. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 | Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |
 | Integration | `bdm heavy` (8.31, `crates/beadmux/tests/heavy.rs`): two projects, a busy slot, too little memory, a killed owner, signals, exit codes, a nested command and a project file with limits. | The binary with commands that only sleep. The need is larger than the memory of each machine. |

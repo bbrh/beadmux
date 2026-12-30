@@ -43,6 +43,7 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let env = Env {
             caller: None,
+            unproven: None,
             sessions: Some(Vec::new()),
             now: backend.now(),
             runs: RunStore::new(dir.path().join("runs")),

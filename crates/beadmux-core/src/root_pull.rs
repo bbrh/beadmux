@@ -43,8 +43,8 @@ const POLL: Duration = Duration::from_millis(250);
 pub struct RootPullRequest {
     /// A new id for each run of `bdm pull-root`.
     pub id: Uuid,
-    /// The agent session that asks: the value of `BDM_SESSION`. The agent
-    /// can write any text.
+    /// The agent session that asks: from its pane or from `BDM_SESSION`.
+    /// The agent can write any text.
     pub session: Option<String>,
     /// The end of the request.
     pub until: DateTime<Utc>,
@@ -273,7 +273,7 @@ impl RootPullFiles {
     /// project root, one time. Nothing runs when the request does not wait
     /// any more, when the project root has another branch, commit or upstream
     /// than the operator saw, or when this process is not of the operator
-    /// ([`check_operator`]). `caller` is the value of `BDM_SESSION`.
+    /// ([`check_operator`]). `caller` is the agent session that asks.
     pub async fn approve(&self, offer: &RootPullOffer, caller: Option<&str>) -> Result<String> {
         check_operator(&self.root, caller, "approve a pull of the project root").await?;
         let (files, id) = (self.clone(), offer.request.id);

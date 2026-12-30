@@ -202,8 +202,9 @@ bdm decisions take-over <id>          # tell the asker that you do the work
 - `reject` and `take-over` are answers. The asker gets them with
   `deliver`. `take-over` stops no session and changes no bead of the work.
 - A deferred record accepts an answer without `resume`.
-- These commands do not run in an agent session: with `BDM_SESSION` set,
-  they exit with 1. This guard prevents a mistake of an agent. It is not
+- These commands do not run in an agent session: they exit with 1. `bdm` finds an
+  agent from its tmux pane, and then from `BDM_SESSION`. Without a tmux that works,
+  `bdm` cannot do this, and the commands also exit with 1. This guard prevents a mistake of an agent. It is not
   a security limit.
 
 ## Exit codes and JSON

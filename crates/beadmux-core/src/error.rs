@@ -470,7 +470,7 @@ pub enum CoreError {
          remove, pull-root, set (with a change)"
     )]
     HelperCaller {
-        /// The session name of the caller, from `BDM_SESSION`.
+        /// The session name of the caller.
         caller: String,
         /// The owner of the caller.
         owner: String,

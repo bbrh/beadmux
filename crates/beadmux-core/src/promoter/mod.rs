@@ -423,7 +423,7 @@ impl Report {
     }
 }
 
-/// Refuses a release of `caller`, the value of `BDM_SESSION`: only the operator
+/// Refuses a release of the agent session `caller`: only the operator
 /// releases a hold.
 pub(crate) fn check_release(
     release: Option<&Release>,

@@ -47,7 +47,7 @@ use super::queue;
 use super::screen;
 use crate::brief;
 use crate::cli::agent::PaneSize;
-use crate::cli::session_caller;
+use crate::cli::{find_caller, session_caller};
 use crate::context::{AgentCli, check_agent_start, project_root_of, workspace_bd};
 use crate::delegate::DelegateEnv;
 use crate::promoter;
@@ -560,7 +560,13 @@ impl Executor {
             }
             Cmd::UnlockSession { name, size } => {
                 self.spawn_agent_job(move |rt, tx| async move {
-                    let caller = session_caller();
+                    let caller = match find_caller(&rt).await {
+                        Ok(caller) => caller,
+                        Err(e) => {
+                            let _ = tx.send(Msg::ActionFailed(format!("{e:#}")));
+                            return;
+                        }
+                    };
                     let msg = match rt.unlock_session(&name, size, caller.as_deref()).await {
                         Ok(view) => Msg::AgentStarted {
                             view: Box::new(view),
@@ -573,7 +579,13 @@ impl Executor {
             }
             Cmd::ApproveRootPull(offer) => {
                 self.spawn_agent_job(move |rt, tx| async move {
-                    let caller = session_caller();
+                    let caller = match find_caller(&rt).await {
+                        Ok(caller) => caller,
+                        Err(e) => {
+                            let _ = tx.send(Msg::ActionFailed(format!("{e:#}")));
+                            return;
+                        }
+                    };
                     let msg = match rt.root_pull().approve(&offer, caller.as_deref()).await {
                         Ok(output) => {
                             let last = output.lines().last().unwrap_or("no output").trim();
@@ -654,7 +666,13 @@ impl Executor {
             }
             Cmd::AcceptPaths { name, paths } => {
                 self.spawn_agent_job(move |rt, tx| async move {
-                    let caller = session_caller();
+                    let caller = match find_caller(&rt).await {
+                        Ok(caller) => caller,
+                        Err(e) => {
+                            let _ = tx.send(Msg::ActionFailed(format!("{e:#}")));
+                            return;
+                        }
+                    };
                     let msg = match rt.accept_paths(&name, &paths, caller.as_deref()).await {
                         Ok(()) => Msg::ActionUsed(
                             Feature::PathsAccept,

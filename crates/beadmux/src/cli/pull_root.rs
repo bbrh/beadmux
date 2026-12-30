@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use beadmux_core::root_pull::{RootPullAnswer, RootPullOutcome};
 
-use super::agent::caller;
+use super::agent::find_caller;
 use crate::context::AppContext;
 
 /// The exit status at the time limit, as for `bdm wait`.
@@ -15,7 +15,7 @@ const TIMED_OUT_CODE: u8 = 2;
 
 pub async fn run(ctx: &AppContext, timeout: Duration) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
-    let caller = caller();
+    let caller = find_caller(runtime).await?;
     // A helper session cannot ask: the operator talks to its owner.
     runtime.check_caller(caller.as_deref())?;
     eprintln!(

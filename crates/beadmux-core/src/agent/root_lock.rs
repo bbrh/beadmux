@@ -337,8 +337,8 @@ pub async fn root_is_writable(root: &Path) -> Result<bool> {
 /// Refuses an operation that only the operator can do: `action` says which
 /// one, for example `unlock a project session`. An agent in a locked session
 /// cannot write in the project root, also when it removes `BDM_SESSION` from
-/// its environment. `caller` is the value of `BDM_SESSION`: an agent session
-/// is never the operator.
+/// its environment. `caller` is the agent session that asks: it is
+/// never the operator.
 pub async fn check_operator(root: &Path, caller: Option<&str>, action: &'static str) -> Result<()> {
     let reason = match caller {
         Some(caller) => format!("the agent session {caller} runs this command"),
