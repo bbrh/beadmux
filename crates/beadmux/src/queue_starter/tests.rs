@@ -12,6 +12,7 @@ use beadmux_core::delegate::{SessionIdentity, StepCaller};
 use beadmux_core::queue::{Adder, QueueEntry};
 use beadmux_core::runtime::RuntimeOptions;
 use beadmux_core::{AgentRegistry, Config, Paths};
+use beadmux_testutil::until_free_async;
 
 use super::*;
 
@@ -155,6 +156,16 @@ impl Fixture {
     }
 }
 
+/// The events of the next step that starts an entry. A lock that a start or a
+/// count released can stay for a moment, and then the step starts nothing.
+async fn next_start(starter: &mut Starter) -> Vec<Event> {
+    until_free_async(async || {
+        let events = starter.step().await.unwrap();
+        (!events.is_empty()).then_some(events)
+    })
+    .await
+}
+
 fn started(events: &[Event]) -> Vec<&str> {
     fn bead(event: &Event) -> &str {
         match event {
@@ -170,7 +181,7 @@ async fn the_next_entry_starts_when_an_agent_ends() {
     let fx = Fixture::new();
     fx.add(&["x-1", "x-2", "x-3"]);
     let mut starter = fx.starter().await;
-    assert_eq!(started(&starter.step().await.unwrap()), ["x-1"]);
+    assert_eq!(started(&next_start(&mut starter).await), ["x-1"]);
     assert_eq!(fx.queue(), ["x-2", "x-3"]);
     // The machine is full, so no other bead gets a claim.
     assert!(starter.step().await.unwrap().is_empty());
@@ -178,7 +189,7 @@ async fn the_next_entry_starts_when_an_agent_ends() {
 
     // The agent exits.
     fx.write("bdm-x-1.dead", "");
-    assert_eq!(started(&starter.step().await.unwrap()), ["x-2"]);
+    assert_eq!(started(&next_start(&mut starter).await), ["x-2"]);
     // The agent is idle for a moment, then it continues.
     for silent in ["5", "125", "0"] {
         fx.write("bdm-x-2.silent", silent);
@@ -186,7 +197,7 @@ async fn the_next_entry_starts_when_an_agent_ends() {
     }
     // The agent is finished, and its session stays.
     fx.write("bdm-x-2.silent", "181");
-    assert_eq!(started(&starter.step().await.unwrap()), ["x-3"]);
+    assert_eq!(started(&next_start(&mut starter).await), ["x-3"]);
     assert_eq!(fx.starts(), ["bdm-x-1", "bdm-x-2", "bdm-x-3"]);
     assert!(fx.queue().is_empty());
 }
@@ -207,7 +218,7 @@ async fn the_agents_of_other_projects_and_other_starts_use_the_slots() {
     let warning = above.warning().unwrap();
     assert!(warning.contains("the recommended number is 2"), "{warning}");
     drop((manual, above));
-    assert_eq!(started(&starter.step().await.unwrap()), ["x-1"]);
+    assert_eq!(started(&next_start(&mut starter).await), ["x-1"]);
 }
 
 #[tokio::test]
@@ -229,7 +240,7 @@ async fn little_free_memory_and_a_pause_start_nothing_and_claim_nothing() {
     assert_eq!((fx.claims(), fx.starts().len()), (0, 0));
     assert_eq!(fx.entry("x-1").start, None);
     fx.store().set_paused(&StepCaller::Operator, false).unwrap();
-    assert_eq!(started(&starter.step().await.unwrap()), ["x-1"]);
+    assert_eq!(started(&next_start(&mut starter).await), ["x-1"]);
 }
 
 #[tokio::test]
@@ -251,7 +262,7 @@ async fn two_tuis_start_an_entry_one_time() {
         drop(b);
         a
     };
-    assert_eq!(started(&other.step().await.unwrap()), ["x-3"]);
+    assert_eq!(started(&next_start(&mut other).await), ["x-3"]);
 }
 
 #[tokio::test]
@@ -294,11 +305,12 @@ async fn a_start_that_fails_stops_after_three_attempts_and_keeps_no_slot() {
         // An agent that exits at once is also a failure.
         let mode = if attempt == 2 { "exits" } else { "fail" };
         fx.write(mode, "");
-        let events = starter.step().await.unwrap();
+        let events = next_start(&mut starter).await;
         fx.remove(mode);
         assert!(matches!(&events[..], [Event::Failed { .. }]), "{events:?}");
         assert_eq!(fx.entry("x-1").start.unwrap().attempts, attempt);
-        assert_eq!(fx.runtime().await.room(0).await.unwrap().used(), 0);
+        let runtime = fx.runtime().await;
+        until_free_async(async || (runtime.room(0).await.unwrap().used() == 0).then_some(())).await;
         assert!(starter.step().await.unwrap().is_empty());
         fx.end_wait();
         if mode == "exits" {
@@ -331,7 +343,7 @@ async fn a_crash_between_the_reservation_and_the_start_loses_no_slot_and_no_bead
     let start = fx.entry("x-1").start.unwrap();
     assert_eq!((start.attempts, start.running), (1, false));
     fx.end_wait();
-    assert_eq!(started(&starter.step().await.unwrap()), ["x-1"]);
+    assert_eq!(started(&next_start(&mut starter).await), ["x-1"]);
 }
 
 #[tokio::test]

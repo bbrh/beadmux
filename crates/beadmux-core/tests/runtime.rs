@@ -24,6 +24,7 @@ use beadmux_core::{
     CoreError, EffortChoice, HookRecord, HookStatus, ModelChoice, Paths, ReviewBrief, RootState,
     SessionStore, WorktreeCounts, WorktreeState,
 };
+use beadmux_testutil::{until_free, until_free_async};
 use beadmux_tmux::{NewSession, OPTION_AGENT, OPTION_BEAD, OPTION_PROJECT, Tmux};
 use chrono::{TimeDelta, Utc};
 use uuid::Uuid;
@@ -3008,6 +3009,9 @@ async fn remove_worktree_removes_a_clean_worktree_and_the_record_of_an_exited_se
         .expect_err("remove of a busy session");
     assert!(matches!(err, CoreError::SessionBusy(_)), "{err:?}");
     assert!(merged.path.is_dir());
+    // A child of another test can have a copy of the file, so a close alone
+    // can release the lock too late.
+    lock.unlock().expect("unlock");
     drop(lock);
     let removed = runtime
         .remove_worktree("bdm-t_2", true)
@@ -3520,7 +3524,7 @@ async fn worktree_starts_of_two_processes_get_their_own_names_and_branches() {
     // The worktree lock is free when the start ends.
     let lock = std::fs::File::open(env.paths.worktree_lock_file(&env.workspace))
         .expect("worktree lock file");
-    lock.try_lock().expect("a free worktree lock");
+    until_free(|| lock.try_lock().ok());
     drop(lock);
     // The name lock files go away when the records exist.
     let starts = env.paths.starts_dir(&env.workspace);
@@ -4785,10 +4789,15 @@ async fn an_agent_uses_its_slot_until_its_pane_is_silent() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(runtime.try_slot(0).await.is_err());
     tokio::time::sleep(Duration::from_secs(4)).await;
-    assert!(runtime.try_slot(0).await.is_ok());
+    assert_eq!(runtime.room(0).await.unwrap().agents, []);
+    until_free_async(async || runtime.try_slot(0).await.ok()).await;
 
     env.raw_session("bdm-y-1", "y-1", "/other/.beads", &[])
         .await;
-    let room = runtime.room(0).await.unwrap();
+    let room = until_free_async(async || {
+        let room = runtime.room(0).await.unwrap();
+        (room.starting == 0).then_some(room)
+    })
+    .await;
     assert_eq!((room.used(), room.project_used()), (1, 0));
 }

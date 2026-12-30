@@ -147,6 +147,13 @@ of the workspace, so they compile and test alone. `beadmux` is the binary
 no other crate of the workspace, except `beadmux-testutil` in its tests.
 `beadmux-testutil` has the helpers for the tests of the other crates.
 
+The tests of one binary are threads of one process. A child that one test starts
+has a copy of the open files of all tests until its `exec`, so an `flock` lock
+can stay busy for a short time after its drop (8.10). A test that takes a lock
+again after its release uses `beadmux_testutil::until_free` or
+`until_free_async`. They try again for at most 10 seconds, so a lock that stays
+still fails the test.
+
 ```
 beadmux/
 ├── Cargo.toml                  # workspace, all dependency versions

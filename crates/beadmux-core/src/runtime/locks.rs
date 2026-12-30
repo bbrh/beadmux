@@ -223,6 +223,8 @@ fn open_lock_file(path: &Path) -> Result<File> {
 
 #[cfg(test)]
 mod tests {
+    use beadmux_testutil::until_free;
+
     use super::*;
 
     #[test]
@@ -301,10 +303,9 @@ mod tests {
         // Drop releases the name and keeps the file.
         drop(other);
         assert!(starts.join("bdm-y.lock").exists());
-        assert_eq!(held(&starts).unwrap().len(), 1);
-        let again = try_reserve(&starts, "bdm-y", Purpose::Run("y.2".to_owned()))
-            .unwrap()
-            .unwrap();
+        until_free(|| (held(&starts).unwrap().len() == 1).then_some(()));
+        let again =
+            until_free(|| try_reserve(&starts, "bdm-y", Purpose::Run("y.2".to_owned())).unwrap());
         assert_eq!(
             fs::read_to_string(starts.join("bdm-y.lock")).unwrap(),
             "run y.2"

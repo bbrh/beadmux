@@ -309,6 +309,8 @@ fn prefer_as_oom_victim() {
 
 #[cfg(test)]
 mod tests {
+    use beadmux_testutil::until_free;
+
     use super::*;
 
     struct World {
@@ -353,6 +355,19 @@ mod tests {
         }
     }
 
+    /// The slot of a step after the release of the slot.
+    fn ready(step: Step) -> Option<Slot> {
+        match step {
+            Step::Ready(slot) => Some(slot),
+            Step::Wait {
+                news: None | Some(Held::Busy { .. }),
+                ..
+            }
+            | Step::GiveUp(Held::Busy { .. }) => None,
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn the_second_command_waits_for_the_first() {
         let limits = HeavyConfig::default();
@@ -373,7 +388,7 @@ mod tests {
             Step::Wait { news: None, .. }
         ));
         drop(first);
-        slot(second.step().unwrap());
+        until_free(|| ready(second.step().unwrap()));
     }
 
     #[test]
@@ -436,9 +451,9 @@ mod tests {
             "{step:?}"
         );
         // The end of the wait releases the slot.
-        slot(world.waiter(&limits, || mib(1000)).step().unwrap());
+        until_free(|| ready(world.waiter(&limits, || mib(1000)).step().unwrap()));
         // A system without a value, for example macOS, has only the slot.
-        slot(world.waiter(&limits, || None).step().unwrap());
+        until_free(|| ready(world.waiter(&limits, || None).step().unwrap()));
     }
 
     #[test]

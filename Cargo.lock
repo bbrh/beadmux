@@ -253,6 +253,7 @@ name = "beadmux-testutil"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
