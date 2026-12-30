@@ -17,12 +17,18 @@ use std::path::{Path, PathBuf};
 use directories::ProjectDirs;
 use serde::Deserialize;
 
+/// A small configuration for the messages about an empty setup.
+const EXAMPLE: &str = r#"[targets.my-project]
+transport = "orb"            # or "ssh"
+machine = "my-machine"       # an OrbStack machine or an SSH host alias
+directory = "~/src/project"  # the project in the machine"#;
+
 /// An error of the host configuration.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("cannot find the home directory of the user; give the configuration with --config")]
     NoHomeDir,
-    #[error("no configuration file {}; create it with a [targets.<name>] table", .0.display())]
+    #[error("no configuration file {}\nCreate it with a table for each project, for example:\n\n{EXAMPLE}", .0.display())]
     Missing(PathBuf),
     #[error("cannot read {}: {source}", path.display())]
     Read {
@@ -34,7 +40,7 @@ pub enum ConfigError {
         path: PathBuf,
         source: Box<toml::de::Error>,
     },
-    #[error("no targets in {}; add a [targets.<name>] table", .0.display())]
+    #[error("no targets in {}\nAdd a table for each project, for example:\n\n{EXAMPLE}", .0.display())]
     NoTargets(PathBuf),
 }
 

@@ -21,9 +21,11 @@ workspace = true
 [dependencies]
 async-trait = { workspace = true }
 clap = { workspace = true }
+crossterm = { workspace = true }
 directories = { workspace = true }
 futures = { workspace = true }
-rustix = { workspace = true }
+ratatui = { workspace = true }
+rustix = { workspace = true, features = ["termios"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -32,6 +34,8 @@ toml = { workspace = true }
 
 [dev-dependencies]
 beadmux-testutil = { workspace = true }
-rustix = { workspace = true, features = ["pty", "termios"] }
+insta = { workspace = true }
+rustix = { workspace = true, features = ["pty"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+vt100 = { workspace = true }

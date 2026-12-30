@@ -1,0 +1,18 @@
+---
+source: crates/beadmux-bridge/src/tui/view/tests.rs
+expression: "text(&overview, &select(15), (60, 14))"
+---
+"╭ bdm-bridge · 30 targets ─────────────────────────────────╮"
+"│     PROJECT    AGENTS                CHECKED    VIA      │"
+"│     target-13  no agents             0s ago     orb      │"
+"│     target-14  no agents             0s ago     orb      │"
+"│ ›   target-15  no agents             0s ago     orb      │"
+"│     target-16  no agents             0s ago     orb      │"
+"│     target-17  no agents             0s ago     orb      │"
+"├─────────────────────────────────────── ↑ 13 · ↓ 12 more ─┤"
+"│ target-15 · orb · bdd · /empty/x                         │"
+"│ Last good check 0s ago: no agents                        │"
+"│                                                          │"
+"├──────────────────────────────────────────────────────────┤"
+"│ ⏎ bdm  t shell  q quit  r refresh  ↑↓/jk select          │"
+"╰──────────────────────────────────────────────────────────╯"

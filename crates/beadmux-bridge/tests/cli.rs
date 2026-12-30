@@ -36,7 +36,7 @@ fn help_needs_no_tools_and_no_configuration() {
 }
 
 #[test]
-fn keeps_the_guest_path_and_does_not_need_it_on_the_host() {
+fn a_good_configuration_without_a_terminal_is_an_error() {
     let home = TempDir::new().unwrap();
     fs::write(
         home.path().join("bridge.toml"),
@@ -44,8 +44,10 @@ fn keeps_the_guest_path_and_does_not_need_it_on_the_host() {
     )
     .unwrap();
     let output = bridge(home.path(), &["--config", "bridge.toml"]);
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(stdout(&output), "api\torb\tbdd\t~/my src/api\n");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "");
+    let err = stderr(&output);
+    assert!(err.contains("needs a terminal"), "{err}");
 }
 
 #[test]
@@ -56,4 +58,20 @@ fn names_the_default_file_when_it_is_absent() {
     let err = stderr(&output);
     assert!(err.contains("bdm-bridge/config.toml"), "{err}");
     assert!(err.contains(&home.path().display().to_string()), "{err}");
+    assert!(err.contains("[targets.my-project]"), "{err}");
+}
+
+/// The example in the message is a good configuration.
+#[test]
+fn a_file_without_targets_gives_an_example_that_works() {
+    let home = TempDir::new().unwrap();
+    let path = home.path().join("bridge.toml");
+    fs::write(&path, "").unwrap();
+    let output = bridge(home.path(), &["--config", "bridge.toml"]);
+    let err = stderr(&output);
+    let (message, example) = err.split_once("\n\n").expect("an example");
+    assert!(message.contains("no targets in bridge.toml"), "{err}");
+    fs::write(&path, example).unwrap();
+    let targets = beadmux_bridge::config::load(&path).expect("a good example");
+    assert_eq!(targets.len(), 1);
 }

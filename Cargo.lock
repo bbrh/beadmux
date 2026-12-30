@@ -207,8 +207,11 @@ dependencies = [
  "async-trait",
  "beadmux-testutil",
  "clap",
+ "crossterm",
  "directories",
  "futures",
+ "insta",
+ "ratatui",
  "rustix",
  "serde",
  "serde_json",
@@ -216,6 +219,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml",
+ "vt100",
 ]
 
 [[package]]
