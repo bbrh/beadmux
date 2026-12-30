@@ -2265,6 +2265,45 @@ fn send_gives_a_prompt_only_to_an_idle_session() {
     assert_refused(&output, "bdm: no agent session for nothing.");
 }
 
+#[test]
+fn the_restricted_folder_dialog_of_codex_is_waiting_and_gets_no_prompt() {
+    let fx = Fixture::new();
+    let stdout = fx.bdm_ok(&[
+        "start",
+        "--project",
+        "--agent",
+        "codex",
+        "--json",
+        "--size",
+        "100x30",
+    ]);
+    let session: serde_json::Value = serde_json::from_str(&stdout).expect("one JSON object");
+    let name = session["session"].as_str().expect("session name");
+    fx.argv(name);
+    let answer = fx.base.join("answer.md");
+    std::fs::write(&answer, "Fix the second finding.\n").expect("answer");
+    let answer = answer.display().to_string();
+    type_line(&fx, name, "ask codex to do anything");
+    wait_for_status(&fx, name, "idle");
+
+    // The choices of the dialog in codex-cli 0.180.0 (ARCHITECTURE 8.6).
+    type_line(&fx, name, "1. Open restricted");
+    type_line(&fx, name, "2. Back to Agent Command Center");
+    wait_for_status(&fx, name, "waiting");
+    let output = fx.bdm(&["wait", name, "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(one_json_object(&output)["status"], "waiting");
+
+    // Only the operator answers the dialog: the pane gets no key.
+    let before = pane_text(&fx, name);
+    let output = fx.bdm(&["send", name, "--file", &answer]);
+    let expected =
+        format!("bdm: the agent session {name} has the status waiting: it shows a dialog.");
+    assert_refused(&output, &expected);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(pane_text(&fx, name), before);
+}
+
 /// The output of the fake `gh pr list` for `bdm prs`: a branch of the bead
 /// t-1.2, a fork with the same branch, and a branch without a bead. The
 /// fork has the newest change.

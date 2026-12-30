@@ -171,6 +171,17 @@ contains_any = [
   "skip until next version",
 ]
 
+# The "Folder access" dialog of an untrusted directory (codex-cli 0.180.0).
+# Each sandboxed start and resume shows it. A reply can quote the dialog, so
+# the rule needs two choices in the last 5 lines. Below a reply, the input
+# area fills these lines. A narrow pane wraps the second choice and the key
+# line, and a low pane cuts the key line. Thus the rule uses only the start
+# of the second choice, and not the key line.
+[[pane_rules]]
+status = "waiting"
+contains_all = ["1. open restricted", "2. "]
+last_lines = 5
+
 [[pane_rules]]
 status = "idle"
 contains_any = ["? for shortcuts", "ask codex to do anything"]

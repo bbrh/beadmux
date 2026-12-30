@@ -256,6 +256,7 @@ impl StatusTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::{WaitEnd, WaitState};
     use chrono::TimeZone;
     use std::path::Path;
 
@@ -349,6 +350,9 @@ mod tests {
             ("codex/running.txt", Some(Running)),
             ("codex/approval.txt", Some(Waiting)),
             ("codex/trust_folder.txt", Some(Waiting)),
+            ("codex/restricted_folder.txt", Some(Waiting)),
+            ("codex/restricted_folder_narrow.txt", Some(Waiting)),
+            ("codex/restricted_quoted_reply.txt", Some(Idle)),
             ("codex/hooks_review.txt", Some(Waiting)),
             ("codex/update_prompt.txt", Some(Waiting)),
             // Claude Code panes do not match the Codex rules.
@@ -379,6 +383,40 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn restricted_folder_dialog_of_codex_ends_a_wait_with_waiting() {
+        let codex = AgentDef::builtin("codex").unwrap().unwrap();
+        let dialog = pane("codex/restricted_folder.txt");
+        // The operator moved the selection to choice 2.
+        let moved = dialog
+            .replace("› 1. Open", "  1. Open")
+            .replace("  2. Back", "› 2. Back");
+        assert_ne!(moved, dialog);
+        for text in [&dialog, &moved] {
+            // Codex shows its idle screen before the dialog.
+            let mut tracker = StatusTracker::new(t(0));
+            let idle = detect_pane_status(&codex, &pane("codex/idle.txt"));
+            tracker.observe(obs(Alive, None, Captured(idle), 1));
+            assert_eq!(tracker.status(), Some(Idle));
+            let status = tracker.observe(obs(
+                Alive,
+                None,
+                Captured(detect_pane_status(&codex, text)),
+                2,
+            ));
+            assert_eq!(status, Some(Waiting));
+            let end = WaitState::default().observe(Waiting, std::time::Instant::now());
+            assert_eq!(end, Some(WaitEnd::Waiting));
+        }
+
+        // A turn that quotes the dialog keeps Running.
+        let running = pane("codex/restricted_quoted_reply.txt").replace(
+            "  Worked for 8s • 23:23",
+            "• Working (7s • esc to interrupt)",
+        );
+        assert_eq!(detect_pane_status(&codex, &running), Some(Running));
     }
 
     #[test]

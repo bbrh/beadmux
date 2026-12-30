@@ -481,6 +481,8 @@ Claude Code. These are the differences:
   "1. Open restricted". Codex does not run the start prompt before you
   answer. Do not type a prompt into the dialog, because the text can select
   choice 2.
+  While the dialog shows, the status is `Waiting`, `bdm wait` gives
+  `waiting`, and `bdm send` sends nothing. `bdm` does not answer the dialog.
 - Codex cannot allow only the metadata of a denied directory, and git
   needs the metadata of each parent directory of the working directory.
   Thus `bdm` does not deny the home directory itself. It denies each entry
