@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "checked_at": "@-120@",
+  "problem": null,
+  "sample": {
+    "observed_at": "@-120@",
+    "ordinary_usage_allowed": null,
+    "limits": [
+      {
+        "id": "account",
+        "name": "account",
+        "reached": false,
+        "windows": [
+          {
+            "kind": "five_hour",
+            "observed_at": "@-7200@",
+            "used_percent": 90.0,
+            "duration_minutes": 300,
+            "resets_at": "@-600@"
+          },
+          {
+            "kind": "seven_day",
+            "observed_at": "@-120@",
+            "used_percent": 41.25,
+            "duration_minutes": 10080,
+            "resets_at": "@360600@"
+          }
+        ]
+      }
+    ]
+  }
+}

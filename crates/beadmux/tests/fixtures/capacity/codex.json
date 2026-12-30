@@ -1,0 +1,46 @@
+{
+  "format": 1,
+  "checked_at": "@-180@",
+  "problem": "timed_out",
+  "sample": {
+    "observed_at": "@-7500@",
+    "ordinary_usage_allowed": true,
+    "limits": [
+      {
+        "id": "codex",
+        "name": "codex",
+        "reached": false,
+        "windows": [
+          {
+            "kind": "five_hour",
+            "observed_at": "@-7500@",
+            "used_percent": 100.0,
+            "duration_minutes": 300,
+            "resets_at": "@6030@"
+          },
+          {
+            "kind": "seven_day",
+            "observed_at": "@-7500@",
+            "used_percent": 60.0,
+            "duration_minutes": 10080,
+            "resets_at": "@360600@"
+          }
+        ]
+      },
+      {
+        "id": "codex_small",
+        "name": "Small model",
+        "reached": true,
+        "windows": [
+          {
+            "kind": "primary",
+            "observed_at": "@-7500@",
+            "used_percent": 12.0,
+            "duration_minutes": 240,
+            "resets_at": null
+          }
+        ]
+      }
+    ]
+  }
+}

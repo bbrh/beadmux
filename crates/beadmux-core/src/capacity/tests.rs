@@ -8,6 +8,7 @@ use crate::agent::def::AgentDef;
 use crate::agent::exec::ExecPlan;
 use crate::agent::launch::LaunchPlan;
 use crate::capacity::status_line::{Host, add_recorder};
+use crate::slots::{Room, SlotUser};
 
 pub(super) fn fixture(name: &str) -> String {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/capacity");
@@ -81,6 +82,81 @@ fn without_a_file_each_provider_has_a_reason() {
     }
     // A read makes no directory.
     assert!(!env.paths.data_dir().exists());
+}
+
+#[test]
+fn the_remaining_part_and_an_exhausted_limit_come_from_the_last_sample() {
+    let env = env();
+    env.run("a", 0, None, 0);
+    for (n, (used, left, exhausted)) in [
+        (99.7, 0.3, false),
+        (41.2, 58.8, false),
+        (0.0, 100.0, false),
+        (100.0, 0.0, true),
+        (104.5, 0.0, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = u32::try_from(n).unwrap() + 1;
+        env.run("a", n * 10, Some((used, 1.0)), i64::from(n));
+        let window = env.claude_window(WindowKind::FiveHour, i64::from(n));
+        assert_eq!(window.remaining_percent, Some(left));
+        let sample = env.view(Provider::Claude, i64::from(n)).sample.unwrap();
+        assert_eq!(sample.limits[0].exhausted, exhausted, "{used}");
+    }
+    // After the reset nobody knows, and this is no free capacity.
+    let view = env.view(Provider::Claude, 6_000);
+    let metric = "limits[account].five_hour.remaining_percent";
+    assert_eq!(why(&view, metric), Some(Reason::WindowReset));
+    let limit = &view.sample.unwrap().limits[0];
+    assert_eq!(limit.windows[0].remaining_percent, None);
+    assert!(!limit.exhausted);
+}
+
+#[test]
+fn the_report_counts_the_sessions_by_agent_and_gives_a_reason_without_a_count() {
+    let user = |session: &str, project: &str, agent: &str| SlotUser {
+        session: session.to_owned(),
+        project: project.to_owned(),
+        agent: agent.to_owned(),
+    };
+    let room = Room {
+        agents: vec![
+            user("s-1", "/a", "claude"),
+            user("s-2", "/a", "codex"),
+            user("s-3", "/b", "claude"),
+        ],
+        project: "/a".to_owned(),
+        starting: 2,
+        project_starting: 1,
+        run_starts: 0,
+        limit: 3,
+        project_limit: None,
+        free: None,
+        need_mib: 0,
+        reserve_mib: 0,
+        load: None,
+    };
+    let env = env();
+    let report = Report::read(&env.paths, Ok(Workers::from(&room)), t(0));
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(
+        (&json["version"], &json["unavailable"]),
+        (&json!(1), &json!([]))
+    );
+    assert_eq!(
+        json["workers"],
+        json!({
+            "project": {"used": 3, "starting": 1, "by_agent": {"claude": 1, "codex": 1}},
+            "machine": {"used": 5, "starting": 2, "by_agent": {"claude": 2, "codex": 1}},
+        })
+    );
+    let report = Report::read(&env.paths, Err(Reason::NoTmux), t(0));
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["workers"], json!(null));
+    let reason = json!([{"metric": "workers", "code": "no_tmux", "reason": "tmux does not work"}]);
+    assert_eq!(json["unavailable"], reason);
 }
 
 #[test]
@@ -416,6 +492,7 @@ fn the_json_has_a_reason_for_each_null() {
             "kind": "five_hour",
             "state": "reset",
             "used_percent": null,
+            "remaining_percent": null,
             "duration_minutes": 300,
             "resets_at": "2026-12-30T12:00:00Z",
             "observed_at": "2026-12-30T10:20:10Z",
@@ -432,6 +509,11 @@ fn the_json_has_a_reason_for_each_null() {
             },
             {
                 "metric": "limits[account].five_hour.used_percent",
+                "code": "window_reset",
+                "reason": "the window reset, and there is no newer observation",
+            },
+            {
+                "metric": "limits[account].five_hour.remaining_percent",
                 "code": "window_reset",
                 "reason": "the window reset, and there is no newer observation",
             },

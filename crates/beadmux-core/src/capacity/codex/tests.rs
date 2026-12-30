@@ -302,6 +302,31 @@ async fn a_program_that_is_missing_ends_early_or_writes_too_much() {
     assert_eq!(code(&env.view(Provider::Codex, 1)), Some(Reason::NoSource));
 }
 
+/// As in the sandbox of an agent: the directory of the limits is read-only,
+/// and the other directories can be written and are empty.
+#[tokio::test]
+async fn a_process_that_cannot_store_the_result_does_not_ask() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let codex = Codex::new(SERVER);
+    codex.refresh(0).await;
+    let before = codex.view(5_000);
+    std::fs::remove_dir_all(codex.env.paths.capacity_work_dir()).unwrap();
+    let dir = codex.env.paths.capacity_dir();
+    let set = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode));
+    set(0o500).unwrap();
+    let tool = Some(Tool {
+        command: codex.path(),
+        args: Vec::new(),
+    });
+    let result = refresh_with(&codex.env.paths, tool, t(5_000), LIMIT, LIMIT).await;
+    let after = codex.view(5_000);
+    set(0o700).unwrap();
+    assert!(result.is_err());
+    assert_eq!(after, before);
+    assert_eq!(codex.read("runs").lines().count(), 1);
+    assert!(!codex.env.paths.capacity_work_dir().exists());
+}
+
 #[tokio::test]
 async fn refreshes_at_the_same_time_run_one_probe() {
     let codex = Codex::new(SERVER);

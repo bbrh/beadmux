@@ -28,7 +28,7 @@ mod summary;
 mod terminal;
 #[cfg(test)]
 mod testutil;
-mod text;
+pub(crate) mod text;
 mod textarea;
 mod theme;
 mod usage;

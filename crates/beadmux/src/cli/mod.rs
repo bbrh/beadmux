@@ -13,6 +13,7 @@
 pub(crate) mod agent;
 mod agent_exec;
 mod beads;
+mod capacity;
 mod count;
 mod decisions;
 mod delegate;
@@ -472,6 +473,24 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show the usage limits of Claude Code and Codex: the used and the
+    /// remaining part, the reset time and the age of each value. Also shows
+    /// the number of agents that work now.
+    ///
+    /// The limits are for the full account of each login. The command asks
+    /// Codex for new values when the last ones are older than 1 minute. This
+    /// takes some seconds and sends no prompt. Claude Code gives its values
+    /// while its sessions work. The command only reads: it starts no agent and
+    /// changes no setting.
+    Capacity {
+        /// Write JSON instead of text.
+        #[arg(long)]
+        json: bool,
+        /// Show only the stored values, and do not ask Codex. A sandboxed
+        /// agent always gets the stored values.
+        #[arg(long)]
+        cached: bool,
+    },
     /// Run a heavy command, for example a build or a test, in the one slot
     /// that all projects of this machine share.
     ///
@@ -787,6 +806,7 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
             let ctx = AppContext::load(&options).await?;
             slots::run(&ctx, json).await
         }
+        Command::Capacity { json, cached } => capacity::run(&options, json, cached).await,
         Command::Hook { args } => Ok(hook::run(&args)),
         Command::StatusLine { command } => Ok(status_line::run(command.as_deref())),
         Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),

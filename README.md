@@ -153,6 +153,7 @@ bdm decisions                # list the questions of agents that wait for your a
 bdm queue list               # list the beads to start next, and why each one waits
 bdm slots                    # show if the machine has room for one more agent
 bdm heavy -- <command>       # run a build or a test in the one slot that all projects share
+bdm capacity [--json]        # show the usage limits of Claude Code and Codex, and the agents that work
 bdm resources [--json]       # show the memory, swap, CPU and disk of the machine and the past OOM kills
 bdm beads [--json]           # show the number of beads of each status
 bdm usage                    # show which features you use: local counts, off by default
@@ -252,6 +253,7 @@ worktree_copy = [".env"]
 - [docs/keys.md](docs/keys.md): all keys, the mouse and the clipboard.
 - [docs/delegation.md](docs/delegation.md): the manual workflow and the delegated run.
 - [docs/agents.md](docs/agents.md): Claude Code, Codex and OpenCode in `bdm`.
+- [docs/capacity.md](docs/capacity.md): the usage limits of Claude Code and Codex.
 - [docs/decisions.md](docs/decisions.md): the decision inbox, and when an agent must ask.
 - [docs/sandbox.md](docs/sandbox.md): the sandbox and the wrapper command.
 - [docs/bridge.md](docs/bridge.md): `bdm-bridge`, the projects in your VMs on

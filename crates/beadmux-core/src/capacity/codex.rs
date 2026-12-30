@@ -21,7 +21,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
 use super::cache::{self, CachedLimit, CachedWindow, Record, Sample};
-use super::{Provider, Reason, Source, WindowKind, reset_time};
+use super::{Provider, Reason, Source, WindowKind, check_writable, reset_time};
 use crate::agent::def::AgentRegistry;
 use crate::agent::prompt::clean_line;
 use crate::config::Config;
@@ -69,7 +69,8 @@ struct Tool {
 /// configuration. A project cannot set it.
 ///
 /// An error means that `bdm` cannot write its data directory, for example in
-/// a sandbox. [`super::snapshot`] still works then.
+/// a sandbox. No probe runs then, because its result would not be the limits
+/// of the host. [`super::snapshot`] still works.
 pub async fn refresh(
     paths: &Paths,
     agents: &AgentRegistry,
@@ -98,6 +99,7 @@ async fn refresh_with(
     lock_wait: Duration,
 ) -> Result<Refresh> {
     let start = Instant::now();
+    check_writable(paths).await?;
     let time = move || now + TimeDelta::from_std(start.elapsed()).unwrap_or_default();
     if last_record(paths).await?.is_some_and(|r| recent(&r, now)) {
         return Ok(Refresh::Recent);

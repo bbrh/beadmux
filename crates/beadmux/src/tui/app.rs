@@ -10,6 +10,7 @@ use beadmux_beads::{
     Bead, BeadChanges, BeadDetail, BeadEdit, BeadId, BeadStatus, BeadTree, BeadsError, Comment,
     Marks, NewBead, StartTimes, TreeFilter, TreeRow, TreeSort, TreeState,
 };
+use beadmux_core::capacity::Report;
 use beadmux_core::config::{
     AgentSection, DelegateConfig, NumberHints, PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig,
 };
@@ -350,6 +351,10 @@ pub enum Msg {
     History(Box<crate::tui::history::Event>),
     /// The queue changed, or the answer to a [`Cmd::Queue`] (8.30).
     Queue(Box<crate::tui::queue::Event>),
+    /// The usage limits and the agents that work (`%`, 8.35).
+    Capacity(Box<Report>),
+    /// The end of [`Cmd::RefreshCapacity`].
+    CapacityRefreshed,
 }
 
 /// A command for the executor.
@@ -554,6 +559,10 @@ pub enum Cmd {
     LoadDecisions,
     /// Answers or defers a decision record, or ends its deferral.
     Decision(DecisionAction),
+    /// Reads the stored usage limits and counts the agents (`%`).
+    ReadCapacity,
+    /// Asks Codex for its usage limits.
+    RefreshCapacity,
 }
 
 /// The number of lines of `text` in a message: `1 line`, `3 lines`.
@@ -1127,6 +1136,8 @@ pub enum Overlay {
     History(Box<crate::tui::history::Browser>),
     /// The queue window (`Q`, 8.30).
     Queue(Box<crate::tui::queue::QueueWindow>),
+    /// The usage limits of the providers (`%`, 8.35).
+    Capacity(Box<CapacityWindow>),
 }
 
 /// The session of the base branch menu (`u`), and the base branches when
@@ -3342,6 +3353,7 @@ impl App {
             Overlay::Paths(window) => self.on_paths_key(window, key, cmds),
             Overlay::Decisions(inbox) => self.on_inbox_key(inbox, key, cmds),
             Overlay::Queue(window) => self.on_queue_key(window, key, cmds),
+            Overlay::Capacity(window) => self.on_capacity_key(window, key),
             Overlay::Filter(mut input) => match key.code {
                 KeyCode::Esc => {
                     self.filter.query.clear();
@@ -3532,6 +3544,7 @@ impl App {
             KeyCode::Char('p') => self.open_paths(),
             KeyCode::Char('i') => self.open_inbox(),
             KeyCode::Char('Q') => self.open_queue(),
+            KeyCode::Char('%') => self.open_capacity(),
             KeyCode::Char('y') => self.copy_id(cmds),
             KeyCode::Char('Y') => self.copy_dir(cmds),
             KeyCode::Enter => self.enter(cmds),
@@ -4903,6 +4916,7 @@ impl App {
         self.sync_activity(cmds);
         self.sync_decisions(cmds);
         self.sync_queue(cmds);
+        self.sync_capacity(cmds);
         self.sync_deployments(cmds);
         self.sync_stream(cmds);
     }
@@ -5251,6 +5265,8 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         } => app.on_diff_rendered(&target, &head, width, result),
         Msg::DecisionsLoaded(result) => app.on_decisions_loaded(result),
         Msg::DecisionDone { feature, result } => app.on_decision_done(feature, result, &mut cmds),
+        Msg::Capacity(report) => app.on_capacity(*report),
+        Msg::CapacityRefreshed => app.on_capacity_refreshed(),
     }
     app.expect_uses(&cmds, next);
     app.sync(&mut cmds);
@@ -5261,6 +5277,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
 
 mod actions;
 mod activity;
+mod capacity;
 mod decisions;
 mod delegate;
 mod deployments;
@@ -5278,6 +5295,7 @@ mod start;
 mod terminals;
 mod usage;
 
+pub use capacity::CapacityWindow;
 pub use delegate::{
     Ask, DelegateCmd, DelegateField, DelegateForm, DelegateMsg, DelegateView, DelegateWindow,
     DeliverForm, RunData, RunView, StartQuestion, TEXT_MARGIN, TEXT_WIDTH, text_columns,
@@ -5293,6 +5311,8 @@ pub use start::{ModelOption, StartChoice, StartField, StartForm, StartRow, no_mo
 
 #[cfg(test)]
 mod activity_tests;
+#[cfg(test)]
+mod capacity_tests;
 #[cfg(test)]
 mod decision_tests;
 #[cfg(test)]

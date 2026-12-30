@@ -110,7 +110,7 @@ use crate::capacity::{Provider, Source, status_line};
 use crate::delegate::deliver::{CheckRequest, proposal_branch};
 use crate::error::{CoreError, io_err};
 use crate::expected::{self, PathState, Permitted, SessionPaths};
-use crate::fsutil::blocking;
+use crate::fsutil::{blocking, create_private_dir};
 use crate::history::CLAUDE_DIR_ENV;
 use crate::merged::{MergeCommits, MergedHeads};
 use crate::paths::{canonical_path, workspace_hash};
@@ -2881,7 +2881,8 @@ impl Runtime {
     /// reflogs that the sandbox opens ([`make_branch_dirs`]). A helper
     /// session (a session with an owner) can also write its result
     /// directory ([`Paths::session_result_dir`]). Each session can also
-    /// read `bdm` and the slot files for `bdm heavy` ([`crate::heavy`]).
+    /// read `bdm`, the slot files for `bdm heavy` ([`crate::heavy`]) and the
+    /// last usage limits for `bdm capacity` ([`crate::capacity`]).
     async fn sandbox_rules(
         &self,
         def: &crate::AgentDef,
@@ -2913,6 +2914,7 @@ impl Runtime {
             dolt_root: &inner.paths.session_dolt_dir(name),
             result_dir: result_dir.as_deref(),
             pool_dir: &inner.paths.pool_dir(),
+            capacity_dir: &inner.paths.capacity_dir(),
             worktree: tree.map(|tree| tree.path.as_path()),
             branch,
             git,
@@ -2930,6 +2932,11 @@ impl Runtime {
         blocking(move || {
             // bubblewrap cannot bind a path that does not exist.
             crate::heavy::prepare(&paths, &heavy)?;
+            // The rules of Codex on Linux deny only the entries that exist now.
+            // Thus the directory that must stay closed is also made here.
+            for dir in [paths.capacity_dir(), paths.capacity_work_dir()] {
+                create_private_dir(&dir)?;
+            }
             let search = std::env::var_os("PATH");
             if let Some(home) = home.as_deref() {
                 let mut paths = program_read_paths(&path_text(&host_bdm)?, None, home);

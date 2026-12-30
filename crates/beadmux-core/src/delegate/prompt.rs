@@ -466,6 +466,8 @@ Limits: {workers} workers at the same time, {attempts} attempts for each bead.
 1. `bdm delegate status --json` shows the run, each bead of the run and what can start.
 2. `bdm delegate dispatch --json` starts the workers. The output gives each new session,
    and the reason for each bead that did not start.
+   `bdm capacity --json` shows the usage limits of Claude Code and Codex. It only reads, and it
+   changes no limit of the run. A value that is stale or not known is not free capacity.
 3. Wait for each worker: `bdm wait <session> --json`.
    When your shell tool has a time limit, run it in the background.
 4. When a worker is idle, read its result with `bdm result <session>`.

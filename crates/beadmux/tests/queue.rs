@@ -563,6 +563,18 @@ fn a_full_machine_shows_in_the_list_and_warns_at_a_start_that_continues() {
     let err = start("t-2");
     assert!(err.contains("the machine has no free agent slot"), "{err}");
     assert_eq!(slots()["used"], 2);
+    // `bdm capacity` gives the same count.
+    let output = fx
+        .bdm(Some(ROOT), &["capacity", "--cached", "--json"])
+        .output();
+    let output = output.expect("run bdm");
+    let capacity: Value = serde_json::from_slice(&output.stdout).expect("one JSON value");
+    let count = json!({"used": 2, "starting": 0, "by_agent": {"claude": 2}});
+    let workers = json!({"project": count, "machine": count});
+    assert_eq!(
+        (&capacity["workers"], &capacity["unavailable"]),
+        (&workers, &json!([]))
+    );
     let updates = std::fs::read_to_string(fx.base.join("updates")).expect("claims");
     assert_eq!(updates.matches("--claim").count(), 2, "{updates}");
 }

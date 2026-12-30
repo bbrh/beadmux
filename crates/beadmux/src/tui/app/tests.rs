@@ -2799,7 +2799,7 @@ fn help_scrolls_when_it_does_not_fit() {
     press(&mut app, '?');
     assert!(app.overlay.is_none());
 
-    let mut tall = loaded(110, 131);
+    let mut tall = loaded(110, 132);
     press(&mut tall, '?');
     assert_eq!(help::max_scroll(&tall), 0);
     update(&mut tall, key(KeyCode::Down));

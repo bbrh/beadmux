@@ -1,6 +1,7 @@
 //! Draws the state. The view reads [`App`] and changes nothing.
 
 mod agent;
+pub mod capacity;
 mod decisions;
 mod delegate;
 mod diff;

@@ -48,8 +48,9 @@
 //! worktree, the write paths, the git identity (`~/.gitconfig`,
 //! `~/.config/git`), the Rust toolchain (`~/.cargo`, `~/.rustup`), and the
 //! `bdm` program with the directory of the slot for heavy commands
-//! ([`crate::heavy`]). The narrower path wins. A `bd` program below the home directory, for example
-//! `~/.local/bin/bd`, gets a read rule for its file and for the targets of
+//! ([`crate::heavy`]) and the directory of the last usage limits
+//! ([`crate::capacity`]). The narrower path wins. A `bd` program below the
+//! home directory, for example `~/.local/bin/bd`, gets a read rule for its file and for the targets of
 //! its symbolic links ([`program_read_paths`]), not for its directory. The
 //! program of an agent gets the same rule on a system where its sandbox
 //! starts the program again inside the sandbox (Codex on Linux).
@@ -437,6 +438,10 @@ pub struct SandboxInput<'a> {
     /// The directory of the slot for heavy commands, `<data>/pool`
     /// ([`crate::heavy`]). The agent can only read it.
     pub pool_dir: &'a Path,
+    /// The directory of the last usage limits, `<data>/capacity`
+    /// ([`crate::capacity`]). The agent can only read it. The locks and the
+    /// session ids are in another directory, which stays closed.
+    pub capacity_dir: &'a Path,
     /// The worktree of the session, if it has one.
     pub worktree: Option<&'a Path>,
     /// The branch of the worktree when the operator chose it at the start,
@@ -566,6 +571,7 @@ impl SandboxRules {
             // Read access is sufficient for a lock, and the agent cannot
             // replace the slot files or change the limits.
             add(&mut rules.read, input.pool_dir)?;
+            add(&mut rules.read, input.capacity_dir)?;
             for name in HOME_READ_PATHS {
                 add(&mut rules.read, &home.join(name))?;
             }
@@ -1016,6 +1022,7 @@ mod tests {
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
             result_dir: None,
             pool_dir: Path::new("/data/pool"),
+            capacity_dir: Path::new("/data/capacity"),
             worktree: None,
             branch: None,
             git: None,
@@ -1159,6 +1166,7 @@ mod tests {
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
             result_dir: None,
             pool_dir: Path::new("/data/pool"),
+            capacity_dir: Path::new("/data/capacity"),
             worktree: Some(Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1")),
             branch: None,
             git: Some(&git),
@@ -1207,6 +1215,7 @@ mod tests {
         // Only a read path: no list of write paths has it.
         read.extend(strings(&[
             "/data/pool",
+            "/data/capacity",
             "/home/u/.gitconfig",
             "/home/u/.config/git",
             "/home/u/.cargo",
@@ -1233,6 +1242,66 @@ mod tests {
         assert_eq!((rules.bd_server, rules.local_ports), (None, false));
     }
 
+    /// The data directory of `bdm` below the home directory, as on Linux and
+    /// on macOS.
+    #[test]
+    fn an_agent_reads_the_usage_limits_and_not_the_directories_next_to_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap().join("home");
+        let paths = crate::Paths::new(home.join(".config/bdm"), home.join(".local/share/bdm"));
+        let name = "bdm-x_1";
+        let closed = [
+            paths.capacity_work_dir(),
+            paths.slots_dir(),
+            paths.data_dir().join("sessions"),
+            paths.data_dir().join("projects"),
+        ];
+        let repo = home.join("repo");
+        let open = [paths.capacity_dir(), paths.pool_dir(), repo.clone()];
+        for dir in closed.iter().chain(&open) {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let path = |path: &Path| path.to_str().unwrap().to_owned();
+        for nested_read in [false, true] {
+            let mut rules = SandboxRules::for_session(&SandboxInput {
+                home: Some(&home),
+                project_root: &repo,
+                workdir: &repo,
+                workspace: &repo.join(".beads"),
+                dolt_root: &paths.session_dolt_dir(name),
+                result_dir: None,
+                pool_dir: &paths.pool_dir(),
+                capacity_dir: &paths.capacity_dir(),
+                worktree: None,
+                branch: None,
+                git: None,
+                section: &AgentSection::default(),
+                agent_domains: &[],
+                bd_server: None,
+            })
+            .unwrap();
+            rules.add_deny_read_entries(None, nested_read).unwrap();
+            let capacity = paths.capacity_dir();
+            assert!(rules.read.contains(&path(&capacity)));
+            // Claude Code denies the home directory, so only a read path opens.
+            assert_eq!(rules.deny_read, vec![path(&home)]);
+            for dir in &closed {
+                let opens = |rule: &String| dir.starts_with(rule);
+                assert!(!rules.read.iter().any(opens), "{}", dir.display());
+                let denied = rules.deny_read_entries.iter().any(opens);
+                assert!(denied, "{} {nested_read}", dir.display());
+            }
+            for rule in rules.write.iter().map(Path::new) {
+                assert!(!capacity.starts_with(rule) && !rule.starts_with(&capacity));
+            }
+            if !nested_read {
+                // Codex on Linux hides each directory below a denied one.
+                let hides = |rule: &String| capacity.starts_with(rule);
+                assert!(!rules.deny_read_entries.iter().any(hides));
+            }
+        }
+    }
+
     #[test]
     fn a_helper_session_writes_its_result_dir_but_not_its_settings() {
         let paths = crate::Paths::new("/c", "/data");
@@ -1256,6 +1325,7 @@ mod tests {
                     dolt_root: &dolt,
                     result_dir,
                     pool_dir: Path::new("/data/pool"),
+                    capacity_dir: Path::new("/data/capacity"),
                     worktree: tree,
                     branch: None,
                     git: Some(&git),
@@ -1316,6 +1386,7 @@ mod tests {
                 dolt_root: &dolt,
                 result_dir: Some(&result_dir),
                 pool_dir: Path::new("/data/pool"),
+                capacity_dir: Path::new("/data/capacity"),
                 worktree: tree,
                 branch: None,
                 git: Some(&git),
@@ -1345,6 +1416,7 @@ mod tests {
                 dolt_root: Path::new("/d"),
                 result_dir: None,
                 pool_dir: Path::new("/data/pool"),
+                capacity_dir: Path::new("/data/capacity"),
                 worktree: Some(Path::new("/r/.bdm/worktrees/bdm-bug-a")),
                 branch,
                 git: Some(&git),
@@ -1496,6 +1568,7 @@ mod tests {
                 dolt_root: Path::new("/d/sessions/s/dolt"),
                 result_dir: None,
                 pool_dir: Path::new("/data/pool"),
+                capacity_dir: Path::new("/data/capacity"),
                 worktree: None,
                 branch: None,
                 git: None,
@@ -1551,6 +1624,7 @@ mod tests {
             dolt_root: Path::new("/d/sessions/s/dolt"),
             result_dir: None,
             pool_dir: Path::new("/data/pool"),
+            capacity_dir: Path::new("/data/capacity"),
             worktree: None,
             branch: None,
             git: None,
@@ -1575,6 +1649,7 @@ mod tests {
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
             result_dir: None,
             pool_dir: Path::new("/data/pool"),
+            capacity_dir: Path::new("/data/capacity"),
             worktree: None,
             branch: None,
             git: Some(&git),
@@ -1653,6 +1728,7 @@ mod tests {
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
             result_dir: None,
             pool_dir: Path::new("/data/pool"),
+            capacity_dir: Path::new("/data/capacity"),
             worktree: Some(Path::new("/home/u/repo/.bdm/worktrees/bdm-x_1")),
             git: Some(&git),
             branch: None,
@@ -1749,6 +1825,7 @@ mod tests {
             dolt_root: Path::new("/data/sessions/bdm-x_1/dolt"),
             result_dir: None,
             pool_dir: Path::new("/data/pool"),
+            capacity_dir: Path::new("/data/capacity"),
             worktree: Some(Path::new(tree)),
             git: Some(&git),
             branch: None,
@@ -1894,6 +1971,7 @@ mod tests {
             dolt_root: Path::new("/d/sessions/s/dolt"),
             result_dir: None,
             pool_dir: Path::new("/data/pool"),
+            capacity_dir: Path::new("/data/capacity"),
             worktree: Some(Path::new("/r/.bdm/worktrees/s")),
             branch: None,
             git: Some(&git),

@@ -217,7 +217,7 @@ beadmux/
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
 │   │       ├── resources.rs    # the memory, swap, CPU and disk of the machine and the past OOM kills (8.32)
-│   │       ├── capacity/       # the usage limits of the providers (8.35): the types and the snapshot (mod.rs), the files (cache.rs), the status line input of Claude Code (claude.rs) and its setting (status_line.rs), the app server of Codex (codex.rs)
+│   │       ├── capacity/       # the usage limits of the providers (8.35): the types and the snapshot (mod.rs), the files (cache.rs), the status line input of Claude Code (claude.rs) and its setting (status_line.rs), the app server of Codex (codex.rs), the snapshot with the agents that work (report.rs)
 │   │       ├── usage/          # the local usage counts of the features: the catalog (catalog.rs), the recorder (recorder.rs), the file (store.rs) (8.34)
 │   │       ├── deployments.rs  # the deployment model: Deployment, DeploymentState, Environment (8.24)
 │   │       ├── vercel.rs       # the Vercel source of the deployments: the link file, the private directory and `vercel list` (8.24)
@@ -241,7 +241,8 @@ beadmux/
 │   └── beadmux/                # the binary bdm
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, slots, heavy, usage, doctor, hook, status-line, agent-exec, run-checks; count.rs has the usage rule of each command, and usage.rs the report (8.34)
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, slots, capacity, heavy, usage, doctor, hook, status-line, agent-exec, run-checks; count.rs has the usage rule of each command, and usage.rs the report (8.34)
+│           ├── capacity.rs     # the reads and the text of the usage limits for `bdm capacity` and the Capacity window (8.35); the window is in tui/app/capacity.rs and tui/view/capacity.rs
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
 │           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
@@ -3171,8 +3172,9 @@ could otherwise widen its own sandbox.
 project root, the git top level, the common git directory, the worktree,
 the working directory, the write paths, `~/.gitconfig`, `~/.config/git`,
 `~/.cargo`, `~/.rustup`, `agent.sandbox_read`, the directory of the slot for
-heavy commands `<data>/pool` (8.31) and the `bdm` program, because each agent
-runs `bdm heavy`. The narrower path wins.
+heavy commands `<data>/pool` (8.31), the directory of the last usage limits
+`<data>/capacity` (8.35) and the `bdm` program, because each agent runs `bdm
+heavy` and can run `bdm capacity`. The narrower path wins.
 Without a home directory there are no read rules.
 
 A manual install on Linux puts `bd` in `~/.local/bin`, which the agent
@@ -7770,8 +7772,8 @@ each `null` an entry in `unavailable` with the path, a fixed `code` and a fixed
 | --- | --- |
 | `ProviderCapacity` | `checked_at`, the time of the last read. `problem`, why this read gave no sample. `sample`, the last good sample, also after a failed read. |
 | `Observed` | `observed_at`, `age_seconds`, `ordinary_usage_allowed` (Codex only) and the limits. |
-| `LimitGroup` | The `id` of the limit. Two models with the same provider and the same id share the limit. `reported_reached`: the provider said that the limit is reached. |
-| `Window` | `kind`, `state`, `used_percent`, `duration_minutes`, `resets_at`, and its own `observed_at` and `age_seconds`. |
+| `LimitGroup` | The `id` of the limit. Two models with the same provider and the same id share the limit. `reported_reached`: the provider said that the limit is reached. `exhausted`: it said so, or a window has 100 percent of use. |
+| `Window` | `kind`, `state`, `used_percent`, `remaining_percent`, `duration_minutes`, `resets_at`, and its own `observed_at` and `age_seconds`. |
 
 The length of a window gives its `kind`: `five_hour` or `seven_day`. A Codex
 window with another length has its position, `primary` or `secondary`. The
@@ -7875,9 +7877,51 @@ as no record, and the provider gives the values again.
 The files have mode 600. No file, log or error has an email, an account id, a
 credit or a text of a provider, except the id and the name of a limit.
 
-**In a sandbox.** An agent in the sandbox (8.13) cannot read `<data>`, and it
-cannot write there. `refresh` then gives an error, and `snapshot` gives
-`cache_unreadable` or `no_data`. No sandbox rule opens `<data>/capacity` yet.
+**In a sandbox.** A sandboxed agent (8.13) gets read access to `<data>/capacity`,
+and to nothing next to it: `<data>/capacity-work` has the locks and the session ids
+of Claude Code. The rule is a read path as for `<data>/pool`, so it applies to
+Claude Code and to Codex.
+
+- `Runtime::sandbox_rules` makes the two directories before each start and resume.
+  bubblewrap cannot bind a path that does not exist. On Linux, the rules of Codex
+  deny only the entries next to a read path that exist at the start.
+- In the sandbox of Claude Code on Linux, the hidden home directory is a temporary
+  file system. A program can write next to `<data>/capacity`, and the files are gone
+  after the command. Thus `check_writable` makes a test file in `<data>/capacity`
+  itself. `refresh` calls it before the probe: a probe in the sandbox has no login,
+  and its result must not hide the limits of the host.
+- `bdm` finds `<data>` from `BDM_DATA_DIR`, which each agent session has.
+
+**`Report`** (`capacity/report.rs`) is the snapshot with `workers`: the sessions that
+use a slot, for the project and for the machine, by agent definition. The numbers
+come from `Room` (8.33), and there is no second count. The limits are of an account
+and the sessions are of a machine, so nothing combines the two. `workers` is `null`
+with a reason when `bdm` cannot count.
+
+**`bdm capacity [--json] [--cached]`** prints a report. The JSON is a contract with
+other programs. [docs/capacity.md](docs/capacity.md) has its fields and codes.
+
+- Without `--cached`, the command calls `refresh` first, because nothing else asks
+  Codex while the TUI is closed. At the same time, it counts the agents.
+- Without write access, it only reads the files: no probe, no `bd` and no tmux.
+- Without a project or tmux, only `workers` is `null`. The exit code stays 0.
+
+**The Capacity window** (`%`, `Overlay::Capacity`) shows the same report.
+`capacity::view` in `crates/beadmux/src/capacity.rs` is the only function that makes
+text from a report, so the command and the window have the same words. A `Tone` only
+adds a color. While the window is open, `App::sync_capacity` sends:
+
+- `Cmd::ReadCapacity`, 5 seconds after the last result: it reads the files and counts
+  the agents. It also makes the ages and the states new.
+- `Cmd::RefreshCapacity`, 60 seconds after the last answer: it calls `refresh`. Its
+  end starts a read at once.
+
+Both run in background tasks and do not wait for each other. Without the window, no
+load runs.
+
+The system prompt of a project session (8.12) and the instructions of the coordinator
+of an implement run (8.21) name the command as a source of information. It has no
+effect on a start.
 
 **Limits.** Nobody can tell from the status line that the login changed. An older
 window can then stay until its reset. No source gives limits of one Claude model.
@@ -9484,7 +9528,7 @@ not change the panel.
 | `<data>/slots/` | The agent slots of all projects (8.33): `count.lock`, and one lock file for each start at the same time. The files are empty. | `bdm`, and each command that starts an agent. |
 | `<data>/pool/` | The slot for heavy commands of all projects (8.31): the lock files `heavy-<n>` and the limits `limits.json`. A sandboxed agent can only read them. | `bdm`, `bdm start`, `bdm heavy`, `bdm run-checks`. |
 | `<data>/usage/` | The usage counts of the operator for all projects (8.34): `usage.json`, its backup `usage.json.backup` with the days before, the lock file `usage.lock`, and `usage.json.damaged` after a damaged file. Only with `usage.enabled = true`. The mode of the directory is 700. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm`. |
-| `<data>/capacity/<provider>.json` | The last usage limits of one provider (8.35). The mode is 600. | `bdm status-line`, `bdm`. |
+| `<data>/capacity/<provider>.json` | The last usage limits of one provider (8.35). The mode is 600. A sandboxed agent can only read them. | `bdm status-line`, `bdm`. |
 | `<data>/capacity-work/` | The locks of these files, the last status line values of the Claude Code sessions, and the empty working directory of the Codex probe (8.35). | `bdm status-line`, `bdm`. |
 | `<data>/sessions/<name>/settings.json` | The Claude Code hook settings and the status line command (8.35) of one session, and the sandbox settings of a sandboxed session (8.13). | `bdm`. |
 | `<data>/sessions/<name>/plugin/` | The Claude Code plugin `bdm` of a project session, with the skill `harvest` (8.12). Each start and each resume writes the files again. | `bdm`. |

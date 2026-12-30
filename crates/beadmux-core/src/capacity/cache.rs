@@ -107,6 +107,19 @@ pub(super) fn store(paths: &Paths, provider: Provider, record: Record) -> Result
     write_private_json(&paths.capacity_file(provider.id()), &stored, false)
 }
 
+/// Fails when this process cannot store limits, for example in the sandbox of
+/// an agent. A test file is the check, because the sandbox of macOS decides at
+/// the write. In the sandbox of Claude Code on Linux, a program can make files
+/// next to this directory, and they are lost after the command. Thus the other
+/// directories tell nothing.
+pub(super) fn check_writable(paths: &Paths) -> Result<()> {
+    let dir = paths.capacity_dir();
+    create_private_dir(&dir)?;
+    tempfile::NamedTempFile::new_in(&dir)
+        .map(drop)
+        .map_err(io_err("write in", dir))
+}
+
 /// Opens the lock file of the writers of one provider.
 pub(super) fn open_lock(paths: &Paths, provider: Provider) -> Result<File> {
     let dir = paths.capacity_work_dir();

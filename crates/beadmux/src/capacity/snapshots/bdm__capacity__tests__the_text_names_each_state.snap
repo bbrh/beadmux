@@ -1,0 +1,25 @@
+---
+source: crates/beadmux/src/capacity/tests.rs
+expression: plain_text(&full())
+---
+Sampled at 2026-12-30T10:20:00Z
+
+Claude Code
+  last read 2m ago
+  limit account
+    5-hour window: RESET 10m ago, the use since then is not known
+    7-day window: current, 2m old: 41.3% used, 58.7% left, resets in 4d (2027-01-03T14:30:00Z)
+
+Codex
+  last read 3m ago, without new values: the agent program did not answer in time. The values below are from before.
+  limit codex
+    5-hour window: LIMIT REACHED, STALE, 2h5m old: 100% used, 0% left, resets in 1h40m (2026-12-30T12:00:30Z)
+    7-day window: STALE, 2h5m old: 60% used, 40% left, resets in 4d (2027-01-03T14:30:00Z)
+  limit Small model (codex_small): LIMIT REACHED (the provider said so 2h5m ago)
+    4-hour window: STALE, 2h5m old: 12% used, 88% left, reset time not known
+
+Agent sessions that work now
+  this project: 3 (2 claude, 1 starting)
+  all projects of this machine: 5 (3 claude, 1 codex, 1 starting)
+
+The limits are for the full account of each login: other projects and machines use them too. The sessions are a count, not a part of the limits.
