@@ -75,16 +75,18 @@ pub use reconcile::{
 pub use recover::Settled;
 pub use run::{
     Attempt, AttemptCheck, AttemptKind, AttemptPhase, BRIEF_FILE, BeadEntry, BeadState,
-    CheckOutcome, DecisionRef, Escalation, NewRun, PROPOSAL_FILE, RUN_VERSION, RunAgent, RunLimits,
-    RunMode, RunRecord, RunScope, RunState, RunStore, SessionIdentity, StepLock, is_valid_run_id,
+    BranchRelease, CheckOutcome, DecisionRef, Escalation, NewRun, PROPOSAL_FILE, RUN_VERSION,
+    RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunState, RunStore, SessionIdentity,
+    StepLock, is_valid_run_id,
 };
 
 pub use select::{
-    AREA_PREFIX, Held, HoldReason, ManualBlocker, ManualBlockers, Prerequisite, SelectInput,
-    Selection, Start, UnmergedBranch, UnmergedWork, manual_blockers, scope_beads, select,
+    AREA_PREFIX, Held, HoldReason, HostMerge, ManualBlocker, ManualBlockers, Prerequisite,
+    SelectInput, Selection, Start, UnmergedBranch, UnmergedWork, manual_blockers, scope_beads,
+    select,
 };
 pub use start_point::{
-    StartPoint, StartPointError, all_unknown, check_adopted_start, check_worker_start,
+    HostMerges, StartPoint, StartPointError, all_unknown, check_adopted_start, check_worker_start,
     prepare_start_point, unmerged_branches,
 };
 
@@ -474,6 +476,17 @@ pub enum DelegateError {
         /// The bead id.
         bead: String,
     },
+    /// The branch of a manual bead does not exist, so it holds no bead.
+    #[error("the repository has no branch {branch}, so the bead {bead} holds no other bead")]
+    NothingToRelease {
+        /// The bead id.
+        bead: String,
+        /// The branch.
+        branch: String,
+    },
+    /// `bdm` cannot read the head of a branch.
+    #[error("bdm cannot read the branch {0}. The log has the error of git")]
+    UnreadableBranch(String),
     /// The state of the bead in the run does not permit the step.
     #[error("cannot {step} the bead {bead}: its state in the delegated run is {}", state.as_str())]
     WrongState {

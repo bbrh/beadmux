@@ -4771,7 +4771,7 @@ The fields of `RunRecord`:
 A `BeadEntry` has `state` (`running`, `verified`, `failed`, `escalated` or
 `manual`), `attempts`, `session`, `sessions`, `history`, `worktree`,
 `branch`, `commit`, `note`, `updated_at` and, after `Steps::release`,
-`released_at`.
+`released` (`commit` and `at`).
 
 **The session identity.** A session name is free again after a removal
 (8.20), so a name does not identify a session. `SessionIdentity` has the
@@ -5037,8 +5037,8 @@ its `HoldReason`:
 5. A blocker of the bead is not closed.
 6. The run worked on a blocker and did not verify it. A worker closes its
    bead itself, so a closed blocker is not sufficient.
-7. The operator took a blocker over and did not release it, and its branch has
-   commits that the worker would not get (`unmerged`).
+7. The operator took a blocker over, and its branch has commits that the worker
+   would not get (`unmerged`).
 8. `bd ready` does not list the bead. `bd` decides the readiness.
 9. The bead had `max_attempts` attempts.
 10. The run is a plan run, is paused or is ended.
@@ -5048,11 +5048,19 @@ its `HoldReason`:
 
 `select` does no I/O. For rule 7, `manual_blockers` gives the beads that only a
 manual blocker can hold, and `WorkerHost::unmerged` examines the branches
-(`unmerged_branches`). It counts the commits that are not in the base of the
-worker, not in the commit of a verified blocker, and not in the head of a merged
-pull request (`Runtime::merged_heads`). `gh` runs only when git finds commits. An
-error holds the bead. The hold comes before the claim: a hold of the start point
-would make the bead `escalated`.
+(`unmerged_branches`):
+
+- No branch, or a branch at the released head: no hold.
+- It counts the commits that are not in the base of the worker and not in the
+  commit of a verified blocker. 0: no hold.
+- Else it asks `gh` for the merged pull requests from this branch with exactly
+  this head (`merged::merge_commits`, `HostMerges`). The hold ends only when the
+  base has the merge commit, because the worker starts at the local base
+  (`HostMerge::NotInBase`). `MergeCommits` keeps an answer for one minute.
+- An error of git or of `gh` holds, and the text gives the reason.
+
+The hold comes before the claim. A hold of the start point would make the bead
+`escalated`.
 
 The beads start in the order of their priority, then of their id. A
 plan run, a paused run and an ended run give an error, and nothing starts.
@@ -5352,9 +5360,9 @@ current coordinator looks like the current coordinator.
   touch it again: no step and no recovery action changes the entry. The
   session, the worktree and the claim stay. In a deliver run, only the operator
   gives the bead back (see "The fixes").
-- `Steps::release` writes `released_at` in the entry of a manual bead of an
-  implement run. Its branch then holds no dependent bead (rule 7). Only the
-  operator can do this.
+- `Steps::release` writes the present branch head in the entry of a manual bead of
+  an implement run (`BranchRelease`). This head then holds no dependent bead
+  (rule 7), but a later commit does. Only the operator can do this.
 - `handoff` gives the state `handed_off`. It stops no session, removes no
   worktree and releases no claim. The handoff itself makes no push, no pull
   request and no merge.

@@ -1329,32 +1329,44 @@ To continue by hand:
 The run did not verify your work, so a dependent worker does not start from your
 branch. Thus, after you close the bead, `bdm` compares its branch with the base
 branch of the dependent bead. When the branch has commits that are not there, the
-dependent bead stays free and has the hold reason `unmerged`. The status shows the
-branch and the number of commits. The hold ends when one of these is true:
+dependent bead has the hold reason `unmerged`. The other beads of the run continue.
 
-- The commits are in the local base branch, for example after a merge and a pull.
-- `gh` reports a pull request into the base branch as merged, and its head has
-  the commits. This also finds a squash merge and a rebase merge. `bdm` asks `gh`
-  only when git finds commits, and not with `ui.pull_requests = "off"`.
-- The branch does not exist, or it has no commits of its own.
-- You release the bead:
+The hold comes before the claim: the bead stays free, uses no attempt and does not
+become `escalated`. `bdm delegate status` and the Delegate window show the blocker,
+its branch, the number of commits and what you can do.
+
+| The branch of the closed manual bead | The dependent bead |
+| --- | --- |
+| Does not exist, for example because you removed it after a merge | Starts |
+| Has no commits of its own. Changes that are not committed do not count | Starts |
+| Has commits that are not in the base branch | Holds |
+| Its commits are in the base branch: a fast-forward or a merge commit | Starts |
+| A squash merge or a rebase merge of its pull request, and the local base branch has the merge | Starts |
+| Its pull request is merged on the git host, but the local base branch does not have the merge | Holds. Update the local base branch, for example with `git pull` |
+| Got a commit after the head that was merged or released | Holds |
+| A squash merge without a pull request | Holds until you release the branch |
+
+- **`gh`.** `bdm` asks `gh` only when git finds commits that are not in the base
+  branch, and at most once a minute for one branch head. Without `gh`, with an error
+  of `gh` or with `ui.pull_requests = "off"`, the hold stays, and its text gives the
+  reason.
+- **What `bdm` does not see.** It examines only the session branch of the bead. It
+  does not see work on another branch or on a branch that you removed.
+- **An error.** When `bdm` cannot read the base branch, the hold stays and shows the
+  reason.
+- **Two blockers.** When the bead also has a verified blocker whose commit is not in
+  the base branch, its worktree starts at that commit. It then does not have the
+  commits that came into the base branch later.
+
+To start the bead without the commits, release the branch:
 
 ```sh
 bdm delegate release app-32
 ```
 
-The release is necessary, for example, after a local squash merge, or when the
-dependent bead does not need your commits. It stays in the run record, also for
-later commits on the branch. Only you can release a bead, not the coordinator. The
-bead stays `manual`.
-
-- **Pull after a merge on the git host.** A merged pull request ends the hold, also
-  when your local base branch does not have the merge. The worktree starts at the
-  local base branch. Thus pull first, or the worker does not have your commits.
-- `bdm` does not see changes that are not committed, and it does not see work on a
-  branch that you removed or on another branch than the session branch.
-- When `bdm` cannot read the branch or the base branch, the hold stays and shows the
-  reason.
+Only you can run this command, as for the takeover. The run record keeps the
+present head of the branch. A later commit on the branch holds again. The bead stays
+`manual`.
 
 **A takeover or a handoff.** Take a bead over before the end of the run when the
 other beads must continue in the run. End the run when you want all beads. After

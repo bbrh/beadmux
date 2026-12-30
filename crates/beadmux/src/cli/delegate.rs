@@ -385,9 +385,9 @@ pub enum DelegateCommand {
         /// The bead id.
         bead: String,
     },
-    /// Release a bead that you took over. The beads that depend on it do not
-    /// wait for its branch any more. Their worktrees start without the commits
-    /// that are not in the base branch.
+    /// Release the branch of a bead that you took over. The beads that depend
+    /// on it do not wait for the present commits of the branch, and their
+    /// worktrees start without them. A later commit on the branch holds again.
     Release {
         /// The bead id of the bead that you took over.
         bead: String,
@@ -632,9 +632,10 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             recover(&delegation, RecoveryRequest::Settle(bead), None, yes).await
         }
         DelegateCommand::Release { bead } => {
-            delegation.release(&bead).await?;
+            let commit = delegation.release(&bead).await?.commit;
             println!(
-                "The bead {bead} is released. Its branch does not hold the beads that depend on it."
+                "The branch of the bead {bead} is released at the commit {commit}. It does not \
+                 hold the beads that depend on it until it gets a new commit."
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -1509,7 +1510,7 @@ fn dispatch_text(report: &DispatchReport) -> String {
     if !report.held.is_empty() {
         text.push_str("These beads do not start now:\n");
         for held in &report.held {
-            let reason = one_line(&held.reason.to_string(), REASON_CHARS);
+            let reason = one_line(&held.reason.to_string(), 3 * REASON_CHARS);
             text.push_str(&format!("  {}: {reason}\n", held.bead));
         }
     }

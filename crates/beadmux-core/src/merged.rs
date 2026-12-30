@@ -21,8 +21,10 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use crate::config::PrScope;
+use crate::delegate::HostMerges;
 use crate::pr_list::is_unavailable;
 use crate::pull_request::{Call, Program, PullRequestError, Runner};
+use crate::runtime::Runtime;
 use crate::worktree::{self, REMOTE, STATE_TIMEOUT, StateCheck, is_commit_id};
 
 /// The most merged pull requests that [`merged_heads`] reads.
@@ -88,6 +90,103 @@ pub async fn merged_heads<R: Runner>(
         .map(|head| head.head_ref_oid)
         .filter(|oid| is_commit_id(oid))
         .collect())
+}
+
+/// The merge commits of the merged pull requests from the branch `branch` whose
+/// head is exactly `head`, a full commit id. The base branch does not matter:
+/// the caller looks for the merge commit in its own base.
+pub async fn merge_commits<R: Runner>(
+    runner: &R,
+    dir: &Path,
+    branch: &str,
+    head: &str,
+) -> Result<Vec<String>, PullRequestError> {
+    #[derive(Deserialize)]
+    struct Commit {
+        oid: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Pull {
+        head_ref_oid: String,
+        #[serde(default)]
+        merge_commit: Option<Commit>,
+    }
+    let limit = MERGED_LIMIT.to_string();
+    // One element, so a branch that starts with `-` stays a value.
+    let branch = format!("--head={branch}");
+    let fields = "headRefOid,mergeCommit";
+    let args = [
+        "pr", "list", "--state", "merged", &branch, "--limit", &limit, "--json", fields,
+    ];
+    let call = Call {
+        timeout: STATE_TIMEOUT,
+        ..Call::new(Program::Gh, dir, &args)
+    };
+    let finished = runner.run(&call).await?;
+    if !finished.success {
+        return Err(call.failed(&finished));
+    }
+    let pulls: Vec<Pull> = serde_json::from_str(finished.stdout.trim())
+        .map_err(|err| call.unexpected(format!("invalid JSON: {err}")))?;
+    let mut merges = Vec::new();
+    for pull in pulls.into_iter().filter(|pull| pull.head_ref_oid == head) {
+        match pull.merge_commit {
+            Some(merge) if is_commit_id(&merge.oid) => merges.push(merge.oid),
+            _ => {
+                return Err(call.unexpected("a merged pull request has no merge commit".to_owned()));
+            }
+        }
+    }
+    Ok(merges)
+}
+
+/// The results of [`merge_commits`] for each branch and head. The status of a
+/// run asks again and again, so a result stays for [`MERGED_INTERVAL`].
+#[derive(Debug, Default)]
+pub(crate) struct MergeCommits {
+    last: tokio::sync::Mutex<HashMap<(String, String), (Instant, HostAnswer)>>,
+}
+
+type HostAnswer = Result<Vec<String>, String>;
+
+impl MergeCommits {
+    /// The result for the head `head` of `branch`. [`PrScope::Off`] runs no
+    /// `gh`, and is an error: the git host gives no answer.
+    pub(crate) async fn get<R: Runner>(
+        &self,
+        runner: &R,
+        dir: &Path,
+        scope: PrScope,
+        (branch, head): (&str, &str),
+        now: Instant,
+    ) -> HostAnswer {
+        if scope == PrScope::Off {
+            return Err("the setting ui.pull_requests is off".to_owned());
+        }
+        // The lock stays during the call, so a second caller waits for the
+        // result.
+        let mut last = self.last.lock().await;
+        last.retain(|_, (at, _)| now.saturating_duration_since(*at) < MERGED_INTERVAL);
+        let key = (branch.to_owned(), head.to_owned());
+        if let Some((_, answer)) = last.get(&key) {
+            return answer.clone();
+        }
+        let answer = merge_commits(runner, dir, branch, head).await;
+        let answer = answer.map_err(|err| err.to_string());
+        last.insert(key, (now, answer.clone()));
+        answer
+    }
+}
+
+/// `None`: `bdm` has no agent runtime, and so no `gh`.
+impl HostMerges for Option<&Runtime> {
+    async fn merge_commits(&self, branch: &str, head: &str) -> HostAnswer {
+        match self {
+            Some(runtime) => runtime.merge_commits(branch, head).await,
+            None => Err("the agent runtime is not available".to_owned()),
+        }
+    }
 }
 
 /// The branch on the git host of the base revision `base`: without
@@ -364,6 +463,50 @@ mod tests {
         assert_eq!(cache.get(&fake, dir, "main", next).await, merged(&[B]));
         assert_eq!(cache.get(&fake, dir, "release", next).await, other);
         assert_eq!(fake.lines().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn only_a_merged_pull_request_of_the_exact_head_gives_its_merge_commit() {
+        let merge = "3".repeat(40);
+        let text = format!(
+            r#"[{{"headRefOid":"{A}","mergeCommit":{{"oid":"{merge}"}}}},
+                {{"headRefOid":"{B}","mergeCommit":null}}]"#
+        );
+        let answers = [(true, text.as_str()), (true, &text), (true, &text)];
+        let fake = Fake::new(&answers);
+        let dir = Path::new("/repo");
+        let found = merge_commits(&fake, dir, "bead/x-1", A).await.unwrap();
+        assert_eq!(found, [merge]);
+        assert_eq!(
+            fake.lines(),
+            ["gh pr list --state merged --head=bead/x-1 --limit 100 --json headRefOid,mergeCommit"]
+        );
+        let other = "4".repeat(40);
+        let found = merge_commits(&fake, dir, "bead/x-1", &other).await.unwrap();
+        assert!(found.is_empty());
+        // Without a merge commit, bdm cannot examine the base.
+        let err = merge_commits(&fake, dir, "bead/x-1", B).await.unwrap_err();
+        assert!(err.to_string().contains("no merge commit"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_merge_of_a_head_is_read_once_in_the_interval() {
+        let fake = Fake::new(&[(false, "HTTP 502: Bad Gateway"), (true, "[]"), (true, "[]")]);
+        let (cache, dir, start) = (MergeCommits::default(), Path::new("/repo"), Instant::now());
+        let get = |scope, head, now| cache.get(&fake, dir, scope, ("bead/x-1", head), now);
+        let off = get(PrScope::Off, A, start).await.unwrap_err();
+        assert!(off.contains("ui.pull_requests"), "{off}");
+        assert!(fake.lines().is_empty());
+        for _ in 0..2 {
+            let err = get(PrScope::Mine, A, start).await.unwrap_err();
+            assert!(err.contains("502"), "{err}");
+        }
+        assert_eq!(fake.lines().len(), 1);
+        // Another head and a later time ask again.
+        assert_eq!(get(PrScope::Mine, B, start).await, Ok(Vec::new()));
+        let later = start + MERGED_INTERVAL;
+        assert_eq!(get(PrScope::Mine, A, later).await, Ok(Vec::new()));
+        assert_eq!(fake.lines().len(), 3);
     }
 
     /// A `gh` that writes its arguments to `gh.log` and gives the merged

@@ -8,9 +8,12 @@ use std::fmt::Write as _;
 
 use super::dispatch::{RunStatus, WorkerStatus};
 use super::run::{BeadState, RunAgent, RunMode, RunRecord, RunState};
+use super::select::HoldReason;
 
 /// The longest note that the report shows, in characters.
 const NOTE_CHARS: usize = 300;
+/// The most characters of a hold reason. It can name some branches.
+const HELD_CHARS: usize = 900;
 
 /// The report of the run of `status` as text.
 pub fn report(status: &RunStatus) -> String {
@@ -166,17 +169,21 @@ fn implement_part(text: &mut String, status: &RunStatus) {
         let ids: Vec<&str> = selection.starts.iter().map(|s| s.bead.as_str()).collect();
         let _ = writeln!(text, "\nA dispatch can start now: {}", ids.join(", "));
     }
-    // The beads with an entry are in the list above.
+    // The beads with an entry are in the list above. But their entry does not
+    // show an unmerged blocker, for example after a launch that failed.
     let waiting: Vec<_> = selection
         .held
         .iter()
-        .filter(|held| !run.beads.contains_key(&held.bead))
+        .filter(|held| {
+            !run.beads.contains_key(&held.bead)
+                || matches!(held.reason, HoldReason::Unmerged { .. })
+        })
         .collect();
     if !waiting.is_empty() {
         let _ = writeln!(text, "\nBeads that do not start now: {}", waiting.len());
         // An assignee and an area come from `bd`.
         for held in waiting {
-            let reason = one_line(&held.reason.to_string(), NOTE_CHARS);
+            let reason = one_line(&held.reason.to_string(), HELD_CHARS);
             let _ = writeln!(text, "  {}: {reason}", held.bead);
         }
     }

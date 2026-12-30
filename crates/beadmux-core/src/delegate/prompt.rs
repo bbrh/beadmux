@@ -494,7 +494,7 @@ Limits: {workers} workers at the same time, {attempts} attempts for each bead.
 - When two blockers of a bead are on separate branches, bdm holds the bead.
   The operator must integrate the branches first.
 - When the operator took a blocker over, its dependent bead has the hold reason `unmerged` until
-  the branch of the blocker is in the base branch or the operator releases the blocker.
+  the base branch has the commits of the blocker or the operator releases its branch.
   Tell the operator. You cannot run `bdm delegate release`.
 - A worker starts only at a commit that the run knows. When the branch of a bead has
   other commits before the start, bdm gives the bead to the operator.

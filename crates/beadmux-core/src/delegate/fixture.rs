@@ -33,8 +33,8 @@ use super::run::{
 };
 use super::select::{ManualBlockers, Prerequisite, UnmergedBranch};
 use super::start_point::{
-    StartPoint, StartPointError, check_adopted_start, check_worker_start, prepare_start_point,
-    unmerged_branches,
+    HostMerges, StartPoint, StartPointError, check_adopted_start, check_worker_start,
+    prepare_start_point, unmerged_branches,
 };
 use crate::session::model::{AgentStatus, Worktree};
 use crate::worktree::{self, StateCheck};
@@ -279,8 +279,9 @@ pub struct Host {
     pub exits_at_once: Mutex<bool>,
     /// An error makes each check of an adoption fail.
     pub adoption: Mutex<HostResult<()>>,
-    /// The heads of the merged pull requests on the git host.
-    pub merged: Mutex<Vec<String>>,
+    /// The merged pull requests on the git host: the head and the merge
+    /// commit. An error makes each question fail.
+    pub merged: Mutex<HostResult<Vec<(String, String)>>>,
 }
 
 impl Host {
@@ -296,7 +297,7 @@ impl Host {
             fail_start: Mutex::default(),
             exits_at_once: Mutex::default(),
             adoption: Mutex::new(Ok(())),
-            merged: Mutex::default(),
+            merged: Mutex::new(Ok(Vec::new())),
         }
     }
 
@@ -416,6 +417,14 @@ impl Host {
     }
 }
 
+impl HostMerges for Host {
+    async fn merge_commits(&self, _: &str, head: &str) -> HostResult<Vec<String>> {
+        let merged = self.merged.lock().unwrap().clone()?;
+        let of_head = merged.into_iter().filter(|(found, _)| found == head);
+        Ok(of_head.map(|(_, merge)| merge).collect())
+    }
+}
+
 impl WorkerHost for Host {
     fn now(&self) -> DateTime<Utc> {
         self.machine.now()
@@ -440,8 +449,7 @@ impl WorkerHost for Host {
     }
 
     async fn unmerged(&self, manual: &ManualBlockers) -> Vec<UnmergedBranch> {
-        let merged = async { self.merged.lock().unwrap().clone() };
-        unmerged_branches(&self.repo, manual, None, merged).await
+        unmerged_branches(&self.repo, manual, None, self).await
     }
 
     async fn launch(&self, request: WorkerRequest<'_>) -> HostResult<Launched> {

@@ -22,7 +22,10 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::select::{ManualBlockers, Prerequisite, UnmergedBranch, UnmergedWork};
+use super::handoff::one_line;
+use super::select::{
+    HostMerge, ManualBlocker, ManualBlockers, Prerequisite, UnmergedBranch, UnmergedWork,
+};
 use crate::error::CoreError;
 use crate::merged::host_branch;
 use crate::worktree::{
@@ -184,40 +187,41 @@ pub async fn prepare_start_point(
     })
 }
 
+/// Asks the git host for the merge of a branch.
+pub trait HostMerges: Sync {
+    /// The merge commits of the merged pull requests from the branch `branch`
+    /// with exactly the head commit `head`. Empty: no such pull request.
+    /// `Err` gives the reason why the git host gives no answer.
+    fn merge_commits(
+        &self,
+        branch: &str,
+        head: &str,
+    ) -> impl Future<Output = Result<Vec<String>, String>> + Send;
+}
+
 /// The branches of `manual` with commits that the worker of the bead would
 /// not get. `base_branch` is the base branch of that worker ([`base_of`]).
 ///
-/// - A branch that does not exist has no work that `bdm` can see.
+/// - A branch that does not exist holds nothing, and a branch at the head that
+///   the operator released holds nothing.
 /// - A commit in the base or in the commit of a verified blocker is not
 ///   missing.
-/// - A commit in the history of a head that `merged` gives is merged work: the
-///   heads of the merged pull requests ([`crate::merged`]). `merged` runs only
-///   when git finds commits, because it can call the git host.
-/// - An error gives [`UnmergedWork::Unknown`].
+/// - A merged pull request of the branch head ends the hold, also after a squash
+///   merge, but only when the base has the merge commit. `host` gets a question
+///   only when git finds commits.
+/// - An error holds ([`UnmergedWork::Unknown`], [`HostMerge::Unknown`]).
 pub async fn unmerged_branches(
     project_root: &Path,
     manual: &ManualBlockers,
     base_branch: Option<&str>,
-    merged: impl Future<Output = Vec<String>>,
+    host: &impl HostMerges,
 ) -> Vec<UnmergedBranch> {
-    let base = match base_of(project_root, base_branch).await {
-        Ok(base) => base,
-        Err(error) => return all_unknown(manual, &error.to_string()),
-    };
-    let mut known = vec![base.revision.clone()];
-    let verified: Vec<String> = manual.after.iter().map(|b| b.commit.clone()).collect();
-    match present_heads(project_root, &verified).await {
-        Ok(commits) => known.extend(commits),
-        Err(error) => return all_unknown(manual, &error.to_string()),
-    }
     let mut found = Vec::new();
     for blocker in &manual.blockers {
-        let work = match missing_commits(project_root, &blocker.branch, &known).await {
-            Ok(0) => continue,
-            Ok(count) => UnmergedWork::Commits {
-                count,
-                base: base.text.clone(),
-            },
+        let work = unmerged_work(project_root, blocker, &manual.after, base_branch, host).await;
+        let work = match work {
+            Ok(None) => continue,
+            Ok(Some(work)) => work,
             Err(error) => UnmergedWork::Unknown(error.to_string()),
         };
         found.push(UnmergedBranch {
@@ -225,51 +229,70 @@ pub async fn unmerged_branches(
             work,
         });
     }
-    let has_commits = |found: &UnmergedBranch| matches!(found.work, UnmergedWork::Commits { .. });
-    if !found.iter().any(has_commits) {
-        return found;
-    }
-    match present_heads(project_root, &merged.await).await {
-        Ok(heads) if heads.is_empty() => return found,
-        Ok(heads) => known.extend(heads),
-        Err(error) => {
-            tracing::warn!(%error, "the hold does not use the merged pull requests");
-            return found;
-        }
-    }
-    let mut left = Vec::new();
-    for mut branch in found {
-        if let UnmergedWork::Commits { count, .. } = &mut branch.work {
-            match missing_commits(project_root, &branch.blocker.branch, &known).await {
-                Ok(0) => continue,
-                Ok(now) => *count = now,
-                Err(error) => branch.work = UnmergedWork::Unknown(error.to_string()),
-            }
-        }
-        left.push(branch);
-    }
-    left
+    found
 }
+
+/// The work of one blocker for [`unmerged_branches`]. `None`: no hold.
+async fn unmerged_work(
+    project_root: &Path,
+    blocker: &ManualBlocker,
+    after: &[Prerequisite],
+    base_branch: Option<&str>,
+    host: &impl HostMerges,
+) -> Result<Option<UnmergedWork>, StartPointError> {
+    let Some(head) = branch_head(project_root, &blocker.branch).await? else {
+        return Ok(None);
+    };
+    if blocker.released.as_deref() == Some(head.as_str()) {
+        return Ok(None);
+    }
+    let base = base_of(project_root, base_branch).await?;
+    let verified: Vec<String> = after.iter().map(|b| b.commit.clone()).collect();
+    let mut known = present_heads(project_root, &verified).await?;
+    known.push(base.revision.clone());
+    let count = missing_commits(project_root, &head, &known).await?;
+    if count == 0 {
+        return Ok(None);
+    }
+    let host = match host.merge_commits(&blocker.branch, &head).await {
+        Ok(merges) if merges.is_empty() => HostMerge::NotMerged,
+        Ok(merges) => {
+            // The local repository possibly does not have the merge commit.
+            for merge in present_heads(project_root, &merges).await? {
+                if is_ancestor(project_root, &merge, &base.revision).await? {
+                    return Ok(None);
+                }
+            }
+            HostMerge::NotInBase
+        }
+        Err(reason) => HostMerge::Unknown(one_line(&reason, HOST_REASON_CHARS)),
+    };
+    Ok(Some(UnmergedWork::Commits {
+        count,
+        base: base.text,
+        host,
+    }))
+}
+
+/// The most characters of an error of the git host in a hold reason.
+const HOST_REASON_CHARS: usize = 200;
 
 /// Each blocker of `manual` with the reason why `bdm` cannot examine it.
 pub fn all_unknown(manual: &ManualBlockers, reason: &str) -> Vec<UnmergedBranch> {
-    let unknown = |blocker: &super::select::ManualBlocker| UnmergedBranch {
+    let unknown = |blocker: &ManualBlocker| UnmergedBranch {
         blocker: blocker.clone(),
         work: UnmergedWork::Unknown(reason.to_owned()),
     };
     manual.blockers.iter().map(unknown).collect()
 }
 
-/// The number of commits of the local branch `branch` that no revision of
-/// `known` has. 0 without the branch.
+/// The number of commits in the history of `head` that no revision of `known`
+/// has.
 async fn missing_commits(
     project_root: &Path,
-    branch: &str,
+    head: &str,
     known: &[String],
 ) -> Result<u32, CoreError> {
-    let Some(head) = branch_head(project_root, branch).await? else {
-        return Ok(0);
-    };
     let mut args: Vec<OsString> = vec!["rev-list".into(), "--count".into(), head.into()];
     args.extend(known.iter().map(|revision| format!("^{revision}").into()));
     args.push("--".into());
@@ -427,7 +450,6 @@ async fn branch_head(project_root: &Path, branch: &str) -> Result<Option<String>
 mod tests {
     use std::path::PathBuf;
 
-    use super::super::select::ManualBlocker;
     use super::*;
 
     fn git(dir: &Path, args: &[&str]) -> String {
@@ -766,41 +788,59 @@ mod tests {
         assert!(text.contains("the base branch develop"), "{text}");
     }
 
+    /// A git host that gets no question.
+    struct NoHost;
+
+    impl HostMerges for NoHost {
+        async fn merge_commits(&self, branch: &str, _: &str) -> Result<Vec<String>, String> {
+            panic!("a question about {branch}")
+        }
+    }
+
+    /// A git host without `gh`.
+    struct WithoutGh;
+
+    impl HostMerges for WithoutGh {
+        async fn merge_commits(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
+            Err("gh is not installed".to_owned())
+        }
+    }
+
     #[tokio::test]
     async fn a_manual_branch_counts_only_the_commits_that_the_worker_would_miss() {
         let (_dir, root) = repo();
         let first = work(&root, "bead/x.1", "main", "a.txt");
         work(&root, "bead/x.2", "bead/x.1", "b.txt");
-        let none = || async { panic!("no call of the git host") };
         let mut manual = ManualBlockers {
             bead: "x.3".to_owned(),
             blockers: vec![ManualBlocker {
                 bead: "x.2".to_owned(),
                 branch: "bead/x.1".to_owned(),
+                released: None,
             }],
             after: vec![blocker("x.1", &first)],
         };
         // The start point has the commit of the verified blocker.
-        assert_eq!(unmerged_branches(&root, &manual, None, none()).await, []);
+        assert_eq!(unmerged_branches(&root, &manual, None, &NoHost).await, []);
         manual.blockers[0].branch = "bead/x.2".to_owned();
-        let count = |found: &[UnmergedBranch]| match &found[0].work {
-            UnmergedWork::Commits { count, .. } => *count,
-            other => panic!("{other:?}"),
+        let found = unmerged_branches(&root, &manual, None, &WithoutGh).await;
+        let work = UnmergedWork::Commits {
+            count: 1,
+            base: "HEAD of the project root".to_owned(),
+            host: HostMerge::Unknown("gh is not installed".to_owned()),
         };
-        let merged = async { Vec::new() };
-        let found = unmerged_branches(&root, &manual, None, merged).await;
-        assert_eq!(count(&found), 1);
-        manual.after.clear();
-        let merged = async { vec![first] };
-        let found = unmerged_branches(&root, &manual, None, merged).await;
-        assert_eq!(count(&found), 1);
+        assert_eq!(found[0].work, work);
 
         // The base of the worker decides, and an error holds.
         git(&root, &["branch", "develop", "bead/x.2"]);
-        let found = unmerged_branches(&root, &manual, Some("develop"), none()).await;
+        let found = unmerged_branches(&root, &manual, Some("develop"), &NoHost).await;
         assert_eq!(found, []);
-        let found = unmerged_branches(&root, &manual, Some("nope"), none()).await;
+        let found = unmerged_branches(&root, &manual, Some("nope"), &NoHost).await;
         assert!(matches!(found[0].work, UnmergedWork::Unknown(_)));
         assert!(found[0].to_string().contains("nope"), "{}", found[0]);
+        // A branch that does not exist holds nothing.
+        manual.blockers[0].branch = "bead/x.9".to_owned();
+        let found = unmerged_branches(&root, &manual, Some("nope"), &NoHost).await;
+        assert_eq!(found, []);
     }
 }
