@@ -122,6 +122,7 @@ fn rule(command: &Command) -> Rule {
         },
         Command::Slots { .. } => Success(&[Feature::MachineSlots]),
         Command::Resources { .. } => Success(&[Feature::MachineResources]),
+        Command::Beads { .. } => Success(&[Feature::BeadCounts]),
         // A save after a reset would measure the day again.
         Command::Usage(_)
         | Command::PullRoot { .. }

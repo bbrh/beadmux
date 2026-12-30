@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use beadmux_bridge::config::{Machine, Target, load};
 use beadmux_bridge::tools::HostTools;
-use beadmux_bridge::transport::{StatusError, StatusLimits, Transport};
+use beadmux_bridge::transport::{StatusError, StatusLimits, StatusReply, Transport};
 use beadmux_testutil::write_executable;
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
@@ -124,6 +124,7 @@ impl World {
         path
     }
 
+    /// The output of `bdm ls --json`.
     pub async fn status(&self, kind: &str, directory: &str) -> Result<String, StatusError> {
         self.status_in(kind, directory, Duration::from_secs(60))
             .await
@@ -135,14 +136,23 @@ impl World {
         directory: &str,
         timeout: Duration,
     ) -> Result<String, StatusError> {
+        self.reply_in(kind, directory, timeout)
+            .await
+            .map(|reply| String::from_utf8(reply.agents).expect("UTF-8"))
+    }
+
+    /// The agents and the bead counts.
+    pub async fn reply_in(
+        &self,
+        kind: &str,
+        directory: &str,
+        timeout: Duration,
+    ) -> Result<StatusReply, StatusError> {
         let limits = StatusLimits {
             timeout,
             max_output: 4096,
         };
-        self.tools()
-            .status(&target(kind, directory), limits)
-            .await
-            .map(|out| String::from_utf8(out).expect("UTF-8"))
+        self.tools().status(&target(kind, directory), limits).await
     }
 }
 

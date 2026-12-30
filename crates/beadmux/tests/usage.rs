@@ -239,6 +239,7 @@ fn a_command_at_a_terminal_counts_after_its_success_and_the_counts_stay() {
     let fx = Fixture::new(true);
     fx.counts(&["resources"], "", &["machine.resources"]);
     fx.counts(&["resources", "--json"], "", &["machine.resources"]);
+    fx.counts(&["beads"], "", &["bead.counts"]);
     fx.counts(&["ls"], "", &["session.list"]);
     fx.counts(&["slots"], "", &["machine.slots"]);
     fx.counts(&["history", "status"], "", &["history.status"]);
@@ -403,6 +404,7 @@ fn a_program_an_agent_and_a_probe_never_count_and_make_no_file() {
     let fx = Fixture::new(true);
     for args in [
         &["ls", "--json"][..],
+        &["beads", "--json"],
         &["resources"],
         &["heavy", "--", "true"],
     ] {

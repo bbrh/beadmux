@@ -32,6 +32,10 @@ const FIND_BDM: &str = r#"command -v bdm >/dev/null 2>&1 || PATH=$PATH:$HOME/.lo
 const REPORT: &str =
     r#"c=$?; [ $c -eq 0 ] && exit 0; [ $c -le 20 ] && exit $((100 + c)); exit 100"#;
 
+/// Between the agents and the bead counts in the output of a status request:
+/// `RS`, which no JSON text contains. It tells that the agents are complete.
+pub(crate) const SEPARATOR: u8 = 0x1e;
+
 const NO_DIRECTORY: i32 = 97;
 const NO_BDM: i32 = 98;
 const BDM_FAILED: i32 = 100;
@@ -40,7 +44,7 @@ const BDM_FAILED_MAX: i32 = 120;
 /// The operations in the guest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Operation {
-    /// The agents of the project in the directory.
+    /// The agents of the project in the directory, then its bead counts.
     Status,
     /// The resources of the machine, once for each directory.
     Resources,
@@ -73,7 +77,9 @@ pub(crate) fn command(operation: Operation, directories: &[GuestDirectory]) -> [
     let (redirect, script) = match operation {
         Operation::Status => (
             " 3>&1 1>&2",
-            format!("{enter}{FIND_BDM}bdm ls --json 1>&3 3>&-; {REPORT}"),
+            format!(
+                r#"{enter}{FIND_BDM}bdm ls --json 1>&3 3>&- || {{ {REPORT}; }}; printf '\036' >&3; bdm beads --json 1>&3 3>&-; {REPORT}"#
+            ),
         ),
         Operation::Resources => (
             " 3>&1 1>&2",

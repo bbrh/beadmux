@@ -13,7 +13,7 @@ use ratatui::widgets::{Block, BorderType, Widget};
 
 use super::Selector;
 use crate::overview::{CheckError, CheckState, Condition, MachineRow, Overview, Reading, Row};
-use crate::summary::{AgentCounts, Agents};
+use crate::summary::{AgentCounts, Agents, BeadCounts};
 use crate::transport::StatusError;
 
 const ACCENT: Color = Color::Indexed(172);
@@ -50,6 +50,8 @@ const AGENTS: usize = 30;
 /// The text of a target or a machine without a good check for some time.
 const SLOW: &str = "slow";
 const UNRESPONSIVE: &str = "unresponsive";
+/// The width of BEADS with `last: ○12 ◐17 ⊘7`.
+const BEADS: usize = 17;
 /// The width of `DISK FREE` and of `1023.9 GiB`.
 const DISK: usize = 10;
 /// A directory with less space shows only below the list.
@@ -185,6 +187,7 @@ struct Columns {
     name: usize,
     root: usize,
     workers: usize,
+    beads: usize,
     disk: usize,
     directory: usize,
 }
@@ -226,6 +229,7 @@ impl Columns {
             name,
             root,
             workers,
+            beads: take(BEADS, BEADS),
             disk: take(DISK, DISK),
             directory: take(usize::MAX, MIN_DIRECTORY),
         }
@@ -251,8 +255,14 @@ impl Columns {
     }
 
     /// Joins the cells of one row to a line with the full width.
-    fn line(&self, marks: Text, cells: [Text; 4]) -> Text {
-        let widths = [self.name, self.agents(), self.disk, self.directory];
+    fn line(&self, marks: Text, cells: [Text; 5]) -> Text {
+        let widths = [
+            self.name,
+            self.agents(),
+            self.beads,
+            self.disk,
+            self.directory,
+        ];
         let mut spans = marks;
         for (index, (cell, width)) in cells.into_iter().zip(widths).enumerate() {
             if width == 0 {
@@ -306,6 +316,7 @@ fn draw_list(overview: &Overview, selected: usize, area: Rect, buf: &mut Buffer)
         let cells = [
             head("PROJECT"),
             columns.join_agents(head("ROOT"), head("WORKERS")),
+            head("BEADS"),
             head("DISK FREE"),
             head("DIRECTORY"),
         ];
@@ -375,6 +386,7 @@ fn row_line(row: &Row, machine: &MachineRow, selected: bool, columns: &Columns) 
         [
             vec![Span::styled(target.name.to_string(), name)],
             agents(&reading, columns),
+            beads(row),
             vec![Span::styled(machine::disk_free(row, machine), dim())],
             vec![Span::styled(target.directory.to_string(), dim())],
         ],
@@ -492,6 +504,74 @@ fn agents(reading: &Reading<'_, Agents>, columns: &Columns) -> Text {
     spans
 }
 
+/// The beads of a target for the column BEADS: ready, in progress and blocked.
+/// The glyphs are those of the tree of `bdm`. Without counts, the column is
+/// empty, and the details have the reason.
+fn beads(row: &Row) -> Text {
+    let reading = row.beads_reading();
+    let has_reason = matches!(reading.condition, Condition::Failed(_));
+    if has_reason && row.beads_error().is_some() {
+        return Vec::new();
+    }
+    let Some(good) = reading.last_good else {
+        return Vec::new();
+    };
+    let counts = &good.value;
+    let mut spans = Vec::new();
+    for (count, glyph, style) in [
+        (counts.ready, '○', Style::new()),
+        (counts.in_progress, '◐', Style::new().fg(AMBER)),
+        (counts.blocked, '⊘', Style::new().fg(RED)),
+    ] {
+        if count > 0 {
+            if !spans.is_empty() {
+                spans.push(Span::raw(" "));
+            }
+            spans.push(Span::styled(format!("{glyph}{count}"), style));
+        }
+    }
+    if spans.is_empty() {
+        // An empty column tells that the counts are absent.
+        spans.push(Span::styled("none open", dim()));
+    }
+    if !reading.is_current {
+        spans = spans.into_iter().map(|span| span.style(dim())).collect();
+        spans.insert(0, Span::styled("last: ", dim()));
+    }
+    spans
+}
+
+/// All counts in words, and the reason when the last check has none.
+fn bead_texts(row: &Row) -> Vec<String> {
+    let mut texts = Vec::new();
+    if let Some(error) = row.beads_error() {
+        texts.push(format!("bead counts not available: {error}"));
+    }
+    if let Some(good) = row.beads().last_good() {
+        let BeadCounts {
+            ready,
+            in_progress,
+            blocked,
+            open,
+            deferred,
+            closed,
+            ..
+        } = good.value;
+        // The counts can be older than the agents.
+        let agents = row.state().last_good();
+        let time = if agents.is_some_and(|agents| agents.at == good.at) {
+            String::new()
+        } else {
+            format!(" at {}", good.at)
+        };
+        texts.push(format!(
+            "beads{time}: {ready} ready, {in_progress} in progress, {blocked} blocked, \
+             {open} open, {deferred} deferred, {closed} closed"
+        ));
+    }
+    texts
+}
+
 /// A failure in a few words. The details below the list have all of it.
 fn short(error: &CheckError) -> &'static str {
     match error {
@@ -502,6 +582,7 @@ fn short(error: &CheckError) -> &'static str {
         CheckError::Status(StatusError::OutputTooLarge) => "reply too large",
         CheckError::InvalidReply(_) => "bad reply",
         CheckError::NoResources => "resources not available",
+        CheckError::NoBeadCounts => "bead counts not available",
     }
 }
 
@@ -584,7 +665,9 @@ fn check_text(row: &Row) -> String {
     } else {
         kinds.join(" · ")
     };
-    format!("Last good check {} · {agents}", good.at)
+    let mut texts = vec![format!("Last good check {}", good.at), agents];
+    texts.extend(bead_texts(row));
+    texts.join(" · ")
 }
 
 /// Cuts `spans` to `width` columns. A cut line ends with `…`.

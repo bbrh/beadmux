@@ -348,6 +348,8 @@ features! {
     MachineHeavy("machine.heavy", "Run a heavy command in the slot", ALWAYS),
     /// `bdm resources` runs.
     MachineResources("machine.resources", "Show the resources of the machine", ALWAYS),
+    /// `bdm beads` runs.
+    BeadCounts("bead.counts", "Show the number of beads of each status", ALWAYS),
     /// `bdm doctor` runs, also when it finds a problem.
     MachineDoctor("machine.doctor", "Check the setup", ALWAYS),
 }
@@ -528,6 +530,7 @@ commands! {
     "slots" => Policy::Counts(&[Feature::MachineSlots]),
     "heavy" => Policy::Counts(&[Feature::MachineHeavy]),
     "resources" => Policy::Counts(&[Feature::MachineResources]),
+    "beads" => Policy::Counts(&[Feature::BeadCounts]),
     "usage" => Policy::NotCounted("The report about the counts does not change them."),
     "usage reset" => Policy::NotCounted("A use after the reset would measure the day again."),
     "hook" => INTERNAL,

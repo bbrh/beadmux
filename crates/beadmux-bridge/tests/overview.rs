@@ -12,10 +12,13 @@ use beadmux_bridge::overview::{
 };
 use beadmux_bridge::resources::Resources;
 use beadmux_bridge::summary::{Agents, InvalidReply};
-use beadmux_bridge::transport::{GuestProgram, OpenError, StatusError, StatusLimits, Transport};
+use beadmux_bridge::transport::{
+    GuestProgram, OpenError, StatusError, StatusLimits, StatusReply, Transport,
+};
 use tokio::time::{Instant, sleep, timeout};
 
 const LS: &str = include_str!("fixtures/ls.json");
+const BEADS: &str = include_str!("fixtures/beads.json");
 const RESOURCES: &str = include_str!("fixtures/resources.json");
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -31,6 +34,8 @@ struct Fake(Mutex<Log>);
 #[derive(Default)]
 struct Log {
     replies: HashMap<String, VecDeque<(Duration, Reply)>>,
+    /// The replies for the bead counts. Without one, the reply is good.
+    beads: HashMap<String, VecDeque<Reply>>,
     started: Vec<String>,
     active: usize,
     max_active: usize,
@@ -57,6 +62,14 @@ impl Fake {
         replies.push_back((delay, reply));
     }
 
+    /// Adds a good reply for the agents with this reply for the beads.
+    fn reply_beads(&self, target: &str, beads: Reply) {
+        self.reply(target, SECOND, waiting(1));
+        let mut log = self.log();
+        let replies = log.beads.entry(target.to_owned()).or_default();
+        replies.push_back(beads);
+    }
+
     /// The number of requests for `target` until now.
     fn started(&self, target: &str) -> usize {
         let log = self.log();
@@ -70,8 +83,16 @@ impl Fake {
 
 #[async_trait]
 impl Transport for Fake {
-    async fn status(&self, target: &Target, limits: StatusLimits) -> Reply {
-        self.request(target.name.as_str().to_owned(), limits).await
+    async fn status(
+        &self,
+        target: &Target,
+        limits: StatusLimits,
+    ) -> Result<StatusReply, StatusError> {
+        let name = target.name.as_str();
+        let agents = self.request(name.to_owned(), limits).await?;
+        let beads = self.log().beads.get_mut(name).and_then(VecDeque::pop_front);
+        let beads = beads.unwrap_or_else(|| Ok(BEADS.into()));
+        Ok(StatusReply { agents, beads })
     }
 
     async fn resources(
@@ -386,6 +407,78 @@ async fn a_row_has_no_text_of_the_guest() {
     for private in ["\u{1b}", "\\u{1b}", "bdm-app", "secret-project"] {
         assert!(!text.contains(private), "{text}");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_of_the_bead_counts_does_not_fail_the_agents() {
+    let (fake, mut overview) = open(&["a"]);
+    let failed = |code| {
+        Err(StatusError::CommandFailed {
+            code: Some(code),
+            reason: format!("`bdm beads --json` had exit code {code}"),
+        })
+    };
+    let bad = |text: &str| Ok(text.as_bytes().to_vec());
+    let replies = [
+        (failed(2), "update bdm in the guest"),
+        (
+            failed(1),
+            "the command in the guest failed: `bdm beads --json` had exit code 1",
+        ),
+        (Err(StatusError::TimedOut), "no reply in the time limit"),
+        (Err(StatusError::OutputTooLarge), "the reply is too large"),
+        (bad(""), "the reply is not the JSON"),
+        (
+            bad("{\"version\": 1, \"ready\": 3}"),
+            "the reply is not the JSON",
+        ),
+        (bad("\u{1b}[31msecret"), "the reply is not the JSON"),
+        (
+            Ok(BEADS.replace("\"version\": 1", "\"version\": 2").into()),
+            "the reply is not the JSON",
+        ),
+        (
+            Ok(BEADS.replace("12", "\"secret\"").into()),
+            "the reply is not the JSON",
+        ),
+    ];
+    fake.reply_beads("a", Ok(BEADS.into()));
+    overview.changed().await;
+    let CheckState::Current(first) = *overview.rows()[0].beads() else {
+        panic!("the counts are good");
+    };
+    let counts = first.value;
+    assert_eq!(
+        (counts.ready, counts.in_progress, counts.blocked),
+        (12, 17, 7)
+    );
+    assert_eq!((counts.open, counts.deferred, counts.closed), (19, 1, 276));
+    assert_eq!(overview.rows()[0].beads_error(), None);
+
+    for (reply, reason) in replies {
+        fake.reply_beads("a", reply);
+        overview.changed().await;
+        let row = &overview.rows()[0];
+        assert_eq!(current(&overview, 0), Some(1), "{reason}");
+        assert_eq!(row.beads().last_good(), Some(&first));
+        let error = row.beads_error().expect("a reason").to_string();
+        assert!(error.starts_with(reason), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+    }
+
+    // A failure of the full check is not a failure of the counts only.
+    fake.reply("a", SECOND, Err(StatusError::Stopped));
+    overview.changed().await;
+    let row = &overview.rows()[0];
+    assert!(matches!(row.beads(), CheckState::Failed { .. }));
+    assert_eq!(row.beads_error(), None);
+
+    fake.reply_beads("a", Ok(BEADS.into()));
+    overview.changed().await;
+    assert!(matches!(overview.rows()[0].beads(), CheckState::Current(_)));
+    overview.suspend();
+    assert!(matches!(overview.rows()[0].beads(), CheckState::Stale(_)));
+    assert!(!overview.rows()[0].beads_reading().is_current);
 }
 
 /// A reply with one sample for each of `disks`, and `kills` OOM kills.

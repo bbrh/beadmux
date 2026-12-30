@@ -1,4 +1,5 @@
-//! The number of agents of each kind in each state, from the reply of `bdm ls --json`.
+//! The number of agents of each kind in each state, from the reply of
+//! `bdm ls --json`, and the number of beads, from that of `bdm beads --json`.
 
 use std::ops::Add;
 
@@ -37,6 +38,33 @@ pub enum InvalidReply {
     Agents,
     #[error("the reply is not the JSON of `bdm resources --json` that this bdm-bridge knows")]
     Resources,
+    #[error("the reply is not the JSON of `bdm beads --json` that this bdm-bridge knows")]
+    Beads,
+}
+
+/// The version of the JSON of `bdm beads --json` that the bridge knows.
+const BEADS_VERSION: u32 = 1;
+
+/// The number of beads of each status. docs/guide.md gives their meaning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct BeadCounts {
+    version: u32,
+    pub ready: u64,
+    pub in_progress: u64,
+    pub blocked: u64,
+    pub open: u64,
+    pub deferred: u64,
+    pub closed: u64,
+}
+
+impl BeadCounts {
+    /// Reads `reply`, the output of `bdm beads --json`.
+    pub fn parse(reply: &[u8]) -> Result<Self, InvalidReply> {
+        serde_json::from_slice(reply)
+            .ok()
+            .filter(|counts: &Self| counts.version == BEADS_VERSION)
+            .ok_or(InvalidReply::Beads)
+    }
 }
 
 /// One session. All other fields stay in the reply.

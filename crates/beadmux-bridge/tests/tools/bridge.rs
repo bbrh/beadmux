@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use beadmux_bridge::config::{GuestDirectory, Machine, Target};
-use beadmux_bridge::transport::{GuestProgram, OpenError, StatusError, StatusLimits, Transport};
+use beadmux_bridge::transport::{
+    GuestProgram, OpenError, StatusError, StatusLimits, StatusReply, Transport,
+};
 use beadmux_bridge::tui;
 use beadmux_testutil::write_executable;
 use rustix::process::{Pid, Signal, kill_process};
@@ -29,7 +31,11 @@ const PROJECT_TOOLS: [&str; 9] = [
 /// A reply of `bdm resources --json`.
 const RESOURCES: &str = include_str!("../fixtures/resources.json");
 
-/// Both targets. The second has a project session that runs and a bead agent
+/// A reply of `bdm beads --json`.
+const BEADS: &str = include_str!("../fixtures/beads.json");
+
+/// Both targets. The first has bead counts, and the `bdm` of the second is too
+/// old for them. The second has a project session that runs and a bead agent
 /// that waits.
 struct Setup {
     world: World,
@@ -40,6 +46,7 @@ impl Setup {
         let world = World::new();
         fs::write(world.path("guest/resources.json"), RESOURCES).expect("write the file");
         fs::write(world.mkdir("alpha").join("ls.json"), "[]").expect("write the file");
+        fs::write(world.mkdir("alpha").join("beads.json"), BEADS).expect("write the file");
         fs::write(
             world.mkdir("it's").join("ls.json"),
             r#"[{"status": "waiting", "bead_id": "x-1", "review": null},
@@ -51,6 +58,7 @@ impl Setup {
         world.bdm(&format!(
             "echo \"$PWD|$*\" >> '{log}'\n\
              if [ \"$1\" = ls ]; then cat ls.json; exit; fi\n\
+             if [ \"$1\" = beads ]; then [ -f beads.json ] || exit 2; cat beads.json; exit; fi\n\
              if [ \"$1\" = resources ]; then cat '{resources}'; exit; fi\n\
              echo \"guest bdm in $PWD\"\n\
              while read -r line; do case $line in\n\
@@ -307,7 +315,9 @@ async fn healthy_targets_work_next_to_unavailable_ones() {
                     .any(|text| row.contains(text))
             };
             row(screen, "alpha").contains("no agents")
+                && row(screen, "alpha").contains("○12 ◐17 ⊘7")
                 && has_counts(screen)
+                && !row(screen, "beta").contains(['◐', '⊘'])
                 && is_silent(&row(screen, "refused"))
                 && row(screen, "stopped").contains("✕ stopped  stopped")
                 && machine_row(screen, "orb vm").contains("5.9 GiB headroom")
@@ -318,6 +328,20 @@ async fn healthy_targets_work_next_to_unavailable_ones() {
                 && is_silent(&row(screen, "silent"))
         })
         .await;
+
+    // An older guest has a reason below the list. The screen breaks the line.
+    bridge.select_beta().await;
+    bridge
+        .pty
+        .wait(|screen| {
+            let text = screen.contents().replace(['│', '\n'], " ");
+            let words: Vec<_> = text.split_whitespace().collect();
+            words
+                .join(" ")
+                .contains("bead counts not available: update bdm in the guest")
+        })
+        .await;
+    bridge.pty.send("k");
 
     let guest = |name| world.path("guest/home").join(name).display().to_string();
     let (alpha, beta) = (guest("alpha"), guest("it's"));
@@ -365,6 +389,7 @@ async fn healthy_targets_work_next_to_unavailable_ones() {
         [
             format!("{path}|"),
             format!("{path}|ls --json"),
+            format!("{path}|beads --json"),
             format!("/|resources --json -C {path}"),
         ]
     });
@@ -597,7 +622,7 @@ struct Defect;
 
 #[async_trait]
 impl Transport for Defect {
-    async fn status(&self, _: &Target, _: StatusLimits) -> Result<Vec<u8>, StatusError> {
+    async fn status(&self, _: &Target, _: StatusLimits) -> Result<StatusReply, StatusError> {
         panic!("a defect in a check");
     }
 

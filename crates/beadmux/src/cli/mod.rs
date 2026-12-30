@@ -10,6 +10,7 @@
 
 pub(crate) mod agent;
 mod agent_exec;
+mod beads;
 mod count;
 mod decisions;
 mod delegate;
@@ -490,6 +491,16 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show the number of beads of each status: ready, in progress, blocked,
+    /// open, deferred and closed.
+    ///
+    /// The rules are those of the bead markers in the tree of bdm. The command
+    /// only reads. It needs a beads workspace, but no tmux and no agent.
+    Beads {
+        /// Write JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show which features you use, from the local counts on this machine.
     ///
     /// The report has the least used features first. It needs no beads
@@ -764,6 +775,7 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
         Command::RunChecks => Ok(run_checks::run()),
         Command::Heavy { command } => Ok(heavy::run(&command, None, &options.usage)),
         Command::Resources { json } => Ok(resources::run(json, Some(&options.dir))),
+        Command::Beads { json } => beads::run(&options, json).await,
         Command::Usage(args) => usage::run(&args),
     }
 }

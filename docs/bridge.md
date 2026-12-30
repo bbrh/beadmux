@@ -1,7 +1,7 @@
 # bdm-bridge
 
 `bdm-bridge` shows the projects in your VMs on one screen, and the number of
-agents that wait in each project. It also shows the memory, CPU, swap and disk
+agents that wait in each project and the beads that are ready. It also shows the memory, CPU, swap and disk
 of each machine. Select a project to open the `bdm` in its VM. When you quit
 that `bdm`, you are back at the list of projects.
 
@@ -176,13 +176,15 @@ after a failure, so that you can read the messages.
 ## States
 
 `bdm-bridge` checks each target 15 seconds after its last check, and after
-each return from a guest. A check runs `bdm ls --json` in the guest and has a
-limit of 10 seconds. A slow target does not delay the other targets.
+each return from a guest. A check runs `bdm ls --json` and then
+`bdm beads --json` in the guest, in one connection. The two commands together have
+a limit of 10 seconds and of 1 MiB of output. A slow target does not delay the other targets.
 
 | Column | Content |
 | --- | --- |
 | `ROOT` | The project sessions: the agents in the project root, without a bead. An idle project session is usual. |
 | `WORKERS` | All other agents: the bead agents and the review agents. An idle bead agent has finished its work. |
+| `BEADS` | See [the beads](#the-beads). |
 | `DISK FREE` | See [the machines](#the-machines). |
 | `DIRECTORY` | The directory of the target. |
 
@@ -227,8 +229,38 @@ last good check, and the full reason of a failure. There is no age and no mark
 for a check that runs, so the screen of steady targets does not move. Only this
 time of day changes, with each good check.
 
-A narrow screen drops `DIRECTORY` first, then `DISK FREE`, then `ROOT`. The mark
+A narrow screen drops `DIRECTORY` first, then `DISK FREE`, then `BEADS`, then
+`ROOT`. The mark
 and the title still include the project sessions.
+
+## The beads
+
+`BEADS` shows how much work the project has, for example `○12 ◐17 ⊘7`. The glyphs
+and the rules are those of the beads in the tree of `bdm`. There, a row with a live
+agent shows the marker of the agent, but the bead still counts here:
+
+| Glyph | Count | Meaning |
+| --- | --- | --- |
+| `○` | ready | The bead is open, and nothing blocks it. |
+| `◐` | in progress | The bead is in progress, and nothing blocks it. |
+| `⊘` | blocked | The bead is not closed, and it waits for a different bead or has the status `blocked`. A bead in progress can also be here. |
+
+A count of zero does not show. The lines below the list show all six counts as
+words, also `open` (the ready beads and the open beads that are blocked),
+`deferred` and `closed`. [The guide](guide.md#the-number-of-beads) has the exact
+rules and the differences from `bd stats` and `bd ready`.
+
+| Text | Meaning |
+| --- | --- |
+| `none open` | The counts are good. No bead is ready, in progress or blocked. |
+| `last: ○12 ◐17 ⊘7` | The counts are not from a current check. They have no colors. The times are those of the agents. |
+| empty | There are no counts. This never means zero beads. |
+
+The counts never change the row of the agents. When `bdm beads` fails, the agents
+show as before, and the lines below the list tell `bead counts not available` with
+the reason. For a `bdm` that is too old for the command, the reason is
+`update bdm in the guest`. When only the counts reach the time limit, the old counts
+stay, and after 60 seconds without new counts they get `last:`.
 
 ## The machines
 
@@ -306,6 +338,8 @@ sample and of the last new OOM kill.
 | `cannot go to the directory …` | Examine `directory`. It must exist in the guest. |
 | `no bdm on the PATH of the machine …` | Install `bdm` in the guest, or add its directory to `~/.zshenv` or `~/.profile` there. |
 | `the bdm of the machine has no command bdm resources` | Update `bdm` in the guest. |
+| `bead counts not available: update bdm in the guest` | The `bdm` of the guest has no command `bdm beads`. Update it. The agents are correct. |
+| `bead counts not available: …` | Press `t` and run `time bdm beads --json` in the guest. |
 | `bdm ls --json had exit code …` | Press `t` and run `bdm ls --json` in the guest to see its message. |
 | `the reply is not the JSON …` | Update `bdm` in the guest. For SSH, a `~/.zshenv` or `~/.bashrc` that prints text is also a cause. |
 | `no reply in the time limit` | Press `t` and run `time bdm ls --json` in the guest. |
@@ -332,6 +366,9 @@ sample and of the last new OOM kill.
 - Each check of a target runs `bdm ls --json`, which reads the git state of the
   worktrees and can call `gh` in the guest. This occurs each 15 seconds while
   the overview is open.
+- Each check of a target also runs `bdm beads --json`, which loads all beads with
+  `bd list`. The agents show only after this command ends. If it hangs, the agents
+  show after the limit of 10 seconds.
 - The 30 and 60 seconds do not include the time in which the host sleeps, for
   example on macOS. After a sleep, old counts can look current until the next
   check.
@@ -365,6 +402,9 @@ for `ssh` runs the command in a temporary directory with a substitute for
   delay the others, and a failure keeps the last counts. `slow` and
   `unresponsive` at 29, 30, 59 and 60 seconds, also after a guest, with a clock
   of the test. Two frames of steady targets are equal.
+- The bead counts: one connection for both commands, an older guest, a bad reply, a
+  failure, a time limit and a size limit next to good agents, a project without
+  beads, old counts and narrow screens.
 - The kinds of the sessions, also without the fields that tell the kind.
 - The program in a pseudoterminal, from an unrelated directory: `Enter`, `t`,
   the input, a resize, the return to the same row, a broken connection, a
@@ -465,5 +505,6 @@ The connection and the terminal:
 | 26 | Start a project session (`P`), a bead agent and `bdm review` on `orb`. | `ROOT` has one agent and `WORKERS` has two. The details show the three kinds. | not run |
 | 27 | With the overview open, turn off the network of the Mac for 90 seconds, then on. | The rows of `ssh` and its machine show `slow` after 15 to 30 seconds, then `unresponsive` with `last:` and gray counts. The title counts the target. After the next good check, the row is as before. | not run |
 | 28 | Open `orb` for more than one minute, then quit `bdm`. | The rows show `last:` for a moment, and no healthy target shows `slow` or `unresponsive`. | not run |
+| 29 | On `orb`, press `t` and run `bdm beads`. Compare it with the row. Create a bead with `bd create`, leave the shell and wait for the next check. Then use a guest with an older `bdm`. | `BEADS` has the values of the command, and then one more `○`. For the older guest, `BEADS` is empty, the agents show, and the details tell `update bdm in the guest`. | not run |
 
 After the checks, run `orb delete bridgetest` and remove `~/bridgetest.toml`.

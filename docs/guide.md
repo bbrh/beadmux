@@ -791,6 +791,43 @@ bdm resources --json
 
 [resources.md](resources.md) explains each value and the JSON form.
 
+## The number of beads
+
+`bdm beads` shows how many beads of each status the project has. It needs a
+beads workspace, but no tmux. It only reads, and it starts no agent:
+
+```sh
+bdm beads
+bdm beads --json
+```
+
+The numbers use the same rules as the bead markers of the tree. They include the
+beads that a filter hides. A row with a live agent shows the marker of the agent and
+not that of the bead, but the bead still counts here with its status:
+
+| Text | JSON | Tree | Meaning |
+| --- | --- | --- | --- |
+| `ready` | `ready` | `○` | The status is `open`, and the bead is not blocked. |
+| `in progress` | `in_progress` | `◐` | The status is `in_progress`, and the bead is not blocked. |
+| `blocked` | `blocked` | `⊘` | The bead is not closed, and it has the status `blocked` or a `blocks` dependency on a bead that is not closed. Its status can also be `open`, `in_progress` or `deferred`. |
+| `open` | `open` | | All beads with the status `open`: the ready ones and the blocked ones among them. |
+| `deferred` | `deferred` | `◌` | The status is `deferred`, and the bead is not blocked. |
+| `closed` | `closed` | `✓` | The status is `closed`. |
+
+- Each bead is in at most one of the rows, but `open` repeats beads of `ready` and
+  `blocked`. Do not add it. A bead with a status that `bdm` does not know is in no
+  row.
+- `bd stats` gives other numbers. Its `in_progress` includes the blocked beads. Its
+  `ready` is a subtraction, `open` minus all blocked beads, also those in progress.
+  Thus it is too small when a bead in progress is blocked.
+- `bd ready` can list fewer beads than `ready`. For example, it does not list a bead
+  with a defer date in the future, or a child of a blocked epic. The tree shows both
+  as `○`.
+- The JSON has only numbers. `version` is `1`. A new field does not change it. When
+  `bdm` removes a field or changes its meaning, the version increases.
+- The exit code is 1 when there is no workspace or `bd` fails. Then there are no
+  counts.
+
 ## The usage report
 
 `bdm` can count which of its features you use, to help you decide which ones to
@@ -1422,6 +1459,7 @@ bdm queue pause                 # Pause the queue (bdm queue resume continues it
 bdm slots                       # Show if the machine has room for one more agent (--json)
 bdm heavy -- <command>          # Run a build or a test in the one slot of the machine (exit 75: it did not run, try again later)
 bdm resources                   # Show the memory, swap, CPU and disk of the machine and the past OOM kills (--json)
+bdm beads                       # Show the number of beads of each status: ready, in progress, blocked, open, deferred, closed (--json)
 bdm usage                       # Show which features you use, the least used first (--days <n>, --unused)
 bdm usage reset                 # Remove the usage counts after a question (--yes; only the operator)
 bdm history status              # Show the setting of the conversation history and the provider directories
