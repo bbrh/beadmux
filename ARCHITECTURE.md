@@ -8015,8 +8015,10 @@ start window, so the reasons agree.
   worker. The workers are those of the machine, because the limits are of the account.
   A `starting` worker counts for each agent. An unknown count is a `Gap`: it is always
   unknown in a sandbox, so a hold there would never end.
-- **Unknown data** rejects the candidate: only `WindowState::Current` can qualify, and
-  only after a good last read. An old value without anything left gives the reason
+- **Unknown data** rejects the candidate: only `WindowState::Current` can qualify. After
+  a failed read, the values of the last good one count while each window is current, and
+  the failure is a `Gap`. A failure of the login rejects the candidate at once, because
+  the values can belong to another login. An old value without anything left gives the reason
   `window_exhausted`, because the use cannot go down before the reset.
 - **`next_reset`** is the last reset of the windows that stop a candidate, and the
   first one of all candidates. It is `None` when a time is missing.

@@ -391,8 +391,8 @@ fn data_that_is_not_fresh_never_qualifies() {
     no_sample.sample = None;
     let mut no_login = no_sample.clone();
     no_login.problem = Some(Reason::NotLoggedIn.into());
-    let mut problem = codex(0.0);
-    problem.problem = Some(Reason::TimedOut.into());
+    let mut no_login_now = codex(0.0);
+    no_login_now.problem = Some(Reason::UnsupportedLogin.into());
     let none = provider(Provider::Codex, Vec::new());
     let no_windows = provider(Provider::Codex, vec![limit("codex", Vec::new())]);
     let stale = WindowState::Stale;
@@ -407,7 +407,7 @@ fn data_that_is_not_fresh_never_qualifies() {
         (weekly(WindowState::Missing, 0.0, 0), "window_missing", None),
         (no_sample, "no_sample", None),
         (no_login, "no_sample", None),
-        (problem, "provider_problem", None),
+        (no_login_now, "provider_problem", None),
         (none, "no_limits", None),
         (no_windows, "no_windows", None),
         // An old value without anything left is sufficient for the reason.
@@ -430,6 +430,39 @@ fn data_that_is_not_fresh_never_qualifies() {
             panic!("{answer:?}");
         };
         assert_eq!(reason.advice(), Advice::WaitOrChoose);
+    }
+}
+
+#[test]
+fn a_failed_read_holds_only_when_the_values_are_not_current() {
+    let failed = |mut provider: ProviderCapacity, reason: Reason| {
+        provider.problem = Some(reason.into());
+        report(claude(0.0, 0.0), provider)
+    };
+    let gap = [Gap::LastReadFailed(Provider::Codex, Reason::TimedOut)];
+    let current = failed(codex(0.0), Reason::TimedOut);
+    let answer = ask_list(&["quick", "deep"], &current);
+    assert_eq!((name(&answer), &answer.gaps[..]), (Some("quick"), &gap[..]));
+    let json = serde_json::to_value(&answer).unwrap();
+    assert_eq!(json["gaps"][0]["code"], "last_read_failed");
+    assert_eq!(json["gaps"][0]["detail"], "timed_out");
+
+    // The values still count against the profile.
+    let answer = ask_list(&["quick"], &failed(codex(90.0), Reason::TimedOut));
+    assert_eq!(codes(&answer), [("quick", vec!["below_reserve"])]);
+    assert_eq!(answer.gaps, gap);
+
+    let mut old = codex(0.0);
+    old.sample.as_mut().unwrap().limits[0].windows[0].state = WindowState::Stale;
+    let answer = ask_list(&["quick"], &failed(old, Reason::TimedOut));
+    let expected = vec!["provider_problem", "window_stale"];
+    assert_eq!(codes(&answer), [("quick", expected)]);
+    assert!(answer.gaps.is_empty());
+
+    for reason in [Reason::NotLoggedIn, Reason::UnsupportedLogin] {
+        let answer = ask_list(&["quick"], &failed(codex(0.0), reason));
+        assert_eq!(codes(&answer), [("quick", vec!["provider_problem"])]);
+        assert!(answer.gaps.is_empty());
     }
 }
 

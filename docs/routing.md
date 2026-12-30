@@ -76,8 +76,7 @@ when all of these are true:
 1. The global file defines it, and the project permits it.
 2. The agent has the model and the effort. When `bdm` cannot check this, the profile
    can qualify, and the answer tells it.
-3. The last read of the limits of its provider was good, and the provider permits more
-   use.
+3. The provider permits more use, and its login did not fail.
 4. In each window of each limit of its provider, the value is fresh (`current`), and
    **more** than the necessary part is left:
 
@@ -90,6 +89,10 @@ percent, the profile does not qualify.
 
 - A value that is `stale`, `undated`, `reset` or `missing` is not known. It never
   counts as free. `bdm` rejects the profile and examines the next one.
+- When the last read failed, for example after a time limit, `bdm` uses the values of
+  the read before it while they are `current` (at most 15 minutes old). The answer
+  tells the failure. After that time, the profile does not qualify. When the login is
+  missing or has no limits, it does not qualify at once.
 - When nothing was left in an old value, `bdm` gives this reason until the reset.
 - A window that Codex does not list is no reason for a hold: some logins have only a
   weekly window.
@@ -158,7 +161,7 @@ worker with the agent of the run.
 | `rejected[]` | The candidates before the choice, in the order of the list. `bdm` does not examine the ones after it. |
 | `next_reset` | Only for a hold: `at` and `profile`. `null`: not known, or a reset does not help. |
 | `advice` | Only for a hold: `reason` and `code`. The codes are `wait_or_choose`, `choose` (time does not help) and `ask_operator`. |
-| `gaps[]` | `code`, `detail` and `reason` of a thing that is not known and that did not stop the answer: `workers_unknown` or `not_checked`. |
+| `gaps[]` | `code`, `detail` and `reason` of a thing that is not known and that did not stop the answer: `workers_unknown`, `last_read_failed` or `not_checked`. |
 
 `choice` and each entry of `rejected` have `profile`, `agent`, `model` and `effort`. The
 last three are `null` for a rejected name that `bdm` cannot use. `choice` also has:
@@ -185,7 +188,7 @@ these fields:
 | `unknown_profile`, `not_allowed`, `invalid_profile` | The global file does not define the profile, the project does not permit it, or its definition is not valid. |
 | `unsupported` | The agent does not have the combination. |
 | `no_source` | `bdm` reads no limits of this agent, for example of OpenCode or of your own agent definition. |
-| `no_sample`, `provider_problem` | There are no limits, or the last read failed. |
+| `no_sample`, `provider_problem` | There are no limits, or the last read failed and the values are not `current` or the login failed. |
 | `use_not_allowed`, `limit_reached` | The provider said that nothing more is possible. |
 | `no_limits`, `no_windows` | The provider gave no limits, or a limit without a window. |
 | `window_exhausted` | Nothing is left. |
