@@ -521,6 +521,8 @@ commands! {
     "slots" => Policy::Counts(&[Feature::MachineSlots]),
     "heavy" => Policy::Counts(&[Feature::MachineHeavy]),
     "resources" => Policy::Counts(&[Feature::MachineResources]),
+    "usage" => Policy::NotCounted("The report about the counts does not change them."),
+    "usage reset" => Policy::NotCounted("A use after the reset would measure the day again."),
     "hook" => INTERNAL,
     "agent-exec" => INTERNAL,
     "run-checks" => INTERNAL,

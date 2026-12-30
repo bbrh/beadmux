@@ -5,8 +5,9 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read as _, Write as _};
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use beadmux_core::Paths;
@@ -472,4 +473,291 @@ fn the_counts_change_no_output_and_no_exit_status() {
     }
     assert!(!off.usage_dir().exists());
     assert_eq!(on.uses()["session.list"], 2);
+}
+
+/// The TUI on its own terminal. The end of the test stops it.
+struct Tui {
+    child: Child,
+    terminal: File,
+    shown: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Tui {
+    fn open(fx: &Fixture) -> Self {
+        let (main, program) = terminal();
+        let mut size = Command::new("stty");
+        size.args(["rows", "40", "cols", "120"]);
+        let status = size.stdin(stdio(&program)).status().expect("run stty");
+        assert!(status.success());
+        let mut command = fx.command(&[]);
+        command
+            .env("TERM", "xterm-256color")
+            .stdin(stdio(&program))
+            .stdout(stdio(&program))
+            .stderr(stdio(&program));
+        let child = command.spawn().expect("run the TUI");
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let (mut reader, copy) = (main.try_clone().expect("copy"), Arc::clone(&shown));
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(size @ 1..) = reader.read(&mut buffer) {
+                copy.lock().expect("lock").extend(&buffer[..size]);
+            }
+        });
+        let tui = Self {
+            child,
+            terminal: main,
+            shown,
+        };
+        wait_until("the first draw", || tui.shows("beads"));
+        tui
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        let shown = self.shown.lock().expect("lock");
+        String::from_utf8_lossy(&shown).contains(text)
+    }
+
+    fn press(&mut self, key: &str) {
+        self.terminal.write_all(key.as_bytes()).expect("a key");
+    }
+}
+
+impl Drop for Tui {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// `args` as a program runs them: no input, and pipes.
+fn piped(mut command: Command) -> Output {
+    command.stdin(Stdio::null()).output().expect("run bdm")
+}
+
+/// The report in a pipe, which is permitted.
+fn report(fx: &Fixture, args: &[&str]) -> String {
+    let output = piped(fx.command(&[&["usage"], args].concat()));
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).expect("UTF-8")
+}
+
+/// The columns of the feature `name` in the report.
+fn cells<'a>(report: &'a str, name: &str) -> Vec<&'a str> {
+    let rows = report.lines().filter(|line| line.starts_with(name));
+    let rows: Vec<&str> = rows.collect();
+    assert_eq!(rows.len(), 1, "one row for `{name}`: {report}");
+    let cells = rows[0].split("  ").map(str::trim);
+    cells.filter(|cell| !cell.is_empty()).collect()
+}
+
+#[test]
+fn a_key_of_the_tui_and_a_command_are_in_one_row_of_the_report() {
+    let fx = Fixture::new(true);
+    let mut tui = Tui::open(&fx);
+    tui.press("i");
+    wait_until("the use of the key", || {
+        fx.file().is_some() && fx.uses().contains_key("decisions.open")
+    });
+    let inbox = "Open the decision inbox";
+    assert_eq!(cells(&report(&fx, &[]), inbox)[1..3], ["1 of 1 day", "1"]);
+    fx.ok(&["decisions"]);
+    let both = report(&fx, &[]);
+    assert_eq!(cells(&both, inbox)[1..3], ["1 of 1 day", "2"]);
+    assert!(!report(&fx, &["--unused"]).contains(inbox));
+
+    // The background of the open TUI, a probe, an agent, a hook, an automatic
+    // command and the report itself change nothing.
+    let before = fx.file();
+    for args in [&["ls", "--json"][..], &["decisions"], &["resources"]] {
+        assert!(piped(fx.command(args)).status.success(), "{args:?}");
+        let mut agent = fx.command(args);
+        agent.env("BDM_SESSION", "bdm-t-1");
+        assert_eq!(on_terminal(agent, "").code, Some(0), "{args:?}");
+    }
+    let mut hook = Command::new(BDM);
+    hook.args(["hook", "--event", "Stop"])
+        .env("BDM_CONFIG_DIR", fx.base.join("config"))
+        .env("BDM_DATA_DIR", fx.base.join("data"))
+        .env("BDM_SESSION", "bdm-t-1");
+    piped(hook);
+    fx.typed(&["usage"], "");
+    fx.typed(&["usage", "--unused"], "");
+    assert_eq!(fx.file(), before);
+    drop(tui);
+    assert_eq!(report(&fx, &[]), both);
+}
+
+/// The files below `dir` with their content.
+fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut all = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).expect("directory") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            all.extend(files(&path));
+            all.insert(path, Vec::new());
+        } else {
+            let content = std::fs::read(&path).expect("file");
+            all.insert(path, content);
+        }
+    }
+    all
+}
+
+#[test]
+fn the_report_needs_no_project_and_no_program_and_writes_nothing() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let base = dir.path();
+    let bin = base.join("bin");
+    std::fs::create_dir_all(&bin).expect("directory");
+    let program = format!("#!/bin/sh\necho \"$0\" >> '{}/called'\n", base.display());
+    for name in ["bd", "tmux", "git", "gh", "claude", "codex", "sh", "bwrap"] {
+        beadmux_testutil::write_executable(bin.join(name), &program);
+    }
+    let run = |args: &[&str], session: Option<&str>| {
+        let mut command = Command::new(BDM);
+        command
+            .arg("usage")
+            .args(args)
+            .current_dir(base)
+            .env_clear()
+            .env("PATH", &bin)
+            .env("HOME", base.join("home"))
+            .env("BDM_CONFIG_DIR", base.join("config"))
+            .env("BDM_DATA_DIR", base.join("data"));
+        if let Some(session) = session {
+            command.env("BDM_SESSION", session);
+        }
+        command
+    };
+    let check = |expected: &str, success: bool| {
+        let before = files(base);
+        for args in [&[][..], &["--unused"], &["--days", "366"]] {
+            for session in [None, Some("bdm-x-1")] {
+                let output = piped(run(args, session));
+                assert_eq!(output.status.success(), success, "{output:?}");
+                let text = [output.stdout, output.stderr].concat();
+                let text = String::from_utf8(text).expect("UTF-8");
+                assert!(text.contains(expected), "{expected}: {text}");
+                // The same text at a terminal.
+                let shown = on_terminal(run(args, session), "");
+                assert_eq!(shown.text.replace('\r', ""), text);
+            }
+        }
+        assert_eq!(files(base), before);
+    };
+
+    // A fresh install.
+    check("\nCollection: off. ", true);
+    check("\nThere is no usage data", true);
+    // The collection is on, but nothing ran.
+    let config = |text: &str| {
+        std::fs::create_dir_all(base.join("config")).expect("directory");
+        std::fs::write(base.join("config/config.toml"), text).expect("config");
+    };
+    config("[usage]\nenabled = true\n");
+    check("\nCollection: on\n", true);
+
+    let file = base.join("data/usage/usage.json");
+    std::fs::create_dir_all(base.join("data/usage")).expect("directory");
+    let today = chrono::Local::now().date_naive();
+    let write = |text: &str| std::fs::write(&file, text).expect("usage file");
+    write(&format!(
+        r#"{{"version":1,"days":{{"{today}":{{"tree.sort":0,"tree.filter":3}}}}}}"#
+    ));
+    check("\nMeasured: 1 of ", true);
+    // Old data with the collection off.
+    config("");
+    check("\nCollection: off. ", true);
+    check("\nMeasured: 1 of ", true);
+    config("usage = 3");
+    check("\nCollection: unknown. ", true);
+    check("\nMeasured: 1 of ", true);
+
+    write("{ damaged");
+    check("the usage file is damaged, so nothing is known", false);
+    write(r#"{"version":9,"days":{}}"#);
+    check("use a newer bdm", false);
+
+    for days in ["0", "367", "-1", "x"] {
+        let output = piped(run(&["--days", days], None));
+        assert_eq!(output.status.code(), Some(2), "{days}");
+    }
+}
+
+#[test]
+fn a_reader_that_ends_early_is_no_error() {
+    let fx = Fixture::new(true);
+    fx.ok(&["resources"]);
+    let mut command = fx.command(&["usage"]);
+    command.stdin(Stdio::null()).stderr(Stdio::piped());
+    // The pipe has no reader.
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    let output = command.stdout(writer).spawn().expect("run bdm");
+    let output = output.wait_with_output().expect("wait for bdm");
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn a_reset_asks_and_starts_the_measurement_again() {
+    let fx = Fixture::new(true);
+    let nothing = "There are no usage counts. Nothing changed.";
+    assert!(fx.ok(&["usage", "reset"]).contains(nothing));
+    assert!(!fx.usage_dir().exists());
+    fx.ok(&["resources"]);
+    let before = fx.file();
+    assert!(before.is_some());
+
+    for answer in ["n\n", "\n"] {
+        let shown = fx.typed(&["usage", "reset"], answer);
+        assert_eq!(shown.code, Some(0));
+        assert!(shown.text.contains("Nothing changed."), "{}", shown.text);
+    }
+    let output = piped(fx.command(&["usage", "reset"]));
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(error.contains("Give --yes"), "{error}");
+    // An agent cannot remove the data of the operator.
+    let mut agent = fx.command(&["usage", "reset", "--yes"]);
+    agent.env("BDM_SESSION", "bdm-t-1");
+    let shown = on_terminal(agent, "");
+    assert_eq!(shown.code, Some(1));
+    assert!(shown.text.contains("only the operator"), "{}", shown.text);
+    assert_eq!(fx.file(), before);
+
+    // A reset does not measure the day, and the next command does.
+    let shown = fx.typed(&["usage", "reset"], "y\n");
+    assert!(
+        shown.text.contains("The collection stays on"),
+        "{}",
+        shown.text
+    );
+    assert_eq!(fx.file(), None);
+    assert!(report(&fx, &[]).contains("There is no usage data"));
+    fx.ok(&["ls"]);
+    let text = report(&fx, &[]);
+    assert_eq!(cells(&text, "List the agent sessions")[2], "1");
+    let old = cells(&text, "Show the resources of the machine");
+    assert_eq!(old[1..3], ["0 of 1 day", "0"]);
+
+    // The collection off keeps the data. Only the reset removes it.
+    std::fs::write(fx.base.join("config/config.toml"), "").expect("config");
+    fx.ok(&["ls"]);
+    assert_eq!(
+        report(&fx, &[]).lines().skip(2).count(),
+        text.lines().skip(2).count()
+    );
+    assert_eq!(fx.uses()["session.list"], 1);
+    let output = piped(fx.command(&["usage", "reset", "--yes"]));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fx.file(), None);
+
+    // Also a file that bdm cannot read.
+    for text in ["{ damaged", r#"{"version":9,"days":{}}"#] {
+        std::fs::write(fx.usage_dir().join("usage.json"), text).expect("file");
+        fx.ok(&["usage", "reset", "--yes"]);
+        assert_eq!(fx.file(), None);
+    }
 }

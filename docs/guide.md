@@ -776,6 +776,91 @@ bdm resources --json
 
 [resources.md](resources.md) explains each value and the JSON form.
 
+## The usage report
+
+`bdm` can count which of its features you use, to help you decide which ones to
+keep. This is off by default. To turn it on, set `usage.enabled = true` in the
+[global configuration](configuration.md#the-usage-counts) and restart the TUI.
+Then `bdm usage` shows the counts, in each directory and also without a beads
+workspace:
+
+```sh
+bdm usage             # the last 30 days, with today
+bdm usage --days 90   # another period, 1 to 366 days
+bdm usage --unused    # only the measured features without a use
+bdm usage reset       # remove all counts, after a question (--yes: no question)
+```
+
+```text
+Usage from 2026-12-01 to 2026-12-30 (30 days)
+Collection: on
+Measured: 12 of 30 days, 2026-12-17 to 2026-12-30
+Not measured: 18 days, 2026-12-01 to 2026-12-16, 2026-12-25 to 2026-12-26
+
+FEATURE                                 USED ON       USES  LAST USED   NOTE
+Close beads                             0 of 12 days  0     -
+Search the conversation history         0 of 12 days  0     -           [1]
+Show the queue                          0 of 3 days   0     -
+Claim beads                             1 of 12 days  10    2026-12-30
+Start an agent on a bead                9 of 12 days  14    2026-12-30  [2]
+```
+
+The features with the fewest active days come first, then those with the fewest
+uses.
+
+### How to read it
+
+- `USED ON` has the active days and the measured days. Ten uses on one day can
+  be one test or one large task. Three uses on three days show that you came back.
+- `0 of 12 days` is a measured zero: `bdm` measured on 12 days, and you did not use
+  the feature. `0 of 3 days` is a weaker sign: only the `bdm` of these 3 days had
+  the feature.
+- A day is measured when `bdm` ran for you at a terminal with the collection on.
+  The other days are not zeros, and nothing is known about them.
+- A `NOTE` gives a condition, for example an installed `gh`. `bdm` does not record
+  it, so a zero can also mean that the feature was not available.
+- The end of the report has the things without a counter, for example the age of a
+  bead in the tree. `bdm` cannot see if you read them, so their use is unknown.
+- A rare feature can still be important, for example the recovery of a run. The
+  report only informs you. `bdm` never hides or removes a feature because of it.
+
+### What counts
+
+- Only your own actions count: the TUI and the commands that you run at a terminal.
+  An agent, a hook, the automatic starts of the queue and a status probe of
+  `bdm-bridge` do not count.
+- A key, a click, a menu and a command for the same action are one feature. For
+  example, the start window and `bdm start <bead>` are both "Start an agent on a
+  bead".
+- An action counts one time when it takes effect, also for some beads. A cancelled
+  or refused action does not count.
+- `S` in the TUI and `bdm start --next` count as the start of the next ready bead,
+  and not as "Start an agent on a bead".
+- An attach in the TUI counts when you detach. `bdm attach` counts after 1 second.
+- A script that you start at a terminal counts, because `bdm` cannot tell it from
+  you.
+- A command with a pipe or a redirection does not count, for example
+  `bdm ls | less`.
+- The text that you type, for example a search or a prompt, never counts and is
+  never in the data.
+- `bdm usage` does not count, and it does not make a day a measured day.
+- The TUI saves in the background, so its last uses can come some seconds later.
+
+### Stop, clear and privacy
+
+- To stop, set `usage.enabled = false` and restart the TUI. The data stays, and
+  `bdm usage` still shows it.
+- To clear the data, run `bdm usage reset`. The setting does not change. With the
+  collection on, the next command measures today again. A TUI that is open does
+  this in 5 minutes or less, also with uses that it did not save before the reset.
+  To have no data, stop the collection and close the TUI first.
+- Only you can reset. In an agent session, the command gives an error.
+- The counts are in `<data>/usage/` on this machine, for all projects.
+  [configuration.md](configuration.md#the-usage-counts) tells what the file has. `bdm`
+  sends it nowhere. Each program that runs as you can read it.
+- When the file is damaged, the report gives an error. With the collection on, the
+  next save keeps a copy as `usage.json.damaged` and starts again.
+
 ## The Activity panel
 
 Select `◷ Activity` in `⌂ Project root`.
@@ -1318,6 +1403,8 @@ bdm queue pause                 # Pause the queue (bdm queue resume continues it
 bdm slots                       # Show if the machine has room for one more agent (--json)
 bdm heavy -- <command>          # Run a build or a test in the one slot of the machine (exit 75: it did not run, try again later)
 bdm resources                   # Show the memory, swap, CPU and disk of the machine and the past OOM kills (--json)
+bdm usage                       # Show which features you use, the least used first (--days <n>, --unused)
+bdm usage reset                 # Remove the usage counts after a question (--yes; only the operator)
 bdm history status              # Show the setting of the conversation history and the provider directories
 bdm history list                # List the past conversations of the project (also --provider, --bead, --session, --since, --until, --json)
 bdm history search <words>      # Search the past prompts and replies of the project

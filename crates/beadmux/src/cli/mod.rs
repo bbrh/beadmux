@@ -3,8 +3,8 @@
 //! `bdm hook` is a fast path: it runs before the argument parser, without a
 //! tokio runtime, a configuration file, `bd` or tmux. `bdm agent-exec` also
 //! runs without a tokio runtime, and replaces the process with the agent.
-//! `bdm heavy`, `bdm resources` and `bdm run-checks` also run without `bd`,
-//! tmux and a log.
+//! `bdm heavy`, `bdm resources`, `bdm usage` and `bdm run-checks` also run
+//! without `bd`, tmux and a log.
 //! All other commands run in a tokio runtime and log to
 //! `<data>/logs/bdm.log`, never to the terminal.
 
@@ -33,6 +33,7 @@ mod run_checks;
 mod send;
 mod set;
 mod slots;
+mod usage;
 mod wait;
 
 use std::ffi::OsString;
@@ -489,6 +490,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show which features you use, from the local counts on this machine.
+    ///
+    /// The report has the least used features first. It needs no beads
+    /// workspace, changes no count and sends nothing. The collection is off
+    /// by default (usage.enabled in the global configuration).
+    Usage(usage::UsageArgs),
     /// Write a hook record. The agent runs this command.
     #[command(hide = true)]
     Hook {
@@ -529,6 +536,7 @@ pub fn main() -> ExitCode {
         Some(Command::Resources { json }) => {
             return count.end(Ok(resources::run(*json, cli.dir.as_deref())));
         }
+        Some(Command::Usage(args)) => return count.end(usage::run(args)),
         _ => {}
     }
     let _log_guard = logging::init();
@@ -756,6 +764,7 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
         Command::RunChecks => Ok(run_checks::run()),
         Command::Heavy { command } => Ok(heavy::run(&command, None, &options.usage)),
         Command::Resources { json } => Ok(resources::run(json, Some(&options.dir))),
+        Command::Usage(args) => usage::run(&args),
     }
 }
 

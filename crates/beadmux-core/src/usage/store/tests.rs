@@ -1,5 +1,6 @@
 //! Tests of the recorder and the store, with a clock that each test sets.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
