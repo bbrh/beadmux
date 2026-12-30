@@ -1,0 +1,16 @@
+{
+  "cwd": "/repo",
+  "session_id": "session-a",
+  "transcript_path": "/home/user/.claude/projects/-repo/session-a.jsonl",
+  "model": { "id": "model-a", "display_name": "Model A" },
+  "version": "2.1.336",
+  "cost": {
+    "total_cost_usd": 0.01234,
+    "total_duration_ms": 45000,
+    "total_api_duration_ms": 2300
+  },
+  "rate_limits": {
+    "five_hour": { "used_percentage": 23.5, "resets_at": 1798632000 },
+    "seven_day": { "used_percentage": 41.2, "resets_at": 1798992000 }
+  }
+}

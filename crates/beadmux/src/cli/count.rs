@@ -127,6 +127,7 @@ fn rule(command: &Command) -> Rule {
         Command::Usage(_)
         | Command::PullRoot { .. }
         | Command::Hook { .. }
+        | Command::StatusLine { .. }
         | Command::AgentExec { .. }
         | Command::RunChecks => Never,
     }

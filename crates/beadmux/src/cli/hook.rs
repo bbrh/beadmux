@@ -21,25 +21,29 @@ pub fn run(args: &[OsString]) -> ExitCode {
         let args = HookArgs::parse(args.iter().map(|arg| arg.to_string_lossy()));
         let mut input = Vec::new();
         if let Err(err) = std::io::stdin().take(MAX_INPUT).read_to_end(&mut input) {
-            log_error(&format!("cannot read the hook input: {err}"));
+            log(&format!("cannot read the hook input: {err}"));
         }
         if let Err(err) = run_hook(&args, &input, &|key: &str| std::env::var_os(key)) {
-            log_error(&err.to_string());
+            log(&err.to_string());
         }
         if let Some(answer) = hook_answer(&args, &input)
             && let Err(err) = writeln!(std::io::stdout(), "{answer}")
         {
-            log_error(&format!("cannot write the hook answer: {err}"));
+            log(&format!("cannot write the hook answer: {err}"));
         }
     }));
     if result.is_err() {
-        log_error("the hook panicked");
+        log("the hook panicked");
     }
     ExitCode::SUCCESS
 }
 
-/// Appends one line to the log file. Errors are ignored.
-fn log_error(message: &str) {
+fn log(message: &str) {
+    log_error("hook", message);
+}
+
+/// Appends one line of `bdm <command>` to the log file. Errors are ignored.
+pub(super) fn log_error(command: &str, message: &str) {
     let Ok(paths) = Paths::from_env() else {
         return;
     };
@@ -52,6 +56,6 @@ fn log_error(message: &str) {
         .open(paths.log_file());
     if let Ok(mut file) = file {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-        let _ = writeln!(file, "{now}  WARN bdm hook: {message}");
+        let _ = writeln!(file, "{now}  WARN bdm {command}: {message}");
     }
 }

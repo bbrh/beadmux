@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::hook::{HookInput, HookStatus};
 use crate::agent::models::ModelFormat;
 use crate::agent::status::PaneStatus;
+use crate::capacity::Source;
 use crate::config::is_env_name;
 use crate::error::{CoreError, Result, io_err};
 use crate::paths::Paths;
@@ -55,6 +56,10 @@ const BUILTIN: &[(&str, &str)] = &[
 /// args = ["debug", "models"]        # `<command> <args>` writes the model list
 /// stdin = "..."                     # optional input of the command
 /// format = "codex"                  # claude, codex or lines
+///
+/// [capacity]                        # optional: the source of the usage limits
+/// source = "codex-app-server"       # or claude-status-line
+/// args = ["app-server"]             # `<command> <args>`, only for codex-app-server
 ///
 /// [[hooks]]                         # one entry per matcher group
 /// event = "PreToolUse"              # the hook event name of the agent
@@ -159,6 +164,11 @@ pub struct AgentDef {
     /// not know the models.
     #[serde(default)]
     pub models: Option<ModelsDef>,
+    /// The source of the usage limits. `None`: `bdm` does not read them.
+    /// Only the definitions with an id of [`crate::capacity::Provider`] use
+    /// it.
+    #[serde(default)]
+    pub capacity: Option<CapacityDef>,
     /// The pane rule defaults.
     #[serde(default)]
     pub pane: PaneDef,
@@ -740,6 +750,17 @@ pub struct ModelsDef {
     pub format: ModelFormat,
 }
 
+/// The `[capacity]` table of an agent definition ([`crate::capacity`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapacityDef {
+    /// Where the limits come from.
+    pub source: Source,
+    /// The arguments that start the app server.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
 /// The placeholders of the agent session id in `resume_args`. `{uuid}` is
 /// the older name.
 pub const SESSION_ID_PLACEHOLDERS: [&str; 2] = ["{session_id}", "{uuid}"];
@@ -983,6 +1004,24 @@ impl AgentDef {
             && (models.args.is_empty() || models.args.iter().any(String::is_empty))
         {
             return fail("models.args is empty or has an empty element".to_string());
+        }
+        match &self.capacity {
+            Some(CapacityDef {
+                source: Source::CodexAppServer,
+                args,
+            }) if args.is_empty() || args.iter().any(String::is_empty) => {
+                return fail("capacity.args is empty or has an empty element".to_string());
+            }
+            Some(CapacityDef {
+                source: Source::ClaudeStatusLine,
+                args,
+            }) if !args.is_empty() || launch.settings_args.is_empty() => {
+                return fail(
+                    "the capacity source claude-status-line needs launch.settings_args and no args"
+                        .to_string(),
+                );
+            }
+            _ => {}
         }
         if launch.effort_args.is_empty() != launch.efforts.is_empty() {
             return fail("launch.effort_args and launch.efforts need each other".to_string());
@@ -1407,6 +1446,12 @@ mod tests {
                 .replace("model_flags = [\"--model\"]\n", ""),
             base.replace("  \"-p\",\n", "  \"\",\n"),
             base.replace("format = \"claude\"", "format = \"xml\""),
+            base.replace("claude-status-line", "other"),
+            base.replace(
+                "claude-status-line\"\n",
+                "claude-status-line\"\nargs = [\"x\"]\n",
+            ),
+            base.replace("claude-status-line", "codex-app-server"),
             // The effort arguments and the levels need each other.
             base.replace("effort_args = [\"--effort\", \"{effort}\"]\n", ""),
             base.replace(EFFORTS, "efforts = []\n"),
