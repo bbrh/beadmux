@@ -6,7 +6,7 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::agent::def::AgentDef;
+use crate::agent::def::{AgentDef, PaneRule};
 use crate::agent::hook::{HookRecord, HookStatus};
 use crate::session::model::{AgentStatus, TmuxState};
 
@@ -93,19 +93,53 @@ fn skip_csi(chars: &mut impl Iterator<Item = char>) {
 /// and matching ignores case. The first rule that matches gives the status.
 pub fn detect_pane_status(def: &AgentDef, text: &str) -> Option<AgentStatus> {
     let plain = strip_ansi(text).to_lowercase();
-    let lines: Vec<&str> = plain
-        .lines()
+    let lines = filled_lines(&plain);
+    def.pane_rules
+        .iter()
+        .find(|rule| rule_matches(rule, &lines, rule.last_lines.unwrap_or(def.pane.last_lines)))
+        .map(|rule| rule.status.into())
+}
+
+/// Tells if a pane capture shows a dialog, so that `Enter` could select an
+/// option of it (ARCHITECTURE 8.8). A `Waiting` rule of `def` must match. The
+/// order of the rules has no effect, because the text of an answer can also
+/// match a `Running` rule.
+///
+/// The text of an answer can match a `Waiting` rule too, for example "Would
+/// you like to proceed?". For an agent with hooks, a last line that matches
+/// an `Idle` rule shows the input line, so the pane has no dialog. An agent
+/// without hooks gets its status from the pane, and OpenCode keeps its last
+/// line below a dialog. For such an agent, each `Waiting` match is a dialog.
+pub fn shows_dialog(def: &AgentDef, text: &str) -> bool {
+    let plain = strip_ansi(text).to_lowercase();
+    let lines = filled_lines(&plain);
+    let matches = |status: PaneStatus, last_lines: Option<usize>| {
+        def.pane_rules
+            .iter()
+            .filter(|rule| rule.status == status)
+            .any(|rule| {
+                let count = last_lines.or(rule.last_lines);
+                rule_matches(rule, &lines, count.unwrap_or(def.pane.last_lines))
+            })
+    };
+    let input_line = !def.hooks.is_empty() && matches(PaneStatus::Idle, Some(1));
+    matches(PaneStatus::Waiting, None) && !input_line
+}
+
+/// The lines of `text` that are not empty.
+fn filled_lines(text: &str) -> Vec<&str> {
+    text.lines()
         .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    def.pane_rules.iter().find_map(|rule| {
-        let count = rule.last_lines.unwrap_or(def.pane.last_lines);
-        let region = lines[lines.len().saturating_sub(count)..].join("\n");
-        let contains = |p: &String| region.contains(&p.to_lowercase());
-        let any = rule.contains_any.is_empty() || rule.contains_any.iter().any(contains);
-        let all = rule.contains_all.iter().all(contains);
-        (any && all).then_some(rule.status.into())
-    })
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// Applies one rule to the last `count` lines. The lines are in lower case.
+fn rule_matches(rule: &PaneRule, lines: &[&str], count: usize) -> bool {
+    let region = lines[lines.len().saturating_sub(count)..].join("\n");
+    let contains = |p: &String| region.contains(&p.to_lowercase());
+    let any = rule.contains_any.is_empty() || rule.contains_any.iter().any(contains);
+    any && rule.contains_all.iter().all(contains)
 }
 
 /// The pane input of one [`StatusTracker::observe`] call.
@@ -383,6 +417,85 @@ mod tests {
                 expected,
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn a_dialog_shows_in_a_pane_and_the_text_of_an_answer_is_no_dialog() {
+        let claude = claude();
+        for name in [
+            "permission_prompt.txt",
+            "ask_user_question.txt",
+            "trust_folder.txt",
+            "trust_folder_old.txt",
+        ] {
+            assert!(shows_dialog(&claude, &pane(name)), "{name}");
+        }
+        for name in ["idle.txt", "idle.ans", "exited.txt"] {
+            assert!(!shows_dialog(&claude, &pane(name)), "{name}");
+        }
+
+        // The question is the text of an answer: the input line is below it.
+        let idle = pane("idle.txt");
+        let question = idle.replace("⏺ Red.", "⏺ Would you like to proceed?");
+        assert_ne!(question, idle);
+        assert_eq!(detect_pane_status(&claude, &question), Some(Waiting));
+        assert!(!shows_dialog(&claude, &question));
+        // A suggestion of the agent in the input line changes nothing.
+        let suggestion = question.replace("❯\u{a0}\n", "❯\u{a0}yes, continue with the tests\n");
+        assert_ne!(suggestion, question);
+        assert!(!shows_dialog(&claude, &suggestion));
+        // Without the mode line, the pane is not clear.
+        let unclear = question.replace("⏸ manual mode on · ? for shortcuts", "my status line");
+        assert_ne!(unclear, question);
+        assert!(shows_dialog(&claude, &unclear));
+        let no_question = unclear.replace("Would you like to proceed?", "Red.");
+        assert!(!shows_dialog(&claude, &no_question));
+
+        // An answer with the text of a Running rule does not hide a dialog.
+        let dialog = pane("permission_prompt.txt");
+        let quoted = dialog.replace("touch proof.txt\n╌", "echo esc to interrupt\n╌");
+        assert_ne!(quoted, dialog);
+        assert_eq!(detect_pane_status(&claude, &quoted), Some(Running));
+        assert!(shows_dialog(&claude, &quoted));
+    }
+
+    #[test]
+    fn the_key_line_of_a_claude_menu_shows_a_dialog() {
+        let claude = claude();
+        let menu = "⏺ Red.\n\n Select model\n\n ❯ 1. Default\n   2. Other\n\n \
+                    Enter to confirm · Esc to exit\n\n";
+        assert_eq!(detect_pane_status(&claude, menu), Some(Waiting));
+        assert!(shows_dialog(&claude, menu));
+        // Only the last line counts.
+        let idle = pane("idle.txt").replace("⏺ Red.", "⏺ Press Esc to cancel.");
+        assert_eq!(detect_pane_status(&claude, &idle), Some(Idle));
+        assert!(!shows_dialog(&claude, &idle));
+    }
+
+    #[test]
+    fn a_dialog_shows_in_the_panes_of_codex_and_opencode() {
+        let cases = [
+            ("codex", "idle.txt", false),
+            ("codex", "idle.ans", false),
+            ("codex", "restricted_quoted_reply.txt", false),
+            ("codex", "approval.txt", true),
+            ("codex", "trust_folder.txt", true),
+            ("codex", "restricted_folder.txt", true),
+            ("codex", "hooks_review.txt", true),
+            ("codex", "update_prompt.txt", true),
+            ("opencode", "start_screen.txt", false),
+            ("opencode", "idle.txt", false),
+            ("opencode", "idle_after_error.txt", false),
+            ("opencode", "permission.txt", true),
+            ("opencode", "update_prompt.txt", true),
+            // The last line of an idle pane stays below this dialog.
+            ("opencode", "update_prompt_idle.txt", true),
+        ];
+        for (id, name, expected) in cases {
+            let def = AgentDef::builtin(id).unwrap().unwrap();
+            let text = pane(&format!("{id}/{name}"));
+            assert_eq!(shows_dialog(&def, &text), expected, "{id}/{name}");
         }
     }
 

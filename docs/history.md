@@ -328,9 +328,9 @@ The rules of a share:
   the session started again. Then make the share again.
 - A bead id with more than one live agent session is an error. Give the
   session name.
-- The send uses the code of `bdm send`, with its limit: `bdm` does not see
-  a dialog of Claude Code that sends no hook, and a dialog can open
-  between the status check and the send (bead `bdd-5z9`). Then the text
+- The send uses the code of `bdm send`, with its limits: `bdm` does not see
+  a dialog that matches no pane rule, and a dialog can open between the
+  checks and the send. Then the text
   and `Enter` go to the dialog. Look at the session before you confirm.
 
 `bdm` does not write the excerpt to a bead, and does not keep a copy.

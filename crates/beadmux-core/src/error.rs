@@ -448,6 +448,19 @@ pub enum CoreError {
         /// The status of the session at the check.
         status: AgentStatus,
     },
+    /// Another send to the session held its lock for the whole time limit
+    /// ([`crate::runtime::Runtime::send_prompt`]). The pane got no key from
+    /// this send.
+    #[error(
+        "another bdm send to the agent session {name} is in progress. bdm waited {seconds} \
+         seconds for it and sent no prompt. Wait with `bdm wait {name}`, then try again"
+    )]
+    SendInProgress {
+        /// The session name.
+        name: String,
+        /// The time limit of the wait.
+        seconds: u64,
+    },
     /// The caller of a command is a helper session: a session with an owner
     /// (ARCHITECTURE 8.20). The command does nothing. The text names each
     /// command that runs `Runtime::check_caller`.

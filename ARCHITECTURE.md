@@ -1654,6 +1654,12 @@ Claude Code 2.1.336, `esc to interrupt` is in the bottom line of the pane
 (`⏸ manual mode on · esc to interrupt`), not in the spinner line. The
 `Running` rule still finds it in the last 15 lines.
 
+Other dialogs of Claude Code, for example a menu of a slash command, have a
+key line at the end. A `Waiting` rule for the last line only finds
+`enter to confirm`, `esc to cancel` and `esc to exit`. The text comes from
+the captures of the permission dialog and the trust dialog. No capture of
+a slash command menu is in the fixtures.
+
 Pane parsing captures the visible screen without ANSI codes, and checks the
 rules against the last 15 lines that are not empty. It runs at each monitor
 tick (1 second), only for sessions that need it: sessions without a hook
@@ -1915,12 +1921,31 @@ These actions use the selected agent session of the selected bead (9.5).
      shows a dialog and that only the operator answers it. A name that is
      not an agent session, for example a terminal, gives
      `CoreError::UnknownSession`.
-  3. The text without the whitespace at its end goes to the pane as one
+  3. The send takes the send lock of the session: an exclusive `flock` lock
+     on `<data>/sessions/<name>/send.lock` (`locks::lock_send`). It holds
+     the lock until after `Enter`, so two sends to one session, also of two
+     `bdm` processes, run one after the other. A send waits at most 20
+     seconds for the lock. Then it fails with `CoreError::SendInProgress`,
+     and the pane gets no key from it.
+  4. Under the lock, a new monitor tick reads the status again. After
+     `Enter`, the status stays `Idle` until the hook of the agent writes
+     `running`, or until the pane changes. A second send in this time would
+     go to a session that works. Thus the lock file keeps the time of the
+     last send, and the status must stay `Idle` until 5 seconds after it
+     (`IDLE_SETTLE`, as for `bdm wait`). A check runs each 200 ms. Another
+     status ends the send at once with `CoreError::SessionNotIdle`. A first
+     send does not wait.
+  5. A pane capture must show no dialog (`shows_dialog`). The hook status
+     `idle` asks for no capture (8.6), so the status does not show a dialog
+     that sends no hook, for example a menu of a slash command. A dialog
+     gives `CoreError::SessionNotIdle` with the status `Waiting`, and the
+     pane gets no key. See "The pane check" below.
+  6. The text without the whitespace at its end goes to the pane as one
      paste (`Runtime::paste`, see Paste above). tmux adds the bracketed
      paste marks, so the agent does not get each line as a prompt. A line
      break at the end would give an empty last line in the input of the
      agent.
-  4. After 300 ms, `Enter` follows (`Runtime::send_keys`). Codex takes fast
+  7. After 300 ms, `Enter` follows (`Runtime::send_keys`). Codex takes fast
      key input as a part of a paste. In a real run, an `Enter` without a
      delay did not submit the text. The delay is a constant, not a setting.
 
@@ -1929,6 +1954,22 @@ These actions use the selected agent session of the selected bead (9.5).
   reads the text before it opens the runtime. A helper session as the
   caller fails before the send (8.20).
 
+  **The pane check.** A match of a `Waiting` rule of the agent definition is
+  a dialog, also when a `Running` rule comes first and matches. There is one
+  exception. The last answer can have the text of a `Waiting` rule, for
+  example "Would you like to proceed?", and `bdm send` must be able to
+  answer it. For an agent with hooks, a last line that matches an `Idle`
+  rule (`? for shortcuts` or `shift+tab to cycle` for Claude Code) shows the
+  input line, so the pane has no dialog. The dialogs of Claude Code hide this
+  line. Codex and OpenCode have no hooks: their status comes from the same
+  rules, and OpenCode keeps its last line below the update dialog. For them,
+  each `Waiting` match is a dialog.
+
+  When the text of a `Waiting` rule is in the pane and the last line is not
+  clear, the send fails. The check does not ask for a visible input line in
+  other cases: a suggestion of the agent in the input line, a status line of
+  the operator or a new version would then stop each send.
+
   **History.** Bead bdd-8fg removed the old prompt key `p`, the first
   `Runtime::send_prompt`, the setting `send_enter_delay_ms` and
   `TmuxClient::send_text`. The old function did not check the status, so
@@ -1936,11 +1977,15 @@ These actions use the selected agent session of the selected bead (9.5).
   option. The new function has the status check. The key `p` and the
   setting do not come back.
 
-  **Limit.** The status check and the paste are two steps. The status can
+  **Limits.** The checks and the paste are different steps. The status can
   change between them, for example when the operator types a prompt into
   the session at the same time. When the agent then shows a dialog, the
   paste and `Enter` go to the dialog. `bdm` cannot close this gap, because
-  tmux has no paste that depends on the screen of the pane.
+  tmux has no paste that depends on the screen of the pane. The lock orders
+  only sends, not the keys of the operator. A dialog of Claude Code that
+  matches no `Waiting` rule stays invisible after an idle hook. When the
+  hook of the agent needs more than 5 seconds to write `running`, a second
+  send can still see `Idle`.
 - **Stop** (`x`): after a confirmation, `bdm` runs `tmux kill-session`. The
   record stays in the store with the status `Exited`, so the user can resume.
 - **Resume** (`r`): `bdm` starts a new tmux session with the same name and
@@ -4611,6 +4656,14 @@ question that a helper session wrote as text, or to ask for more work.
   a message with the session name and the status, and the pane gets no
   key. Decision of the operator (2026-12-19): only the operator answers a
   dialog of a helper session, so no option sends to a `Waiting` session.
+- A pane capture before the paste finds a dialog that sent no hook. The
+  send then fails with the status waiting (8.8, "The pane check").
+- One send to a session runs at a time (8.8). A second `bdm send` waits for
+  the first one, at most 20 seconds, and then reads the status again.
+  Usually the agent works on the first prompt then, so the second send
+  fails with the status running. A send less than 5 seconds after another
+  one waits until the 5 seconds end. At the time limit, the message names
+  the other send and `bdm wait`.
 - `bdm send` changes a session, so it runs the caller check
   (`Runtime::check_caller`) before the send. A helper session as the
   caller fails with `CoreError::HelperCaller`, and nothing goes to a pane.
@@ -6007,9 +6060,9 @@ The send has these checks, in `history::share`:
   or directory gives `ShareError::Changed`. Then nothing goes to a pane.
 - `Runtime::send_prompt` (8.20) makes the send, with its own status check:
   a session that is not `Idle` gets nothing. Thus a share does not answer
-  a dialog that `bdm` sees. The limit of `send_prompt` applies: a dialog
-  that sends no hook, or that opens between the status check and the
-  paste, gets the text and `Enter` (bead `bdd-5z9`).
+  a dialog that `bdm` sees. The limits of `send_prompt` apply (8.8): a
+  dialog that matches no pane rule, or that opens between the checks and
+  the paste, gets the text and `Enter`.
 
 A share does not use the caller check of `bdm send`, because an agent
 session cannot run `bdm history` at all.
@@ -9023,6 +9076,7 @@ not change the panel.
 | `<data>/sessions/<name>/plugin/` | The Claude Code plugin `bdm` of a project session, with the skill `harvest` (8.12). Each start and each resume writes the files again. | `bdm`. |
 | `<data>/sessions/<name>/plan.json` | The plan of `bdm agent-exec` for a sandboxed or a wrapped session (8.18): the argv, the variables and the names that pass (8.13). | `bdm`. |
 | `<data>/sessions/<name>/result/result.md` | The result file of a helper session (8.20). `bdm result` prints it. Each start removes the old `result` directory, and a start with an owner makes it again. The sandbox of a helper session can write this directory (8.13). For a validation session (8.21), the directory has `checks-request.json` and `checks.json` in place of the result file. | The agent of the session. `bdm` writes `checks-request.json`. |
+| `<data>/sessions/<name>/send.lock` | The lock file of a send to the session, with the time of the last send (8.8). | `bdm send`, `bdm delegate`, `bdm history share`, `bdm`. |
 | `<data>/hooks/<name>.json` | The last hook record of one session. | `bdm hook`. |
 | `<data>/logs/bdm.log` | Logs. The TUI never writes logs to the terminal. | `bdm`. |
 | `<data>/tmux.conf` | The configuration of the `bdm` tmux server (8.2). | `bdm`. |

@@ -957,6 +957,123 @@ async fn send_prompt_sends_no_key_to_a_session_that_is_not_idle() {
     );
 }
 
+/// Shows an idle input line of Claude Code below a question of its answer.
+const QUESTION_AGENT: &str = r#"
+printf 'Would you like to proceed?\n\n  ? for shortcuts\n'
+while IFS= read -r line; do echo "got: $line"; done
+"#;
+
+/// A menu of Claude Code that sends no hook.
+const MENU_AGENT: &str = r#"
+printf 'Select model\n\n 1. Default\n 2. Other\n\n Enter to confirm, Esc to exit\n'
+while IFS= read -r line; do echo "got: $line"; done
+"#;
+
+#[tokio::test]
+async fn send_prompt_sends_no_key_to_a_dialog_behind_an_idle_hook() {
+    const PERMISSION_AGENT: &str = r#"
+printf 'Do you want to proceed?\n 1. Yes\n 2. No\n\n Esc to cancel\n'
+while IFS= read -r line; do echo "got: $line"; done
+"#;
+    for (body, last) in [
+        (PERMISSION_AGENT, "Esc to cancel"),
+        (MENU_AGENT, "Esc to exit"),
+    ] {
+        let env = TestEnv::new(body);
+        let runtime = env.open().await;
+        runtime
+            .start_agent("t.1", "One", (80, 24))
+            .await
+            .expect("start");
+        let name = "bdm-t_1";
+        let before = wait_pane(&runtime, name, last).await;
+        env.write_hook(name, HookStatus::Idle, Utc::now());
+        // The hook alone gives Idle.
+        wait_status(&runtime, name, |status| status == AgentStatus::Idle).await;
+        let result = runtime.send_prompt(name, "1").await;
+        assert!(
+            matches!(
+                &result,
+                Err(CoreError::SessionNotIdle {
+                    status: AgentStatus::Waiting,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let after = runtime
+            .capture(name, CaptureRequest::default())
+            .await
+            .expect("capture");
+        assert_eq!(after, before);
+    }
+}
+
+#[tokio::test]
+async fn send_prompt_answers_a_question_above_the_input_line() {
+    let env = TestEnv::new(QUESTION_AGENT);
+    let runtime = env.open().await;
+    runtime
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    wait_pane(&runtime, "bdm-t_1", "? for shortcuts").await;
+    env.write_hook("bdm-t_1", HookStatus::Idle, Utc::now());
+    runtime
+        .send_prompt("bdm-t_1", "yes")
+        .await
+        .expect("send prompt");
+    wait_pane(&runtime, "bdm-t_1", "got: yes").await;
+}
+
+#[tokio::test]
+async fn only_one_of_two_sends_at_the_same_time_gets_to_the_agent() {
+    let env = TestEnv::new(AGENT);
+    // Two runtimes with the same directories, as two `bdm send` processes.
+    let first = env.open().await;
+    first
+        .start_agent("t.1", "One", (80, 24))
+        .await
+        .expect("start");
+    let name = "bdm-t_1";
+    wait_pane(&first, name, "fake agent ready").await;
+    env.write_hook(name, HookStatus::Idle, Utc::now());
+    let second = env.open().await;
+    // The hook of the agent writes `running` after it got the prompt.
+    let hook = async {
+        wait_pane(&first, name, "got: ").await;
+        env.write_hook(name, HookStatus::Running, Utc::now());
+    };
+    let (one, two, ()) = tokio::join!(
+        first.send_prompt(name, "prompt one"),
+        second.send_prompt(name, "prompt two"),
+        hook,
+    );
+    let (sent, refused) = match (one, two) {
+        (Ok(()), Err(err)) => ("prompt one", err),
+        (Err(err), Ok(())) => ("prompt two", err),
+        other => panic!("one send must pass: {other:?}"),
+    };
+    assert!(
+        matches!(
+            refused,
+            CoreError::SessionNotIdle {
+                status: AgentStatus::Running,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let pane = first
+        .capture(name, CaptureRequest::default())
+        .await
+        .expect("capture");
+    assert_eq!(pane.matches("got: ").count(), 1, "{pane}");
+    assert!(pane.contains(&format!("got: {sent}")), "{pane}");
+}
+
 #[tokio::test]
 async fn capture_and_resize_work_on_a_live_session() {
     let env = TestEnv::new(AGENT);

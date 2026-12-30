@@ -148,6 +148,12 @@ impl Paths {
         self.session_dir(session).join("plan.json")
     }
 
+    /// `<data>/sessions/<session>/send.lock`. A send of a follow-up prompt
+    /// holds a lock on it ([`crate::runtime::Runtime::send_prompt`]).
+    pub fn session_send_lock_file(&self, session: &str) -> PathBuf {
+        self.session_dir(session).join("send.lock")
+    }
+
     /// `<data>/sessions/<session>/dolt`, the Dolt root (`DOLT_ROOT_PATH`) of
     /// a sandboxed session.
     pub fn session_dolt_dir(&self, session: &str) -> PathBuf {

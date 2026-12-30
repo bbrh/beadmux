@@ -17,6 +17,10 @@
 //! same branch. A worktree removal holds it while git removes the worktree
 //! and its branch.
 //!
+//! A send of a follow-up prompt holds `<data>/sessions/<name>/send.lock` for
+//! the status check, the paste and `Enter` ([`SendLock`]). The file keeps the
+//! time of the last send.
+//!
 //! The locks are `flock` locks. They are not shared between two open files,
 //! also in one process. A child process that another thread starts has a
 //! copy of the open files for a short time, also of the files with
@@ -28,10 +32,12 @@
 //! [`crate::fsutil::blocking`].
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
 
 use crate::error::{Result, io_err};
 
@@ -114,6 +120,55 @@ impl NameLock {
             Err(err) => Err(io_err("delete", &self.path)(err)),
         }
     }
+}
+
+/// The lock of one send to a session. Drop releases the lock and keeps the
+/// file with the time of the last send.
+#[derive(Debug)]
+pub(super) struct SendLock {
+    path: PathBuf,
+    file: File,
+    last_send: Option<DateTime<Utc>>,
+}
+
+impl SendLock {
+    /// The time of the last send to the session.
+    pub(super) fn last_send(&self) -> Option<DateTime<Utc>> {
+        self.last_send
+    }
+
+    /// Writes the time of this send for the next holder.
+    pub(super) fn record_send(&mut self, at: DateTime<Utc>) -> Result<()> {
+        let path = &self.path;
+        self.file.set_len(0).map_err(io_err("truncate", path))?;
+        self.file.rewind().map_err(io_err("write", path))?;
+        self.file
+            .write_all(at.to_rfc3339().as_bytes())
+            .map_err(io_err("write", path))?;
+        self.last_send = Some(at);
+        Ok(())
+    }
+}
+
+/// Takes the send lock `path`. Waits for another holder for at most `limit`,
+/// then gives `None`. A content that is not a time counts as no last send.
+pub(super) fn lock_send(path: &Path, limit: Duration) -> Result<Option<SendLock>> {
+    let mut file = open_lock_file(path)?;
+    if !try_lock(&file, Mode::Exclusive, limit).map_err(io_err("lock", path))? {
+        return Ok(None);
+    }
+    let mut content = Vec::new();
+    file.read_to_end(&mut content)
+        .map_err(io_err("read", path))?;
+    let last_send = std::str::from_utf8(&content)
+        .ok()
+        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+        .map(|at| at.with_timezone(&Utc));
+    Ok(Some(SendLock {
+        path: path.to_owned(),
+        file,
+        last_send,
+    }))
 }
 
 /// Takes the session name `name` in `dir` for `purpose`. Gives `None` when
@@ -327,6 +382,38 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_send_lock_has_one_holder_and_keeps_the_time_of_the_last_send() {
+        // Another test can start a child that has a copy of a released lock
+        // for a short time, so each expected success has a long limit.
+        const LONG: Duration = Duration::from_secs(5);
+        const SHORT: Duration = Duration::from_millis(50);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bdm-x/send.lock");
+        let mut first = lock_send(&path, LONG).unwrap().unwrap();
+        assert_eq!(first.last_send(), None);
+        assert!(lock_send(&path, SHORT).unwrap().is_none());
+
+        let at = Utc::now();
+        first
+            .record_send(at - chrono::TimeDelta::seconds(9))
+            .unwrap();
+        first.record_send(at).unwrap();
+        // The second send waits for the first one.
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(SHORT);
+            drop(first);
+        });
+        let second = lock_send(&path, LONG).unwrap().unwrap();
+        releaser.join().unwrap();
+        assert_eq!(second.last_send(), Some(at));
+        drop(second);
+
+        fs::write(&path, b"no time \xff").unwrap();
+        let third = lock_send(&path, LONG).unwrap().unwrap();
+        assert_eq!(third.last_send(), None);
     }
 
     #[test]
