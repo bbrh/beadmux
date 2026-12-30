@@ -1,0 +1,24 @@
+{
+  "ordinaryUsageAllowed": true,
+  "rateLimits": {
+    "limitId": "codex",
+    "limitName": null,
+    "primary": { "usedPercent": 6, "windowDurationMins": 10080, "resetsAt": 1798992000 },
+    "secondary": null,
+    "credits": { "hasCredits": false, "unlimited": false, "balance": null },
+    "individualLimit": null,
+    "rateLimitReachedType": null
+  },
+  "rateLimitsByLimitId": {
+    "codex": {
+      "limitId": "codex",
+      "limitName": null,
+      "primary": { "usedPercent": 6, "windowDurationMins": 10080, "resetsAt": 1798992000 },
+      "secondary": null,
+      "credits": { "hasCredits": false, "unlimited": false, "balance": null },
+      "individualLimit": null,
+      "rateLimitReachedType": null
+    }
+  },
+  "rateLimitUpsell": null
+}

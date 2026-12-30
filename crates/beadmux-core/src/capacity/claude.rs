@@ -3,12 +3,14 @@
 //!
 //! Claude Code runs the command also without a new answer of its API, for
 //! example after a change of the permission mode, and repeats the old
-//! numbers. Thus the time of the run is not the time of the observation.
-//! [`record`] accepts a sample only when the same session got an answer since
-//! its last run: the time that it waited for the API grew, or a number
-//! changed. The first run of a session only gives the values to compare with.
-//! Claude Code runs the command at the start of each session, before the
-//! first answer, so this loses no sample.
+//! numbers. Version 2.1.358 also gives numbers at the start of a session,
+//! before the first prompt, and its documentation does not tell how old they
+//! are. Thus the time of the run is not the time of the observation.
+//!
+//! [`record`] gives a time to a sample only when the same session got an
+//! answer since its last run: the time that it waited for the API grew.
+//! Other numbers can fill a window without a valid value, but only as
+//! [`super::WindowState::Undated`].
 //!
 //! The observation can be earlier than its record: Claude Code hides the
 //! status line during a dialog, and runs the command later.
@@ -44,7 +46,11 @@ const MAX_SESSIONS: usize = 64;
 pub enum Recorded {
     /// A new sample, or the reason why there is none, is in the cache.
     Stored,
-    /// The session got no answer of the API since its last run.
+    /// The session got no answer of the API since its last run, and its
+    /// numbers are now in the cache, without a time.
+    Undated,
+    /// The session got no answer of the API since its last run, and the cache
+    /// did not change.
     NothingNew,
     /// The input has no session or no API time.
     Unusable,
@@ -65,25 +71,10 @@ struct Cost {
 }
 
 /// The last run of the status line of one session.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Seen {
     at: DateTime<Utc>,
     api_ms: f64,
-    windows: Vec<CachedWindow>,
-}
-
-impl Seen {
-    /// True when the session got an answer of the API after `self`. A window
-    /// that is gone is no sign: Claude Code drops it at its reset time.
-    fn answered(&self, api_ms: f64, windows: &[CachedWindow]) -> bool {
-        let known = |new: &CachedWindow| {
-            self.windows.iter().any(|old| {
-                (old.kind, old.used_percent, old.resets_at)
-                    == (new.kind, new.used_percent, new.resets_at)
-            })
-        };
-        api_ms > self.api_ms || !windows.iter().all(known)
-    }
 }
 
 /// Records the limits in `input`, the input of one run of the status line.
@@ -100,7 +91,6 @@ pub fn record(paths: &Paths, input: &[u8], now: DateTime<Utc>) -> Result<Recorde
         return Ok(Recorded::Unusable);
     };
     let parsed = windows(rate_limits.as_ref(), now);
-    let windows = parsed.clone().unwrap_or_default();
 
     let lock = cache::open_lock(paths, Provider::Claude)?;
     let start = Instant::now();
@@ -116,46 +106,42 @@ pub fn record(paths: &Paths, input: &[u8], now: DateTime<Utc>) -> Result<Recorde
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     let old = sessions.get(&session);
-    let answered = old.is_some_and(|old| old.answered(api_ms, &windows));
-    let same = old.is_some_and(|old| {
-        !answered
-            && old.api_ms == api_ms
-            && old.windows.len() == windows.len()
-            && now - old.at < TimeDelta::hours(1)
-    });
-    if same {
-        return Ok(Recorded::NothingNew);
-    }
-    let seen = Seen {
-        at: now,
-        api_ms,
-        windows: windows.clone(),
-    };
-    sessions.insert(session, seen);
-    while sessions.len() > MAX_SESSIONS {
-        let oldest = sessions.iter().min_by_key(|(_, seen)| seen.at);
-        let Some(id) = oldest.map(|(id, _)| id.clone()) else {
-            break;
-        };
-        sessions.remove(&id);
-    }
-    // First the state, then the sample. A stop between them loses a sample.
-    // The other order could record an old sample as a new one.
-    // Thus this write waits for the disk, and the sample does not.
-    write_private_json(&file, &sessions, true)?;
-    if !answered {
-        return Ok(Recorded::NothingNew);
+    let answered = old.is_some_and(|old| api_ms > old.api_ms);
+    // The time keeps the sessions in use in the file. It can be old.
+    let same = old.is_some_and(|old| old.api_ms == api_ms && now - old.at < TimeDelta::hours(1));
+    if !same {
+        sessions.insert(session, Seen { at: now, api_ms });
+        while sessions.len() > MAX_SESSIONS {
+            let oldest = sessions.iter().min_by_key(|(_, seen)| seen.at);
+            let Some(id) = oldest.map(|(id, _)| id.clone()) else {
+                break;
+            };
+            sessions.remove(&id);
+        }
+        // First the state, then the sample. A stop between them loses a sample.
+        // The other order could record an old sample as a new one.
+        // Thus this write waits for the disk, and the sample does not.
+        write_private_json(&file, &sessions, true)?;
     }
 
     let mut record = cache::load(paths, Provider::Claude)
         .ok()
         .flatten()
         .unwrap_or_default();
+    if !answered {
+        if !offer(&mut record, parsed.unwrap_or_default(), now) {
+            return Ok(Recorded::NothingNew);
+        }
+        record.checked_at = Some(now);
+        record.problem = None;
+        cache::store(paths, Provider::Claude, record)?;
+        return Ok(Recorded::Undated);
+    }
     record.checked_at = Some(now);
     record.problem = match parsed {
         Err(reason) => Some(reason),
-        Ok(_) if windows.is_empty() => Some(Reason::UnsupportedLogin),
-        Ok(_) => {
+        Ok(windows) if windows.is_empty() => Some(Reason::UnsupportedLogin),
+        Ok(windows) => {
             merge(&mut record, windows, now);
             None
         }
@@ -168,32 +154,73 @@ fn sessions_file(paths: &Paths) -> PathBuf {
     paths.capacity_work_dir().join("claude-sessions.json")
 }
 
+/// Puts windows without a time into the sample, and returns true when it
+/// changed. Such a window never replaces a value with a time before the reset
+/// of that value.
+fn offer(record: &mut Record, windows: Vec<CachedWindow>, now: DateTime<Utc>) -> bool {
+    let mut limit = record
+        .sample
+        .as_mut()
+        .and_then(|sample| sample.limits.pop())
+        .unwrap_or_else(|| account(Vec::new()));
+    let mut changed = false;
+    for window in windows.into_iter().filter(|window| !window.ended(now)) {
+        let window = CachedWindow {
+            undated: true,
+            ..window
+        };
+        let old = limit.windows.iter_mut().find(|old| old.kind == window.kind);
+        // In one window, the use only grows. So the higher value is newer.
+        let order = |window: &CachedWindow| (window.resets_at, window.used_percent);
+        match old {
+            None => limit.windows.push(window),
+            Some(old) if old.ended(now) || (old.undated && order(&window) > order(old)) => {
+                *old = window;
+            }
+            Some(_) => continue,
+        }
+        changed = true;
+    }
+    if changed {
+        record.sample = Some(Sample {
+            observed_at: record.sample.take().and_then(|sample| sample.observed_at),
+            ordinary_usage_allowed: None,
+            limits: vec![limit],
+        });
+    }
+    changed
+}
+
+fn account(windows: Vec<CachedWindow>) -> CachedLimit {
+    CachedLimit {
+        id: LIMIT_ID.to_owned(),
+        name: LIMIT_ID.to_owned(),
+        reached: false,
+        windows,
+    }
+}
+
 /// Puts `new` into the sample. An older window that is not in `new` keeps its
 /// own time, until its reset.
 fn merge(record: &mut Record, mut new: Vec<CachedWindow>, now: DateTime<Utc>) {
     let old = record.sample.take();
-    let old_time = old.as_ref().map(|sample| sample.observed_at);
+    let old_time = old.as_ref().and_then(|sample| sample.observed_at);
     // Another session can have recorded a newer sample during the wait for
     // the lock. A time far in the future comes from a wrong clock.
     let newer = |time: DateTime<Utc>| time > now && time - now < CLOCK_SKEW;
     let limits = old.into_iter().flat_map(|sample| sample.limits);
     for window in limits.flat_map(|limit| limit.windows) {
         match new.iter_mut().find(|other| other.kind == window.kind) {
-            Some(other) if newer(window.observed_at) => *other = window,
+            Some(other) if !window.undated && newer(window.observed_at) => *other = window,
             Some(_) => {}
             None if window.ended(now) => {}
             None => new.push(window),
         }
     }
     record.sample = Some(Sample {
-        observed_at: old_time.filter(|time| newer(*time)).unwrap_or(now),
+        observed_at: Some(old_time.filter(|time| newer(*time)).unwrap_or(now)),
         ordinary_usage_allowed: None,
-        limits: vec![CachedLimit {
-            id: LIMIT_ID.to_owned(),
-            name: LIMIT_ID.to_owned(),
-            reached: false,
-            windows: new,
-        }],
+        limits: vec![account(new)],
     });
 }
 
@@ -233,6 +260,7 @@ fn windows(
         found.push(CachedWindow {
             kind,
             observed_at: now,
+            undated: false,
             used_percent,
             duration_minutes,
             resets_at: window

@@ -375,7 +375,7 @@ fn sample(answer: RateLimits, now: DateTime<Utc>) -> std::result::Result<Sample,
         }
     };
     Ok(Sample {
-        observed_at: now,
+        observed_at: Some(now),
         ordinary_usage_allowed: answer.ordinary_usage_allowed,
         limits: limits
             .into_iter()
@@ -398,7 +398,7 @@ fn cached(
         return Err(Reason::Malformed);
     }
     let mut windows = Vec::new();
-    for (kind, window) in [
+    for (position, window) in [
         (WindowKind::Primary, limit.primary),
         (WindowKind::Secondary, limit.secondary),
     ] {
@@ -406,14 +406,26 @@ fn cached(
         if window.used_percent < 0.0 {
             return Err(Reason::Malformed);
         }
-        let duration = window.window_duration_mins;
+        let duration_minutes = window
+            .window_duration_mins
+            .and_then(|minutes| u64::try_from(minutes).ok())
+            .filter(|minutes| *minutes > 0);
+        // A login can have only a weekly window, and it is then the primary
+        // one.
+        let kind = match duration_minutes {
+            Some(300) => WindowKind::FiveHour,
+            Some(10_080) => WindowKind::SevenDay,
+            _ => position,
+        };
+        // Each kind is there one time, because its name is a path.
+        let is_used = windows.iter().any(|w: &CachedWindow| w.kind == kind);
+        let kind = if is_used { position } else { kind };
         windows.push(CachedWindow {
             kind,
             observed_at: now,
+            undated: false,
             used_percent: window.used_percent,
-            duration_minutes: duration
-                .and_then(|minutes| u64::try_from(minutes).ok())
-                .filter(|minutes| *minutes > 0),
+            duration_minutes,
             resets_at: window.resets_at.and_then(|time| reset_time(time, now)),
         });
     }
@@ -421,6 +433,7 @@ fn cached(
         windows.push(CachedWindow {
             kind: WindowKind::Spend,
             observed_at: now,
+            undated: false,
             used_percent: (100.0 - spend.remaining_percent).max(0.0),
             duration_minutes: None,
             resets_at: reset_time(spend.resets_at, now),

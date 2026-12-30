@@ -7773,6 +7773,12 @@ each `null` an entry in `unavailable` with the path, a fixed `code` and a fixed
 | `LimitGroup` | The `id` of the limit. Two models with the same provider and the same id share the limit. `reported_reached`: the provider said that the limit is reached. |
 | `Window` | `kind`, `state`, `used_percent`, `duration_minutes`, `resets_at`, and its own `observed_at` and `age_seconds`. |
 
+The length of a window gives its `kind`: `five_hour` or `seven_day`. A Codex
+window with another length has its position, `primary` or `secondary`. The
+position tells nothing about the length: with only a weekly window, that window
+is the primary one. The list has only the windows that Codex gave. That another
+window is not there is no error, and it does not mean free capacity.
+
 The states of a window:
 
 | State | Meaning |
@@ -7780,7 +7786,8 @@ The states of a window:
 | `current` | The observation is at most 15 minutes old. |
 | `stale` | The value is the last good one, but it is older. A time in the future also gives this state. |
 | `reset` | The reset time passed. `used_percent` is `null` until a new observation. This does not mean that capacity is available. Without a reset time, the window ends one duration after the observation. |
-| `missing` | The provider did not give this window. |
+| `undated` | The value has no known time and can be old. `observed_at` and `age_seconds` are `null` with the code `unknown_age`. No value with a time was there. Never handle it as fresh. |
+| `missing` | Claude Code did not give this window. |
 
 `ordinary_usage_allowed` and `reported_reached` stay until a new sample. The
 schema of Codex forbids a guess about them from a percentage or a reset time.
@@ -7817,13 +7824,25 @@ resume of a session, `status_line::add_recorder` adds this to its settings file:
 - `disableAllHooks` and managed settings can turn the recorder off.
 
 Claude Code also runs the command without a new answer of its API, and repeats
-the old numbers. `claude::record` accepts a sample only when the session got an
-answer since its last run: `cost.total_api_duration_ms` grew, or a number changed.
-The first run of a session gives only the values to compare with. Thus an idle
-session never replaces a newer sample. Claude Code drops a window at its reset,
-so an older window keeps its own time until its reset. The time of a sample is
-the time of the run, which can be later than the answer: Claude Code hides the
-status line during a dialog.
+the old numbers. `claude::record` gives a time to a sample only when the session
+got an answer since its last run, so when `cost.total_api_duration_ms` grew. The
+first run of a session only gives the time to compare with. Thus an idle session
+never replaces a newer sample. Claude Code drops a window at its reset, so an
+older window keeps its own time until its reset. The time of a sample is the time
+of the run, which can be later than the answer: Claude Code hides the status line
+during a dialog.
+
+Claude Code 2.1.358 gives `rate_limits` also at the start of a session, before
+the first prompt. Its documentation says that the field appears only after the
+first answer, and neither it nor the changelog (to 2.1.358) tells if these values
+are new or a copy from an earlier session. So `bdm` cannot give them a time. The
+choice: a number from a run without an answer becomes an `undated` window, only
+when the window has no value or its value reset. An old number with this mark
+helps the operator more than no number. An undated value never replaces a value
+with a time, and the next answer replaces it. Of two undated values, the one with
+the later reset stays, and then the higher one, because the use in one window
+only grows. A changed number alone is no sign of an answer: it can come from the
+same copy.
 
 **Codex.** The source is `account/rateLimits/read` of `codex app-server` over
 stdio (<https://learn.chatgpt.com/docs/app-server>). The probe:
@@ -7863,12 +7882,18 @@ cannot write there. `refresh` then gives an error, and `snapshot` gives
 **Limits.** Nobody can tell from the status line that the login changed. An older
 window can then stay until its reset. No source gives limits of one Claude model.
 
-**Checked versions.** codex-cli 0.180.0: the JSON schema that it writes itself,
-the handshake, and the answers without a login (`account` is `null`, and the read
-of the limits gives an error). Claude Code: only its documentation, December 2026.
-Nobody checked these facts with a real login yet: the answer of Codex, and if the
-status line of `--settings` runs in place of the one of the user.
-`scripts/capacity-check.py` checks them outside the sandbox, without a prompt.
+**Checked versions.** `scripts/capacity-check.py` ran with real logins, outside
+the sandbox, in December 2026. It sends no prompt.
+
+- codex-cli 0.180.0, login `chatgpt`: one limit, with a primary window of 10080
+  minutes and no secondary one. The three answers took 7 seconds together.
+  Without a login, `account` is `null`, and the read of the limits gives an error.
+- Claude Code 2.1.358, without a `statusLine` in the user settings: the command of
+  `--settings` ran. Its input had `session_id`, `cost.total_api_duration_ms`,
+  `five_hour` and `seven_day`.
+- Not checked: that `--settings` wins over a `statusLine` in the user settings
+  (only the documentation says so), more than one limit of Codex, and
+  `spend_limit`.
 
 ## 9. TUI
 

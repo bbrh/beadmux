@@ -112,16 +112,92 @@ fn only_an_answer_of_the_api_gives_a_new_observation() {
     }
     let view = env.view(Provider::Claude, 600);
     let sample = view.sample.unwrap();
-    assert_eq!((sample.observed_at, sample.age_seconds), (t(10), 590));
+    let time = (sample.observed_at, sample.age_seconds);
+    assert_eq!(time, (Some(t(10)), Some(590)));
     // The same numbers after an answer are a new observation.
     env.run("a", 950, Some((20.0, 40.0)), 700);
     assert_eq!(
         env.claude_window(WindowKind::FiveHour, 700).age_seconds,
         Some(0)
     );
-    // The numbers can come before the API time grows.
+    // Other numbers without an answer can come from an older store.
     let result = env.run("a", 950, Some((21.0, 40.0)), 710);
-    assert_eq!(result, Recorded::Stored);
+    assert_eq!(result, Recorded::NothingNew);
+    let window = env.claude_window(WindowKind::FiveHour, 710);
+    assert_eq!(window.used_percent, Some(20.0));
+}
+
+#[test]
+fn the_numbers_at_the_start_have_no_age() {
+    let env = env();
+    let start = fixture("claude-start.json");
+    let start = |at| record(&env.paths, start.as_bytes(), t(at)).unwrap();
+    assert_eq!(start(0), Recorded::Undated);
+    assert_eq!(start(10), Recorded::NothingNew);
+    let view = env.view(Provider::Claude, 10);
+    let sample = view.sample.as_ref().unwrap();
+    assert_eq!((sample.observed_at, sample.age_seconds), (None, None));
+    let window = env.claude_window(WindowKind::FiveHour, 10);
+    assert_eq!(window.state, WindowState::Undated);
+    assert_eq!(window.used_percent, Some(12.0));
+    assert_eq!((window.observed_at, window.age_seconds), (None, None));
+    for metric in [
+        "sample.observed_at",
+        "sample.age_seconds",
+        "limits[account].five_hour.observed_at",
+        "limits[account].five_hour.age_seconds",
+    ] {
+        assert_eq!(why(&view, metric), Some(Reason::UnknownAge), "{metric}");
+    }
+    // Of two values for one window, the higher one is newer.
+    for (session, five, used) in [("b", 11.0, 12.0), ("c", 13.0, 13.0)] {
+        env.run(session, 0, Some((five, 4.0)), 20);
+        let window = env.claude_window(WindowKind::FiveHour, 20);
+        assert_eq!(window.used_percent, Some(used));
+        assert_eq!(window.state, WindowState::Undated);
+    }
+
+    // An answer gives a time, and then no undated value replaces it.
+    env.run("b", 5, Some((12.0, 4.0)), 30);
+    assert_eq!(
+        env.run("d", 0, Some((50.0, 60.0)), 40),
+        Recorded::NothingNew
+    );
+    for kind in [WindowKind::FiveHour, WindowKind::SevenDay] {
+        let window = env.claude_window(kind, 40);
+        assert_eq!(window.state, WindowState::Current);
+        assert_eq!(window.observed_at, Some(t(30)));
+    }
+}
+
+#[test]
+fn numbers_without_an_age_end_at_their_reset_and_can_follow_a_reset() {
+    let env = env();
+    record(&env.paths, fixture("claude-start.json").as_bytes(), t(0)).unwrap();
+    let window = env.claude_window(WindowKind::FiveHour, 6_000);
+    assert_eq!(
+        (window.state, window.used_percent),
+        (WindowState::Reset, None)
+    );
+    assert_eq!(window.observed_at, None);
+
+    env.run("session-a", 5, Some((12.0, 4.0)), 100);
+    // After the reset of a value with a time, a new session gives a value.
+    let mut next: Value = serde_json::from_slice(&input("b", 0, Some((1.0, 5.0)))).unwrap();
+    next["rate_limits"]["five_hour"]["resets_at"] = json!(t(24_000).timestamp());
+    let next = serde_json::to_vec(&next).unwrap();
+    assert_eq!(
+        record(&env.paths, &next, t(6_010)).unwrap(),
+        Recorded::Undated
+    );
+    let window = env.claude_window(WindowKind::FiveHour, 6_010);
+    assert_eq!(window.state, WindowState::Undated);
+    assert_eq!(window.used_percent, Some(1.0));
+    let window = env.claude_window(WindowKind::SevenDay, 6_010);
+    assert_eq!(
+        (window.used_percent, window.observed_at),
+        (Some(4.0), Some(t(100)))
+    );
 }
 
 #[test]
@@ -243,7 +319,7 @@ fn an_answer_without_limits_and_a_bad_field_keep_the_last_sample() {
     let view = env.view(Provider::Claude, 30);
     assert_eq!(view.problem.unwrap().code, Reason::UnsupportedLogin);
     assert_eq!(view.checked_at, Some(t(30)));
-    assert_eq!(view.sample.unwrap().observed_at, t(10));
+    assert_eq!(view.sample.unwrap().observed_at, Some(t(10)));
 
     let bad = [
         json!(3),
@@ -259,7 +335,7 @@ fn an_answer_without_limits_and_a_bad_field_keep_the_last_sample() {
         assert_eq!(record(&env.paths, &text, t(40)).unwrap(), Recorded::Stored);
         let view = env.view(Provider::Claude, 40);
         assert_eq!(view.problem.unwrap().code, Reason::Malformed);
-        assert_eq!(view.sample.unwrap().observed_at, t(10));
+        assert_eq!(view.sample.unwrap().observed_at, Some(t(10)));
     }
     env.run("a", 500, Some((3.0, 4.0)), 50);
     assert_eq!(env.view(Provider::Claude, 50).problem, None);

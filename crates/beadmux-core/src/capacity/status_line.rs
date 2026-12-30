@@ -91,6 +91,7 @@ fn recorder(plan: &LaunchPlan, host: &Host<'_>) -> Option<Value> {
         Some(StatusLine::None) | None => None,
     };
     let own = format!("{} {STATUS_LINE_COMMAND}", shell_quote(bdm));
+    // Only this line decides about a user without a status line.
     let Some(user) = user else {
         return Some(json!({ "type": "command", "command": own }));
     };

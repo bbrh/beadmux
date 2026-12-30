@@ -104,8 +104,10 @@ values yet.
   and then runs your own status line command, so your status line stays. `bdm`
   does not change your settings.
   - Claude Code gives limits only for a Pro, Max or Ultra plan, or behind a
-    gateway with a spend limit, and only after the first answer in a session.
-    With an API key, there are none.
+    gateway with a spend limit. With an API key, there are none.
+  - Claude Code can give values at the start of a session, before the first
+    answer. These can be old, so `bdm` marks them as values of unknown age. It
+    uses them only when it has no other value for the window.
   - Without a status line of your own, the line is empty, and Claude Code hides
     some hints, for example `? for shortcuts`.
   - A change of your status line applies after the next resume of a session.
@@ -114,10 +116,13 @@ values yet.
   - To turn it off, copy `crates/beadmux-core/agents/claude.toml` to
     `<config>/agents/claude.toml` and remove the table `[capacity]`.
 - **Codex** gives its limits through `codex app-server`, only for a login with
-  ChatGPT. `bdm` uses the program of `agents.codex.command`.
+  ChatGPT. Some logins have only a weekly window. `bdm` uses the program of `agents.codex.command`.
 - A value is unknown after the reset of its window, until the agent gives a new
   one. It is not zero.
-- The formats are from the documentation of Claude Code (December 2026) and from
-  the schema of codex-cli 0.180.0. Nobody checked them with a real login yet. Run
-  `scripts/capacity-check.py codex` and `scripts/capacity-check.py claude`
-  outside the sandbox. The start of the script tells what it sends and prints.
+- Checked with a real login: Claude Code 2.1.358 runs the status line command of
+  `bdm` and gives the five-hour and the weekly window. codex-cli 0.180.0 gives
+  its limits in the form that `bdm` reads. Not checked: that the command of `bdm`
+  runs in place of a status line in your own settings. The documentation says
+  so. To check it, run `scripts/capacity-check.py claude` outside the sandbox on
+  a machine with such a status line. The start of the script tells what it sends
+  and prints.

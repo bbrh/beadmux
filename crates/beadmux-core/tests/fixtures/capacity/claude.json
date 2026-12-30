@@ -3,7 +3,7 @@
   "session_id": "session-a",
   "transcript_path": "/home/user/.claude/projects/-repo/session-a.jsonl",
   "model": { "id": "model-a", "display_name": "Model A" },
-  "version": "2.1.336",
+  "version": "2.1.358",
   "cost": {
     "total_cost_usd": 0.01234,
     "total_duration_ms": 45000,
