@@ -18,6 +18,16 @@ const WIDTH: u16 = 104;
 /// The rows of the border and of the space around the window.
 const FRAME_ROWS: u16 = 4;
 
+pub(super) fn tone_style(tone: Tone) -> Style {
+    match tone {
+        Tone::Heading => theme::heading(),
+        Tone::Plain => Style::new(),
+        Tone::Dim => theme::dim(),
+        Tone::Warn => Style::new().fg(theme::AMBER),
+        Tone::Alert => theme::error(),
+    }
+}
+
 /// The lines of a report, wrapped to the window. The second line of a long
 /// text starts below the first one.
 fn lines(report: &Report, screen: Rect) -> Vec<Line<'static>> {
@@ -25,13 +35,7 @@ fn lines(report: &Report, screen: Rect) -> Vec<Line<'static>> {
     let docs: Vec<DocLine> = view(report)
         .into_iter()
         .map(|line| {
-            let style = match line.tone {
-                Tone::Heading => theme::heading(),
-                Tone::Plain => Style::new(),
-                Tone::Dim => theme::dim(),
-                Tone::Warn => Style::new().fg(theme::AMBER),
-                Tone::Alert => theme::error(),
-            };
+            let style = tone_style(line.tone);
             let text = format!("{}{}", " ".repeat(line.indent), line.text);
             DocLine::new(vec![Span::styled(text, style)]).indented(line.indent)
         })

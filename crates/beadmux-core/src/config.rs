@@ -55,14 +55,16 @@
 //! Only the global file defines the profiles of `[routing.profiles]`. A
 //! project file can only select some of their names
 //! (`routing.allowed_profiles`). A profile that is not valid gives a warning,
-//! and not an error, because only a start with this profile needs it.
+//! and not an error, because only a start with this profile needs it. The other
+//! keys of `[routing]` are also only for the global file. A value of them that is
+//! not valid gives a warning, and never a wider choice of profiles.
 //!
 //! An unknown key gives a warning, not an error. A value of the wrong type is
 //! an error. A value out of its range, for example `ui.tree_width`, is also an
 //! error. The key `beads.sort` is different: a value that is not a sort mode
 //! gives the default sort mode, without a warning.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::SocketAddr;
 use std::ops::RangeInclusive;
@@ -77,7 +79,10 @@ use crate::history::HistoryConfig;
 use crate::paths::{Paths, canonical_path, project_config_file};
 use crate::promote::PromoteConfig;
 use crate::promoter::EvaluatorConfig;
-use crate::routing::{Profile, ProfileProblem, RoutingConfig};
+use crate::routing::{
+    Complexity, PERCENT_HOLD, PERCENT_MAX, Profile, ProfileProblem, RoutingConfig, RoutingMode,
+    RoutingProblem, is_name,
+};
 use crate::worktree::DEFAULT_WORKTREE_DIR;
 use crate::worktree_copy;
 
@@ -1198,6 +1203,9 @@ pub enum ConfigWarningKind {
     RefusedPath(&'static str),
     /// The profile is not valid. The loader ignores it.
     InvalidProfile(ProfileProblem),
+    /// The setting for the recommendation of a profile is not valid. The
+    /// problem tells the effect.
+    InvalidRouting(RoutingProblem),
     /// `routing.allowed_profiles` of a project file has a name that the
     /// global file does not define. The loader ignores the name.
     UnknownProfile,
@@ -1233,6 +1241,9 @@ impl fmt::Display for ConfigWarning {
                 "{path}: `{}` is not valid, so no start can use the profile: {problem}",
                 self.key
             ),
+            ConfigWarningKind::InvalidRouting(problem) => {
+                write!(f, "{path}: `{}` is not valid: {problem}", self.key)
+            }
             ConfigWarningKind::UnknownProfile => write!(
                 f,
                 "{path}: `{}` is ignored, because the global configuration file does not \
@@ -1322,9 +1333,25 @@ const QUEUE_LIMIT_KEYS: &[&str] = &["max_agents"];
 /// The counts are of the operator and of all projects, so only the global file
 /// sets `[usage]`.
 const USAGE_KEYS: &[&str] = &["enabled"];
-const ROUTING_KEYS: &[&str] = &["profiles", "allowed_profiles"];
-/// A profile can select the provider that gets the code.
-const PROJECT_FORBIDDEN_ROUTING: &[&str] = &["profiles"];
+const ROUTING_KEYS: &[&str] = &[
+    "mode",
+    "reserve_percent",
+    "worker_margin_percent",
+    "preferred",
+    "preferred_by_complexity",
+    "profiles",
+    "allowed_profiles",
+];
+/// A profile can select the provider that gets the code, and so can the order
+/// of the profiles.
+const PROJECT_FORBIDDEN_ROUTING: &[&str] = &[
+    "mode",
+    "reserve_percent",
+    "worker_margin_percent",
+    "preferred",
+    "preferred_by_complexity",
+    "profiles",
+];
 const AGENT_CONFIG_KEYS: &[&str] = &[
     "command",
     "args",
@@ -1443,7 +1470,7 @@ impl Config {
                 };
                 restrict_profiles(&mut table, known, source.path, &mut warnings);
             } else {
-                invalid_profiles = remove_invalid_profiles(&mut table, source.path, &mut warnings);
+                invalid_profiles = correct_routing(&mut table, source.path, &mut warnings);
             }
             refuse_copy_paths(&mut table, source.path, &mut warnings);
             remove_unknown(&mut table, source.path, &mut warnings);
@@ -1665,8 +1692,9 @@ fn refuse_copy_paths(table: &mut toml::Table, path: &Path, warnings: &mut Vec<Co
 
 /// Removes the profiles of the global file that are not valid, and returns
 /// their names. The key `allowed_profiles` goes out too: the global file is
-/// for all projects, so it restricts nothing there.
-fn remove_invalid_profiles(
+/// for all projects, so it restricts nothing there. Then it corrects the
+/// settings for the recommendation ([`correct_recommendation`]).
+fn correct_routing(
     table: &mut toml::Table,
     path: &Path,
     warnings: &mut Vec<ConfigWarning>,
@@ -1698,7 +1726,110 @@ fn remove_invalid_profiles(
             false
         });
     }
+    let defined: BTreeSet<String> = match routing.get("profiles") {
+        Some(toml::Value::Table(profiles)) => profiles.keys().cloned().collect(),
+        _ => BTreeSet::new(),
+    };
+    let known = |name: &str| defined.contains(name) || invalid.contains_key(name);
+    correct_recommendation(routing, known, |key, problem| {
+        let key = format!("routing.{key}");
+        warn(key, ConfigWarningKind::InvalidRouting(problem));
+    });
     invalid
+}
+
+/// Replaces each value that is not valid with one that gives no wider choice: the
+/// mode `off`, a reserve that holds each profile, or an empty list. An empty list
+/// does not fall back to the list of the type, as a missing one does. A profile
+/// that is not `known` stays in its list, so that a recommendation can name it.
+fn correct_recommendation(
+    routing: &mut toml::Table,
+    known: impl Fn(&str) -> bool,
+    mut warn: impl FnMut(String, RoutingProblem),
+) {
+    let mode = routing.get("mode").cloned();
+    if mode.is_some_and(|value| value.try_into::<RoutingMode>().is_err()) {
+        routing.remove("mode");
+        warn("mode".to_owned(), RoutingProblem::Mode);
+    }
+    for key in ["reserve_percent", "worker_margin_percent"] {
+        let valid = 0..=i64::from(PERCENT_MAX);
+        if let Some(value) = routing.get_mut(key)
+            && !value.as_integer().is_some_and(|n| valid.contains(&n))
+        {
+            *value = i64::from(PERCENT_HOLD).into();
+            warn(key.to_owned(), RoutingProblem::Percent);
+        }
+    }
+    let empty = || toml::Value::Array(Vec::new());
+    let check_list = |key: &str, value: &mut toml::Value, warn: &mut dyn FnMut(_, _)| {
+        let names = value.as_array().and_then(|names| {
+            let names = names.iter().map(toml::Value::as_str);
+            names.collect::<Option<Vec<&str>>>()
+        });
+        let Some(names) = names else {
+            *value = empty();
+            warn(key.to_owned(), RoutingProblem::NotAList);
+            return;
+        };
+        for name in names.into_iter().filter(|name| !known(name)) {
+            warn(format!("{key}.{name:?}"), RoutingProblem::UnknownProfile);
+        }
+    };
+    if routing.get("preferred").is_some_and(|v| !v.is_table()) {
+        routing.remove("preferred");
+        warn("preferred".to_owned(), RoutingProblem::NotATable);
+    }
+    if let Some(toml::Value::Table(types)) = routing.get_mut("preferred") {
+        types.retain(|name, names| {
+            let key = format!("preferred.{name}");
+            if !is_name(name) {
+                warn(key, RoutingProblem::TaskType);
+                return false;
+            }
+            check_list(&key, names, &mut warn);
+            true
+        });
+    }
+    const BY_COMPLEXITY: &str = "preferred_by_complexity";
+    if routing.get(BY_COMPLEXITY).is_some_and(|v| !v.is_table()) {
+        // Nobody can tell which types had their own lists.
+        routing.remove(BY_COMPLEXITY);
+        routing.remove("preferred");
+        warn(BY_COMPLEXITY.to_owned(), RoutingProblem::NotATable);
+    }
+    if let Some(toml::Value::Table(types)) = routing.get_mut(BY_COMPLEXITY) {
+        types.retain(|name, lists| {
+            let key = format!("{BY_COMPLEXITY}.{name}");
+            if !is_name(name) {
+                warn(key, RoutingProblem::TaskType);
+                return false;
+            }
+            let mut wrong = !lists.is_table();
+            if wrong {
+                *lists = toml::Value::Table(toml::Table::new());
+                warn(key.clone(), RoutingProblem::NoComplexities);
+            }
+            if let toml::Value::Table(lists) = lists {
+                lists.retain(|complexity, names| {
+                    let key = format!("{key}.{complexity}");
+                    if !Complexity::ALL.iter().any(|c| c.id() == complexity) {
+                        wrong = true;
+                        warn(key, RoutingProblem::Complexity);
+                        return false;
+                    }
+                    check_list(&key, names, &mut warn);
+                    true
+                });
+                if wrong {
+                    for complexity in Complexity::ALL {
+                        lists.entry(complexity.id()).or_insert_with(empty);
+                    }
+                }
+            }
+            true
+        });
+    }
 }
 
 /// Removes the names of `routing.allowed_profiles` in a project file that
@@ -3486,6 +3617,169 @@ project = "/srv/app"
             assert_eq!(warnings.len(), 1, "{line}: {warnings:?}");
             assert_eq!(warnings[0].key, format!("routing.profiles.{key}"));
             assert_eq!(warnings[0].kind, ConfigWarningKind::InvalidProfile(problem));
+        }
+    }
+
+    #[test]
+    fn only_the_global_file_sets_the_recommendation() {
+        let global = "[routing]\nmode = \"recommend\"\nreserve_percent = 0\n\
+                      worker_margin_percent = 99\n\
+                      [routing.profiles]\n\
+                      a = { agent = \"claude\", model = \"m\", effort = \"high\" }\n\
+                      [routing.preferred]\nfix = [\"a\"]\nplan = []\n\
+                      [routing.preferred_by_complexity.fix]\nroutine = [\"a\"]\n";
+        let (config, warnings) = load(global, "");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let routing = &config.routing;
+        assert_eq!(routing.mode, RoutingMode::Recommend);
+        assert_eq!(
+            (routing.reserve_percent, routing.worker_margin_percent),
+            (0, 99)
+        );
+        assert_eq!(routing.preferred["fix"], ["a"]);
+        let of_fix = &routing.preferred_by_complexity["fix"];
+        assert_eq!(of_fix[&Complexity::Routine], ["a"]);
+        assert!(!of_fix.contains_key(&Complexity::Complex));
+
+        let project = "[routing]\nmode = \"off\"\nreserve_percent = 1\n\
+                       worker_margin_percent = 1\n\
+                       [routing.preferred]\nother = [\"a\"]\n\
+                       [routing.preferred_by_complexity.fix]\ncomplex = [\"a\"]\n";
+        let (changed, warnings) = load(global, project);
+        assert_eq!(changed, config);
+        let keys: Vec<&str> = warnings.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "routing.mode",
+                "routing.reserve_percent",
+                "routing.worker_margin_percent",
+                "routing.preferred",
+                "routing.preferred_by_complexity",
+            ]
+        );
+        let ignored = |w: &ConfigWarning| w.kind == ConfigWarningKind::IgnoredInProject;
+        assert!(warnings.iter().all(ignored));
+
+        let (config, _) = load("", "");
+        assert_eq!(config.routing.mode, RoutingMode::Off);
+        assert_eq!(config.routing.reserve_percent, 15);
+        assert_eq!(config.routing.worker_margin_percent, 2);
+    }
+
+    /// The value of the global file, the warnings, and the lists of `fix`:
+    /// `None` for no list.
+    #[test]
+    fn a_bad_setting_of_the_recommendation_never_gives_a_wider_choice() {
+        use crate::routing::Task;
+        use RoutingProblem as P;
+        let profile = "[routing.profiles]\n\
+                       a = { agent = \"claude\", model = \"m\", effort = \"high\" }\n";
+        let of_type = "[routing.preferred]\nfix = [\"a\"]\n";
+        let own = "[routing.preferred_by_complexity.fix]\n";
+        let (a, no, empty) = (Some(&["a"][..]), None, Some(&[][..]));
+        for (text, key, problem, routine, complex) in [
+            (
+                "[routing]\npreferred = 3\n".to_owned(),
+                "preferred",
+                P::NotATable,
+                no,
+                no,
+            ),
+            (
+                format!("[routing]\npreferred_by_complexity = 3\n{of_type}"),
+                "preferred_by_complexity",
+                P::NotATable,
+                no,
+                no,
+            ),
+            (
+                format!("{of_type}\"a b\" = [\"a\"]\n"),
+                "preferred.a b",
+                P::TaskType,
+                a,
+                a,
+            ),
+            (
+                "[routing.preferred]\nfix = \"a\"\n".to_owned(),
+                "preferred.fix",
+                P::NotAList,
+                empty,
+                empty,
+            ),
+            (
+                format!("{of_type}{own}complex = [\"a\", 1]\n"),
+                "preferred_by_complexity.fix.complex",
+                P::NotAList,
+                a,
+                empty,
+            ),
+            (
+                format!("{of_type}{own}comlpex = [\"a\"]\nroutine = [\"a\"]\n"),
+                "preferred_by_complexity.fix.comlpex",
+                P::Complexity,
+                a,
+                empty,
+            ),
+            (
+                format!("{of_type}[routing.preferred_by_complexity]\nfix = [\"a\"]\n"),
+                "preferred_by_complexity.fix",
+                P::NoComplexities,
+                empty,
+                empty,
+            ),
+            (
+                "[routing.preferred]\nfix = [\"b\", \"a\"]\n".to_owned(),
+                "preferred.fix.\"b\"",
+                P::UnknownProfile,
+                Some(&["b", "a"]),
+                Some(&["b", "a"]),
+            ),
+        ] {
+            let (config, warnings) = load(&format!("{text}{profile}"), "");
+            assert_eq!(warnings.len(), 1, "{text}: {warnings:?}");
+            assert_eq!(warnings[0].key, format!("routing.{key}"));
+            assert_eq!(warnings[0].kind, ConfigWarningKind::InvalidRouting(problem));
+            for (complexity, expected) in Complexity::ALL.into_iter().zip([routine, complex]) {
+                let kind = "fix".to_owned();
+                let task = Task { kind, complexity };
+                let names = config.routing.list(&task).map(|(_, names)| names);
+                assert_eq!(
+                    names.map(<[String]>::len),
+                    expected.map(<[_]>::len),
+                    "{text}"
+                );
+                assert!(
+                    names
+                        .into_iter()
+                        .flatten()
+                        .eq(expected.into_iter().flatten())
+                );
+            }
+        }
+
+        for value in ["\"on\"", "true", "\"Recommend\""] {
+            let (config, warnings) = load(&format!("[routing]\nmode = {value}\n"), "");
+            assert_eq!(config.routing.mode, RoutingMode::Off);
+            assert_eq!(warnings[0].kind, ConfigWarningKind::InvalidRouting(P::Mode));
+        }
+        for value in ["-1", "100", "15.5", "\"15\""] {
+            for key in ["reserve_percent", "worker_margin_percent"] {
+                let (config, warnings) = load(&format!("[routing]\n{key} = {value}\n"), "");
+                let routing = config.routing;
+                let got = match key {
+                    "reserve_percent" => routing.reserve_percent,
+                    _ => routing.worker_margin_percent,
+                };
+                assert_eq!(got, PERCENT_HOLD, "{key} = {value}");
+                assert_eq!(
+                    warnings[0].to_string(),
+                    format!(
+                        "/c/config.toml: `routing.{key}` is not valid: it is not a whole number \
+                         from 0 to 99, so no profile qualifies"
+                    )
+                );
+            }
         }
     }
 }

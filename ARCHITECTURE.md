@@ -214,7 +214,7 @@ beadmux/
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons, the begin and the end of a start (8.30)
 │   │       ├── flock.rs        # the guard of an `flock` lock: its drop unlocks the file
 │   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
-│   │       ├── routing.rs      # the named profiles: the names of a project, the check, the choices of a start (8.36)
+│   │       ├── routing.rs      # the named profiles: the names of a project, the check, the choices of a start (8.36); the recommendation for a task in routing/recommend.rs (8.37)
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
 │   │       ├── resources.rs    # the memory, swap, CPU and disk of the machine and the past OOM kills (8.32)
@@ -242,11 +242,12 @@ beadmux/
 │   └── beadmux/                # the binary bdm
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, slots, capacity, heavy, usage, doctor, hook, status-line, agent-exec, run-checks; count.rs has the usage rule of each command, and usage.rs the report (8.34)
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, slots, capacity, recommend, heavy, usage, doctor, hook, status-line, agent-exec, run-checks; count.rs has the usage rule of each command, and usage.rs the report (8.34)
 │           ├── capacity.rs     # the reads and the text of the usage limits for `bdm capacity` and the Capacity window (8.35); the window is in tui/app/capacity.rs and tui/view/capacity.rs
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
 │           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
+│           ├── recommend.rs    # the checks of the candidates and the text of a recommendation (8.37); the fields of the start window are in tui/app/task.rs
 │           ├── delegate.rs     # the delegated runs for the CLI and the TUI (8.21); the commands are in cli/delegate.rs, the Delegate window in tui/app/delegate.rs, tui/view/delegate.rs and tui/exec/delegate.rs
 │           ├── queue_ops.rs    # the changes of the queue for `bdm queue` and the queue window (8.30)
 │           ├── queue_starter.rs # the start of the queue entries while the TUI is open (8.30)
@@ -7953,7 +7954,7 @@ the sandbox, in December 2026. It sends no prompt.
 | `Profile::start` | The agent, `ModelChoice` and `EffortChoice` for `StartOptions`, or `ProfileError::Unsupported`. |
 
 `bdm start --profile` and the start window use these functions. No function reads
-the usage limits (8.35).
+the usage limits (8.35): only a recommendation does (8.37).
 
 **The values.** `Profile::start` always gives a model choice and an effort choice.
 Thus the settings `agents.<id>.model` and `agents.<id>.effort` have no effect
@@ -7982,6 +7983,70 @@ profile that is not valid out of the configuration, with a warning, and keeps th
 problem in `RoutingConfig::invalid` for the error of a start. A field that is not
 `agent`, `model` or `effort` makes the profile not valid: for example, `bdm` must
 not start an agent without the `permission_mode` that the operator wrote there.
+
+### 8.37 The recommendation of a profile
+
+`routing::recommend` selects a profile for a `Task`: a type, which is a free name of
+the operator, and a `Complexity`. It is a pure function. It starts nothing, reserves
+nothing and asks no model. [docs/routing.md](docs/routing.md) has the rules, the JSON
+form and the codes.
+
+| Field of `Request` | Content |
+| --- | --- |
+| `routing` | The lists, the reserve, the margin and the permitted names of the project. |
+| `report` | The limits and the agents that work (8.35). `report.snapshot.sampled_at` is the clock, because the states of the windows are for that time. |
+| `task` | The type and the complexity. |
+| `pin` | The profile that the caller selected. It wins. |
+| `check` | The result of `Profile::check` (8.36) for a profile. |
+| `started` | The workers, by agent, that the caller started and that `report` does not count. |
+
+The result is a `Recommendation`. Its `outcome` is `Recommended`, `Pinned` or `Hold`.
+The error is only for a pin that `RoutingConfig::resolve` refuses. `Display` of
+`Rejection`, `HoldReason`, `Advice` and `Gap` has all texts, and `Serialize` gives the
+JSON form. `recommend::view` in the binary makes the lines for the command and for the
+start window, so the reasons agree.
+
+- **The candidates.** `RoutingConfig::list` gives the list of the type and the
+  complexity, else the list of the type. An empty list does not fall back. No other
+  profile is a candidate. The order of the list is the only order.
+- **The limits.** Each limit of a provider applies to each of its profiles, because no
+  source tells which limit a model uses. `bdm` does not guess it from an id.
+- **The necessary part** is `reserve_percent` and `worker_margin_percent` for each
+  worker. The workers are those of the machine, because the limits are of the account.
+  A `starting` worker counts for each agent. An unknown count is a `Gap`: it is always
+  unknown in a sandbox, so a hold there would never end.
+- **Unknown data** rejects the candidate: only `WindowState::Current` can qualify, and
+  only after a good last read. An old value without anything left gives the reason
+  `window_exhausted`, because the use cannot go down before the reset.
+- **`next_reset`** is the last reset of the windows that stop a candidate, and the
+  first one of all candidates. It is `None` when a time is missing.
+
+**The loader** (11) corrects a bad setting so that the choice is never wider: the mode
+`off`, a percentage of 100, or an empty list. A name without a definition stays in its
+list, so the answer can tell the reason.
+
+**`bdm recommend`** (`cli/recommend.rs`) refreshes the limits, counts the agents and
+asks the CLI of each candidate for its models (`recommend::Checks`), all at the same
+time. It also works without tmux. It needs the workspace, because the project can
+restrict the profiles. A hold has the exit code 0. In a sandbox, the global
+configuration is not readable: on Linux, Claude Code hides it, so it looks like a
+missing file. When the file is missing and the process cannot write the limits
+(`check_writable`), the answer is `config_not_readable`.
+
+**The start window.** `StartTask` (`tui/app/task.rs`) has the selected type and
+complexity, and the last report. It exists only with `routing.mode = "recommend"` and at
+least one list. While a type is selected, `App::sync_capacity` runs the two loads of
+the Capacity window (8.35), and `App::load_models` loads the model lists of the
+candidates. Each drawing makes a new answer from this state. Only the key `a` changes
+the fields, with `select_profile` (8.36).
+
+**A dispatch for each bead** does not exist yet. Such a caller gives `recommend` the
+approved profiles in `routing`, one `report` for the batch, and the workers that it
+already started in `started`. `started` must not have a worker that a new `report`
+counts.
+
+The system prompt of a project session does not name the command: the prompt has the
+largest size that tmux permits (8.12).
 
 ## 9. TUI
 
@@ -8366,6 +8431,8 @@ terminal too.
   | Field | Choices | Default |
   | --- | --- | --- |
   | `Start` | Each agent definition by name, then `Terminal`. | `agent.default` |
+  | `Task` | `None`, then the types with a list. Only with `routing.mode = "recommend"` (8.37). | `None` |
+  | `Complexity` | `routine` and `complex`. Only when a type is selected. | `routine` |
   | `Profile` | `None`, then the profiles of the project (8.36). Only for an agent, and only when there is a profile. | `None` |
   | `Model` | `Default`, then the setting when the list does not have it, then the model list of the agent CLI (8.1). `Default` gives no model arguments, also when the setting has a value. Only for an agent with `model_args`. | The setting `agents.<id>.model`, else `Default`. |
   | `Effort` | `Default`, then each level of the selected model, else of `launch.efforts` (8.1). `Default` gives no effort arguments, also when the setting has a level. Only for an agent and a model with effort levels. | The setting `agents.<id>.effort`, else `Default`. |
@@ -8418,6 +8485,9 @@ terminal too.
   `Enter` does not start a profile that is not supported. While the model list
   loads, `Enter` does not start a profile either: the load has a time limit, and
   after an error the profile can start.
+  Below `Complexity`, the window shows the recommendation (8.37): all lines while
+  `Task` or `Complexity` is active, else only the first one. It changes no field. `a`
+  in these two fields selects the recommended profile.
 - `Enter` in the start window starts with the values. A model, an effort, a
   directory or a branch that is the default value gives `None` in
   `StartChoice`. Thus `t`, then `Enter`, starts with `StartOptions.agent`
@@ -9746,11 +9816,20 @@ quiet_secs = 180               # the time without output after which an agent is
 [usage]                        # the local usage counts (8.34); only the global file sets this section
 enabled = false                # true: count the actions of the operator, only on this machine
 
-[routing]
+[routing]                      # only the global file sets these keys, except allowed_profiles
+mode = "off"                   # "recommend": the start window shows a recommendation (8.37)
+reserve_percent = 15           # the part of each window that a recommendation leaves (0 to 99)
+worker_margin_percent = 2      # added to the reserve for each agent of the provider that works (0 to 99)
 # allowed_profiles = ["quick"] # the profiles that the project can use (8.36); only .bdm.toml sets it; default: all
 
 [routing.profiles]             # a name for an agent, a model and an effort (8.36); only the global file sets it
 # quick = { agent = "codex", model = "...", effort = "medium" }
+
+[routing.preferred]            # the profiles for a type of task, the best one first (8.37); only the global file sets it
+# implementation = ["quick"]
+
+# [routing.preferred_by_complexity.implementation]  # a list for routine or complex; it replaces the list of the type
+# complex = ["quick"]
 
 [promote]
 always_permitted = ["Cargo.lock"]  # the paths that each session can change without an acceptance (8.26); the default is an empty list
@@ -9832,8 +9911,9 @@ In `[queue]`, a `.bdm.toml` can only set a `max_agents` that is not above the
 global value. It then applies to the agents of this project, and the global value
 still applies to the machine. `bdm` ignores the other keys there, with a warning.
 
-`bdm` ignores `routing.profiles` in `.bdm.toml`, with a warning: a profile can
-select the provider that gets the code. `.bdm.toml` can set only
+`bdm` ignores `routing.profiles` and the settings of the recommendation in
+`.bdm.toml`, with a warning: a profile can select the provider that gets the code,
+and so can the order of the profiles. `.bdm.toml` can set only
 `routing.allowed_profiles`, a list of names of the global file. `bdm` ignores an
 unknown name, with a warning, and the rest of the list still restricts (8.36).
 
@@ -9940,6 +10020,7 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm resources` (8.32, `crates/beadmux/tests/resources.rs`): a live sample without a workspace, a `PATH` and a write, and the same missing values in the two forms. | The binary reads the machine that runs the tests. On macOS, the memory must be unavailable. |
 | Integration | `bdm beads` (`crates/beadmux/tests/beads.rs`): the counts as text and as JSON without tmux on the `PATH`, no beads, and a failure of `bd`. | A fake `bd` that records its calls. |
 | Unit | The usage limits (8.35): both formats, shared limits, missing windows, the reset, old samples, sessions at the same time, the status line of the user, the messages of the probe, logins without limits, a time limit, too much output and a missing program. | Cleaned fixtures in `tests/fixtures/capacity/`, temporary directories and fake app servers. |
+| Unit | The recommendation of a profile (8.37): the two complexities, the reserve, the resets, agents that work, shared limits, data that is not fresh, pins, a project restriction, the JSON form, and the same text in the command and in the start window. | Reports with a fixed clock. |
 | Integration | `bdm status-line` (8.35, `crates/beadmux/tests/status_line.rs`): the input, the output and the exit code of the command of the user, also when the record fails. | The binary with small shell commands. |
 | Integration | The start of a session with and without the recorder of the usage limits (8.35, `crates/beadmux-core/tests/capacity.rs`). | A fake `tmux` that keeps its sessions in files. |
 | Unit | `bdm-bridge` (18): the targets, the counts, the resources, the checks of the overview, the keys and the screen. | A fake `Transport` with the tokio clock paused, and snapshots. |

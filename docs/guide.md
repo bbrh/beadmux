@@ -773,6 +773,25 @@ bdm capacity --json
 
 [capacity.md](capacity.md) explains each value and the JSON form.
 
+## The recommendation of a profile
+
+With lists of [profiles](configuration.md#the-profiles) for your types of task,
+`bdm` can recommend a profile for a task:
+
+```sh
+bdm recommend --type implementation --complexity routine
+```
+
+- `bdm` gives the first profile of your list with sufficient capacity, and the reason
+  for each profile before it. A usage limit that is not known never counts as free.
+- When no profile qualifies, the answer is a hold with the reasons and the next known
+  reset. Then you wait, or you choose by hand.
+- With `routing.mode = "recommend"`, the start window (`t`) shows the same answer for
+  the fields `Task` and `Complexity`. `a` selects the recommended profile.
+- A recommendation never starts an agent and never changes a setting.
+
+[routing.md](routing.md) has the configuration, the rules and the JSON form.
+
 ## Heavy commands
 
 Builds and tests of several agents at the same time can overload the machine.
@@ -1489,6 +1508,7 @@ bdm queue approve <bead-id>...  # Approve the entries of agents (only the operat
 bdm queue pause                 # Pause the queue (bdm queue resume continues it; only the operator)
 bdm slots                       # Show if the machine has room for one more agent (--json)
 bdm capacity                    # Show the usage limits of Claude Code and Codex, and the agents that work (--json, --cached)
+bdm recommend --type <type> --complexity routine  # Recommend a profile for a task (or --complexity complex; --profile <name>, --json, --cached)
 bdm heavy -- <command>          # Run a build or a test in the one slot of the machine (exit 75: it did not run, try again later)
 bdm resources                   # Show the memory, swap, CPU and disk of the machine and the past OOM kills (--json)
 bdm beads                       # Show the number of beads of each status: ready, in progress, blocked, open, deferred, closed (--json)

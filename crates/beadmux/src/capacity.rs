@@ -5,8 +5,8 @@
 //! a word: the [`Tone`] only adds a color.
 
 use beadmux_core::capacity::{
-    self, LimitGroup, Observed, Provider, ProviderCapacity, Reason, Report, Window, WindowKind,
-    WindowState, WorkerCount, Workers,
+    self, LimitGroup, Observed, Provider, ProviderCapacity, Reason, Report, Window, WindowState,
+    WorkerCount, Workers,
 };
 use beadmux_core::decisions::clean_line;
 use beadmux_core::resources::time_text;
@@ -71,7 +71,7 @@ pub struct ViewLine {
     pub text: String,
 }
 
-fn line(indent: usize, tone: Tone, text: impl Into<String>) -> ViewLine {
+pub(crate) fn line(indent: usize, tone: Tone, text: impl Into<String>) -> ViewLine {
     let text = text.into();
     ViewLine { indent, tone, text }
 }
@@ -113,9 +113,9 @@ pub fn view(report: &Report) -> Vec<ViewLine> {
 }
 
 /// The view as text for a terminal of any width.
-pub fn plain_text(report: &Report) -> String {
+pub fn plain_text(lines: &[ViewLine]) -> String {
     let mut out = String::new();
-    for line in view(report) {
+    for line in lines {
         out.push_str(&" ".repeat(line.indent));
         out.push_str(&line.text);
         out.push('\n');
@@ -193,7 +193,7 @@ fn limit_lines(
 
 /// The state comes before the numbers, so nobody reads an old number as fresh.
 fn window_line(window: &Window, now: DateTime<Utc>) -> ViewLine {
-    let name = window_name(window);
+    let name = window.name();
     let old = window
         .age_seconds
         .map(|age| format!("{} old", seconds(age)))
@@ -229,33 +229,17 @@ fn window_line(window: &Window, now: DateTime<Utc>) -> ViewLine {
     line(4, tone, text)
 }
 
-fn window_name(window: &Window) -> String {
-    let length = |minutes: u64| match minutes {
-        m if m > 0 && m % 1440 == 0 => format!("{}-day window", m / 1440),
-        m if m > 0 && m % 60 == 0 => format!("{}-hour window", m / 60),
-        m => format!("{m}-minute window"),
-    };
-    match (window.kind, window.duration_minutes) {
-        (WindowKind::FiveHour, _) => length(300),
-        (WindowKind::SevenDay, _) => length(10080),
-        (WindowKind::Spend, _) => "spend limit".to_owned(),
-        (_, Some(minutes)) => length(minutes),
-        (WindowKind::Primary, None) => "primary window".to_owned(),
-        (WindowKind::Secondary, None) => "secondary window".to_owned(),
-    }
-}
-
 /// The used and the remaining part with one decimal. The used part goes up and
 /// the remaining part goes down, so the text never shows too much capacity.
 fn percents(window: &Window) -> (String, String) {
-    let text = |value: Option<f64>, round: fn(f64) -> f64, margin: f64| match value {
-        // The margin keeps 23.4 from 23.400000000000002.
-        Some(value) => format!("{}%", round(value * 10.0 + margin) / 10.0),
-        None => "not known".to_owned(),
-    };
+    let unknown = || "not known".to_owned();
+    // The margin keeps 23.4 from 23.400000000000002.
+    let used = |value: f64| format!("{}%", (value * 10.0 - 1e-6).ceil() / 10.0);
     (
-        text(window.used_percent, f64::ceil, -1e-6),
-        text(window.remaining_percent, f64::floor, 1e-6),
+        window.used_percent.map_or_else(unknown, used),
+        window
+            .remaining_percent
+            .map_or_else(unknown, capacity::left_text),
     )
 }
 

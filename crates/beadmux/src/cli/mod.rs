@@ -30,6 +30,7 @@ mod promote;
 mod prs;
 mod pull_root;
 pub(crate) mod queue;
+mod recommend;
 mod resources;
 pub(crate) mod result;
 mod review;
@@ -47,6 +48,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use beadmux_core::capacity::status_line::{COMMAND_OPTION, STATUS_LINE_COMMAND};
+use beadmux_core::routing::Task;
 use beadmux_core::usage::Recorder;
 use beadmux_core::{EffortChoice, ModelChoice};
 use clap::{Parser, Subcommand};
@@ -55,6 +57,7 @@ use crate::context::{AppContext, LoadOptions};
 pub(crate) use agent::{NO_CALLER, caller as session_caller, find_caller};
 use agent::{PaneSize, StartArgs, StartTarget};
 use count::Count;
+use recommend::{RecommendArgs, TaskComplexity};
 use review::{ReviewArgs, ReviewSubject};
 
 /// A terminal UI for beads that runs coding agents on beads in tmux.
@@ -501,6 +504,31 @@ enum Command {
         #[arg(long)]
         cached: bool,
     },
+    /// Recommend a profile for a task from your lists ([routing] in the global
+    /// configuration) and the usage limits, or tell why each one must wait.
+    ///
+    /// The command only reads: it starts no agent, claims no bead and changes no
+    /// setting. You give the type and the complexity, and bdm asks no model. A
+    /// hold is an answer too, so the exit status is 0.
+    Recommend {
+        /// The type of the task: a name of routing.preferred, for example
+        /// implementation.
+        #[arg(long = "type", value_name = "TYPE")]
+        kind: String,
+        /// How much judgment the task needs.
+        #[arg(long)]
+        complexity: TaskComplexity,
+        /// The profile that you selected. bdm shows what speaks against it, and
+        /// never replaces it.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
+        /// Write JSON instead of text.
+        #[arg(long)]
+        json: bool,
+        /// Use only the stored limits, and do not ask Codex.
+        #[arg(long)]
+        cached: bool,
+    },
     /// Run a heavy command, for example a build or a test, in the one slot
     /// that all projects of this machine share.
     ///
@@ -821,6 +849,24 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
             slots::run(&ctx, json).await
         }
         Command::Capacity { json, cached } => capacity::run(&options, json, cached).await,
+        Command::Recommend {
+            kind,
+            complexity,
+            profile,
+            json,
+            cached,
+        } => {
+            let args = RecommendArgs {
+                task: Task {
+                    kind,
+                    complexity: complexity.into(),
+                },
+                profile,
+                json,
+                cached,
+            };
+            recommend::run(&options, args).await
+        }
         Command::Hook { args } => Ok(hook::run(&args)),
         Command::StatusLine { command } => Ok(status_line::run(command.as_deref())),
         Command::AgentExec { plan } => Ok(agent_exec::run(&plan)),

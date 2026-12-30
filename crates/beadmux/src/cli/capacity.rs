@@ -33,7 +33,7 @@ pub async fn run(options: &LoadOptions, json: bool, cached: bool) -> anyhow::Res
         let text = serde_json::to_string_pretty(&report)?;
         println!("{}", escape_json(&text));
     } else {
-        print!("{}", capacity::plain_text(&report));
+        print!("{}", capacity::plain_text(&capacity::view(&report)));
     }
     Ok(ExitCode::SUCCESS)
 }

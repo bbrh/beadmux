@@ -5314,6 +5314,7 @@ mod recent;
 mod rename;
 mod root_lock;
 mod start;
+mod task;
 mod terminals;
 mod usage;
 
@@ -5353,6 +5354,8 @@ mod queue_tests;
 mod recent_tests;
 #[cfg(test)]
 mod rename_tests;
+#[cfg(test)]
+mod task_tests;
 #[cfg(test)]
 mod terminal_tests;
 #[cfg(test)]

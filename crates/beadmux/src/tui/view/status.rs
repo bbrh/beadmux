@@ -119,6 +119,11 @@ fn hint_set(app: &App) -> Hints {
         Some(Overlay::StartForm(ref form)) if form.field == StartField::Model => {
             keymap::START_MODEL_HINTS
         }
+        Some(Overlay::StartForm(ref form))
+            if matches!(form.field, StartField::Task | StartField::Complexity) =>
+        {
+            keymap::START_TASK_HINTS
+        }
         Some(Overlay::StartForm(_)) => keymap::START_CHOICE_HINTS,
         Some(Overlay::Delegate(ref window)) => {
             // With the recovery keys, the hints are long. The last hint tells

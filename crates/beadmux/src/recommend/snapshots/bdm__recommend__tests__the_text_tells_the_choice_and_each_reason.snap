@@ -1,0 +1,33 @@
+---
+source: crates/beadmux/src/recommend/tests.rs
+expression: "[recommended, pinned, hold].join(\"---\\n\")"
+---
+Recommended: deep (agent claude, model model-a, effort high)
+  the first profile of the list that qualifies: more than 15% is left in each known window
+  necessary: more than 15%, the reserve is 15%
+  least capacity: limit account, 5-hour window: 58.7% left, resets at 2026-12-30T10:30:00Z
+Rejected: quick (agent codex, model model-b, effort low)
+  the last read of the usage limits failed: the agent program did not answer in time
+  limit codex, 5-hour window: nothing is left, resets at 2026-12-30T12:00:30Z
+  limit codex, 7-day window: the last value is too old, resets at 2027-01-03T14:30:00Z
+  limit codex_small: the provider said that it is reached
+  limit codex_small, 4-hour window: the last value is too old
+Not known: the number of agents that work is not known, so they add no margin: tmux does not work
+---
+Selected: quick (agent codex, model model-b, effort low)
+  the caller selected this profile, so bdm examined no other one
+  necessary: more than 15%, the reserve is 15%
+  warning: the last read of the usage limits failed: the agent program did not answer in time
+  warning: limit codex, 5-hour window: nothing is left, resets at 2026-12-30T12:00:30Z
+  warning: limit codex, 7-day window: the last value is too old, resets at 2027-01-03T14:30:00Z
+  warning: limit codex_small: the provider said that it is reached
+  warning: limit codex_small, 4-hour window: the last value is too old
+Not known: the number of agents that work is not known, so they add no margin: tmux does not work
+---
+Hold: no profile of the list for this task qualifies now
+Rejected: deep (agent claude, model model-a, effort high)
+  limit account, 5-hour window: it reset, and there is no newer value
+Rejected: gone
+  the global configuration file does not define this profile
+Advice: wait for a reset or for new values, or choose by hand.
+routing.mode is "off": only this command shows a recommendation.

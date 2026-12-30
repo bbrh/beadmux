@@ -730,6 +730,15 @@ pub const START_CHOICE_HINTS: &[(&str, &str)] = &[
     ("esc", "cancel"),
 ];
 
+/// The hints while a field of the task is active in the start window.
+pub const START_TASK_HINTS: &[(&str, &str)] = &[
+    ("←→", "change"),
+    ("a", "use the recommended profile"),
+    ("tab ↑↓", "field"),
+    ("⏎", "start"),
+    ("esc", "cancel"),
+];
+
 /// The hints while the model field of the start window is active. The
 /// letters go to the filter.
 pub const START_MODEL_HINTS: &[(&str, &str)] = &[

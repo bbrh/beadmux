@@ -27,7 +27,7 @@ mod select;
 mod summary;
 mod terminal;
 #[cfg(test)]
-mod testutil;
+pub(crate) mod testutil;
 pub(crate) mod text;
 mod textarea;
 mod theme;

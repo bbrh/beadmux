@@ -8,7 +8,8 @@
 use beadmux_beads::BeadId;
 use beadmux_core::promote::StartValues;
 use beadmux_core::routing::{
-    AgentTraits, KnownModels, NotChecked, Profile, ProfileCheck, ProfileError, ProfileStart,
+    AgentTraits, Complexity, KnownModels, NotChecked, Profile, ProfileCheck, ProfileError,
+    ProfileStart,
 };
 use beadmux_core::runtime::session_name_for_branch;
 use beadmux_core::terminal::TerminalDir;
@@ -18,6 +19,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::{Input, InputRequest};
 
 use super::prs::not_listed_text;
+use super::task::StartTask;
 use super::terminals::terminal_label;
 use super::{
     AgentChoice, App, BeadTarget, Cmd, Level, ModelList, Overlay, PROJECT_ID, PrItem,
@@ -60,6 +62,11 @@ pub struct StartChoice {
 pub enum StartField {
     /// The agent or the terminal.
     Start,
+    /// The type of the task, for the recommendation of a profile
+    /// (ARCHITECTURE 8.37). Only when the operator turned the mode on.
+    Task,
+    /// The complexity of the task. Only when a type is selected.
+    Complexity,
     /// The profile that gives the agent, the model and the effort together
     /// (ARCHITECTURE 8.36). Only when the project has one.
     Profile,
@@ -85,6 +92,8 @@ impl StartField {
     pub fn label(self) -> &'static str {
         match self {
             Self::Start => "Start",
+            Self::Task => "Task",
+            Self::Complexity => "Complexity",
             Self::Profile => "Profile",
             Self::Model => "Model",
             Self::Effort => "Effort",
@@ -182,6 +191,8 @@ pub struct StartForm {
     /// The profiles that the project can use, in the order of their names.
     pub profiles: Vec<(String, Profile)>,
     chosen: Option<ChosenProfile>,
+    /// The task for the recommendation. `None`: the window shows none.
+    pub task: Option<StartTask>,
     /// The selected model. `None`: the default of the agent.
     pub model: Option<String>,
     /// The text filter of the model field. It is empty while another field
@@ -257,6 +268,12 @@ impl StartForm {
     /// The fields that the window shows, in their order.
     pub fn fields(&self) -> Vec<StartField> {
         let mut fields = vec![StartField::Start];
+        if let Some(task) = self.task.as_ref().filter(|_| !self.terminal()) {
+            fields.push(StartField::Task);
+            if task.kind.is_some() {
+                fields.push(StartField::Complexity);
+            }
+        }
         if !self.profiles.is_empty() && !self.terminal() {
             fields.push(StartField::Profile);
         }
@@ -295,7 +312,7 @@ impl StartForm {
     /// window. `None` selects no profile: the default agent with its
     /// settings. A profile of an unknown agent changes no other field, and
     /// the window does not start it.
-    fn select_profile(&mut self, index: Option<usize>) {
+    pub(super) fn select_profile(&mut self, index: Option<usize>) {
         let Some((index, (_, profile))) = index.and_then(|i| Some((i, self.profiles.get(i)?)))
         else {
             self.chosen = None;
@@ -344,7 +361,10 @@ impl StartForm {
 
     /// The definition and the model list of the agent of `profile`, for its
     /// check.
-    fn profile_agent(&self, profile: &Profile) -> (Option<AgentTraits<'_>>, KnownModels<'_>) {
+    pub(super) fn profile_agent(
+        &self,
+        profile: &Profile,
+    ) -> (Option<AgentTraits<'_>>, KnownModels<'_>) {
         match self.agents.iter().find(|agent| agent.id == profile.agent) {
             Some(agent) => (Some(agent.traits()), agent.models.known()),
             None => (None, Err(NotChecked::NoModelList)),
@@ -483,6 +503,20 @@ impl StartForm {
             StartField::Start => {
                 let count = self.agents.len() + usize::from(self.has_terminal());
                 self.select_start(cycle(self.start, count));
+            }
+            StartField::Task => {
+                if let Some(task) = &mut self.task {
+                    let index = task.kind.map_or(0, |index| index + 1);
+                    task.kind = cycle(index, task.types.len() + 1).checked_sub(1);
+                }
+            }
+            StartField::Complexity => {
+                if let Some(task) = &mut self.task {
+                    task.complexity = match task.complexity {
+                        Complexity::Routine => Complexity::Complex,
+                        Complexity::Complex => Complexity::Routine,
+                    };
+                }
             }
             StartField::Profile => {
                 let index = self.profile_index().map_or(0, |index| index + 1);
@@ -775,6 +809,7 @@ impl App {
                 .map(|(name, profile)| (name.to_owned(), profile.clone()))
                 .collect(),
             chosen: None,
+            task: StartTask::new(&self.project.routing),
             model: None,
             filter: Input::default(),
             level: None,
@@ -794,20 +829,22 @@ impl App {
         self.overlay = Some(Overlay::StartForm(form));
     }
 
-    /// Asks for the models of the agent that the window shows, when nobody
-    /// asked before.
+    /// Asks for the models of the agent that the window shows, and of the
+    /// agents of a recommendation, when nobody asked before.
     fn load_models(&mut self, form: &mut StartForm, cmds: &mut Vec<Cmd>) {
-        let Some(shown) = form.agents.get_mut(form.start) else {
-            return;
-        };
-        if shown.models != ModelList::NotLoaded {
-            return;
+        let candidates = form.task.as_ref().map(StartTask::agents);
+        let candidates = candidates.unwrap_or_default();
+        for (index, shown) in form.agents.iter_mut().enumerate() {
+            let needed = index == form.start || candidates.contains(&shown.id);
+            if !needed || shown.models != ModelList::NotLoaded {
+                continue;
+            }
+            shown.models = ModelList::Loading;
+            if let Some(agent) = self.agents.iter_mut().find(|a| a.id == shown.id) {
+                agent.models = ModelList::Loading;
+            }
+            cmds.push(Cmd::LoadModels(shown.id.clone()));
         }
-        shown.models = ModelList::Loading;
-        if let Some(agent) = self.agents.iter_mut().find(|a| a.id == shown.id) {
-            agent.models = ModelList::Loading;
-        }
-        cmds.push(Cmd::LoadModels(shown.id.clone()));
     }
 
     /// Keeps the model list of an agent, also for the open start window.
@@ -855,7 +892,8 @@ impl App {
     /// `←` `→` change the value. `⏎` starts. `esc` closes the window. In the
     /// branch field and in the model field, the other keys go into the text.
     /// In the other fields, `h` `l` `j` `k` and space change the value too,
-    /// and `q` closes the window.
+    /// and `q` closes the window. In the fields of the task, `a` selects the
+    /// recommended profile.
     pub(super) fn on_start_key(
         &mut self,
         mut form: Box<StartForm>,
@@ -872,6 +910,11 @@ impl App {
             KeyCode::Left if form.field == StartField::Model => form.change(false),
             _ if form.field == StartField::Model => form.type_filter(key),
             KeyCode::Char('q') => return None,
+            KeyCode::Char('a')
+                if matches!(form.field, StartField::Task | StartField::Complexity) =>
+            {
+                self.use_recommended(&mut form);
+            }
             KeyCode::Right | KeyCode::Char('l' | 'j' | ' ') => form.change(true),
             KeyCode::Left | KeyCode::Char('h' | 'k') => form.change(false),
             _ => {}

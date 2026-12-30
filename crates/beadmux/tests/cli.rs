@@ -881,6 +881,236 @@ fn start_with_a_profile_gives_its_values_to_the_agent() {
     has(&fx.argv("bdm-t-1_5"), "setting", "medium");
 }
 
+/// Stores limits of Codex: one weekly window with this used part, read now.
+fn store_codex_limits(fx: &Fixture, used: f64) {
+    let time = |minutes| {
+        let time = chrono::Utc::now() + chrono::TimeDelta::minutes(minutes);
+        time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    let record = serde_json::json!({
+        "format": 1,
+        "checked_at": time(0),
+        "problem": null,
+        "sample": {
+            "observed_at": time(0),
+            "ordinary_usage_allowed": true,
+            "limits": [{
+                "id": "codex",
+                "name": "codex",
+                "reached": false,
+                "windows": [{
+                    "kind": "seven_day",
+                    "observed_at": time(0),
+                    "used_percent": used,
+                    "duration_minutes": 10080,
+                    "resets_at": time(600),
+                }],
+            }],
+        },
+    });
+    let dir = fx.base.join("data/capacity");
+    std::fs::create_dir_all(&dir).expect("capacity directory");
+    std::fs::write(dir.join("codex.json"), record.to_string()).expect("stored limits");
+}
+
+/// The answer of `bdm recommend --json --cached` for the type `fix`.
+fn recommended(fx: &Fixture, args: &[&str]) -> serde_json::Value {
+    let common = ["recommend", "--json", "--cached", "--type", "fix"];
+    let output = fx.bdm(&[&common, args].concat());
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    one_json_object(&output)
+}
+
+/// A model list for Codex, and lists of profiles for the type `fix`.
+fn recommend_fixture() -> Fixture {
+    let fx = Fixture::without_server();
+    let codex = fx.base.join("codex.sh");
+    let models = r#"{"models": [
+        {"slug": "model-b", "supported_reasoning_levels": [{"effort": "low"}]}
+    ]}"#;
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = debug ]; then echo '{models}'; exit; fi\n\
+         echo \"$@\" >> \"$(dirname \"$0\")/codex-ran\"\nexit 3\n"
+    );
+    write_script(&codex, &script);
+    let config = format!(
+        "[agents.codex]\ncommand = \"{}\"\n\
+         [routing.profiles]\n\
+         deep = {{ agent = \"claude\", model = \"model-a\", effort = \"high\" }}\n\
+         quick = {{ agent = \"codex\", model = \"model-b\", effort = \"low\" }}\n\
+         wrong = {{ agent = \"codex\", model = \"model-b\", effort = \"high\" }}\n\
+         [routing.preferred]\nfix = [\"wrong\", \"quick\"]\n\
+         [routing.preferred_by_complexity.fix]\ncomplex = [\"deep\"]\n",
+        codex.display()
+    );
+    std::fs::write(fx.base.join("config/config.toml"), config).expect("config file");
+    fx
+}
+
+#[test]
+fn recommend_gives_a_profile_or_a_hold_and_starts_nothing() {
+    let fx = recommend_fixture();
+    store_codex_limits(&fx, 40.0);
+    let config_file = fx.base.join("config/config.toml");
+    let config = std::fs::read_to_string(&config_file).expect("config file");
+
+    let routine = recommended(&fx, &["--complexity", "routine"]);
+    assert_eq!(
+        (&routine["version"], &routine["mode"], &routine["list"]),
+        (&1.into(), &"off".into(), &"type".into())
+    );
+    assert_eq!(routine["status"], "recommended");
+    let choice = &routine["choice"];
+    let triple = ["profile", "agent", "model", "effort"].map(|key| choice[key].as_str());
+    let expected = ["quick", "codex", "model-b", "low"].map(Some);
+    assert_eq!(triple, expected);
+    let wrong = &routine["rejected"][0]["reasons"][0];
+    assert_eq!(wrong["code"], "unsupported");
+    assert_eq!(wrong["detail"], "effort_not_of_model");
+
+    // The other complexity has only a profile without limits.
+    let complex = recommended(&fx, &["--complexity", "complex"]);
+    assert_eq!(
+        (&complex["status"], &complex["list"]),
+        (&"hold".into(), &"complexity".into())
+    );
+    let reason = &complex["rejected"][0]["reasons"][0];
+    assert_eq!(
+        (&reason["code"], &reason["detail"]),
+        (&"no_sample".into(), &"no_data".into())
+    );
+    // The text has the same reasons.
+    let args = [
+        "recommend",
+        "--cached",
+        "--type",
+        "fix",
+        "--complexity",
+        "complex",
+    ];
+    let text = fx.bdm_ok(&args);
+    for reason in [&complex["reason"], &reason["reason"]] {
+        assert!(text.contains(reason.as_str().expect("a text")), "{text}");
+    }
+
+    // A pin wins, with a warning.
+    let pinned = recommended(&fx, &["--complexity", "routine", "--profile", "deep"]);
+    assert_eq!(
+        (&pinned["status"], &pinned["choice"]["profile"]),
+        (&"pinned".into(), &"deep".into())
+    );
+    assert_eq!(pinned["choice"]["warnings"][0]["code"], "no_sample");
+
+    // Without --cached, bdm asks Codex, and a failure holds.
+    assert!(!fx.base.join("codex-ran").exists());
+    std::fs::remove_file(fx.base.join("data/capacity/codex.json")).expect("remove the limits");
+    let args = [
+        "recommend",
+        "--type",
+        "fix",
+        "--complexity",
+        "routine",
+        "--json",
+    ];
+    let asked = one_json_object(&fx.bdm(&args));
+    assert_eq!(asked["status"], "hold");
+    assert_eq!(asked["rejected"][1]["reasons"][0]["detail"], "tool_error");
+    let ran = std::fs::read_to_string(fx.base.join("codex-ran")).expect("the question");
+    assert_eq!(ran.lines().count(), 1, "{ran}");
+    assert!(ran.starts_with("app-server"), "{ran}");
+
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert!(!fx.base.join("data/sessions").exists());
+    assert_eq!(
+        std::fs::read_to_string(&config_file).expect("config file"),
+        config
+    );
+}
+
+#[test]
+fn recommend_keeps_the_restriction_of_the_project_and_refuses_wrong_arguments() {
+    let fx = recommend_fixture();
+    store_codex_limits(&fx, 40.0);
+    let project = "[routing]\nallowed_profiles = [\"deep\"]\n";
+    std::fs::write(fx.project.join(".bdm.toml"), project).expect("project file");
+    let answer = recommended(&fx, &["--complexity", "routine"]);
+    let codes: Vec<_> = answer["rejected"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|r| &r["reasons"][0]["code"])
+        .collect();
+    assert_eq!(codes, ["not_allowed", "not_allowed"]);
+    assert_eq!(answer["advice"]["code"], "choose");
+
+    let run = |args: &[&str]| fx.bdm(&[&["recommend", "--cached", "--type"], args].concat());
+    let refused = run(&["fix", "--complexity", "routine", "--profile", "quick"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    let error = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(
+        error.contains("does not permit the profile \"quick\""),
+        "{error}"
+    );
+    assert_eq!(run(&["fix", "--complexity", "hard"]).status.code(), Some(2));
+    assert_eq!(run(&["fix"]).status.code(), Some(2));
+    // A type without a list is a hold.
+    let other = run(&["other", "--complexity", "routine", "--json"]);
+    assert_eq!(one_json_object(&other)["code"], "no_list");
+
+    // A bad value gives a warning, and stdout stays one JSON object.
+    let config_file = fx.base.join("config/config.toml");
+    let config = std::fs::read_to_string(&config_file).expect("config file");
+    std::fs::write(
+        &config_file,
+        format!("[routing]\nreserve_percent = 120\n{config}"),
+    )
+    .expect("config file");
+    let bad = run(&["fix", "--complexity", "routine", "--json"]);
+    assert_eq!(one_json_object(&bad)["reserve_percent"], 100);
+    let warning = String::from_utf8_lossy(&bad.stderr).into_owned();
+    assert!(
+        warning.contains("`routing.reserve_percent` is not valid"),
+        "{warning}"
+    );
+}
+
+/// As in the sandbox of an agent: the configuration looks like a missing file,
+/// or the system refuses it.
+#[test]
+fn recommend_tells_that_the_configuration_is_not_readable() {
+    let fx = recommend_fixture();
+    store_codex_limits(&fx, 40.0);
+    let config_file = fx.base.join("config/config.toml");
+    let mode = |path: &Path, mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(path, mode).expect("mode");
+    };
+    mode(&config_file, 0o000);
+    let refused = recommended(&fx, &["--complexity", "routine"]);
+    mode(&config_file, 0o600);
+
+    let hidden_file = fx.base.join("hidden.toml");
+    std::fs::rename(&config_file, &hidden_file).expect("hide the file");
+    let capacity = fx.base.join("data/capacity");
+    mode(&capacity, 0o500);
+    let hidden = recommended(&fx, &["--complexity", "routine", "--profile", "quick"]);
+    mode(&capacity, 0o700);
+    for answer in [refused, hidden] {
+        assert_eq!(
+            (&answer["status"], &answer["code"]),
+            (&"hold".into(), &"config_not_readable".into())
+        );
+        assert_eq!(answer["advice"]["code"], "ask_operator");
+    }
+
+    // An operator without a file has no lists.
+    let none = recommended(&fx, &["--complexity", "routine"]);
+    assert_eq!(none["code"], "no_list");
+}
+
 #[test]
 fn doctor_and_start_check_the_cli_of_each_agent() {
     let fx = Fixture::new();

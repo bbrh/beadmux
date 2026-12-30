@@ -129,6 +129,7 @@ fn rule(command: &Command) -> Rule {
         | Command::Hook { .. }
         | Command::StatusLine { .. }
         | Command::Capacity { .. }
+        | Command::Recommend { .. }
         | Command::AgentExec { .. }
         | Command::RunChecks => Never,
     }
