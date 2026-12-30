@@ -697,6 +697,37 @@ fn the_folder_picker_shows_checkboxes() {
     }
 }
 
+#[tokio::test]
+async fn the_details_show_a_discovered_from_link_in_both_directions() {
+    let (origin, found) = ("bdtest-hkd.2", "bdtest-q7d");
+    let mut beads = beads();
+    let bead = beads.iter_mut().find(|b| b.id.as_str() == found).unwrap();
+    bead.dependencies = Some(vec![beadmux_beads::fake::dependency(
+        found,
+        origin,
+        beadmux_beads::DepKind::DiscoveredFrom,
+    )]);
+    let client = FakeBeadsClient::with_beads(beads.clone());
+    let mut app = loaded(120, 30);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads)));
+    let has_link = |app: &App, id: &str, label: &str, other: &str| {
+        let lines = crate::tui::details::lines(app, &BeadId::from(id), 100);
+        lines.iter().any(|line| {
+            let line = line.to_string();
+            line.trim_start().starts_with(&format!("{label:<11}")) && line.contains(other)
+        })
+    };
+    // First with the links of the tree, then with the loaded details.
+    for from_details in [false, true] {
+        if from_details {
+            update(&mut app, testutil::detail(&client, origin).await);
+            update(&mut app, testutil::detail(&client, found).await);
+        }
+        assert!(has_link(&app, found, "found in", origin), "{from_details}");
+        assert!(has_link(&app, origin, "found", found), "{from_details}");
+    }
+}
+
 #[test]
 fn the_details_show_the_promotion_and_its_origin() {
     let mut app = loaded(120, 30);

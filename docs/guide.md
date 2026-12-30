@@ -417,7 +417,8 @@ For files that each task can change, for example `Cargo.lock`, use the setting
   can start a review by Codex when you ask for it. The system prompt also
   tells the agent not to change the files of the project or the branch of
   the project root. For work that changes files, the agent creates or selects
-  a bead and runs `bdm start <bead id>`. The exceptions are `/bdm:harvest`
+  a bead and runs `bdm start <bead id>`. It links a new bead to the bead that
+  the work comes from. The exceptions are `/bdm:harvest`
   and your direct request to change files in the project root. `bdm` also
   locks the project files for the session, and it shows the changes (see
   below). OpenCode gets only the note about the lock when its definition has

@@ -91,6 +91,9 @@ mod tests {
         // Open pull requests have this marker, and the script reads it.
         assert!(skill.contains("`<!-- bdm-harvest: <session>=<recorded head> "));
         assert!(skill.contains("\nbdm promote <session> --json\n"));
+        // The bead of a finding has a link to its origin.
+        assert!(skill.contains("--deps discovered-from:<origin id>"));
+        assert!(skill.contains("--parent <epic id>"));
         // The other text in braces stays.
         assert!(skill.contains("repos/{owner}/{repo}/pulls/"));
     }

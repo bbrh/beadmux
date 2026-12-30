@@ -247,6 +247,13 @@ other pull request with its state, and offer the action of its state:
 | `conflict`   | Type `session`: send the conflict to the agent of the session with `bdm send`. Type `merge_train`: close the pull request, delete its branch on the remote, and take its sessions into a new merge train in step 5. |
 | `finding`    | Correct the finding first, or merge and create one bead for each finding. For a correction, send the finding to the agent of the session with `bdm send`, then add its new commit (4.3). |
 
+Link each bead for a finding to its origin, the bead of the session or pull request with
+the finding: `bd create ... --deps discovered-from:<origin id>`. When an open epic needs
+the correction to be complete, use `--parent <epic id>`, and add the discovered-from link
+only if the origin is a different bead: `bd` refuses two links to one bead. Do not make
+optional or unrelated work a child, because an open child keeps the epic open. Never use
+a closed bead as the parent.
+
 Without a `yes`, change nothing. The sessions of an open pull request stay out of
 step 5.
 
@@ -389,8 +396,8 @@ below.
    not a failure of the code: start the job again.
 7. When a review reports a finding in the pushed code before the merge, do not merge.
    Ask the operator: correct the finding first, or merge and create one bead for each
-   finding. For a correction, send the finding to the agent of the session with
-   `bdm send`, then add its new commit to the integration branch and push again. Write
+   finding, with the links of 4.2. For a correction, send the finding to the agent of
+   the session with `bdm send`, then add its new commit to the integration branch and push again. Write
    the new head into the record line.
 8. Merge with `gh pr merge <number> --rebase`. A rebase merge keeps one commit for each
    bead, and `bdm` then sees a commit without a conflict resolution as merged. A commit
