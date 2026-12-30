@@ -136,10 +136,10 @@ its text.
 ## Commands
 
 All commands only read, except `share`. They need no tmux server and no
-agent. They work in a shell of the operator only: with the variable
-`BDM_SESSION` in the environment, which each agent session of `bdm` has,
-each `bdm history` command fails with the exit status 1. Thus an agent
-cannot read the history with `bdm`.
+agent. They work in a shell of the operator only: in an agent session of `bdm`,
+each `bdm history` command fails with the exit status 1. `bdm` finds an agent
+from its tmux pane, and then from the variable `BDM_SESSION`. Without a tmux
+that works, only the variable shows an agent.
 
 ```bash
 bdm history status                      # Show the setting, the provider directories and what bdm stores

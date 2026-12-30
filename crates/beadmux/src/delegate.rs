@@ -931,7 +931,7 @@ impl<'a> Delegation<'a> {
             Some(runtime) => runtime
                 .session_of_this_process()
                 .await
-                .context("cannot find the caller of this command")?,
+                .context(crate::cli::NO_CALLER)?,
             None => None,
         };
         let sessions = SessionStore::for_workspace(self.paths, self.workspace);

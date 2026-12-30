@@ -140,12 +140,12 @@ pub fn parse_branch(text: &str) -> Result<String, CoreError> {
 /// [`crate::brief`]). `bdm start --project` starts a project session. With
 /// `args.json`, stdout gets only the new session as one JSON object.
 ///
-/// `BDM_SESSION` of this process gives the caller, and thus the owner of
+/// [`find_caller`] gives the caller, and thus the owner of
 /// the new session (ARCHITECTURE 8.20). A helper session as the caller
 /// fails before the claim.
 pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
-    let caller = caller();
+    let caller = find_caller(runtime).await?;
     runtime.check_caller(caller.as_deref())?;
     // The coordinator of a delegated run starts a worker only with
     // `bdm delegate dispatch` (8.21). A manual start reads nothing here.
@@ -326,7 +326,7 @@ fn asks_for_stage(promotion: &SessionPromotion, caller: Option<&str>, terminal: 
 
 /// `bdm start --project`: an agent in the project root, without a bead.
 /// With `args.prompt_file`, the agent gets the text of the file as its first
-/// prompt. `caller` is the value of `BDM_SESSION` ([`caller`]).
+/// prompt. `caller` is the result of [`find_caller`].
 async fn start_project(
     runtime: &Runtime,
     args: &StartArgs,
@@ -391,10 +391,19 @@ fn lock_line(view: &SessionView) -> String {
     )
 }
 
-/// The agent session that runs this `bdm` process: the value of
-/// `BDM_SESSION`. `None` without the variable, or with an empty value or a
-/// value that is not UTF-8. The runtime decides what the caller is
+/// The agent session that runs this `bdm` process (ARCHITECTURE 8.20): the
+/// session of the agent pane, else the value of `BDM_SESSION`, which an agent
+/// can remove or change. `None`: the operator. A search that fails is an error,
+/// so a command that calls this function never takes such a caller as the
+/// operator. The runtime decides what the caller can do
 /// ([`Runtime::check_caller`]).
+pub(crate) async fn find_caller(runtime: &Runtime) -> anyhow::Result<Option<String>> {
+    let pane = runtime.session_of_this_process().await;
+    Ok(pane.context(NO_CALLER)?.or_else(caller))
+}
+
+/// The value of `BDM_SESSION`. `None` without the variable, or with an empty
+/// value or a value that is not UTF-8. A caller check uses [`find_caller`].
 pub(crate) fn caller() -> Option<String> {
     std::env::var(SESSION_ENV)
         .ok()
@@ -409,6 +418,9 @@ pub(super) fn print_json(runtime: &Runtime, view: SessionView) -> anyhow::Result
     println!("{}", ls::render_json_row(&view, Utc::now())?);
     Ok(ExitCode::SUCCESS)
 }
+
+/// The error of a command that cannot find its caller.
+pub(crate) const NO_CALLER: &str = "cannot find the caller of this command";
 
 /// The value of `--prompt-file` and of `--file` that reads stdin.
 const STDIN_FILE: &str = "-";
@@ -546,7 +558,7 @@ pub async fn attach(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> 
 /// `bdm stop <bead|session>`.
 pub async fn stop(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
-    runtime.check_caller(caller().as_deref())?;
+    runtime.check_caller(find_caller(runtime).await?.as_deref())?;
     let view = resolve(runtime, target, Want::Live)?;
     let was_live = view.is_live();
     runtime.stop_agent(&view.session.name).await?;
@@ -575,7 +587,7 @@ pub async fn resume(
     let was_live = view.is_live();
     let size = size.unwrap_or_else(PaneSize::of_terminal);
     let (name, size_of_pane) = (&view.session.name, (size.cols, size.rows));
-    let caller = caller();
+    let caller = find_caller(runtime).await?;
     // A project session without an owner uses no slot.
     let slot = if view.session.is_project() && !view.session.is_helper() {
         None
@@ -629,7 +641,7 @@ pub async fn remove(
     yes: bool,
 ) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
-    runtime.check_caller(caller().as_deref())?;
+    runtime.check_caller(find_caller(runtime).await?.as_deref())?;
     let view = resolve(runtime, target, Want::Exited)?;
     let name = view.session.name.clone();
     if view.is_live() {

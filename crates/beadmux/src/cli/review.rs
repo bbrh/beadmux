@@ -67,7 +67,7 @@ pub struct ReviewArgs {
 /// view`, and [`beadmux_core::runtime::Runtime::start_branch_review`]
 /// starts the session.
 ///
-/// `BDM_SESSION` of this process gives the caller, and thus the owner of
+/// [`agent::find_caller`] gives the caller, and thus the owner of
 /// the new session (ARCHITECTURE 8.20). A helper session as the caller
 /// fails before `gh` and git run.
 pub async fn run(ctx: &AppContext, args: &ReviewArgs) -> anyhow::Result<ExitCode> {
@@ -119,7 +119,7 @@ async fn checked_options(
     args: &ReviewArgs,
     size: PaneSize,
 ) -> anyhow::Result<StartOptions> {
-    let caller = agent::caller();
+    let caller = agent::find_caller(runtime).await?;
     runtime.check_caller(caller.as_deref())?;
     // The coordinator of a plan run starts no session (8.21).
     guard_start(ctx, caller.as_deref(), StartKind::Review).await?;

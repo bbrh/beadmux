@@ -5,8 +5,8 @@
 //!
 //! With the setting `history.enabled = false`, the default, `list`,
 //! `search` and `show` read no file of a provider and give the exit
-//! status 1. An agent session cannot run these commands: `BDM_SESSION` in
-//! the environment gives the exit status 1.
+//! status 1. An agent session cannot run these commands: they give the exit
+//! status 1.
 //!
 //! The text of a conversation is untrusted. The core gives it without
 //! escape sequences and without control characters other than the line
@@ -24,12 +24,14 @@ use beadmux_core::history::{
     Reader, SourceState, Sources, escape_json, exchange_at, exchanges, one_line, safe_label,
     safe_path,
 };
+use beadmux_core::runtime::session_of_this_process;
 use beadmux_core::{Config, Paths};
+use beadmux_tmux::Tmux;
 use chrono::{DateTime, Duration, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use clap::{Args, Subcommand};
 use serde_json::json;
 
-use super::agent::caller;
+use super::agent::{NO_CALLER, caller};
 use super::history_share::{self, ShareArgs};
 use crate::context::{LoadOptions, discover, project_root_of};
 
@@ -279,8 +281,26 @@ impl Env {
     }
 }
 
-/// An agent session cannot read the conversation history: `caller` is the
-/// value of `BDM_SESSION`, which `bdm` sets for each agent session.
+/// The agent session that runs a history command: the session of the agent
+/// pane, else the value of `BDM_SESSION`. The commands need no tmux, so without
+/// it, the reads and the dry run go by `BDM_SESSION`. A share that sends
+/// (`sends`) then fails. This function opens no runtime, because a read writes
+/// nothing.
+async fn history_caller(options: &LoadOptions, sends: bool) -> anyhow::Result<Option<String>> {
+    let paths = Paths::from_env()?;
+    let (config, _) = Config::load(&paths, None, &options.overrides())?;
+    let pane = match Tmux::new(config.tmux.socket).list_panes().await {
+        Ok(panes) => session_of_this_process(&panes).await.context(NO_CALLER)?,
+        Err(error) if sends => return Err(error).context(NO_CALLER),
+        Err(error) => {
+            tracing::warn!(%error, "cannot look for the agent pane");
+            None
+        }
+    };
+    Ok(pane.or_else(caller))
+}
+
+/// An agent session cannot read the conversation history.
 fn check_caller(caller: Option<&str>) -> anyhow::Result<()> {
     match caller {
         Some(name) => bail!(
@@ -293,7 +313,8 @@ fn check_caller(caller: Option<&str>) -> anyhow::Result<()> {
 
 /// `bdm history <command>`.
 pub async fn run(options: &LoadOptions, command: HistoryCommand) -> anyhow::Result<ExitCode> {
-    check_caller(caller().as_deref())?;
+    let sends = matches!(&command, HistoryCommand::Share(args) if !args.dry_run);
+    check_caller(history_caller(options, sends).await?.as_deref())?;
     let command = match command {
         HistoryCommand::Share(args) => return history_share::run(options, args).await,
         other => other,

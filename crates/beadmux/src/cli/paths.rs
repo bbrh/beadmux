@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use beadmux_core::expected::{PathState, SessionPaths, shown};
 use beadmux_core::usage::Feature;
 
-use super::agent::{ask, caller};
+use super::agent::{ask, find_caller};
 use super::pr::pick;
 use crate::context::AppContext;
 
@@ -16,7 +16,6 @@ use crate::context::AppContext;
 /// the question.
 pub async fn run(ctx: &AppContext, target: &str, accept: bool) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
-    let caller = caller();
     runtime.refresh_worktrees().await;
     let view = pick(runtime, target)?;
     let name = &view.session.name;
@@ -34,6 +33,7 @@ pub async fn run(ctx: &AppContext, target: &str, accept: bool) -> anyhow::Result
         PathState::NotSet | PathState::Inside => Ok(ExitCode::SUCCESS),
         PathState::Unknown => anyhow::bail!("bdm cannot accept changes that it does not know"),
         PathState::Outside(outside) => {
+            let caller = find_caller(runtime).await?;
             // The runtime refuses an agent session. A question to an agent
             // has no use.
             if caller.is_none() {

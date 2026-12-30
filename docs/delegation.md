@@ -1465,8 +1465,8 @@ security barrier. An agent that removes `BDM_SESSION` is the operator for
 through tmux. It is also the operator when its sandbox hides tmux or the
 process ids of the host, and lets it write in the project root.
 
-The other commands, for example `bdm start` and `bdm send`, do not look at
-the parent processes.
+The other commands with a caller check, for example `bdm start` and `bdm send`,
+find their caller in the same order.
 
 **The sandbox.** The coordinator is a project session: the project files are
 read-only for it (see

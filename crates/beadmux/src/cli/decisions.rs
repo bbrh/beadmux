@@ -20,7 +20,7 @@ use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use super::agent::caller;
+use super::agent::{NO_CALLER, caller, find_caller};
 use super::ls::aligned;
 use crate::context::{AppContext, project_root_of, workspace_bd};
 
@@ -264,8 +264,11 @@ impl Default for DecisionsCommand {
 
 /// What the command knows about its caller and the agent sessions.
 struct Env {
-    /// The agent session that runs the command: the value of `BDM_SESSION`.
+    /// The agent session that runs the command ([`find_caller`]).
     caller: Option<String>,
+    /// Why `bdm` cannot look for the agent pane. `caller` then has only the
+    /// value of `BDM_SESSION`, and nobody is the operator.
+    unproven: Option<String>,
     /// The agent sessions. `None`: tmux is not available.
     sessions: Option<Vec<SessionView>>,
     /// The time of the command.
@@ -343,8 +346,17 @@ pub async fn run(ctx: &AppContext, command: DecisionsCommand) -> anyhow::Result<
         }
         None => None,
     };
+    let found = match ctx.require_runtime() {
+        Ok(runtime) => find_caller(runtime).await,
+        Err(error) => Err(error.context(NO_CALLER)),
+    };
+    let (caller, unproven) = match found {
+        Ok(caller) => (caller, None),
+        Err(error) => (caller(), Some(format!("{error:#}"))),
+    };
     let env = Env {
-        caller: caller(),
+        caller,
+        unproven,
         sessions,
         now: Utc::now(),
         runs: RunStore::for_workspace(&ctx.paths, &ctx.workspace.path),
@@ -601,10 +613,17 @@ fn parse_option(text: &str) -> Result<DecisionOption, String> {
     })
 }
 
-/// Refuses an operator command in an agent session. This is a guard
-/// against a mistake of an agent, not a security limit.
+/// Refuses an operator command in an agent session, and when `bdm` cannot find
+/// its caller. This is a guard against a mistake of an agent, not a security
+/// limit.
 fn operator_only(env: &Env, command: &str) -> Option<Output> {
-    let caller = env.caller.as_deref()?;
+    let Some(caller) = env.caller.as_deref() else {
+        let reason = env.unproven.as_deref()?;
+        return Some(Output::failed(format!(
+            "only the operator answers a decision. `bdm decisions {command}` changed nothing: \
+             {reason}"
+        )));
+    };
     Some(Output::failed(format!(
         "only the operator answers a decision. `bdm decisions {command}` does not run in the agent session {}",
         clean_line(caller)

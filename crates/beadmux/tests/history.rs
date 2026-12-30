@@ -20,6 +20,12 @@ case "$1" in
 esac
 "#;
 
+/// Gives the panes of the file `panes`. Without it, tmux does not work.
+const FAKE_TMUX: &str = r#"#!/bin/sh
+if [ ! -f '@BASE@/panes' ]; then echo 'tmux is broken' >&2; exit 1; fi
+case "$*" in *list-panes*) cat '@BASE@/panes' ;; esac
+"#;
+
 const HISTORY_ON: &str = "[history]\nenabled = true\n";
 
 struct Fixture {
@@ -42,6 +48,10 @@ impl Fixture {
         std::fs::write(base.join("bd"), bd).expect("fake bd");
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
         std::fs::set_permissions(base.join("bd"), mode).expect("mode of the fake bd");
+        // Never the tmux server of the operator.
+        std::fs::create_dir_all(base.join("bin")).expect("bin dir");
+        let tmux = FAKE_TMUX.replace("@BASE@", &base.display().to_string());
+        beadmux_testutil::write_executable(base.join("bin/tmux"), &tmux);
         std::fs::create_dir_all(base.join("config")).expect("config dir");
         std::fs::write(base.join("config/config.toml"), config).expect("config file");
 
@@ -69,8 +79,12 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut paths = vec![self.base.join("bin")];
+        paths.extend(std::env::split_paths(&path));
         let mut command = Command::new(BDM);
         command
+            .env("PATH", std::env::join_paths(paths).expect("PATH"))
             .arg("--bd")
             .arg(self.base.join("bd"))
             .arg("-C")
@@ -198,6 +212,29 @@ fn an_agent_session_cannot_read_the_history() {
              read the conversation history\n"
         );
     }
+}
+
+#[test]
+fn an_agent_that_removes_bdm_session_cannot_read_the_history() {
+    let fx = Fixture::new(HISTORY_ON);
+    // The pane has the process id of the test, so each `bdm` runs in it.
+    let line = format!(
+        "pane|~|bdm-x-1|~|%1|~|0|~||~||~|0|~|{}|~|100|~|30|~|x-1|~|claude|~|{}\n",
+        std::process::id(),
+        fx.project.join(".beads").display()
+    );
+    std::fs::write(fx.base.join("panes"), line).expect("panes");
+    let err = fx.fails(&["list"]);
+    assert!(err.contains("The agent session bdm-x-1 cannot"), "{err}");
+    std::fs::remove_file(fx.base.join("panes")).expect("panes");
+
+    // Without tmux, the operator reads, and a share that sends stops.
+    fx.ok(&["list"]);
+    let err = fx.fails(&["share", EPIC_ID, "--entries", "1", "--to", "bdm-x-1"]);
+    assert!(
+        err.contains("cannot find the caller of this command"),
+        "{err}"
+    );
 }
 
 #[test]

@@ -14,7 +14,7 @@ use std::time::Duration;
 use beadmux_core::agent::prompt::{SEND_LIMIT, check_send_prompt};
 use beadmux_core::usage::Feature;
 
-use super::agent::{PromptRule, Want, caller, read_prompt, resolve};
+use super::agent::{PromptRule, Want, find_caller, read_prompt, resolve};
 use super::wait::wait_and_print;
 use crate::context::AppContext;
 use crate::delegate::guard_send;
@@ -36,7 +36,7 @@ pub async fn read_text(file: &Path) -> anyhow::Result<String> {
 /// `bdm send <bead|session>` with the text of `--file`. The target is a
 /// session name, or a bead id with one live session, as for `bdm wait`.
 ///
-/// `BDM_SESSION` of this process gives the caller: a helper session as the
+/// [`find_caller`] gives the caller: a helper session as the
 /// caller fails before the send ([`beadmux_core::runtime::Runtime::check_caller`]).
 /// With `wait`, the command then waits as `bdm wait` with this time limit,
 /// and prints its output.
@@ -48,7 +48,7 @@ pub async fn run(
     json: bool,
 ) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
-    let caller = caller();
+    let caller = find_caller(runtime).await?;
     runtime.check_caller(caller.as_deref())?;
     let view = resolve(runtime, target, Want::Live)?;
     let name = &view.session.name;

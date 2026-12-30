@@ -46,7 +46,7 @@ use beadmux_core::{EffortChoice, ModelChoice};
 use clap::{Parser, Subcommand};
 
 use crate::context::{AppContext, LoadOptions};
-pub(crate) use agent::caller as session_caller;
+pub(crate) use agent::{NO_CALLER, caller as session_caller, find_caller};
 use agent::{PaneSize, StartArgs, StartTarget};
 use count::Count;
 use review::{ReviewArgs, ReviewSubject};

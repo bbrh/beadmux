@@ -226,10 +226,9 @@ pub struct StartOptions {
     /// `Some(EffortChoice::NoFlag)` gives no effort arguments, also when
     /// the setting has a value.
     pub effort: Option<EffortChoice>,
-    /// The agent session that asks for the start: the value of
-    /// `BDM_SESSION` of the `bdm` process (ARCHITECTURE 8.20). `None`: the
-    /// operator, for example the TUI. [`Runtime::check_caller`] gives the
-    /// owner of the new session from it.
+    /// The agent session that asks for the start (ARCHITECTURE 8.20).
+    /// `None`: the operator, for example the TUI. [`Runtime::check_caller`]
+    /// gives the owner of the new session from it.
     pub caller: Option<String>,
     /// The promotion of the bead ([`crate::promote::PromoteConfig::for_session`],
     /// ARCHITECTURE 8.25). The worktree starts from its base branch, and the
@@ -1030,9 +1029,9 @@ impl Runtime {
     }
 
     /// Checks the caller of a command and gives the owner of a new session
-    /// (ARCHITECTURE 8.20). `caller` is the session name in `BDM_SESSION` of
-    /// the `bdm` process, `None` without it. The session list of the last
-    /// monitor tick gives the caller:
+    /// (ARCHITECTURE 8.20). `caller` is the agent session that runs the `bdm`
+    /// process, `None` for the operator. The session list of the last
+    /// monitor tick gives its record:
     ///
     /// - No caller, or a name that is not an agent session of this
     ///   workspace: no owner.
@@ -1053,26 +1052,10 @@ impl Runtime {
         }
     }
 
-    /// The agent session of this workspace that runs this process, from the
-    /// ancestors of the process and the panes of the last monitor tick. It
-    /// does not read `BDM_SESSION`, which an agent can remove or change.
-    /// `None`: no ancestor is the program in the pane of an agent session. A
-    /// search that fails is an error.
+    /// [`session_of_this_process`] with the panes of the last monitor tick.
     pub async fn session_of_this_process(&self) -> Result<Option<String>> {
-        let panes: Vec<(u32, String)> = {
-            let state = self.inner.state.lock().await;
-            self.current()
-                .iter()
-                .filter_map(|view| self.own_pane(&state, &view.session.name))
-                .filter(|pane| !pane.pane_dead)
-                .filter_map(|pane| Some((pane.pane_pid?, pane.session_name.clone())))
-                .collect()
-        };
-        let found = ancestor_in(panes.iter().map(|(pid, _)| *pid).collect()).await?;
-        Ok(panes
-            .into_iter()
-            .find(|(pid, _)| Some(*pid) == found)
-            .map(|(_, name)| name))
+        let panes = self.inner.state.lock().await.panes.clone();
+        session_of_this_process(&panes).await
     }
 
     /// Reserves an agent slot for a start that does not wait (ARCHITECTURE
@@ -1675,8 +1658,7 @@ impl Runtime {
     }
 
     /// The lock of a new run of a project session. `None` with `unlock`,
-    /// which only the operator can use: `caller` is the value of
-    /// `BDM_SESSION`.
+    /// which only the operator can use.
     async fn root_lock(&self, unlock: bool, caller: Option<&str>) -> Result<Option<RootLock>> {
         let options = &self.inner.options;
         let root = &options.project_root;
@@ -1734,7 +1716,7 @@ impl Runtime {
     /// A project session is locked again, also when the operator unlocked
     /// its last run (ARCHITECTURE 8.29).
     ///
-    /// `caller` is the value of `BDM_SESSION`, `None` for the operator. A
+    /// `caller` is the agent session that asks, `None` for the operator. A
     /// helper session gives [`CoreError::HelperCaller`]
     /// ([`Runtime::check_caller`]).
     pub async fn resume_agent(
@@ -1749,7 +1731,7 @@ impl Runtime {
 
     /// Runs the project session `name` without the lock of the project root
     /// (ARCHITECTURE 8.29). Only the operator can do this: `caller` is the
-    /// value of `BDM_SESSION`. A live session stops first, then the same
+    /// agent session that asks. A live session stops first, then the same
     /// conversation resumes. A session that cannot resume does not stop.
     pub async fn unlock_session(
         &self,
@@ -2364,7 +2346,7 @@ impl Runtime {
     /// Records that the operator accepts the changed paths `accepted` of the
     /// session `name` (ARCHITECTURE 8.26). The caller gives the paths that it
     /// showed to the operator, so a path that changed later is not accepted.
-    /// `caller` is the value of `BDM_SESSION`: with one, the call fails,
+    /// `caller` is the agent session that asks: with one, the call fails,
     /// because no agent session can accept a path.
     pub async fn accept_paths(
         &self,
@@ -2396,7 +2378,7 @@ impl Runtime {
     /// the facts of its bead from `bd`. It checks the worktrees first.
     ///
     /// `release` has the holds that the operator releases. `caller` is the
-    /// value of `BDM_SESSION`: an agent session can run a promotion, but it
+    /// agent session that asks: an agent session can run a promotion, but it
     /// cannot release a hold.
     ///
     /// `beads` gives the text of the beads to the evaluator. Without the
@@ -3169,6 +3151,24 @@ fn lock_state(lock: Option<&RootLock>) -> LockState {
         Some(_) => LockState::Locked,
         None => LockState::Unlocked,
     }
+}
+
+/// The agent session that runs this process, from the ancestors of the process
+/// and from `panes`, the panes of all workspaces: an agent can name a different
+/// project with `-C`. It does not read `BDM_SESSION`, which an agent can remove
+/// or change. `None`: no ancestor is the program in the pane of an agent
+/// session. A terminal of `bdm` is not an agent session. A search that fails is
+/// an error.
+pub async fn session_of_this_process(panes: &[PaneInfo]) -> Result<Option<String>> {
+    // Only the session of an agent has the project option.
+    let agents: Vec<(u32, &str)> = panes
+        .iter()
+        .filter(|pane| pane.project.is_some() && !pane.pane_dead)
+        .filter_map(|pane| Some((pane.pane_pid?, pane.session_name.as_str())))
+        .collect();
+    let found = ancestor_in(agents.iter().map(|(pid, _)| *pid).collect()).await?;
+    let session = agents.iter().find(|(pid, _)| Some(*pid) == found);
+    Ok(session.map(|(_, name)| (*name).to_owned()))
 }
 
 /// The owner of a session that the agent session `caller` starts

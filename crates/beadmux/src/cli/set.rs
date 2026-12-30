@@ -4,11 +4,12 @@
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
+use anyhow::Context as _;
 use beadmux_beads::{Bead, BeadEdit, BeadId, BeadsClient, BeadsError};
 use beadmux_core::expected::{self, PATHS_KEY};
 use beadmux_core::promote::{FEATURE_BRANCH_KEY, INHERIT, PROMOTE_KEY, PromoteConfig};
 
-use super::agent::caller;
+use super::agent::{NO_CALLER, find_caller};
 use crate::context::{AppContext, workspace_bd};
 use crate::promotion;
 
@@ -33,9 +34,8 @@ pub async fn run(ctx: &AppContext, bead: &str, changes: &Changes) -> anyhow::Res
     let id = BeadId::from(bead);
     let metadata = metadata_edit(config, changes)?;
     if !metadata.is_empty() {
-        if let Some(runtime) = &ctx.runtime {
-            runtime.check_caller(caller().as_deref())?;
-        }
+        let runtime = ctx.require_runtime().context(NO_CALLER)?;
+        runtime.check_caller(find_caller(runtime).await?.as_deref())?;
         let edit = BeadEdit {
             metadata,
             ..BeadEdit::default()
