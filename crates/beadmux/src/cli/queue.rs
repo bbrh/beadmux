@@ -1,5 +1,6 @@
 //! `bdm queue`: the beads to start next (ARCHITECTURE 8.30). The operator and
-//! the project sessions share the list. No command here starts an agent.
+//! the project sessions share the list. No command here starts an agent: the TUI
+//! does it ([`crate::queue_starter`]).
 
 use std::process::ExitCode;
 
@@ -9,9 +10,10 @@ use beadmux_core::agent::root_lock::check_operator;
 use beadmux_core::decisions::{clean_line, escape_json};
 use beadmux_core::delegate::StepCaller;
 use beadmux_core::queue::{
-    self, Adder, ConfirmedStage, QueueEntry, QueueRecord, QueueStore, WaitReason, wait_reasons,
+    self, Adder, ConfirmedStage, QueueEntry, QueueRecord, QueueStore, WaitReason, all_reasons,
 };
 use beadmux_core::runtime::{Runtime, StartOptions};
+use beadmux_core::slots::Full;
 use chrono::{DateTime, Utc};
 use clap::Subcommand;
 use serde::Serialize;
@@ -59,11 +61,12 @@ pub enum QueueCommand {
         /// The bead id.
         bead: String,
     },
-    /// Approve the entry of an agent session. On a terminal, bdm asks for the
-    /// promotion stage of the bead. Only the operator can do this.
+    /// Approve entries of agent sessions. On a terminal, bdm asks for the
+    /// promotion stage of each bead. Only the operator can do this.
     Approve {
-        /// The bead id.
-        bead: String,
+        /// The bead ids.
+        #[arg(required = true, value_name = "BEAD")]
+        beads: Vec<String>,
     },
     /// Pause the queue. Only the operator can do this.
     Pause,
@@ -90,7 +93,7 @@ pub async fn run(ctx: &AppContext, command: QueueCommand) -> anyhow::Result<Exit
             store.run(move |s| s.remove(&caller, &id)).await?;
             println!("Removed {bead} from the queue.");
         }
-        QueueCommand::Approve { bead } => approve(ctx, &store, &bead).await?,
+        QueueCommand::Approve { beads } => return approve_all(ctx, &store, &beads).await,
         QueueCommand::Pause => {
             let caller = caller_of(ctx, queue::PAUSE).await?;
             let changed = store.run(move |s| s.set_paused(&caller, true)).await?;
@@ -161,6 +164,27 @@ async fn add(
         println!("It waits for the approval of the operator: bdm queue approve {id}");
     }
     Ok(())
+}
+
+/// Approves each entry with its own question. An entry that bdm cannot approve
+/// does not stop the others.
+async fn approve_all(
+    ctx: &AppContext,
+    store: &QueueStore,
+    beads: &[String],
+) -> anyhow::Result<ExitCode> {
+    if let [bead] = beads {
+        approve(ctx, store, bead).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut code = ExitCode::SUCCESS;
+    for bead in beads {
+        if let Err(error) = approve(ctx, store, bead).await {
+            eprintln!("bdm: {error:#}");
+            code = ExitCode::FAILURE;
+        }
+    }
+    Ok(code)
 }
 
 async fn approve(ctx: &AppContext, store: &QueueStore, id: &str) -> anyhow::Result<()> {
@@ -245,7 +269,17 @@ async fn list(ctx: &AppContext, store: &QueueStore, json: bool) -> anyhow::Resul
         eprintln!("warning: bdm cannot read the agent sessions, so the list does not show them");
     }
     let live = |id: &str| live_session(ctx.runtime.as_ref()?, id);
-    let rows = rows(&record, &beads, live);
+    let full = if record.entries.iter().any(|e| e.approved_at.is_some()) {
+        match Delegation::of(ctx, caller()).room().await {
+            Ok(room) => room.and_then(|room| room.full()),
+            Err(error) => Some(Full::Unknown {
+                error: format!("{error:#}"),
+            }),
+        }
+    } else {
+        None
+    };
+    let rows = rows(&record, &beads, live, full.as_ref());
     if json {
         println!("{}", render_json(record.paused, &rows)?);
     } else {
@@ -265,11 +299,12 @@ fn rows<'a>(
     record: &'a QueueRecord,
     beads: &'a [Bead],
     live: impl Fn(&str) -> Option<String>,
+    full: Option<&Full>,
 ) -> Vec<Row<'a>> {
     let row = |entry: &'a QueueEntry| Row {
         entry,
         bead: beads.iter().find(|bead| bead.id.as_str() == entry.bead),
-        reasons: wait_reasons(entry, beads, live(&entry.bead).as_deref()),
+        reasons: all_reasons(entry, beads, live(&entry.bead).as_deref(), full),
     };
     record.entries.iter().map(row).collect()
 }
@@ -411,6 +446,7 @@ mod tests {
             added_by,
             added_at: now,
             confirmed: None,
+            start: None,
         };
         let session = Adder::Session(SessionIdentity::unknown("bdm-root-app"));
         let record = QueueRecord {
@@ -419,7 +455,7 @@ mod tests {
         };
         let beads = [bead("x-1", "One\u{1b}[2J\u{202e}"), bead("x-2", "Two")];
         let live = |id: &str| (id == "x-2").then(|| "bdm-x-2".to_owned());
-        let rows = rows(&record, &beads, live);
+        let rows = rows(&record, &beads, live, None);
         insta::assert_snapshot!(render_table(true, &rows), @r"
         The queue is paused.
         POS  BEAD  AGENT    ADDED BY      PROMOTE  WAITS FOR                                       TITLE

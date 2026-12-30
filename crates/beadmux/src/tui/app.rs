@@ -3928,6 +3928,7 @@ impl App {
             stage_confirmed: choice.stage_confirmed,
             paths: choice.values.paths,
             unlock: choice.unlock,
+            slot: None,
         }
     }
 

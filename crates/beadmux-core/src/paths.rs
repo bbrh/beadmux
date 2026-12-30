@@ -174,6 +174,13 @@ impl Paths {
         self.data_dir.join("pool")
     }
 
+    /// `<data>/slots`: the reservations of agent starts of all projects
+    /// ([`crate::slots`]). A sandboxed agent cannot read it, because a lock on
+    /// a file needs only read access.
+    pub fn slots_dir(&self) -> PathBuf {
+        self.data_dir.join("slots")
+    }
+
     /// `<data>/projects/<hash>`. The hash comes from the canonical workspace path.
     pub fn project_dir(&self, workspace: &Path) -> PathBuf {
         self.data_dir

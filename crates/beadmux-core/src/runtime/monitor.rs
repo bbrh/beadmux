@@ -872,6 +872,7 @@ mod tests {
             event: "PreToolUse".to_owned(),
             at: at(minute),
             agent_session_id: None,
+            background: false,
         };
         let mut session = record("bdm-x");
         session.created_at = at(0);

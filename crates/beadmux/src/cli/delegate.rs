@@ -671,6 +671,9 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             let caller = delegation.caller_of(Some(&run)).await?;
             let steps = steps(&delegation, &store, &host, &caller);
             let report = steps.dispatch(&run.id, &beads, Utc::now()).await?;
+            if !report.started.is_empty() {
+                warn_above_limit(&delegation).await;
+            }
             if json {
                 println!("{}", serde_json::to_string(&dispatch_json(&report))?);
             } else {
@@ -737,7 +740,11 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
         } => {
             let review = match record {
                 Some(session) => delegation.record_review(&session).await?,
-                None => delegation.start_review(pane(size)).await?,
+                None => {
+                    let review = delegation.start_review(pane(size)).await?;
+                    warn_above_limit(&delegation).await;
+                    review
+                }
             };
             let text = started_text("review", "review", &review.session, &review.commit);
             print_result(json, || json!(review), || text)?;
@@ -777,6 +784,7 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             json,
         } => {
             let run = delegation.start_validation(pane(size)).await?;
+            warn_above_limit(&delegation).await;
             let text = started_text("validation", "check", &run.session, &run.commit);
             print_result(json, || json!(run), || text)?;
             Ok(ExitCode::SUCCESS)
@@ -1310,6 +1318,21 @@ async fn recovery(
 
 /// A recovery action: shows what it does, asks, and does it with the finding
 /// that the operator saw.
+/// Gives a warning when the machine has more agents than the recommended
+/// number after a start of the run. The run does not wait for a free slot: the
+/// operator started it, and its own limit applies.
+async fn warn_above_limit(delegation: &Delegation<'_>) {
+    match delegation.room().await {
+        Ok(Some(room)) if room.used() > usize::from(room.limit) => eprintln!(
+            "warning: {} agents work on this machine, and the recommended number is {}",
+            room.used(),
+            room.limit
+        ),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "cannot count the agents"),
+    }
+}
+
 async fn recover(
     delegation: &Delegation<'_>,
     request: RecoveryRequest,

@@ -132,6 +132,9 @@ pub struct PaneInfo {
     /// The value of [`OPTION_CUSTOM_NAME`]. A program in the pane can
     /// change it, so it is not trusted.
     pub custom_name: Option<String>,
+    /// The time of the last output in the window of the pane, in seconds
+    /// since the Unix epoch.
+    pub activity: Option<i64>,
 }
 
 /// The separator of the fields in a tmux format. tmux 3.2 and 3.3 print a
@@ -181,6 +184,10 @@ pub(crate) const LIST_COMMANDS_FORMAT: &str = "command|~|#{pane_id}|~|#{pane_cur
 /// [`OPTION_CUSTOM_NAME`]. The name takes the remainder of the line.
 pub(crate) const LIST_CUSTOM_NAMES_FORMAT: &str = "custom|~|#{pane_id}|~|#{@bdm_custom_name}";
 
+/// The sixth `list-panes` format: a marker, the pane id and the time of the
+/// last output in the window.
+pub(crate) const LIST_ACTIVITY_FORMAT: &str = "activity|~|#{pane_id}|~|#{window_activity}";
+
 /// The data of a pane from one line in [`LIST_DATA_FORMAT`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PaneData<'a> {
@@ -222,6 +229,13 @@ pub(crate) fn parse_command_line(line: &str) -> Option<(&str, Option<&str>)> {
 /// Returns the pane id and the name for [`PaneInfo::custom_name`].
 pub(crate) fn parse_custom_name_line(line: &str) -> Option<(&str, Option<&str>)> {
     parse_tail_line(line, "custom")
+}
+
+/// Parses one line of `list-panes` output in [`LIST_ACTIVITY_FORMAT`].
+/// Returns the pane id and the time for [`PaneInfo::activity`].
+pub(crate) fn parse_activity_line(line: &str) -> Option<(&str, Option<i64>)> {
+    let (pane_id, time) = parse_tail_line(line, "activity")?;
+    Some((pane_id, time.and_then(|time| time.parse().ok())))
 }
 
 /// Parses a line with `marker`, the pane id and a value that takes the
@@ -303,6 +317,7 @@ pub(crate) fn parse_pane_line(line: &str) -> Option<PaneInfo> {
         workdir: None,
         command: None,
         custom_name: None,
+        activity: None,
     })
 }
 
@@ -694,6 +709,18 @@ mod tests {
         assert_eq!(LIST_DATA_FORMAT.matches(FIELD_SEPARATOR).count(), 4);
         assert_eq!(LIST_COMMANDS_FORMAT.matches(FIELD_SEPARATOR).count(), 2);
         assert_eq!(LIST_CUSTOM_NAMES_FORMAT.matches(FIELD_SEPARATOR).count(), 2);
+        assert_eq!(LIST_ACTIVITY_FORMAT.matches(FIELD_SEPARATOR).count(), 2);
+    }
+
+    #[test]
+    fn parse_activity_lines() {
+        let parse = parse_activity_line;
+        assert_eq!(
+            parse("activity|~|%3|~|1764842400"),
+            Some(("%3", Some(1_764_842_400)))
+        );
+        assert_eq!(parse("activity|~|%3|~|"), Some(("%3", None)));
+        assert_eq!(parse("custom|~|%3|~|1"), None);
     }
 
     #[test]
@@ -721,6 +748,7 @@ mod tests {
                 workdir: None,
                 command: None,
                 custom_name: None,
+                activity: None,
             }
         );
     }

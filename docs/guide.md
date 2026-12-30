@@ -658,8 +658,8 @@ The end of a run stops no agent and removes no worktree. With
 
 The queue is the list of the beads to start next. You and the project sessions
 share one queue for each project, so that not too many agents run at the same
-time. For now, `bdm` starts nothing from the queue: start the bead with `bdm
-start`, then remove it from the queue.
+time. While the TUI is open, `bdm` starts the next approved bead when an
+[agent slot](#agent-slots) is free. The bead then leaves the queue.
 
 ```text
 $ bdm queue list
@@ -675,12 +675,19 @@ POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
   or has a live agent. A blocked bead can be in the queue. `WAITS FOR` shows its
   open blockers.
 - The entry of a project session waits for your approval:
-  `bdm queue approve <bead>`. Your own entry is approved at once.
+  `bdm queue approve <bead>...`. Your own entry is approved at once.
 - You confirm the [promotion](#the-promotion-of-a-bead) stage at the add or at
   the approval: `bdm` asks on a terminal. An agent cannot confirm a stage.
   Without your confirmation, the entry has the stage `none`, and `bdm` gives a
   warning. To change the stage of an approved entry, remove it and add it again.
-- `bdm queue pause` marks the queue as paused, and `bdm queue list` shows it.
+- `bdm queue pause` stops the starts of the queue. An agent that runs continues.
+- A bead that cannot start keeps its place, and `WAITS FOR` shows the reason. It
+  does not stop the beads after it. `bdm` tries a failed start at most 3 times.
+  Then remove the bead and add it again.
+- The agent gets the same first prompt as with `bdm start`. The queue does
+  nothing after the work.
+- Only one TUI of a project starts beads. When you close it, another open TUI of
+  the project continues.
 
 | Command | Who can run it |
 | --- | --- |
@@ -692,6 +699,33 @@ POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
 `bdm` finds an agent from its tmux pane, also when the agent removes or changes
 `BDM_SESSION`. When `bdm` cannot find out who runs a command, for example when
 tmux does not work or `bdm` cannot read its session records, it changes nothing.
+
+## Agent slots
+
+Too many agents at the same time can overload the machine. `bdm` has a
+recommended number of agents for the whole machine, 2 by default. To change it,
+see [`[queue]`](configuration.md#the-agent-slots).
+
+```sh
+bdm slots          # the used slots, the free memory, the load and the advice
+bdm slots --json
+```
+
+- The number is a guide. Your own start above it gives a warning and continues.
+  Only the queue waits for a free slot. It also waits when the free memory is too
+  small.
+- All agents of all projects count: beads, reviews, helper sessions and the
+  workers of a delegated run. Your project sessions do not count.
+- A slot is free when the agent exits, or when its terminal has no output for 3
+  minutes. This also applies to an agent that waits at a dialog. An agent that is
+  idle for a moment keeps its slot. When Claude Code reports work in the
+  background, the slot is free after 1 hour without output.
+- A finished agent with work that is not merged uses no slot, but it still uses
+  memory.
+- A delegated run goes before the queue. The queue uses the slots that remain.
+- A project session asks `bdm slots` before a start, and adds the bead to the
+  queue when the machine is full.
+- On macOS, `bdm` does not check the memory.
 
 ## Heavy commands
 
@@ -1278,8 +1312,9 @@ bdm queue list                  # List the beads to start next, and why each one
 bdm queue add <bead-id>         # Add a bead at the end of the queue (--agent <id>)
 bdm queue move <bead-id> 1      # Move a bead to a position, 1 is the next one (only the operator)
 bdm queue remove <bead-id>      # Remove a bead from the queue (alias rm; an agent: only a bead that it added)
-bdm queue approve <bead-id>     # Approve the entry of an agent (only the operator)
+bdm queue approve <bead-id>...  # Approve the entries of agents (only the operator)
 bdm queue pause                 # Pause the queue (bdm queue resume continues it; only the operator)
+bdm slots                       # Show if the machine has room for one more agent (--json)
 bdm heavy -- <command>          # Run a build or a test in the one slot of the machine (exit 75: it did not run, try again later)
 bdm resources                   # Show the memory, swap, CPU and disk of the machine and the past OOM kills (--json)
 bdm history status              # Show the setting of the conversation history and the provider directories

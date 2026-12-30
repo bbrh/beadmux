@@ -22,6 +22,7 @@ use beadmux_core::root_pull::RootPullFiles;
 use beadmux_core::runtime::{
     CaptureRequest, CursorStyle, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
+use beadmux_core::slots::StartSlot;
 use beadmux_core::terminal::{self, TerminalDir, TerminalView};
 use beadmux_core::vercel;
 use beadmux_core::worktree;
@@ -42,11 +43,13 @@ use super::deployments::DeploymentsError;
 use super::input::{AgentInput, Batch, batches};
 use super::screen;
 use crate::brief;
+use crate::cli::agent::PaneSize;
 use crate::cli::session_caller;
 use crate::context::{AgentCli, check_agent_start, project_root_of, workspace_bd};
 use crate::delegate::DelegateEnv;
 use crate::promoter;
 use crate::pull_request::{self, Target};
+use crate::queue_starter::{self, Starter};
 
 /// The wait after the last selection change before the details load.
 const DETAIL_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -239,6 +242,10 @@ impl Executor {
                 tx.clone(),
             )));
         }
+        let size = PaneSize::of_terminal();
+        if let Some(starter) = Starter::new(delegate.clone(), (size.cols, size.rows)) {
+            tasks.push(tokio::spawn(start_queue(starter, tx.clone())));
+        }
         let agent_clis = runtime
             .as_ref()
             .map(|rt| AgentCli::all(config, rt.agents()))
@@ -397,10 +404,21 @@ impl Executor {
                         return;
                     }
                     let bead_id = bead.as_ref().map_or("", BeadId::as_str);
+                    let slot = rt.take_slot().await;
+                    let over = slot.warning();
+                    let options = StartOptions {
+                        slot: Some(slot),
+                        ..options
+                    };
                     let msg = match rt.start_review(bead_id, &review, options).await {
                         Ok(started) => Msg::AgentStarted {
                             view: Box::new(started.view),
-                            warnings: started.warning.iter().map(ToString::to_string).collect(),
+                            warnings: started
+                                .warning
+                                .map(|warning| warning.to_string())
+                                .into_iter()
+                                .chain(over)
+                                .collect(),
                         },
                         Err(e) => Msg::AgentFailed {
                             bead: key,
@@ -443,6 +461,7 @@ impl Executor {
                     stage_confirmed: false,
                     paths: None,
                     unlock,
+                    slot: None,
                 };
                 self.spawn_agent_job(move |rt, tx| async move {
                     if let Err(error) = check_cli(cli).await {
@@ -509,10 +528,19 @@ impl Executor {
             }
             Cmd::ResumeAgent { name, size } => {
                 self.spawn_agent_job(move |rt, tx| async move {
+                    let plain = rt
+                        .find_session(&name)
+                        .is_some_and(|view| view.session.is_project() && !view.session.is_helper());
+                    // A project session without an owner uses no slot.
+                    let slot = if plain {
+                        None
+                    } else {
+                        Some(rt.take_slot().await)
+                    };
                     let msg = match rt.resume_agent(&name, size, None).await {
                         Ok(view) => Msg::AgentStarted {
                             view: Box::new(view),
-                            warnings: Vec::new(),
+                            warnings: slot.iter().filter_map(StartSlot::warning).collect(),
                         },
                         Err(e) => Msg::ActionFailed(format!("Cannot resume {name}: {e}")),
                     };
@@ -880,6 +908,52 @@ impl Executor {
     }
 }
 
+/// Starts the entries of the queue while the TUI is open. An error of a step
+/// shows one time, until it changes.
+async fn start_queue(mut starter: Starter, tx: MsgSender) {
+    let mut last = None;
+    loop {
+        match starter.step().await {
+            Ok(events) => {
+                last = None;
+                for event in events {
+                    let _ = tx.send(queue_message(event));
+                }
+            }
+            Err(error) => {
+                let error = format!("The queue starts no agent: {error:#}");
+                tracing::warn!(error);
+                if last.as_ref() != Some(&error) {
+                    let _ = tx.send(Msg::ActionFailed(error.clone()));
+                    last = Some(error);
+                }
+            }
+        }
+        tokio::time::sleep(queue_starter::INTERVAL).await;
+    }
+}
+
+/// The message in the status bar. A start of the queue does not move the
+/// selection of the operator.
+fn queue_message(event: queue_starter::Event) -> Msg {
+    match event {
+        queue_starter::Event::Started {
+            bead,
+            session,
+            warnings,
+        } => {
+            let mut text = format!("The queue started {session} on {bead}.");
+            for warning in warnings {
+                text.push_str(&format!(" Warning: {warning}."));
+            }
+            Msg::ActionDone(text)
+        }
+        queue_starter::Event::Failed { bead, error } => {
+            Msg::ActionFailed(format!("The queue did not start {bead}: {error}"))
+        }
+    }
+}
+
 /// Checks the promotion, reads and claims the bead, then starts its agent.
 /// `Ok` is the message of the new session. `Err` is the error of the start.
 async fn start_on_bead(
@@ -894,6 +968,12 @@ async fn start_on_bead(
         .check_promotion(bead.as_str(), &options)
         .await
         .map_err(|e| e.to_string())?;
+    let slot = runtime.take_slot().await;
+    let over = slot.warning();
+    let options = StartOptions {
+        slot: Some(slot),
+        ..options
+    };
     let prepared = brief::prepare(beads, bead, title).await;
     let started = runtime
         .start_agent_with(bead.as_str(), &prepared.brief, options)
@@ -901,6 +981,7 @@ async fn start_on_bead(
         .map_err(|e| e.to_string())?;
     let mut warnings: Vec<String> = started.warning.iter().map(ToString::to_string).collect();
     warnings.extend(prepared.warnings);
+    warnings.extend(over);
     Ok(Msg::AgentStarted {
         view: Box::new(started.view),
         warnings,
@@ -1951,6 +2032,7 @@ mod tests {
             stage_confirmed: false,
             paths: None,
             unlock: false,
+            slot: None,
         };
         let start = |agent: Option<&str>| Cmd::StartAgent {
             bead: BeadId::from("x-1"),
@@ -2143,6 +2225,7 @@ mod tests {
                 stage_confirmed: false,
                 paths: None,
                 unlock: false,
+                slot: None,
             },
         };
 

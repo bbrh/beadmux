@@ -117,6 +117,7 @@ use crate::pull_request::{PullRequestError, SystemRunner};
 use crate::root_changes::{self, RootChanges, RootStart};
 use crate::root_pull::RootPullFiles;
 use crate::session::model::{BranchReview, Review, Validation};
+use crate::slots::{self, Full, Room, Slots, StartSlot};
 use crate::terminal::{self, TerminalView, WindowMode};
 use crate::{
     AgentRegistry, AgentSession, AgentStatus, Config, Paths, ProjectGit, Result, RootState,
@@ -237,6 +238,10 @@ pub struct StartOptions {
     /// (ARCHITECTURE 8.29). Only the operator can do this
     /// ([`check_operator`]). Other sessions ignore it.
     pub unlock: bool,
+    /// The agent slot of the start, when the caller took it before the claim
+    /// of the bead ([`Runtime::take_slot`]). `None`: the start takes one
+    /// itself, and a warning goes only to the log.
+    pub slot: Option<StartSlot>,
 }
 
 impl StartOptions {
@@ -1036,6 +1041,71 @@ impl Runtime {
             .map(|(_, name)| name))
     }
 
+    /// Reserves an agent slot for a start that does not wait (ARCHITECTURE
+    /// 8.33). Take it before the claim of the bead, and hold it until the
+    /// session runs. A machine without room gives a slot with a warning
+    /// ([`StartSlot::warning`]).
+    pub async fn take_slot(&self) -> StartSlot {
+        let slot = self.decide_slot(0, false).await;
+        slot.unwrap_or_else(slots::without_reservation)
+    }
+
+    /// Reserves an agent slot for a start of the queue. A machine without
+    /// room gives the reason and no slot. `run_starts` is the number of beads
+    /// that a delegated run of the project can start now.
+    pub async fn try_slot(&self, run_starts: usize) -> std::result::Result<StartSlot, Full> {
+        self.decide_slot(run_starts, true).await
+    }
+
+    async fn decide_slot(
+        &self,
+        run_starts: usize,
+        hold: bool,
+    ) -> std::result::Result<StartSlot, Full> {
+        let decided = async {
+            let (slots, count, room) = self.count_slots(run_starts).await?;
+            blocking(move || {
+                let decided = slots::decide(&slots, &room, hold);
+                drop(count);
+                decided
+            })
+            .await
+        };
+        decided.await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot count the agents");
+            Err(Full::Unknown {
+                error: error.to_string(),
+            })
+        })
+    }
+
+    /// The use of the machine now ([`Room`]). `run_starts` is as for
+    /// [`Runtime::try_slot`].
+    pub async fn room(&self, run_starts: usize) -> Result<Room> {
+        let (_, _count, room) = self.count_slots(run_starts).await?;
+        Ok(room)
+    }
+
+    /// Counts the agents under the count lock, which the result holds. The
+    /// pane list comes after the lock: a start that released its reservation
+    /// is then in the list.
+    async fn count_slots(&self, run_starts: usize) -> Result<(Slots, std::fs::File, Room)> {
+        let inner = &self.inner;
+        let slots = Slots::new(&inner.paths, &inner.options.workspace);
+        let locked = slots.clone();
+        let count = blocking(move || locked.lock_count()).await?;
+        let panes = inner.tmux.list_panes().await?;
+        let (paths, config) = (inner.paths.clone(), inner.config.queue.clone());
+        let project = inner.project_key.clone();
+        blocking(move || {
+            let quiet = chrono::TimeDelta::seconds(i64::from(config.quiet_secs));
+            let users = slots::slot_users(&paths, &panes, Utc::now(), quiet);
+            let room = slots::room(&slots, &config, project, users, run_starts)?;
+            Ok((slots, count, room))
+        })
+        .await
+    }
+
     /// Checks that the sandbox of `def` can reach the Dolt server of the
     /// workspace in the `bd` server mode.
     fn check_bd_server(&self, def: &crate::AgentDef) -> Result<()> {
@@ -1244,6 +1314,24 @@ impl Runtime {
         options: &StartOptions,
     ) -> Result<Started> {
         let mut held = Held::default();
+        // Until the session runs. A project session without an owner uses no
+        // slot.
+        let _slot = match &options.slot {
+            Some(slot) => Some(slot.clone()),
+            None if target.bead_id.is_empty()
+                && target.review.is_none()
+                && self.check_caller(options.caller.as_deref())?.is_none() =>
+            {
+                None
+            }
+            None => {
+                let slot = self.take_slot().await;
+                if let Some(warning) = slot.warning() {
+                    tracing::warn!(warning, "start of an agent");
+                }
+                Some(slot)
+            }
+        };
         let started = self
             .start_held(target, bead, base, mode, options, &mut held)
             .await;
