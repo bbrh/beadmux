@@ -1218,3 +1218,52 @@ async fn a_takeover_of_a_stopped_launch_keeps_its_live_worker() {
     assert_eq!(test.host.live_on(BEAD), [WORKER]);
     assert_eq!(test.bead().await, claimed);
 }
+
+/// The run after a takeover of `x-1`. The operator then made the commit
+/// `operator.txt` in its worktree. The bead is not closed.
+async fn taken_over_with_a_commit() -> (Test, String) {
+    let mut test = Test::new(2, 2).await;
+    assert_eq!(started(&test.dispatch().await), [BEAD, SECOND]);
+    test.commit(BEAD, "worker.txt");
+    test.take_over(BEAD).await;
+    let commit = test.commit(BEAD, "operator.txt");
+    // The takeover gives a free slot, but the open blocker holds its bead.
+    assert!(test.dispatch().await.started.is_empty());
+    (test, commit)
+}
+
+// This is the behavior of today. The operator decides in bdd-131 if a bead
+// must wait for the branch of a manual blocker.
+#[tokio::test]
+async fn a_closed_manual_blocker_that_is_not_in_the_base_does_not_hold_its_dependent() {
+    let (test, commit) = taken_over_with_a_commit().await;
+    let base = git(&test.host.repo, &["rev-parse", "main"]);
+    test.close(BEAD).await;
+
+    let report = test.dispatch().await;
+    assert_eq!(started(&report), [DEPENDENT]);
+    // The worker starts at the base, and the work of the blocker is not there.
+    assert_eq!(test.head(DEPENDENT), base);
+    let tree = test.tree_of(DEPENDENT);
+    assert!(!tree.join("worker.txt").exists());
+    assert!(!tree.join("operator.txt").exists());
+    // The branch of the blocker still has the work, and the record of the run
+    // still has the name of the branch, but no commit.
+    assert_eq!(test.head(BEAD), commit);
+    let entry = test.entry();
+    assert_eq!(entry.branch.as_deref(), Some("bead/x-1"));
+    assert_eq!(entry.commit, None);
+    test.check().await;
+}
+
+#[tokio::test]
+async fn a_dependent_bead_has_the_commits_of_a_manual_blocker_that_is_in_the_base() {
+    let (test, commit) = taken_over_with_a_commit().await;
+    git(&test.host.repo, &["merge", "-q", "--ff-only", "bead/x-1"]);
+    test.close(BEAD).await;
+
+    assert_eq!(started(&test.dispatch().await), [DEPENDENT]);
+    assert_eq!(test.head(DEPENDENT), commit);
+    assert!(test.tree_of(DEPENDENT).join("operator.txt").exists());
+    test.check().await;
+}
