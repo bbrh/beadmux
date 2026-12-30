@@ -1,16 +1,16 @@
 //! The interface between the overview and the guests.
 //!
-//! The only operations are a status request, the interactive `bdm` and an
-//! interactive shell. All of them run in the directory of the target in the
-//! guest. An implementation never runs a project command on the host.
+//! The only operations are a status request, a request for the resources of a
+//! machine, the interactive `bdm` and an interactive shell. All of them run in
+//! the guest, and all but the resources in the directory of the target. An implementation never runs a project command on the host.
 
 use std::time::Duration;
 
 use async_trait::async_trait;
 
-use crate::config::Target;
+use crate::config::{GuestDirectory, Machine, Target};
 
-/// The limits of one status request.
+/// The limits of one request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatusLimits {
     /// The maximum time of the full request.
@@ -28,7 +28,7 @@ impl Default for StatusLimits {
     }
 }
 
-/// The reason why a status request has no reply.
+/// The reason why a request has no reply.
 ///
 /// A `reason` is a text of the bridge for the overview. It never contains raw
 /// output of the guest.
@@ -83,6 +83,16 @@ pub trait Transport: Send + Sync {
     /// obeys `limits`. To cancel it, drop the future: then no child process
     /// stays on the host.
     async fn status(&self, target: &Target, limits: StatusLimits) -> Result<Vec<u8>, StatusError>;
+
+    /// Returns the output of `bdm resources --json` for each of
+    /// `directories`, one after the other. An absent directory is no failure:
+    /// its sample has no disk. The rules are those of [`Transport::status`].
+    async fn resources(
+        &self,
+        machine: &Machine,
+        directories: &[GuestDirectory],
+        limits: StatusLimits,
+    ) -> Result<Vec<u8>, StatusError>;
 
     /// Runs `program` in the directory of `target`. The program owns the
     /// terminal of the host until the future is ready.

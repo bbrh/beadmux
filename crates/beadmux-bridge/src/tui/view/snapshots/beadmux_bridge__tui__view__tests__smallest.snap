@@ -3,7 +3,7 @@ source: crates/beadmux-bridge/src/tui/view/tests.rs
 expression: "text(&mixed, &failed, MIN_SIZE)"
 ---
 "╭ bdm-bridge · 7 targets…──╮"
-"│ › ✕ mobile   cannot con… │"
+"│ › ✕ tools    bad reply   │"
 "├───────── ↑ 4 · ↓ 2 more ─┤"
 "│ ✕ mobile: cannot         │"
 "│ connect: ssh could not … │"

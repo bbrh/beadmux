@@ -132,7 +132,7 @@ pub async fn run(targets: Vec<Target>, transport: Arc<dyn Transport>) -> io::Res
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         // A draw also finds a new size of the terminal.
-        screen.draw(|frame| view::render(overview.rows(), &selector, frame))?;
+        screen.draw(|frame| view::render(&overview, &selector, frame))?;
         let key = tokio::select! {
             () = overview.changed() => continue,
             _ = ticker.tick() => continue,

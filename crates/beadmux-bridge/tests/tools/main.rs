@@ -13,7 +13,7 @@ use std::time::Duration;
 use beadmux_bridge::tools::HostTools;
 use beadmux_bridge::transport::{GuestProgram, OpenError, StatusError, StatusLimits, Transport};
 
-use self::world::{Pty, RUNNING, World, assert_no_child, target, wait_for};
+use self::world::{Pty, RUNNING, World, assert_no_child, machine, target, wait_for};
 
 const KINDS: [&str; 2] = ["orb", "ssh"];
 fn reason(result: Result<String, StatusError>) -> String {
@@ -216,6 +216,80 @@ async fn a_failure_of_bdm_has_its_code_and_no_guest_output() {
                 other => panic!("{kind} {body}: {other:?}"),
             }
         }
+    }
+}
+
+/// Asks for the resources of the machine with `directories`.
+async fn resources(world: &World, kind: &str, directories: &[&str]) -> Result<String, StatusError> {
+    let directories: Vec<_> = directories
+        .iter()
+        .map(|directory| target(kind, directory).directory)
+        .collect();
+    let limits = StatusLimits {
+        timeout: Duration::from_secs(60),
+        max_output: 4096,
+    };
+    let machine = machine(kind);
+    world
+        .tools()
+        .resources(&machine, &directories, limits)
+        .await
+        .map(|out| String::from_utf8(out).expect("UTF-8"))
+}
+
+#[tokio::test]
+async fn one_connection_gives_the_resources_for_each_directory() {
+    let world = World::new();
+    world.bdm(r#"echo noise >&2; printf '%s|' "$PWD" "$@"; echo"#);
+    let home = world.path("guest/home").display().to_string();
+    for kind in KINDS {
+        let before = world.calls().len();
+        // An absent directory does not stop the request.
+        let directories = ["~/it's", "/absent/$(touch pwned) `x`", "~/-rf"];
+        assert_eq!(
+            resources(&world, kind, &directories).await,
+            Ok(format!(
+                "/|resources|--json|-C|{home}/it's|\n\
+                 /|resources|--json|-C|/absent/$(touch pwned) `x`|\n\
+                 /|resources|--json|-C|{home}/-rf|\n"
+            ))
+        );
+        let calls = world.calls().split_off(before);
+        let connections = calls
+            .iter()
+            .filter(|call| call[0] == "ssh" || call[1] == "run");
+        assert_eq!(connections.count(), 1, "{calls:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_resources_of_a_stopped_machine_start_nothing() {
+    let world = World::new();
+    world.orb_state("echo Running", r#"[{"name":"vm","state":"stopped"}]"#);
+    assert_eq!(
+        resources(&world, "orb", &["~/p"]).await,
+        Err(StatusError::Stopped)
+    );
+    world.orb_state("echo Stopped; exit 1", RUNNING);
+    assert_eq!(
+        resources(&world, "orb", &["~/p"]).await,
+        Err(StatusError::Stopped)
+    );
+    assert!(!world.calls().iter().any(|call| call[1] == "run"));
+}
+
+#[tokio::test]
+async fn an_older_guest_gives_the_code_of_an_unknown_command() {
+    let world = World::new();
+    world.bdm("echo secret; echo \"error: unrecognized subcommand 'resources'\" >&2; exit 2");
+    for kind in KINDS {
+        assert_eq!(
+            resources(&world, kind, &["~/a", "~/b"]).await,
+            Err(StatusError::CommandFailed {
+                code: Some(2),
+                reason: "`bdm resources --json` had exit code 2".to_owned(),
+            })
+        );
     }
 }
 

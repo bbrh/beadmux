@@ -5,19 +5,25 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use beadmux_bridge::config::{Target, TransportKind};
-use beadmux_bridge::overview::{CHECK_INTERVAL, CheckError, MAX_CHECKS, Overview, TargetState};
+use beadmux_bridge::config::{GuestDirectory, Machine, Target, TransportKind};
+use beadmux_bridge::overview::{
+    CHECK_INTERVAL, CheckError, CheckState, MAX_CHECKS, Overview, TargetState,
+};
+use beadmux_bridge::resources::Resources;
 use beadmux_bridge::summary::{AgentCounts, InvalidReply};
 use beadmux_bridge::transport::{GuestProgram, OpenError, StatusError, StatusLimits, Transport};
 use tokio::time::{Instant, sleep, timeout};
 
 const LS: &str = include_str!("fixtures/ls.json");
+const RESOURCES: &str = include_str!("fixtures/resources.json");
 const SECOND: Duration = Duration::from_secs(1);
 
 type Reply = Result<Vec<u8>, StatusError>;
 
 /// Gives the replies of the test after their delays. A target without a reply
-/// hangs until the time limit.
+/// hangs until the time limit. The key of a machine is `<transport> <name>`.
+/// The machine `vm` always hangs and is not in the log, because the tests of
+/// the targets do not use its resources.
 #[derive(Default)]
 struct Fake(Mutex<Log>);
 
@@ -27,6 +33,7 @@ struct Log {
     started: Vec<String>,
     active: usize,
     max_active: usize,
+    directories: Vec<Vec<String>>,
 }
 
 /// One request that runs. The drop is its end or its cancellation.
@@ -63,7 +70,30 @@ impl Fake {
 #[async_trait]
 impl Transport for Fake {
     async fn status(&self, target: &Target, limits: StatusLimits) -> Reply {
-        let name = target.name.as_str().to_owned();
+        self.request(target.name.as_str().to_owned(), limits).await
+    }
+
+    async fn resources(
+        &self,
+        machine: &Machine,
+        directories: &[GuestDirectory],
+        limits: StatusLimits,
+    ) -> Reply {
+        if machine.name.as_str() == "vm" {
+            return std::future::pending().await;
+        }
+        let directories = directories.iter().map(ToString::to_string).collect();
+        self.log().directories.push(directories);
+        self.request(machine.to_string(), limits).await
+    }
+
+    async fn open(&self, _: &Target, _: GuestProgram) -> Result<(), OpenError> {
+        unreachable!("a check never opens a program")
+    }
+}
+
+impl Fake {
+    async fn request(&self, name: String, limits: StatusLimits) -> Reply {
         let reply = {
             let mut log = self.log();
             log.active += 1;
@@ -84,20 +114,27 @@ impl Transport for Fake {
             }
         }
     }
-
-    async fn open(&self, _: &Target, _: GuestProgram) -> Result<(), OpenError> {
-        unreachable!("a check never opens a program")
-    }
 }
 
 fn open(names: &[&str]) -> (Arc<Fake>, Overview) {
-    let targets = names
+    let directories: Vec<_> = names.iter().map(|name| format!("/{name}")).collect();
+    let targets: Vec<_> = names
         .iter()
-        .map(|name| Target {
+        .zip(&directories)
+        .map(|(name, directory)| (*name, TransportKind::Orb, "vm", directory.as_str()))
+        .collect();
+    open_on(&targets)
+}
+
+/// Opens targets with a name, a transport, a machine and a directory.
+fn open_on(targets: &[(&str, TransportKind, &str, &str)]) -> (Arc<Fake>, Overview) {
+    let targets = targets
+        .iter()
+        .map(|(name, transport, machine, directory)| Target {
             name: (*name).to_owned().try_into().expect("a good value"),
-            transport: TransportKind::Orb,
-            machine: "vm".to_owned().try_into().expect("a good value"),
-            directory: format!("/{name}").try_into().expect("a good value"),
+            transport: *transport,
+            machine: (*machine).to_owned().try_into().expect("a good value"),
+            directory: (*directory).to_owned().try_into().expect("a good value"),
         })
         .collect();
     let fake = Arc::new(Fake::default());
@@ -113,7 +150,7 @@ fn waiting(number: usize) -> Reply {
 /// The number of waiting agents when the row is current.
 fn current(overview: &Overview, row: usize) -> Option<usize> {
     match overview.rows()[row].state() {
-        TargetState::Current(counted) => Some(counted.counts.waiting),
+        TargetState::Current(counted) => Some(counted.value.waiting),
         _ => None,
     }
 }
@@ -204,10 +241,10 @@ async fn a_failure_keeps_the_last_good_counts_and_recovers() {
     let TargetState::Current(good) = *overview.rows()[0].state() else {
         panic!("the first check is good");
     };
-    assert_eq!(good.counts.waiting, 3);
+    assert_eq!(good.value.waiting, 3);
 
     let errors = failures.into_iter().map(CheckError::from);
-    for error in errors.chain([InvalidReply.into()]) {
+    for error in errors.chain([InvalidReply::Agents.into()]) {
         overview.changed().await;
         assert_eq!(
             overview.rows()[0].state(),
@@ -223,7 +260,7 @@ async fn a_failure_keeps_the_last_good_counts_and_recovers() {
     let TargetState::Current(empty) = overview.rows()[0].state() else {
         panic!("the last check is good");
     };
-    assert_eq!(empty.counts, AgentCounts::default());
+    assert_eq!(empty.value, AgentCounts::default());
 }
 
 #[tokio::test(start_paused = true)]
@@ -297,7 +334,7 @@ async fn suspend_cancels_the_checks_and_resume_starts_new_ones() {
     let TargetState::Stale(counted) = overview.rows()[0].state() else {
         panic!("the counts are stale");
     };
-    assert_eq!(counted.counts.waiting, 1);
+    assert_eq!(counted.value.waiting, 1);
 
     // No check starts, and the reply of the cancelled check has no effect.
     overview.refresh();
@@ -348,4 +385,139 @@ async fn a_row_has_no_text_of_the_guest() {
     for private in ["\u{1b}", "\\u{1b}", "bdm-app", "secret-project"] {
         assert!(!text.contains(private), "{text}");
     }
+}
+
+/// A reply with one sample for each of `disks`, and `kills` OOM kills.
+fn sample(disks: &[u64], kills: u64) -> Reply {
+    let samples = disks.iter().map(|free| {
+        RESOURCES
+            .replace("31933050880", &free.to_string())
+            .replace("\"oom_kills\": 2", &format!("\"oom_kills\": {kills}"))
+    });
+    Ok(samples.collect::<String>().into_bytes())
+}
+
+fn resources(overview: &Overview, machine: usize) -> Option<&Resources> {
+    match overview.machines()[machine].resources() {
+        CheckState::Current(good) => Some(&good.value),
+        _ => None,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_machine_has_one_query_for_all_its_targets() {
+    use TransportKind::{Orb, Ssh};
+    let (fake, mut overview) = open_on(&[
+        ("a", Orb, "one", "/a"),
+        ("b", Orb, "two", "/b"),
+        ("c", Orb, "one", "~/c"),
+        ("d", Ssh, "one", "/a"),
+        ("e", Orb, "one", "/a"),
+    ]);
+    fake.reply("orb one", SECOND, sample(&[10, 20], 2));
+    fake.reply("orb two", SECOND, sample(&[30], 2));
+    fake.reply("ssh one", SECOND, sample(&[40], 2));
+    run(&mut overview, 2 * SECOND).await;
+
+    let rows = overview.rows();
+    let names: Vec<_> = rows.iter().map(|row| row.target().name.as_str()).collect();
+    assert_eq!(names, ["a", "c", "e", "b", "d"]);
+    let machines: Vec<_> = overview
+        .machines()
+        .iter()
+        .map(|machine| machine.machine().to_string())
+        .collect();
+    assert_eq!(machines, ["orb one", "orb two", "ssh one"]);
+    for machine in &machines {
+        assert_eq!(fake.started(machine), 1, "{machine}");
+    }
+    assert_eq!(
+        fake.log().directories,
+        [vec!["/a", "~/c"], vec!["/b"], vec!["/a"]]
+    );
+    let disks: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let sample = resources(&overview, row.machine()).expect("a sample");
+            row.disk(sample).expect("a disk").available_bytes
+        })
+        .collect();
+    assert_eq!(disks, [10, 20, 10, 30, 40]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn machines_that_hang_delay_no_target_and_no_other_check() {
+    let names: Vec<String> = (0..=MAX_CHECKS).map(|n| format!("m{n}")).collect();
+    let targets: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), TransportKind::Orb, name.as_str(), "/p"))
+        .collect();
+    let (fake, mut overview) = open_on(&targets);
+    for name in &names {
+        fake.reply(name, SECOND, waiting(1));
+    }
+    run(&mut overview, 3 * SECOND).await;
+    assert!((0..names.len()).all(|row| current(&overview, row) == Some(1)));
+    assert!((0..names.len()).all(|machine| resources(&overview, machine).is_none()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_machine_check_keeps_the_last_sample_and_the_agents() {
+    let failures = [
+        (StatusError::Stopped, StatusError::Stopped.into()),
+        (
+            StatusError::CommandFailed {
+                code: Some(2),
+                reason: "exit code 2".to_owned(),
+            },
+            CheckError::NoResources,
+        ),
+        (StatusError::TimedOut, StatusError::TimedOut.into()),
+    ];
+    for (failure, expected) in failures {
+        let (fake, mut overview) = open_on(&[("a", TransportKind::Orb, "one", "/a")]);
+        for _ in 0..2 {
+            fake.reply("a", SECOND, waiting(1));
+        }
+        fake.reply("orb one", SECOND, sample(&[1], 2));
+        fake.reply("orb one", SECOND, Err(failure));
+        run(&mut overview, 2 * SECOND).await;
+        assert!(resources(&overview, 0).is_some());
+        run(&mut overview, CHECK_INTERVAL).await;
+        let CheckState::Failed { error, last_good } = overview.machines()[0].resources() else {
+            panic!("the check failed");
+        };
+        assert_eq!(*error, expected);
+        assert!(last_good.is_some());
+        assert_eq!(current(&overview, 0), Some(1));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_oom_kill_shows_once_and_also_after_a_guest() {
+    let (fake, mut overview) = open_on(&[("a", TransportKind::Orb, "one", "/a")]);
+    for kills in [2, 2, 3, 3] {
+        fake.reply("orb one", SECOND, sample(&[1], kills));
+    }
+    let new = |overview: &Overview| overview.machines()[0].new_kills().map(|new| new.count);
+    run(&mut overview, 2 * SECOND).await;
+    assert_eq!(new(&overview), None);
+    run(&mut overview, CHECK_INTERVAL + SECOND).await;
+    assert_eq!(new(&overview), None);
+
+    // The base stays while a guest has the terminal.
+    overview.suspend();
+    assert!(matches!(
+        overview.machines()[0].resources(),
+        CheckState::Stale(_)
+    ));
+    let started = fake.started("orb one");
+    run(&mut overview, 10 * CHECK_INTERVAL).await;
+    assert_eq!(fake.started("orb one"), started);
+    overview.resume();
+    run(&mut overview, 2 * SECOND).await;
+    assert_eq!(new(&overview), Some(1));
+    run(&mut overview, CHECK_INTERVAL + SECOND).await;
+    assert_eq!(fake.started("orb one"), 4);
+    assert_eq!(new(&overview), Some(1));
 }

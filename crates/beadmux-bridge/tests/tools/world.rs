@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use beadmux_bridge::config::{Target, load};
+use beadmux_bridge::config::{Machine, Target, load};
 use beadmux_bridge::tools::HostTools;
 use beadmux_bridge::transport::{StatusError, StatusLimits, Transport};
 use beadmux_testutil::write_executable;
@@ -144,6 +144,11 @@ impl World {
             .await
             .map(|out| String::from_utf8(out).expect("UTF-8"))
     }
+}
+
+/// The machine `vm` of the fakes.
+pub fn machine(kind: &str) -> Machine {
+    target(kind, "/").on_machine()
 }
 
 pub fn target(kind: &str, directory: &str) -> Target {

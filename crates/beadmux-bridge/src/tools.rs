@@ -17,7 +17,7 @@ use serde::Deserialize;
 use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::config::{Target, TransportKind};
+use crate::config::{GuestDirectory, Machine, Target, TransportKind};
 use crate::guest::{self, End, Failure, Operation};
 use crate::process::{CaptureError, Captured, capture};
 use crate::transport::{GuestProgram, OpenError, StatusError, StatusLimits, Transport};
@@ -94,12 +94,18 @@ impl HostTools {
 
     /// The call that runs `operation` in the guest. `mode` has the options of
     /// ssh for this call.
-    fn guest_call(&self, target: &Target, operation: Operation, mode: &[String]) -> Command {
-        let guest = guest::command(operation, target.directory.as_str());
-        let machine = target.machine.as_str();
-        match target.transport {
+    fn guest_call(
+        &self,
+        machine: &Machine,
+        operation: Operation,
+        directories: &[GuestDirectory],
+        mode: &[String],
+    ) -> Command {
+        let guest = guest::command(operation, directories);
+        let name = machine.name.as_str();
+        match machine.transport {
             TransportKind::Orb => {
-                let mut command = self.orb(&["run", "-m", machine]);
+                let mut command = self.orb(&["run", "-m", name]);
                 command.args(guest);
                 command
             }
@@ -112,7 +118,7 @@ impl HostTools {
                 command
                     .args(SSH_OPTIONS)
                     .args(mode)
-                    .arg(machine)
+                    .arg(name)
                     .arg(guest::shell_line(&guest));
                 command
             }
@@ -121,7 +127,7 @@ impl HostTools {
 
     /// Fails when the machine does not run. `orb run` starts a stopped
     /// machine, and `orb list` can start OrbStack, so `orb status` is first.
-    async fn orb_running(&self, target: &Target) -> Result<(), StatusError> {
+    async fn orb_running(&self, machine: &Machine) -> Result<(), StatusError> {
         let reply = self.query(self.orb(&["status"])).await?;
         let word = String::from_utf8_lossy(&reply.stdout);
         match reply.status.code() {
@@ -138,16 +144,16 @@ impl HostTools {
         }
         let machines: Vec<OrbMachine> = serde_json::from_slice(&reply.stdout)
             .map_err(|_| unavailable("the reply of `orb list --format json` has a new format"))?;
-        let machine = machines
+        let found = machines
             .iter()
-            .find(|machine| machine.name == target.machine.as_str())
+            .find(|found| found.name == machine.name.as_str())
             .ok_or_else(|| {
                 unavailable(format!(
                     "OrbStack has no machine {}; see `orb list`",
-                    target.machine
+                    machine.name
                 ))
             })?;
-        match machine.state.as_str() {
+        match found.state.as_str() {
             "running" => Ok(()),
             "stopped" => Err(StatusError::Stopped),
             _ => Err(unavailable(
@@ -162,10 +168,30 @@ impl HostTools {
             .map_err(|err| self.capture_error(err, TransportKind::Orb))
     }
 
-    async fn request(&self, target: &Target, limits: StatusLimits) -> Result<Vec<u8>, StatusError> {
-        let mode = match target.transport {
+    /// Runs `operation` without a terminal and in the limits.
+    async fn request(
+        &self,
+        machine: &Machine,
+        operation: Operation,
+        directories: &[GuestDirectory],
+        limits: StatusLimits,
+    ) -> Result<Vec<u8>, StatusError> {
+        let request = self.unlimited(machine, operation, directories, limits);
+        tokio::time::timeout(limits.timeout, request)
+            .await
+            .unwrap_or(Err(StatusError::TimedOut))
+    }
+
+    async fn unlimited(
+        &self,
+        machine: &Machine,
+        operation: Operation,
+        directories: &[GuestDirectory],
+        limits: StatusLimits,
+    ) -> Result<Vec<u8>, StatusError> {
+        let mode = match machine.transport {
             TransportKind::Orb => {
-                self.orb_running(target).await?;
+                self.orb_running(machine).await?;
                 Vec::new()
             }
             // Half of the time, so that ssh can report the failure itself.
@@ -176,22 +202,22 @@ impl HostTools {
                 "-oLogLevel=ERROR".to_owned(),
             ],
         };
-        let mut command = self.guest_call(target, Operation::Status, &mode);
+        let mut command = self.guest_call(machine, operation, directories, &mode);
         // `BatchMode` does not apply to the ssh of a `ProxyJump`.
         command
             .env("SSH_ASKPASS", "/usr/bin/false")
             .env("SSH_ASKPASS_REQUIRE", "force");
         let reply = capture(command, limits.max_output)
             .await
-            .map_err(|err| self.capture_error(err, target.transport))?;
+            .map_err(|err| self.capture_error(err, machine.transport))?;
         match End::of(reply.status) {
             End::Done => Ok(reply.stdout),
-            End::NotReached => Err(unavailable(match target.transport {
+            End::NotReached => Err(unavailable(match machine.transport {
                 TransportKind::Orb => orb_failure(reply.status.code()),
-                TransportKind::Ssh => ssh_failure(target, reply.status.code(), &reply.stderr),
+                TransportKind::Ssh => ssh_failure(machine, reply.status.code(), &reply.stderr),
             })),
             End::Failed(failure) => {
-                let (code, reason) = guest_failure(failure, target, "bdm ls --json");
+                let (code, reason) = guest_failure(failure, machine, directories, operation);
                 Err(StatusError::CommandFailed { code, reason })
             }
         }
@@ -222,9 +248,19 @@ impl HostTools {
 #[async_trait]
 impl Transport for HostTools {
     async fn status(&self, target: &Target, limits: StatusLimits) -> Result<Vec<u8>, StatusError> {
-        tokio::time::timeout(limits.timeout, self.request(target, limits))
+        let directory = std::slice::from_ref(&target.directory);
+        self.request(&target.on_machine(), Operation::Status, directory, limits)
             .await
-            .unwrap_or(Err(StatusError::TimedOut))
+    }
+
+    async fn resources(
+        &self,
+        machine: &Machine,
+        directories: &[GuestDirectory],
+        limits: StatusLimits,
+    ) -> Result<Vec<u8>, StatusError> {
+        self.request(machine, Operation::Resources, directories, limits)
+            .await
     }
 
     async fn open(&self, target: &Target, program: GuestProgram) -> Result<(), OpenError> {
@@ -240,7 +276,9 @@ impl Transport for HostTools {
             "-oServerAliveCountMax=3",
         ]
         .map(str::to_owned);
-        let mut command = self.guest_call(target, operation, &mode);
+        let machine = target.on_machine();
+        let directory = std::slice::from_ref(&target.directory);
+        let mut command = self.guest_call(&machine, operation, directory, &mode);
 
         // Before the remote terminal is ready, Ctrl-C goes to each process of
         // the foreground group. It must end only the connection tool.
@@ -264,10 +302,10 @@ impl Transport for HostTools {
             End::NotReached => Err(unavailable(match target.transport {
                 TransportKind::Orb => orb_failure(status.code()),
                 // stderr was on the terminal, so there is no text to examine.
-                TransportKind::Ssh => ssh_failure(target, status.code(), b""),
+                TransportKind::Ssh => ssh_failure(&machine, status.code(), b""),
             })),
             End::Failed(failure) => {
-                let (code, reason) = guest_failure(failure, target, "bdm");
+                let (code, reason) = guest_failure(failure, &machine, directory, operation);
                 Err(OpenError::CommandFailed { code, reason })
             }
         }
@@ -316,10 +354,10 @@ fn orb_failure(code: Option<i32>) -> String {
 
 /// Finds the usual failures in the messages of ssh. The guest can write to
 /// the same stream, so the result has only text of the bridge.
-fn ssh_failure(target: &Target, code: Option<i32>, stderr: &[u8]) -> String {
+fn ssh_failure(machine: &Machine, code: Option<i32>, stderr: &[u8]) -> String {
     let stderr = String::from_utf8_lossy(stderr);
     let has = |text: &str| stderr.contains(text);
-    let machine = &target.machine;
+    let machine = &machine.name;
     if code != Some(255) {
         with_code("ssh did not complete the command in the guest", code)
     } else if has("Host key verification failed") || has("HOST IDENTIFICATION HAS CHANGED") {
@@ -338,15 +376,24 @@ fn ssh_failure(target: &Target, code: Option<i32>, stderr: &[u8]) -> String {
 }
 
 /// The code of `bdm` and the text for a failure in the guest.
-fn guest_failure(failure: Failure, target: &Target, command: &str) -> (Option<i32>, String) {
+fn guest_failure(
+    failure: Failure,
+    machine: &Machine,
+    directories: &[GuestDirectory],
+    operation: Operation,
+) -> (Option<i32>, String) {
+    let command = operation.name();
     match failure {
         Failure::NoDirectory => (
             None,
-            format!("cannot go to the directory {}", target.directory),
+            match directories {
+                [directory] => format!("cannot go to the directory {directory}"),
+                _ => "cannot go to a directory".to_owned(),
+            },
         ),
         Failure::NoBdm => (
             None,
-            format!("no bdm on the PATH of the machine {}", target.machine),
+            format!("no bdm on the PATH of the machine {}", machine.name),
         ),
         Failure::Bdm(Some(code)) => (Some(code), format!("`{command}` had exit code {code}")),
         Failure::Bdm(None) => (None, format!("`{command}` stopped with an error")),

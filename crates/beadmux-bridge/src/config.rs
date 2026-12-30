@@ -145,6 +145,20 @@ impl fmt::Display for TransportKind {
     }
 }
 
+/// A machine, as the configuration names it. The same VM behind two
+/// transports or two aliases is two machines.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Machine {
+    pub transport: TransportKind,
+    pub name: MachineName,
+}
+
+impl fmt::Display for Machine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.transport, self.name)
+    }
+}
+
 /// One project in a VM.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -152,6 +166,15 @@ pub struct Target {
     pub transport: TransportKind,
     pub machine: MachineName,
     pub directory: GuestDirectory,
+}
+
+impl Target {
+    pub fn on_machine(&self) -> Machine {
+        Machine {
+            transport: self.transport,
+            name: self.machine.clone(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
