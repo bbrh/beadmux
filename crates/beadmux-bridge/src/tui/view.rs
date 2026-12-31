@@ -2,6 +2,7 @@
 //! it. The colors, the frame and the marks of the agents are
 //! those of the TUI of `bdm`.
 
+mod capacity;
 mod machine;
 
 use ratatui::Frame;
@@ -35,8 +36,12 @@ const HINTS: &[(&str, &str)] = &[
     ("t", "shell"),
     ("q", "quit"),
     ("r", "refresh"),
+    ("%", "limits"),
     ("↑↓/jk", "select"),
 ];
+
+/// The keys of the Capacity view.
+const CAPACITY_HINTS: &[(&str, &str)] = &[("%/q", "back"), ("↑↓/jk", "scroll"), ("r", "refresh")];
 
 /// The space between two columns.
 const GAP: usize = 2;
@@ -84,8 +89,25 @@ pub(super) fn render(overview: &Overview, selector: &Selector, frame: &mut Frame
     let inner = Rect::new(area.x + 2, area.y + 1, area.width - 4, area.height - 2);
     let width = usize::from(inner.width);
     let hints = inner.bottom() - 1;
-    buf.set_line(inner.x, hints, &fit(key_hints(width), width), inner.width);
+    let hint_keys = match selector.capacity {
+        Some(_) => CAPACITY_HINTS,
+        None => HINTS,
+    };
+    buf.set_line(
+        inner.x,
+        hints,
+        &fit(key_hints(hint_keys, width), width),
+        inner.width,
+    );
     rule(area, hints - 1, buf);
+    if let Some(first) = &selector.capacity {
+        let area = Rect {
+            height: hints - 1 - inner.y,
+            ..inner
+        };
+        capacity::draw(overview, first, area, buf);
+        return;
+    }
 
     // Two rules and the keys are not for the list and the details.
     let free = usize::from(inner.height - 3);
@@ -147,9 +169,11 @@ fn title(overview: &Overview) -> Text {
     }
     let red = Style::new().fg(RED);
     let (killed, low) = machine::warnings(overview.machines());
+    let limits = capacity::exhausted(overview);
     for (count, what, style) in [
         (killed, "new OOM", red.bold()),
         (low, "low memory", waiting_style()),
+        (limits, "at limit", waiting_style()),
         (unresponsive, UNRESPONSIVE, red),
         (failed, "failed", red),
     ] {
@@ -162,10 +186,10 @@ fn title(overview: &Overview) -> Text {
     spans
 }
 
-fn key_hints(width: usize) -> Text {
+fn key_hints(hints: &[(&'static str, &'static str)], width: usize) -> Text {
     let mut spans = Vec::new();
     let mut used = 0;
-    for (key, label) in HINTS {
+    for (key, label) in hints {
         let gap = if used == 0 { "" } else { "  " };
         let hint = [
             Span::raw(gap),
@@ -583,6 +607,7 @@ fn short(error: &CheckError) -> &'static str {
         CheckError::InvalidReply(_) => "bad reply",
         CheckError::NoResources => "resources not available",
         CheckError::NoBeadCounts => "bead counts not available",
+        CheckError::NoCapacity => "limits not available",
     }
 }
 

@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "sampled_at": "2026-12-31T08:32:04Z",
+  "providers": [
+    {
+      "provider": "claude",
+      "checked_at": "2026-12-31T08:28:53Z",
+      "problem": null,
+      "sample": {
+        "observed_at": "2026-12-31T08:28:53Z",
+        "age_seconds": 191,
+        "ordinary_usage_allowed": null,
+        "limits": [
+          {
+            "id": "account",
+            "name": "account",
+            "reported_reached": false,
+            "exhausted": false,
+            "windows": [
+              {
+                "kind": "five_hour",
+                "state": "reset",
+                "used_percent": null,
+                "remaining_percent": null,
+                "duration_minutes": 300,
+                "resets_at": "2026-12-31T08:20:53Z",
+                "observed_at": "2026-12-31T06:30:53Z",
+                "age_seconds": 7271
+              },
+              {
+                "kind": "seven_day",
+                "state": "current",
+                "used_percent": 41.25,
+                "remaining_percent": 58.75,
+                "duration_minutes": 10080,
+                "resets_at": "2027-01-04T12:40:53Z",
+                "observed_at": "2026-12-31T08:28:53Z",
+                "age_seconds": 191
+              }
+            ]
+          }
+        ]
+      },
+      "unavailable": [
+        {
+          "metric": "sample.ordinary_usage_allowed",
+          "code": "not_given",
+          "reason": "the provider did not give the value"
+        },
+        {
+          "metric": "limits[account].five_hour.used_percent",
+          "code": "window_reset",
+          "reason": "the window reset, and there is no newer observation"
+        },
+        {
+          "metric": "limits[account].five_hour.remaining_percent",
+          "code": "window_reset",
+          "reason": "the window reset, and there is no newer observation"
+        }
+      ]
+    },
+    {
+      "provider": "codex",
+      "checked_at": "2026-12-31T08:27:53Z",
+      "problem": {
+        "code": "timed_out",
+        "reason": "the agent program did not answer in time"
+      },
+      "sample": {
+        "observed_at": "2026-12-31T06:25:53Z",
+        "age_seconds": 7571,
+        "ordinary_usage_allowed": true,
+        "limits": [
+          {
+            "id": "codex",
+            "name": "codex",
+            "reported_reached": false,
+            "exhausted": true,
+            "windows": [
+              {
+                "kind": "five_hour",
+                "state": "stale",
+                "used_percent": 100.0,
+                "remaining_percent": 0.0,
+                "duration_minutes": 300,
+                "resets_at": "2026-12-31T10:11:23Z",
+                "observed_at": "2026-12-31T06:25:53Z",
+                "age_seconds": 7571
+              },
+              {
+                "kind": "seven_day",
+                "state": "stale",
+                "used_percent": 60.0,
+                "remaining_percent": 40.0,
+                "duration_minutes": 10080,
+                "resets_at": "2027-01-04T12:40:53Z",
+                "observed_at": "2026-12-31T06:25:53Z",
+                "age_seconds": 7571
+              }
+            ]
+          },
+          {
+            "id": "codex_small",
+            "name": "Small model",
+            "reported_reached": true,
+            "exhausted": true,
+            "windows": [
+              {
+                "kind": "primary",
+                "state": "stale",
+                "used_percent": 12.0,
+                "remaining_percent": 88.0,
+                "duration_minutes": 240,
+                "resets_at": null,
+                "observed_at": "2026-12-31T06:25:53Z",
+                "age_seconds": 7571
+              }
+            ]
+          }
+        ]
+      },
+      "unavailable": [
+        {
+          "metric": "limits[codex_small].primary.resets_at",
+          "code": "not_given",
+          "reason": "the provider did not give the value"
+        }
+      ]
+    }
+  ],
+  "workers": {
+    "project": {
+      "used": 1,
+      "starting": 0,
+      "by_agent": {
+        "claude": 1
+      }
+    },
+    "machine": {
+      "used": 3,
+      "starting": 1,
+      "by_agent": {
+        "claude": 2
+      }
+    }
+  },
+  "unavailable": []
+}

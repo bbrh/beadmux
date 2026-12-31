@@ -212,7 +212,8 @@ machine: the tmux server, `bdm`, `bd` and all agents. See
 `bdm-bridge` is a separate program for the computer with your terminal. It
 shows the projects in your OrbStack machines and SSH hosts, and how many
 agents wait in each one. It also shows the memory, CPU, swap and disk of each
-machine, and new OOM kills. `Enter` opens the `bdm` in the VM of the selected
+machine, new OOM kills, and the usage limits of Claude Code and Codex, one time for
+each account. `Enter` opens the `bdm` in the VM of the selected
 project. The host needs no clone, no `bd` and no agent CLI.
 
 ```sh

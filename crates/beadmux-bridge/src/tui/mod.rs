@@ -4,6 +4,7 @@ mod input;
 mod terminal;
 mod view;
 
+use std::cell::Cell;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +45,9 @@ struct Selector {
     selected: usize,
     /// The failure of the last open. The next action removes it.
     failure: Option<String>,
+    /// The first line of the Capacity view, while it is open. The draw knows
+    /// the number of lines, so it corrects a number that is too large.
+    capacity: Option<Cell<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +55,8 @@ enum Action {
     Select,
     Open(GuestProgram),
     Refresh,
+    /// Opens or closes the Capacity view, or moves its text.
+    Capacity,
     Quit,
 }
 
@@ -58,6 +64,18 @@ impl Selector {
     /// The action for `key` in an overview with `rows` rows. A key without an
     /// action changes nothing.
     fn press(&mut self, key: Key, rows: usize) -> Option<Action> {
+        if let Some(first) = &self.capacity {
+            // The list does not show, so no key opens a target.
+            match key {
+                Key::Up | Key::Char('k') => first.set(first.get().saturating_sub(1)),
+                Key::Down | Key::Char('j') => first.set(first.get().saturating_add(1)),
+                Key::Char('%' | 'q') => self.capacity = None,
+                Key::Char('r') => return Some(Action::Refresh),
+                Key::Interrupt => return Some(Action::Quit),
+                Key::Enter | Key::Char(_) => return None,
+            }
+            return Some(Action::Capacity);
+        }
         let action = match key {
             Key::Up | Key::Char('k') => {
                 self.selected = self.selected.saturating_sub(1);
@@ -70,6 +88,10 @@ impl Selector {
             Key::Enter if rows > 0 => Action::Open(GuestProgram::Bdm),
             Key::Char('t') if rows > 0 => Action::Open(GuestProgram::Shell),
             Key::Char('r') => Action::Refresh,
+            Key::Char('%') => {
+                self.capacity = Some(Cell::default());
+                Action::Capacity
+            }
             Key::Char('q') | Key::Interrupt => Action::Quit,
             Key::Enter | Key::Char(_) => return None,
         };
@@ -145,7 +167,7 @@ pub async fn run(targets: Vec<Target>, transport: Arc<dyn Transport>) -> io::Res
             return Ok(End::Quit);
         };
         match selector.press(key, overview.rows().len()) {
-            None | Some(Action::Select) => {}
+            None | Some(Action::Select | Action::Capacity) => {}
             Some(Action::Refresh) => overview.refresh(),
             Some(Action::Quit) => return Ok(End::Quit),
             Some(Action::Open(program)) => {
@@ -244,6 +266,7 @@ mod tests {
             (Key::Enter, Some(Action::Open(GuestProgram::Bdm))),
             (Key::Char('t'), Some(Action::Open(GuestProgram::Shell))),
             (Key::Char('r'), Some(Action::Refresh)),
+            (Key::Char('%'), Some(Action::Capacity)),
             (Key::Char('q'), Some(Action::Quit)),
             (Key::Interrupt, Some(Action::Quit)),
             (Key::Down, Some(Action::Select)),
@@ -253,10 +276,33 @@ mod tests {
             let mut selector = Selector {
                 selected: 1,
                 failure: Some("failed".to_owned()),
+                capacity: None,
             };
             assert_eq!(selector.press(key, 2), action, "{key:?}");
             assert_eq!(selector.failure.is_none(), action.is_some(), "{key:?}");
             assert_eq!(selector.selected, 1);
         }
+    }
+
+    #[test]
+    fn the_capacity_view_opens_no_target_and_keeps_the_selection() {
+        let mut selector = Selector {
+            selected: 1,
+            ..Selector::default()
+        };
+        for close in ['%', 'q'] {
+            assert_eq!(selector.press(Key::Char('%'), 3), Some(Action::Capacity));
+            for key in [Key::Enter, Key::Char('t')] {
+                assert_eq!(selector.press(key, 3), None);
+            }
+            selector.press(Key::Down, 3);
+            assert_eq!(selector.press(Key::Char('r'), 3), Some(Action::Refresh));
+            assert_eq!(selector.press(Key::Interrupt, 3), Some(Action::Quit));
+            assert_eq!(selector.capacity.as_ref().map(Cell::get), Some(1));
+            assert_eq!(selector.press(Key::Char(close), 3), Some(Action::Capacity));
+            assert!(selector.capacity.is_none());
+            assert_eq!(selector.selected, 1);
+        }
+        assert_eq!(selector.press(Key::Char('q'), 3), Some(Action::Quit));
     }
 }

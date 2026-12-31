@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use beadmux_bridge::config::{GuestDirectory, Machine, Target};
 use beadmux_bridge::transport::{
-    GuestProgram, OpenError, StatusError, StatusLimits, StatusReply, Transport,
+    GuestProgram, MachineReply, OpenError, StatusError, StatusLimits, StatusReply, Transport,
 };
 use beadmux_bridge::tui;
 use beadmux_testutil::write_executable;
@@ -31,6 +31,10 @@ const PROJECT_TOOLS: [&str; 9] = [
 /// A reply of `bdm resources --json`.
 const RESOURCES: &str = include_str!("../fixtures/resources.json");
 
+/// A reply of `bdm capacity --json`. Its values are from a fixed time, but only
+/// the differences to its `sampled_at` count.
+const CAPACITY: &str = include_str!("../fixtures/capacity.json");
+
 /// A reply of `bdm beads --json`.
 const BEADS: &str = include_str!("../fixtures/beads.json");
 
@@ -45,6 +49,7 @@ impl Setup {
     fn new() -> Self {
         let world = World::new();
         fs::write(world.path("guest/resources.json"), RESOURCES).expect("write the file");
+        fs::write(world.path("guest/capacity.json"), CAPACITY).expect("write the file");
         fs::write(world.mkdir("alpha").join("ls.json"), "[]").expect("write the file");
         fs::write(world.mkdir("alpha").join("beads.json"), BEADS).expect("write the file");
         fs::write(
@@ -60,6 +65,7 @@ impl Setup {
              if [ \"$1\" = ls ]; then cat ls.json; exit; fi\n\
              if [ \"$1\" = beads ]; then [ -f beads.json ] || exit 2; cat beads.json; exit; fi\n\
              if [ \"$1\" = resources ]; then cat '{resources}'; exit; fi\n\
+             if [ \"$1\" = capacity ]; then cat '{capacity}'; exit; fi\n\
              echo \"guest bdm in $PWD\"\n\
              while read -r line; do case $line in\n\
              size) stty size ;;\n\
@@ -69,7 +75,8 @@ impl Setup {
              *) echo \"got <$line>\" ;;\n\
              esac; done",
             log = world.path("guest/log").display(),
-            resources = world.path("guest/resources.json").display()
+            resources = world.path("guest/resources.json").display(),
+            capacity = world.path("guest/capacity.json").display()
         ));
         fs::write(
             world.path("config.toml"),
@@ -391,6 +398,7 @@ async fn healthy_targets_work_next_to_unavailable_ones() {
             format!("{path}|ls --json"),
             format!("{path}|beads --json"),
             format!("/|resources --json -C {path}"),
+            format!("/|capacity --json --cached -C {path}"),
         ]
     });
     assert_eq!(
@@ -617,6 +625,46 @@ async fn the_resources_follow_the_machine_and_a_new_oom_kill_shows() {
     assert_eq!(bridge.end().await.code(), Some(0));
 }
 
+#[tokio::test]
+async fn the_limits_of_a_shared_account_show_one_time() {
+    let setup = Setup::new();
+    let world = &setup.world;
+    let config = world.path("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str(
+        "[targets.stopped]\ntransport = \"orb\"\nmachine = \"other\"\ndirectory = \"~/alpha\"\n\
+         [accounts.claude.home]\ntargets = [\"alpha\", \"beta\"]\n",
+    );
+    fs::write(&config, text).unwrap();
+    let mut bridge = setup.start();
+    bridge.pty.resize(60, 120);
+    bridge.select_beta().await;
+    bridge.pty.send("%");
+    bridge
+        .pty
+        .wait(|screen| {
+            let text = screen.contents();
+            text.contains("account home: orb vm, ssh vm")
+                && text.contains("ssh vm: 3 (2 claude, 1 starting)")
+                && text.contains("orb other: no values: the machine is stopped")
+                // The shared account has one line, and each other machine has its own.
+                && text.matches("41.3% used, 58.7% left").count() == 1
+                && text.matches("60% used, 40% left").count() == 2
+        })
+        .await;
+    // No key opens a target from here, and q goes back to the same row.
+    bridge.pty.send("\rtq");
+    bridge.overview("beta").await;
+    bridge.pty.send("\r");
+    bridge.pty.wait_text("guest bdm in").await;
+    bridge.pty.send("bye\n");
+    bridge.overview("beta").await;
+    bridge.pty.send("q");
+    assert_eq!(bridge.end().await.code(), Some(0));
+    let calls = fs::read_to_string(world.path("host/calls")).unwrap();
+    assert!(!calls.contains("run\n-m\nother\n"), "a stopped machine");
+}
+
 /// A defect in a check.
 struct Defect;
 
@@ -626,12 +674,12 @@ impl Transport for Defect {
         panic!("a defect in a check");
     }
 
-    async fn resources(
+    async fn machine(
         &self,
         _: &Machine,
         _: &[GuestDirectory],
         _: StatusLimits,
-    ) -> Result<Vec<u8>, StatusError> {
+    ) -> Result<MachineReply, StatusError> {
         std::future::pending().await
     }
 

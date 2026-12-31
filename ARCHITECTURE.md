@@ -10460,7 +10460,8 @@ limits and the open live checks.
         host                                   guest
  terminal ── bdm-bridge ──┬── orb run ──┬── bdm ls --json, then
                           │             │   bdm beads --json   (a check)
-                          └── ssh ──────┼── bdm resources --json (a check)
+                          └── ssh ──────┼── bdm resources --json, then
+                                        │   bdm capacity --json --cached (a check)
                                         ├── bdm ── tmux server (Enter)
                                         └── the login shell    (t)
 ```
@@ -10469,15 +10470,15 @@ limits and the open live checks.
   look for a workspace and does not read a repository. `bdm` and its crates
   know nothing about VMs. The interface is the command `bdm`, the
   fields `status`, `bead_id` and `review` of `bdm ls --json`, version 1 of
-  `bdm beads --json` (docs/guide.md) and version 1 of
-  `bdm resources --json` (8.32). A new status counts as `unknown`. A session with
+  `bdm beads --json` (docs/guide.md), version 1 of
+  `bdm resources --json` (8.32) and version 1 of `bdm capacity --json` (8.35). A new status counts as `unknown`. A session with
   `null` in `bead_id` and in `review` is a project session, and each other
   session is a worker, also without one of the fields. Two optional fields
   correct this rule: a session with a value in `review_branch` (the review of a
   branch) or in `checks_run` (a validation) also has no bead, but it is a
   worker.
 - **No project command on the host.** The trait `Transport` has only three
-  operations: `status`, `resources`, and `open` for `bdm` or a shell.
+  operations: `status`, `machine`, and `open` for `bdm` or a shell.
   `HostTools` starts only `orb` and `ssh`. There is no local fallback.
 - **The directory is data.** `guest.rs` has fixed scripts. The directory is an
   argument of `sh` in the guest, and only the guest expands `~/`. The script
@@ -10511,8 +10512,20 @@ limits and the open live checks.
   (transport and name). A `MachineRow` has its own check and its own 8 places,
   so it never delays a target. One connection runs `bdm resources` for each
   directory: the values of the machine come from one sample, and each target
-  has the disk of its directory. `Source<T>` and `CheckState<T>` are the check
+  has the disk of its directory. The same connection then runs `bdm capacity` one time,
+  after an `RS` byte as in a check of a target. `Source<T>` and `CheckState<T>` are the check
   and the state of one source, so a machine can get a second source.
+- **A shared limit shows one time.** Only `[accounts.<provider>.<name>]` of the
+  operator puts machines into one account: a reply has no account data, and equal
+  values prove nothing. A table names targets, because a target name is unique, and
+  the loader gives the account to all targets of the machine, because a login belongs
+  to a machine. `capacity::merge` selects one value for each window: the latest with a
+  known age. It never adds. An age is that of the reply plus the time since the reply,
+  so the clocks of the guests are not compared. A value that cannot be an earlier
+  value of the same window is a conflict on the screen.
+- **The host asks no provider.** `--cached` gives only the values that `bdm` stored in the
+  guest. A question to Codex can take 20 seconds, which is more than the limit of a
+  check, and it is an operation of the guest.
 - **New OOM kills are a difference.** `OomWatch` (`resources.rs`) compares only
   counters with the same scope and the same `counters_id`. Each other sample is
   a new base. The bridge shows no sum over machines, because they can share a
@@ -10528,7 +10541,8 @@ limits and the open live checks.
   variables and start in `/`. The options of `ssh` turn off each forwarding.
   The verification of the host key stays as the user configured it.
 - **Safe text.** A reason on the overview is a text of the bridge, never the
-  output of the guest.
+  output of the guest. The names of a limit and of an agent are the exception: they
+  are cut, and only printable ASCII characters of them show.
 
 The calls of `orb` come from the documentation of OrbStack and from other
 projects. No run on a Mac confirmed them.

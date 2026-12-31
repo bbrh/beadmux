@@ -5,7 +5,13 @@
 //! transport = "orb"
 //! machine = "bdd"
 //! directory = "~/src/beadmux"
+//!
+//! [accounts.claude.personal]
+//! targets = ["beadmux"]
 //! ```
+//!
+//! An account tells that the machines of its targets use one login of a
+//! provider. The names of the accounts are only for the screen.
 //!
 //! The values are data. The loader does not expand them, does not run them
 //! and does not look for the directory on the host.
@@ -42,6 +48,30 @@ pub enum ConfigError {
     },
     #[error("no targets in {}\nAdd a table for each project, for example:\n\n{EXAMPLE}", .0.display())]
     NoTargets(PathBuf),
+    #[error("bad configuration in {}: {source}", path.display())]
+    Account { path: PathBuf, source: AccountError },
+}
+
+/// A table `[accounts.<provider>.<name>]` that does not agree with the
+/// targets.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AccountError {
+    #[error("the {provider} account {account} has the target {target}, which is not in [targets]")]
+    UnknownTarget {
+        provider: Provider,
+        account: AccountName,
+        target: TargetName,
+    },
+    #[error(
+        "the machine {machine} is in the {provider} accounts {first} and {second}: a machine \
+         has one login of a provider"
+    )]
+    TwoAccounts {
+        provider: Provider,
+        machine: Machine,
+        first: AccountName,
+        second: AccountName,
+    },
 }
 
 /// A value that the configuration does not accept.
@@ -51,6 +81,10 @@ pub enum ValueError {
         "bad target name {0:?}: it must have text, no space at an end and no control characters"
     )]
     TargetName(String),
+    #[error(
+        "bad account name {0:?}: it must have text, no space at an end and no control characters"
+    )]
+    AccountName(String),
     #[error(
         "bad machine name {0:?}: use an OrbStack machine name or an SSH host alias, with only \
          ASCII letters, digits, `.`, `_` and `-`, and no `-` at the start"
@@ -107,6 +141,13 @@ checked_string!(
 );
 
 checked_string!(
+    /// The name that the operator gives to an account of a provider. It is not
+    /// from the login.
+    AccountName,
+    |name| !name.is_empty() && name.trim() == name && !name.contains(char::is_control)
+);
+
+checked_string!(
     /// An OrbStack machine name or an SSH host alias. It is never an option
     /// of the connection tool.
     MachineName,
@@ -145,6 +186,43 @@ impl fmt::Display for TransportKind {
     }
 }
 
+/// A provider of agents with usage limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    Claude,
+    Codex,
+}
+
+impl Provider {
+    pub const ALL: [Self; 2] = [Self::Claude, Self::Codex];
+
+    /// The name in the configuration and in the JSON of `bdm`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+}
+
+impl fmt::Display for Provider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(self.id())
+    }
+}
+
+/// The accounts of a machine. All its targets have the same ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Accounts(BTreeMap<Provider, AccountName>);
+
+impl Accounts {
+    /// `None`: the configuration does not tell the account.
+    pub fn get(&self, provider: Provider) -> Option<&AccountName> {
+        self.0.get(&provider)
+    }
+}
+
 /// A machine, as the configuration names it. The same VM behind two
 /// transports or two aliases is two machines.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -166,6 +244,7 @@ pub struct Target {
     pub transport: TransportKind,
     pub machine: MachineName,
     pub directory: GuestDirectory,
+    pub accounts: Accounts,
 }
 
 impl Target {
@@ -182,6 +261,14 @@ impl Target {
 struct RawConfig {
     #[serde(default)]
     targets: BTreeMap<TargetName, RawTarget>,
+    #[serde(default)]
+    accounts: BTreeMap<Provider, BTreeMap<AccountName, RawAccount>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAccount {
+    targets: Vec<TargetName>,
 }
 
 #[derive(Deserialize)]
@@ -219,7 +306,7 @@ pub fn load(path: &Path) -> Result<Vec<Target>, ConfigError> {
     if raw.targets.is_empty() {
         return Err(ConfigError::NoTargets(path.to_path_buf()));
     }
-    Ok(raw
+    let mut targets: Vec<_> = raw
         .targets
         .into_iter()
         .map(|(name, raw)| Target {
@@ -227,6 +314,47 @@ pub fn load(path: &Path) -> Result<Vec<Target>, ConfigError> {
             transport: raw.transport,
             machine: raw.machine,
             directory: raw.directory,
+            accounts: Accounts::default(),
         })
-        .collect())
+        .collect();
+    set_accounts(&mut targets, raw.accounts).map_err(|source| ConfigError::Account {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(targets)
+}
+
+/// Gives each account to all targets on the machines of its targets, because a
+/// login belongs to a machine.
+fn set_accounts(
+    targets: &mut [Target],
+    accounts: BTreeMap<Provider, BTreeMap<AccountName, RawAccount>>,
+) -> Result<(), AccountError> {
+    for (provider, accounts) in accounts {
+        for (account, raw) in accounts {
+            for name in raw.targets {
+                let Some(target) = targets.iter().find(|target| target.name == name) else {
+                    return Err(AccountError::UnknownTarget {
+                        provider,
+                        account,
+                        target: name,
+                    });
+                };
+                let machine = target.on_machine();
+                let is_same = |target: &&mut Target| target.on_machine() == machine;
+                for target in targets.iter_mut().filter(is_same) {
+                    let first = target.accounts.0.insert(provider, account.clone());
+                    if let Some(first) = first.filter(|first| *first != account) {
+                        return Err(AccountError::TwoAccounts {
+                            provider,
+                            machine,
+                            first,
+                            second: account,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }

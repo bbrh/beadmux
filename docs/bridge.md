@@ -2,7 +2,8 @@
 
 `bdm-bridge` shows the projects in your VMs on one screen, and the number of
 agents that wait in each project and the beads that are ready. It also shows the memory, CPU, swap and disk
-of each machine. Select a project to open the `bdm` in its VM. When you quit
+of each machine. The key `%` shows the usage limits of Claude Code and Codex, one time
+for each account. Select a project to open the `bdm` in its VM. When you quit
 that `bdm`, you are back at the list of projects.
 
 > The automated tests use substitutes for `orb` and `ssh`. No check with a
@@ -90,7 +91,7 @@ machine = "devbox"
 directory = "/srv/projects/docs"
 ```
 
-The three values are necessary, and no other key is permitted. Each target
+The three values of a target are necessary, and no other key is permitted. Each target
 has its own row, also when two targets have the same machine. The targets of
 one machine are together below a line for the machine. The machines are in the
 order of their first target name, and the targets of a machine are in the order
@@ -98,6 +99,33 @@ of their names.
 
 `directory` starts with `/` or `~/`. The guest expands `~/`, not the host.
 Other shell syntax, for example `$HOME`, is literal text.
+
+### The accounts of the providers
+
+Machines can use the same subscription of Claude Code or Codex. Then they also use
+the same limits. No guest tells this, so write it in the same file:
+
+```toml
+[accounts.claude.personal]      # the provider and your name for the account
+targets = ["beadmux", "api"]
+
+[accounts.codex.team]
+targets = ["api"]
+```
+
+- The provider is `claude` or `codex`. The name is only for the screen. Do not use an
+  email address or an id: the bridge does not need one and does not compare the name
+  with the login.
+- A login belongs to a machine. Thus a target stands for its machine, and all other
+  targets of that machine get the same account. One target for each machine is
+  sufficient.
+- A machine cannot be in two accounts of one provider, and each target must exist.
+  `bdm-bridge` stops at its start with a message for these errors.
+- The tables are optional. A machine without an account shows alone, because nobody
+  knows whether it shares its limits. `bdm-bridge` never makes a group from equal
+  values.
+- After a change of a login in a guest, correct the file and start `bdm-bridge`
+  again.
 
 ### A machine of bdm-machine
 
@@ -163,6 +191,7 @@ Start `bdm-bridge` in any directory.
 | `Enter` | Open the `bdm` of the target |
 | `t` | Open a login shell in the directory of the target |
 | `r` | Check all targets now |
+| `%` | Show [the usage limits](#the-usage-limits). There, `%` or `q` goes back, and `↑` `↓` move the text |
 | `q` or `Ctrl-c` | Quit. The agents continue to run |
 
 While `bdm` or the shell is open, all keys go to it. Quit `bdm` with `q`, or
@@ -321,6 +350,56 @@ not delay the agents.
 is empty without a current sample. The details show the time of day of the last
 sample and of the last new OOM kill.
 
+## The usage limits
+
+The key `%` shows how much of the limits of Claude Code and Codex is used, how much
+is left, when each window resets, and how many agent sessions work on each machine:
+
+```
+Claude Code
+  account personal: orb bdd, ssh devbox
+    5-hour window: 42.5% used, 57.5% left, resets Dec 31 16:40
+    7-day window: STALE, seen Dec 31 11:02, 63% used, 37% left, resets Jan 3 09:12
+```
+
+**The source.** The check of a machine runs `bdm capacity --json --cached` after
+`bdm resources`, in the same connection and with the same limits. It runs one time
+for a machine, also with two projects or more. [capacity.md](capacity.md) explains the
+values. The logins and the providers stay in the guests: the host has no login, starts
+no agent program, and gets only percentages, times, names of limits, codes and counts.
+
+**New values.** The command only reads what `bdm` stored in the guest. It asks no
+provider. The sessions of Claude Code store new values while they work. Codex
+gives new values only when something in the guest asks it: open `bdm` in one machine of
+the account and press `%`, or run `bdm capacity` there. Without this, the values of
+Codex get `STALE`.
+
+**One value for one account.** For each window, `bdm-bridge` shows the latest value
+with a known time, from one machine of the account. It never makes a sum or an average.
+Different accounts of one provider stay apart. A machine that is stopped now can still
+have the latest value from an earlier check. `bdm-bridge` compares ages and not
+clock times, so a wrong clock in a guest does not change the selection.
+
+| Text | Meaning |
+| --- | --- |
+| no word before the numbers | The value is at most 15 minutes old. |
+| `STALE, seen …` | The value is older. The use can be higher now. |
+| `AGE NOT KNOWN` | The value has no time. It shows only when no machine of the account has a value with a time. |
+| `RESET …` | The window reset after the latest value. The use since then is not known. |
+| `MISSING` | The provider did not give this window. |
+| `LIMIT REACHED` | Nothing is left. The title of the list shows the number of such accounts as `at limit`. A statement of the provider that is older than 15 minutes is not in this number. |
+| `SAMPLES DIFFER` | Two machines of the account have values that do not agree: the reset times differ by more than 5 minutes, or an older value shows more use. Compare the logins in the guests with `[accounts]`. A provider that resets a limit early is also a cause. The line above still has the latest value. |
+| `account not known` | The machine is in no account of the configuration. |
+| `no values: …`, `no new values: …` | The reason of one machine, for example `update bdm in the guest`, `the machine is stopped` or `the agent is not logged in`. The other machines and the list of the projects do not change. |
+
+A value also gets `STALE` or `RESET` without a new check. The times are in the time zone
+of the host.
+
+**The agent sessions** are the count of `bdm slots` for all projects of the machine.
+Project sessions do not count. There is no sum over machines, because the same VM can be
+in the configuration two times. The count needs a beads workspace: `bdm-bridge` uses the
+first directory of the targets that exists.
+
 ## Troubleshooting
 
 | Message | Action |
@@ -340,6 +419,8 @@ sample and of the last new OOM kill.
 | `the bdm of the machine has no command bdm resources` | Update `bdm` in the guest. |
 | `bead counts not available: update bdm in the guest` | The `bdm` of the guest has no command `bdm beads`. Update it. The agents are correct. |
 | `bead counts not available: …` | Press `t` and run `time bdm beads --json` in the guest. |
+| `no values: update bdm in the guest` below `%` | The `bdm` of the guest has no command `bdm capacity`. Update it. All other values are correct. |
+| `the machine … is in the … accounts … and …` | Two tables of `[accounts]` have targets of this machine. Remove one. |
 | `bdm ls --json had exit code …` | Press `t` and run `bdm ls --json` in the guest to see its message. |
 | `the reply is not the JSON …` | Update `bdm` in the guest. For SSH, a `~/.zshenv` or `~/.bashrc` that prints text is also a cause. |
 | `no reply in the time limit` | Press `t` and run `time bdm ls --json` in the guest. |
@@ -358,7 +439,9 @@ sample and of the last new OOM kill.
   until a check is at its time limit. They can then be `slow` without a fault of
   their own.
 - The same VM with two transports or two SSH aliases is two machines, with two
-  queries.
+  queries. Put both in the same `[accounts]`.
+- The usage limits are absent when `bdm resources` fails, because it runs before them.
+- The dates of the resets use the clock of the guest.
 - An SSH alias that connects to a different computer each time gives samples of
   different machines. New OOM kills are then not found.
 - A directory on a file system that hangs, for example a lost network mount,
@@ -402,6 +485,10 @@ for `ssh` runs the command in a temporary directory with a substitute for
   delay the others, and a failure keeps the last counts. `slow` and
   `unresponsive` at 29, 30, 59 and 60 seconds, also after a guest, with a clock
   of the test. Two frames of steady targets are equal.
+- The usage limits: two machines with one account, two accounts of one provider, two
+  projects on one machine, a different clock, old, undated, reset and conflicting
+  values, an older guest, a stopped machine and a failed connection. The other values
+  stay after a failure. No key opens a target from the view.
 - The bead counts: one connection for both commands, an older guest, a bad reply, a
   failure, a time limit and a size limit next to good agents, a project without
   beads, old counts and narrow screens.
@@ -506,5 +593,10 @@ The connection and the terminal:
 | 27 | With the overview open, turn off the network of the Mac for 90 seconds, then on. | The rows of `ssh` and its machine show `slow` after 15 to 30 seconds, then `unresponsive` with `last:` and gray counts. The title counts the target. After the next good check, the row is as before. | not run |
 | 28 | Open `orb` for more than one minute, then quit `bdm`. | The rows show `last:` for a moment, and no healthy target shows `slow` or `unresponsive`. | not run |
 | 29 | On `orb`, press `t` and run `bdm beads`. Compare it with the row. Create a bead with `bd create`, leave the shell and wait for the next check. Then use a guest with an older `bdm`. | `BEADS` has the values of the command, and then one more `○`. For the older guest, `BEADS` is empty, the agents show, and the details tell `update bdm in the guest`. | not run |
+| 30 | Log in to `claude` with one subscription in both guests. Add `[accounts.claude.test]` with `targets = ["orb", "ssh"]` to the file, and start `bdm-bridge` again. Work in a Claude Code session on `orb`, then press `%`. | One account `test` with both machines, and each window one time. The values are those of `bdm capacity --cached` on `orb`. | not run |
+| 31 | Then work in a session on `ssh`, and wait for the next check. | The values are now those of `ssh`. The percentages are not added. | not run |
+| 32 | Log in to `codex` in one guest and run `bdm capacity` there. Leave the other guest without a login. | The values of the first guest, and `the agent is not logged in` or `no agent gave its limits yet` for the other. The Mac has no `~/.claude` and no `~/.codex` from this. | not run |
+| 33 | Log in to a different Claude subscription on `ssh`, and work in a session there. | `SAMPLES DIFFER` with both values. After two different accounts in the file and a new start, each machine has its own values. | not run |
+| 34 | Run `orb stop bridgetest`, wait one minute and press `%`. Run `orb list`. | `no new values: the machine is stopped`, and the old values get `STALE` after 15 minutes. The machine stays stopped. | not run |
 
 After the checks, run `orb delete bridgetest` and remove `~/bridgetest.toml`.

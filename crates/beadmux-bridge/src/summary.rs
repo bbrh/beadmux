@@ -40,6 +40,8 @@ pub enum InvalidReply {
     Resources,
     #[error("the reply is not the JSON of `bdm beads --json` that this bdm-bridge knows")]
     Beads,
+    #[error("the reply is not the JSON of `bdm capacity --json` that this bdm-bridge knows")]
+    Capacity,
 }
 
 /// The version of the JSON of `bdm beads --json` that the bridge knows.

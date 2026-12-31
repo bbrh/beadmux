@@ -1,11 +1,12 @@
 //! The screen for real states of an overview with a fake transport.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{NaiveTime, TimeDelta};
+use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use insta::assert_snapshot;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -13,8 +14,10 @@ use tokio::time::{Instant, advance, sleep, timeout};
 
 use super::*;
 use crate::clock::Clock;
-use crate::config::{GuestDirectory, Machine, Target, TransportKind};
-use crate::transport::{GuestProgram, OpenError, StatusLimits, StatusReply, Transport};
+use crate::config::{Accounts, GuestDirectory, Machine, Target, TransportKind};
+use crate::transport::{
+    GuestProgram, MachineReply, OpenError, StatusLimits, StatusReply, Transport,
+};
 
 const RESOURCES: &str = include_str!("../../../tests/fixtures/resources.json");
 
@@ -68,14 +71,16 @@ impl Transport for Fake {
         Ok(StatusReply { agents, beads })
     }
 
-    async fn resources(
+    async fn machine(
         &self,
         machine: &Machine,
         directories: &[GuestDirectory],
         limits: StatusLimits,
-    ) -> Result<Vec<u8>, StatusError> {
+    ) -> Result<MachineReply, StatusError> {
+        let capacity = self.capacity(machine);
         let sample = match machine.name.as_str() {
             "bdd" => RESOURCES.to_owned(),
+            name if name.starts_with("cap-") => RESOURCES.to_owned(),
             "fading" => {
                 self.first_only(machine.to_string(), limits).await?;
                 RESOURCES.to_owned()
@@ -97,11 +102,120 @@ impl Transport for Fake {
             }
             _ => std::future::pending().await,
         };
-        Ok(sample.repeat(directories.len()).into_bytes())
+        Ok(MachineReply {
+            resources: sample.repeat(directories.len()).into_bytes(),
+            capacity,
+        })
     }
 
     async fn open(&self, _: &Target, _: GuestProgram) -> Result<(), OpenError> {
         unreachable!("a view opens nothing")
+    }
+}
+
+/// A window with its age and the time until its reset, in minutes.
+fn window(kind: &str, state: &str, used: f64, age: i64, resets_in: i64) -> serde_json::Value {
+    let now = sampled_at();
+    let is_undated = state == "undated";
+    serde_json::json!({
+        "kind": kind, "state": state, "duration_minutes": null,
+        "used_percent": (state != "reset").then_some(used),
+        "resets_at": now + TimeDelta::minutes(resets_in),
+        "observed_at": (!is_undated).then(|| now - TimeDelta::minutes(age)),
+        "age_seconds": (!is_undated).then_some(age * 60),
+    })
+}
+
+/// The time of the first reply on the clock of the test.
+fn sampled_at() -> DateTime<Utc> {
+    "2026-12-31T14:32:05Z".parse().expect("a time")
+}
+
+impl Fake {
+    /// The usage limits of a machine. A name without a rule is an older guest.
+    fn capacity(&self, machine: &Machine) -> Result<Vec<u8>, StatusError> {
+        let claude = |age: i64, windows: &[serde_json::Value]| {
+            serde_json::json!({
+                "provider": "claude", "problem": null, "unavailable": [],
+                "sample": {
+                    "observed_at": sampled_at() - TimeDelta::minutes(age),
+                    "age_seconds": age * 60, "ordinary_usage_allowed": null,
+                    "limits": [{
+                        "id": "account", "name": "account", "reported_reached": false,
+                        "exhausted": false, "windows": windows,
+                    }],
+                },
+            })
+        };
+        let no_codex = serde_json::json!({
+            "provider": "codex", "problem": {"code": "not_logged_in", "reason": "secret"},
+            "sample": null, "unavailable": [],
+        });
+        let codex = serde_json::json!({
+            "provider": "codex", "problem": {"code": "timed_out", "reason": "secret"},
+            "sample": {
+                "observed_at": sampled_at() - TimeDelta::minutes(3), "age_seconds": 180,
+                "ordinary_usage_allowed": true,
+                "limits": [
+                    {
+                        "id": "codex", "name": "codex", "reported_reached": false,
+                        "exhausted": true,
+                        "windows": [window("seven_day", "current", 100.0, 3, 4000)],
+                    },
+                    {
+                        "id": "small", "name": "Small\u{1b}[31m\u{202e} model",
+                        "reported_reached": true, "exhausted": true,
+                        "windows": [],
+                    },
+                ],
+            },
+            "unavailable": [],
+        });
+        let five = |state, used, age, reset| window("five_hour", state, used, age, reset);
+        let seven = |state, used, age, reset| window("seven_day", state, used, age, reset);
+        let (claude, codex) = match machine.name.as_str() {
+            // Two machines with one account: each has the latest value of a
+            // window.
+            "cap-a" => {
+                let windows = [
+                    five("current", 42.5, 1, 128),
+                    seven("stale", 60.0, 300, 4000),
+                ];
+                (claude(1, &windows), codex)
+            }
+            "cap-b" => {
+                let windows = [
+                    five("current", 31.0, 14, 128),
+                    seven("current", 63.0, 14, 4000),
+                ];
+                (claude(14, &windows), no_codex)
+            }
+            "cap-other" => {
+                let windows = [
+                    five("reset", 0.0, 400, -100),
+                    seven("stale", 12.0, 400, 9000),
+                ];
+                (claude(400, &windows), no_codex)
+            }
+            // Two machines that the operator put into one account by mistake.
+            "cap-x" => (claude(2, &[five("current", 20.0, 2, 200)]), no_codex),
+            "cap-y" => (claude(4, &[five("current", 70.0, 4, 45)]), no_codex),
+            "cap-new" => (claude(0, &[five("undated", 5.0, 0, 200)]), no_codex),
+            _ => {
+                return Err(StatusError::CommandFailed {
+                    code: Some(2),
+                    reason: "`bdm capacity --json` had exit code 2".to_owned(),
+                });
+            }
+        };
+        let workers = serde_json::json!({
+            "used": 3, "starting": 1, "by_agent": {"claude": 1, "x\u{1b}[2J": 1},
+        });
+        let json = serde_json::json!({
+            "version": 1, "sampled_at": sampled_at(), "providers": [claude, codex],
+            "workers": {"project": workers, "machine": workers}, "unavailable": [],
+        });
+        Ok(json.to_string().into_bytes())
     }
 }
 
@@ -163,7 +277,11 @@ impl Fake {
 fn test_clock() -> Clock {
     let start = Instant::now();
     let time = NaiveTime::from_hms_opt(14, 32, 5).expect("a time");
-    Box::new(move || time + TimeDelta::from_std(start.elapsed()).expect("a short time"))
+    let now = move || time + TimeDelta::from_std(start.elapsed()).expect("a short time");
+    Clock {
+        time_of_day: Box::new(now),
+        local: |time| time.naive_utc(),
+    }
 }
 
 /// An overview of `(name, machine, directory)` after the first replies.
@@ -179,6 +297,7 @@ async fn overview(targets: &[(&str, &str, &str)]) -> Overview {
             },
             machine: (*machine).to_owned().try_into().expect("a good value"),
             directory: (*directory).to_owned().try_into().expect("a good value"),
+            accounts: Accounts::default(),
         })
         .collect();
     let mut overview = Overview::new(targets, Arc::new(Fake::default()), test_clock());
@@ -209,7 +328,7 @@ fn screen(
 fn select(selected: usize) -> Selector {
     Selector {
         selected,
-        failure: None,
+        ..Selector::default()
     }
 }
 
@@ -254,6 +373,7 @@ async fn shows_each_state() {
         failure: Some(
             "api: cannot connect: ssh could not connect or lost the connection".to_owned(),
         ),
+        ..Selector::default()
     };
     assert_snapshot!("after_a_failed_open", text(&overview, &selector, (100, 20)));
 }
@@ -366,6 +486,7 @@ async fn each_size_has_a_screen() {
     let failed = Selector {
         selected: 4,
         failure: Some("mobile: cannot connect: ssh could not connect ".repeat(9)),
+        ..Selector::default()
     };
     for width in (1..40).chain([60, 79, 80, 81, 100, 200]) {
         for height in 1..30 {
@@ -610,4 +731,89 @@ async fn absent_bead_counts_never_look_like_zero_beads() {
     // The agents of an older guest are as before.
     let text = text(&overview, &select(2), size);
     assert!(row_of(&text, "older").contains("◧1 □2 ?1"), "{text}");
+}
+
+/// Loads `config` and runs the first checks.
+async fn configured(config: &str) -> Overview {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, config).expect("write the file");
+    let targets = crate::config::load(&path).expect("a good configuration");
+    let mut overview = Overview::new(targets, Arc::new(Fake::default()), test_clock());
+    settle(&mut overview).await;
+    overview
+}
+
+/// Two projects on `cap-a`, which shares its Claude account with `cap-b`.
+const ACCOUNTS: &str = r#"
+targets.api = { transport = "orb", machine = "cap-a", directory = "/empty/api" }
+targets.docs = { transport = "orb", machine = "cap-a", directory = "/empty/docs" }
+targets.web = { transport = "ssh", machine = "cap-b", directory = "/empty/web" }
+targets.job = { transport = "orb", machine = "cap-other", directory = "/empty/job" }
+targets.mix = { transport = "orb", machine = "cap-x", directory = "/empty/mix" }
+targets.mix2 = { transport = "orb", machine = "cap-y", directory = "/empty/mix" }
+targets.new = { transport = "orb", machine = "cap-new", directory = "/empty/new" }
+targets.older = { transport = "orb", machine = "bdd", directory = "/empty/older" }
+targets.off = { transport = "orb", machine = "old-machine", directory = "/stopped/x" }
+targets.lost = { transport = "orb", machine = "hung", directory = "/offline/x" }
+
+[accounts.claude]
+home.targets = ["docs", "web", "off"]
+work.targets = ["job"]
+mixed.targets = ["mix", "mix2"]
+"#;
+
+fn limits_view() -> Selector {
+    Selector {
+        capacity: Some(Cell::default()),
+        ..Selector::default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_limits_show_one_time_for_each_account() {
+    let mut overview = configured(ACCOUNTS).await;
+    let size = (110, 75);
+    let first = text(&overview, &limits_view(), size);
+    assert_snapshot!("limits_110", first);
+    assert_eq!(first.matches("42.5% used").count(), 1, "{first}");
+    // The other values of the shared account and texts of the guest.
+    for hidden in ["31% used", "60% used", "secret", "\u{1b}", "\u{202e}"] {
+        assert!(!first.contains(hidden), "{hidden:?}\n{first}");
+    }
+    // The usual screen counts the account with a reached limit.
+    let list = text(&overview, &select(0), (110, 30));
+    assert!(list.contains("1 at limit"), "{list}");
+
+    // Nothing moves without a new value.
+    advance(Duration::from_secs(20)).await;
+    assert_eq!(text(&overview, &limits_view(), size), first);
+
+    // Without a reply, the values get old and then reset.
+    overview.suspend();
+    advance(Duration::from_secs(16 * 60)).await;
+    let old = text(&overview, &limits_view(), size);
+    let wanted = "5-hour window: STALE, seen Dec 31 14:31, 42.5% used, 57.5% left";
+    assert!(old.contains(wanted), "{old}");
+    advance(Duration::from_secs(120 * 60)).await;
+    let reset = text(&overview, &limits_view(), size);
+    let wanted = "5-hour window: RESET Dec 31 16:40, the use since then is not known";
+    assert!(reset.contains(wanted), "{reset}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_limits_fit_each_size_and_scroll_to_the_end() {
+    let overview = configured(ACCOUNTS).await;
+    assert_snapshot!("limits_40", text(&overview, &limits_view(), (40, 20)));
+    for (width, height) in [MIN_SIZE, (40, 20), (80, 24), (200, 200)] {
+        let selector = limits_view();
+        let first = text(&overview, &selector, (width, height));
+        assert!(first.contains("Claude Code"), "{first}");
+        assert!(first.contains("%/q back"), "{first}");
+        selector.capacity.as_ref().unwrap().set(usize::MAX);
+        let last = text(&overview, &selector, (width, height));
+        assert!(last.contains("press %."), "{last}");
+        // The draw corrected the number, so the next key moves the text.
+        assert!(selector.capacity.as_ref().unwrap().get() < 300);
+    }
 }

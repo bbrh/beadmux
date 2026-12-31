@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use beadmux_bridge::config::{ConfigError, Target, TransportKind, load};
+use beadmux_bridge::config::{AccountName, ConfigError, Provider, Target, TransportKind, load};
 
 const PARENT_EXAMPLE: &str = r#"
 [targets.beadmux]
@@ -174,5 +174,60 @@ fn keeps_the_directory_literal() {
     ] {
         let targets = load_text(&target("devbox", directory)).unwrap();
         assert_eq!(targets[0].directory.as_str(), directory);
+    }
+}
+
+/// Two targets on the machine `one` and one on `two`.
+const MACHINES: &str = r#"
+targets.a = { transport = "orb", machine = "one", directory = "/a" }
+targets.b = { transport = "orb", machine = "one", directory = "/b" }
+targets.c = { transport = "ssh", machine = "two", directory = "/c" }
+"#;
+
+#[test]
+fn an_account_is_for_all_targets_of_its_machines() {
+    let targets = load_text(&format!(
+        "{MACHINES}\n[accounts.claude.home]\ntargets = [\"a\", \"c\"]\n\
+         [accounts.codex.home]\ntargets = [\"b\", \"a\"]\n"
+    ))
+    .unwrap();
+    let accounts = |provider| -> Vec<_> {
+        let names = targets.iter().map(|target| target.accounts.get(provider));
+        names.map(|name| name.map(AccountName::as_str)).collect()
+    };
+    let home = Some("home");
+    assert_eq!(accounts(Provider::Claude), [home, home, home]);
+    assert_eq!(accounts(Provider::Codex), [home, home, None]);
+}
+
+#[test]
+fn rejects_an_account_that_does_not_agree_with_the_targets() {
+    for (accounts, message) in [
+        (
+            "[accounts.claude.x]\ntargets = [\"absent\"]",
+            "the claude account x has the target absent, which is not in [targets]",
+        ),
+        (
+            "[accounts.codex]\nx.targets = [\"a\"]\ny.targets = [\"b\"]",
+            "the machine orb one is in the codex accounts x and y",
+        ),
+    ] {
+        let err = load_text(&format!("{MACHINES}{accounts}")).unwrap_err();
+        assert!(matches!(err, ConfigError::Account { .. }));
+        assert!(err.to_string().contains(message), "{err}");
+    }
+    for (accounts, message) in [
+        (
+            "[accounts.other.x]\ntargets = []",
+            "unknown variant `other`",
+        ),
+        (
+            "[accounts.claude.x]\nemail = \"x\"",
+            "unknown field `email`",
+        ),
+        ("[accounts.claude.\" x\"]\ntargets = []", "bad account name"),
+    ] {
+        let err = parse_error(&format!("{MACHINES}{accounts}"));
+        assert!(err.contains(message), "{err}");
     }
 }

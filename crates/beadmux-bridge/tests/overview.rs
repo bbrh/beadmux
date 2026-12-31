@@ -6,19 +6,20 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use beadmux_bridge::clock;
-use beadmux_bridge::config::{GuestDirectory, Machine, Target, TransportKind};
+use beadmux_bridge::config::{Accounts, GuestDirectory, Machine, Provider, Target, TransportKind};
 use beadmux_bridge::overview::{
     CHECK_INTERVAL, CheckError, CheckState, Condition, MAX_CHECKS, Overview, TargetState,
 };
 use beadmux_bridge::resources::Resources;
 use beadmux_bridge::summary::{Agents, InvalidReply};
 use beadmux_bridge::transport::{
-    GuestProgram, OpenError, StatusError, StatusLimits, StatusReply, Transport,
+    GuestProgram, MachineReply, OpenError, StatusError, StatusLimits, StatusReply, Transport,
 };
 use tokio::time::{Instant, sleep, timeout};
 
 const LS: &str = include_str!("fixtures/ls.json");
 const BEADS: &str = include_str!("fixtures/beads.json");
+const CAPACITY: &str = include_str!("fixtures/capacity.json");
 const RESOURCES: &str = include_str!("fixtures/resources.json");
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -36,6 +37,8 @@ struct Log {
     replies: HashMap<String, VecDeque<(Duration, Reply)>>,
     /// The replies for the bead counts. Without one, the reply is good.
     beads: HashMap<String, VecDeque<Reply>>,
+    /// The same for the usage limits of a machine.
+    capacity: HashMap<String, VecDeque<Reply>>,
     started: Vec<String>,
     active: usize,
     max_active: usize,
@@ -95,18 +98,25 @@ impl Transport for Fake {
         Ok(StatusReply { agents, beads })
     }
 
-    async fn resources(
+    async fn machine(
         &self,
         machine: &Machine,
         directories: &[GuestDirectory],
         limits: StatusLimits,
-    ) -> Reply {
+    ) -> Result<MachineReply, StatusError> {
         if machine.name.as_str() == "vm" {
             return std::future::pending().await;
         }
         let directories = directories.iter().map(ToString::to_string).collect();
         self.log().directories.push(directories);
-        self.request(machine.to_string(), limits).await
+        let resources = self.request(machine.to_string(), limits).await?;
+        let mut log = self.log();
+        let replies = log.capacity.get_mut(&machine.to_string());
+        let capacity = replies.and_then(VecDeque::pop_front);
+        Ok(MachineReply {
+            resources,
+            capacity: capacity.unwrap_or_else(|| Ok(CAPACITY.into())),
+        })
     }
 
     async fn open(&self, _: &Target, _: GuestProgram) -> Result<(), OpenError> {
@@ -157,6 +167,7 @@ fn open_on(targets: &[(&str, TransportKind, &str, &str)]) -> (Arc<Fake>, Overvie
             transport: *transport,
             machine: (*machine).to_owned().try_into().expect("a good value"),
             directory: (*directory).to_owned().try_into().expect("a good value"),
+            accounts: Accounts::default(),
         })
         .collect();
     let fake = Arc::new(Fake::default());
@@ -735,5 +746,60 @@ async fn the_time_starts_again_after_a_guest() {
             29 => assert!(good.is_current),
             _ => {}
         }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_limits_fail_without_the_resources_and_the_agents() {
+    let failed = |code| {
+        Err(StatusError::CommandFailed {
+            code: Some(code),
+            reason: "failed".to_owned(),
+        })
+    };
+    let older: CheckError = CheckError::NoCapacity;
+    for (reply, error) in [
+        // An older guest.
+        (failed(2), Some(older)),
+        (failed(1), None),
+        (
+            Err(StatusError::TimedOut),
+            Some(StatusError::TimedOut.into()),
+        ),
+        (Ok(b"{}".to_vec()), Some(InvalidReply::Capacity.into())),
+    ] {
+        let (fake, mut overview) = open_on(&[
+            ("a", TransportKind::Orb, "one", "/a"),
+            ("b", TransportKind::Orb, "one", "/b"),
+        ]);
+        for _ in 0..2 {
+            fake.reply("a", SECOND, waiting(1));
+            fake.reply("orb one", SECOND, sample(&[1, 2], 2));
+        }
+        fake.log()
+            .capacity
+            .insert("orb one".to_owned(), [Ok(CAPACITY.into()), reply].into());
+        run(&mut overview, 2 * SECOND).await;
+        // One query for two projects.
+        assert_eq!(fake.started("orb one"), 1);
+        assert!(matches!(
+            overview.machines()[0].capacity(),
+            CheckState::Current(_)
+        ));
+        run(&mut overview, CHECK_INTERVAL).await;
+        let CheckState::Failed {
+            error: found,
+            last_good: Some(_),
+        } = overview.machines()[0].capacity()
+        else {
+            panic!("the check failed and keeps the last values");
+        };
+        assert!(error.is_none_or(|error| *found == error), "{found:?}");
+        assert!(resources(&overview, 0).is_some());
+        assert_eq!(current(&overview, 0), Some(1));
+        // The last values still give the limits of the account.
+        let accounts = overview.accounts(Provider::Claude);
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(overview.limits(&accounts[0]).limits.len(), 1);
     }
 }
