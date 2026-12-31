@@ -2,7 +2,7 @@
 source: crates/beadmux/src/tui/app/queue_tests.rs
 expression: draw(&app)
 ---
-"╭ beads · demo · 7 open · 2 agents ────────╮"
+"╭ Queue · 1 bead · 1 waits for approval ───╮"
 "│ ╭ Approve bdtest-k2m.1 ────────────────╮ │"
 "│ │ › Promote  ● none  ○ main            │ │"
 "│ │            main (merge)              │ │"

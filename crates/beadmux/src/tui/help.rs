@@ -255,6 +255,8 @@ fn usable(app: &App, when: When) -> bool {
         When::Activity => app.activity_selected(),
         When::ActivityRow => app.activity_selected() && !app.activity.focus,
         When::ActivityFocus => app.activity.focus,
+        When::QueueRow => app.queue_selected() && !app.queue.focus,
+        When::QueueFocus => app.queue.focus,
         When::DeploymentsRow => app.deployments_selected() && !app.deployments.focus,
         When::DeploymentsFocus => app.deployments.focus,
         When::Paths => session.is_some_and(|s| s.session.paths.is_some()),
@@ -412,7 +414,7 @@ mod tests {
             Some(theme::FAINT)
         );
         assert_eq!(build(&app, "stop agent").matches, Some(1));
-        assert_eq!(build(&app, "x").matches, Some(2), "Agents and Queue window");
+        assert_eq!(build(&app, "x").matches, Some(2), "Agents and Queue");
         assert_eq!(build(&app, "  ").matches, None, "spaces are no query");
         let none = build(&app, "zzz");
         assert_eq!((none.matches, none.first_match), (Some(0), None));
@@ -526,6 +528,7 @@ mod tests {
     fn activity_gives_the_last_pane_key_its_color() {
         let color = |app: &App| key_color(app, "", "Go back to the last agent");
         let mut app = loaded(110, 30);
+        press(&mut app, 'k');
         press(&mut app, 'k');
         assert!(app.activity_selected());
         press(&mut app, 'j');

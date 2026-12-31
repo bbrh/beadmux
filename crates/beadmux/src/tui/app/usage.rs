@@ -325,6 +325,15 @@ impl App {
         }
     }
 
+    /// As [`App::open_activity`], for the Queue panel.
+    pub(super) fn focus_queue(&mut self, click: Option<u16>) {
+        let had_focus = self.queue.focus;
+        self.highlight_queue(click);
+        if self.queue.focus && !had_focus {
+            self.used(Feature::QueueList);
+        }
+    }
+
     /// The answer `msg` to the command `request` of the Delegate window. The
     /// window can be closed.
     pub(super) fn used_delegate(&mut self, request: u64, msg: &DelegateMsg) {

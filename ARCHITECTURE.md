@@ -250,7 +250,7 @@ beadmux/
 │           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
 │           ├── recommend.rs    # the checks of the candidates and the text of a recommendation (8.37); the fields of the start window are in tui/app/task.rs
 │           ├── delegate.rs     # the delegated runs for the CLI and the TUI (8.21); the commands are in cli/delegate.rs, the Delegate window in tui/app/delegate.rs, tui/view/delegate.rs and tui/exec/delegate.rs
-│           ├── queue_ops.rs    # the changes of the queue for `bdm queue` and the queue window (8.30)
+│           ├── queue_ops.rs    # the changes of the queue for `bdm queue` and the Queue panel (8.30)
 │           ├── queue_starter.rs # the start of the queue entries while the TUI is open (8.30)
 │           ├── usage.rs        # the usage recorder of a process of the operator (8.34)
 │           └── tui/
@@ -265,7 +265,7 @@ beadmux/
 │               ├── diff.rs     # the lines of the diff view (8.19); the state is in app/diff.rs, the drawing in view/diff.rs
 │               ├── activity.rs # the Activity panel and its loads (9.15). The keys are in app/activity.rs
 │               ├── decisions.rs # the decision inbox: rows and text (8.22); the keys are in app/decisions.rs, the drawing in view/decisions.rs
-│               ├── queue.rs    # the queue window: the state, the changes and the text (8.30); the keys are in app/queue.rs, the drawing in view/queue.rs
+│               ├── queue.rs    # the Queue row and panel: the state, the changes and the text (8.30); the keys are in app/queue.rs, the drawing in view/queue.rs
 │               ├── history/    # the browser of the conversation history (8.23): mod.rs (state and keys), view.rs, jobs.rs. The hooks of App are in app/history.rs
 │               ├── deployments.rs # the Deployments row, the panel and its loads (9.16). The keys are in app/deployments.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
@@ -4105,7 +4105,7 @@ loads until `R` or the next pull request of `u`.
 
 **The section.** The section is below the last row of the project
 section and above the rule. The last row is `▲ Deployments` (9.16) when
-the project section shows it, else `◷ Activity` (9.15).
+the project section shows it, else `≡ Queue` (8.30).
 
 ```
 ▾ Pull requests · mine · 3 open
@@ -7406,7 +7406,7 @@ of each change.
 
 **The stage.** The operator confirms the promotion stage on the terminal at the
 add or at the approval, with the question of `bdm start` (`with_promotion`), or in
-the form of the queue window.
+the form of the Queue panel.
 `QueueStore::add` ignores a stage of an agent. Without a confirmation, the entry
 has the stage `none`, and the command gives a warning. This applies to an agent,
 to a command without a terminal, to the answer no, and to a promotion that `bdm`
@@ -7425,15 +7425,48 @@ approval: to change its stage or its agent, remove it and add it again.
 `bdm queue approve` takes several beads, with one question for each. An entry that it
 cannot approve does not stop the others.
 
-**The window.** `Q` opens `Overlay::Queue` with a `QueueWindow`. `App::queue` is
-the `QueueState`, also while the window is closed.
+**The panel.** The project section has the row `≡ Queue` below `◷ Activity`
+(9.7) at all times, also with an empty queue. The row shows the number of beads
+and the number that wait for the approval, and `paused` or `error`. A narrow
+tree panel gets the numbers without their words. On the row, `App::selected_id`
+is `None`, and the right panel shows the queue, without view tabs. The title has
+the numbers. The panel shows the pause, the agent slots, the entries, and in its
+last line the bead that `+` adds.
 
+- `App::queue` is the `QueueState`: the record, the count of the slots, the focus
+  and the selected entry (`Cursor`). `tui/queue.rs` has the state and the text,
+  `app/queue.rs` the keys, and `view/queue.rs` the drawing. `PanelRows` gives the
+  places of the entries to the view and to a click.
+- The focus starts and ends as in the Activity panel (9.15): `Enter` on the row
+  or a click in the panel starts it, and a click on an entry also selects the
+  entry. `Esc`, the exit key, a change of the selection, and `Tab` in a one-panel
+  layout end it. `Alt-Tab` goes to the panel (9.12). During the focus, the wheel
+  and `PgUp` `PgDn` move the selected entry by 3 entries. Without the focus, the
+  tree has the keys, the wheel over the panel does nothing, and the panel shows
+  no selected entry.
+- `Q` selects the row and starts the focus from each row. When the bead of the
+  row is in the queue, `Q` selects its entry. `QueueState::back` keeps the row
+  before `Q`, and in a one-panel layout the panel. `Esc`, `Q` and the exit key go
+  back to this place. Another change of the selection removes it. After `Enter`
+  or a click, there is no such place, and the end of the focus keeps the row
+  `≡ Queue`.
+- The row has no bead. `App::sync_queue` keeps the id of the bead that the tree
+  selected last (`QueueState::bead`). `App::queue_bead` finds the bead in the
+  current tree. `+` adds the picked beads, else this bead. When the tree does not
+  have the bead, `+` shows a message.
+- The selected entry shows its texts in full. The other entries have two lines
+  each. The second line starts with the reason why the entry waits, because a
+  narrow panel cuts the line.
+- The form of `+` and `a` (`Overlay::QueueForm`) and the question of `x`
+  (`Overlay::QueueRemove`) are dialogs over the panel. The focus stays during a
+  dialog. The question goes away when its entry leaves the queue.
 - The task `queue_records` of the executor reads the record each second and
   sends `Event::Record` when it changed. Thus a change of another process shows
-  without a restart. When `bdm` cannot read the record, the window keeps the last
+  without a restart. When `bdm` cannot read the record, the panel keeps the last
   entries and shows the error.
-- While the window is open, `App::sync_queue` sends `Request::LoadRoom` at the
-  opening, after a new record and each 5 seconds. The answer is
+- While the panel is on the screen, with or without the focus, `App::sync_queue`
+  sends `Request::LoadRoom` at once, after a new record and each 5 seconds. In a
+  one-panel layout that shows the tree, it sends no request. The answer is
   `Delegation::room`, the use of the machine that `bdm queue list` shows (8.33).
 - The view calculates the reasons with `all_reasons`, from the beads and the
   sessions of the `App`.
@@ -7455,11 +7488,10 @@ the `QueueState`, also while the window is closed.
 - The picked beads give one `Change::Add` after the last form. A bead that `bdm`
   cannot add does not stop the others.
 - The right side of the status bar shows the entries that wait for the approval
-  (`QueueState::approvals`), but not while the window is open: its title has the
-  number.
-- The window has no mouse target.
+  (`QueueState::approvals`) at all times.
 - A change counts as the feature of its command (8.34). `Outcome::used` names it
-  only when the queue changed, also after the end of the window.
+  only when the queue changed, also after the end of the focus. The start of the focus with `Q`,
+  `Enter` or a click counts as `queue.list`.
 
 **The start.** `queue_starter::Starter` runs in the TUI, one step each 10
 seconds. A TUI that runs in an agent session starts nothing.
@@ -7739,7 +7771,7 @@ before `Cmd::Quit` are not lost.
   operator is `Msg::ActionUsed` with the feature, and the queue sends only
   `Msg::ActionDone`. For the starts, the Delegate window, `R` and a search in the
   history, `App` remembers the request and compares it with the result.
-- The changes of the queue window (8.30) and of `bdm queue` have the same features.
+- The changes of the Queue panel (8.30) and of `bdm queue` have the same features.
   An add of some picked beads is one use. `Event::Done` has the feature only when the
   queue changed.
 - The automatic selections, the refreshes, the starts of the queue (8.30) and the automatic
@@ -8352,7 +8384,8 @@ Tests call `update` directly with messages. They do not need a terminal,
   emoji do not have a stable width.
 - The panel that gets the keys has its border in the accent color. The
   right panel gets the keys in the live focus (9.4), in the diff view
-  (8.19) and during the focus on the Activity panel (9.15) or the Deployments panel (9.16). `App::right_has_keys` gives
+  (8.19) and during the focus on the Activity panel (9.15), the Queue
+  panel (8.30) or the Deployments panel (9.16). `App::right_has_keys` gives
   this state. Else the tree panel gets the keys. In the wide layout, the
   separator belongs to both panels, so it always has the accent color. In
   a one-panel layout, the shown panel has the accent border only when it
@@ -8431,7 +8464,8 @@ terminal too.
 - While the focus is on, only three inputs change the selection. A click
   in the tree panel ends the focus first, and then selects the row (9.9).
   `Alt-0` to `Alt-9` also end the focus first, and then select the row
-  (9.11). `Alt-Tab` moves the focus to the last pane, to the Activity panel or to the Deployments panel (9.12). When
+  (9.11). `Alt-Tab` moves the focus to the last pane, to the Activity panel,
+  to the Queue panel or to the Deployments panel (9.12). When
   the exit key is an `Alt` digit, the exit key wins. An `Alt` digit
   without a row and `Alt-Tab` without another entry in its history go to
   the agent, as `M-1` or `M-Tab`.
@@ -8958,9 +8992,9 @@ terminal too.
   oldest first, with the rows of the helper sessions (8.20) below the row of
   their owner, one row for each branch review session (8.17) without an
   owner row, the oldest first, the terminal rows of the section (8.14), and
-  the row `◷ Activity` (9.15). When the
+  the rows `◷ Activity` (9.15) and `≡ Queue` (8.30). When the
   project root has a link to a Vercel project and `ui.deployments` is
-  `auto` (8.24), the row `▲ Deployments` (9.16) is below `◷ Activity`.
+  `auto` (8.24), the row `▲ Deployments` (9.16) is below `≡ Queue`.
   The pull request section (8.16) and a rule come next. The sections do
   not scroll with the beads.
 - The title row shows the git state of the project root (8.9):
@@ -9041,12 +9075,13 @@ terminal too.
   tree panel. With more project sessions and terminals than lines, the
   section shows a window of rows that contains the selected terminal row,
   else the row of the current project session, also when it is a helper
-  row. The row `▲ Deployments` is not in this window. As
-  `◷ Activity`, it is on the screen at all times.
+  row. The rows `◷ Activity`, `≡ Queue` and `▲ Deployments` are not in this
+  window. They are on the screen at all times.
 - The title row is a row of its own. `g` and `Home` select it. `k` on the
   first session row, or on the start row, selects the title row, and `j`
   on the title row selects the first session row or the start row. `j` on
-  the last session row or terminal row selects `◷ Activity`. When the section shows `▲ Deployments`, the next
+  the last session row or terminal row selects `◷ Activity`, and the
+  next `j` selects `≡ Queue`. When the section shows `▲ Deployments`, the next
   `j` selects that row. From the last of these rows, `j` selects the title
   row of the pull request section, or the first bead if there is no
   section. `k` goes through the rows in the opposite direction.
@@ -9054,7 +9089,8 @@ terminal too.
   `Some(ProjectRow::Title)` on the title row, `Some(ProjectRow::Session)`
   on a session row or the start row, `Some(ProjectRow::Terminal)` on a
   terminal row,
-  `Some(ProjectRow::Activity)` on `◷ Activity` and
+  `Some(ProjectRow::Activity)` on `◷ Activity`,
+  `Some(ProjectRow::Queue)` on `≡ Queue` and
   `Some(ProjectRow::Deployments)` on `▲ Deployments`.
   `App::terminal_row` names the selected terminal, in the
   section and below a bead. The tree keeps its own selection while the
@@ -9172,7 +9208,8 @@ terminal too.
     after it.
   - on the title row `⌂ Project root`, on a project session row or on the
     start row selects that row. A click never starts an agent.
-  - on `◷ Activity` (9.15) or `▲ Deployments` (9.16) selects that row.
+  - on `◷ Activity` (9.15), `≡ Queue` (8.30) or `▲ Deployments` (9.16)
+    selects that row.
   - on a terminal row (8.14) or a session row (9.5) selects that row. A
     click in the tree gives no live focus.
   - on the title row of the pull request section, or on a pull request row
@@ -9429,15 +9466,16 @@ screen, so it causes no redraw.
 
 ### 9.12 The last pane
 
-`Alt-Tab` selects the pane, the Activity
-panel (9.15) or the Deployments panel (9.16) that the user used before the
+`Alt-Tab` selects the pane, the Activity panel (9.15), the Queue panel (8.30)
+or the Deployments panel (9.16) that the user used before the
 current one. `Alt-Tab` on a desktop selects the last window in the same
 way. A pane is a live agent session or a terminal (8.14). A second
 `Alt-Tab` goes back, so the key changes between two entries of a history.
 
 - An entry of the history (`RecentEntry`) is a pane by its name, the
-  Activity panel or the Deployments panel. On the row `◷ Activity`, the
-  entry of the selected row is the Activity panel. On the row `▲ Deployments`,
+  Activity panel, the Queue panel or the Deployments panel. On the row `◷ Activity`, the
+  entry of the selected row is the Activity panel. On the row `≡ Queue`, it
+  is the Queue panel. On the row `▲ Deployments`,
   it is the Deployments panel. On other rows, it is the live pane of the
   row. A row without a live pane has no entry.
 - The TUI keeps the used entries, the most recent first, with at most 8
@@ -9451,7 +9489,7 @@ way. A pane is a live agent session or a terminal (8.14). A second
   something. A mouse event that the TUI ignores is not an input: for
   example the horizontal wheel, a right click, a click on empty space,
   or the wheel under a dialog. The wheel over the
-  Activity panel or the Deployments panel is an input only during the
+  Activity panel, the Queue panel or the Deployments panel is an input only during the
   focus on the panel. A key release, a modifier key alone, a mouse move
   and a message of a background task are not inputs.
 - A move by rows is `j` `k`, `J` `K`, the arrows, `↑` `↓` in the filter, and
@@ -9465,7 +9503,8 @@ way. A pane is a live agent session or a terminal (8.14). A second
   the selected row and that `bdm` can show. A pane must run, and it must
   have a row on the screen: in the project section, in the pull request
   section, or below a bead that the filter shows. The Activity
-  panel has no such check, because its row is always on the screen.
+  panel and the Queue panel have no such check, because their rows are
+  always on the screen.
   The Deployments panel has no such check: a project that has the row
   `▲ Deployments` has it until the end of the TUI.
 - For a pane, `Alt-Tab` selects the row, expands the ancestors of the
@@ -9473,8 +9512,8 @@ way. A pane is a live agent session or a terminal (8.14). A second
   its session row. For another entry, `Alt-Tab` selects its row and shows
   it in the right panel, also in a one-panel layout.
 - The focus goes with the selection. During the live focus (9.4), or the
-  focus on the Activity panel or the Deployments panel, `Alt-Tab`
-  ends this focus and selects the row. Then the pane or the panel
+  focus on the Activity panel, the Queue panel or the Deployments panel,
+  `Alt-Tab` ends this focus and selects the row. Then the pane or the panel
   of the row gets the focus. The agent does not get the key. Without a
   focus, the tree keeps the keys.
 - When the history has no such entry, the selection and the focus stay.
@@ -9502,12 +9541,12 @@ the exit key (9.4).
   true in the narrow layout and in the mode, and the keys of the narrow
   layout apply: `Tab` changes the panel, and `Esc` in the right panel goes
   back to the tree panel. Thus a change of the active panel shows the other
-  panel on the full screen. When `Tab` hides the Activity panel or
-  the Deployments panel, its focus ends. Only the full-screen key ends the
+  panel on the full screen. When `Tab` hides the Activity panel, the
+  Queue panel or the Deployments panel, its focus ends. Only the full-screen key ends the
   mode.
 - At the key, the right panel is the active panel while it has the keys:
   during the live focus (9.4), in the diff view (8.19) and during the focus
-  on the Activity panel (9.15) or the Deployments panel
+  on the Activity panel (9.15), the Queue panel (8.30) or the Deployments panel
   (9.16). Else the tree panel is the active panel.
 - The key stays in `bdm` during the live focus, so the agent does not get
   it. Claude Code and a shell use `Ctrl-z` to suspend a program. An
@@ -9609,7 +9648,7 @@ when a load adds rows above it.
 
 ### 9.16 The Deployments panel
 
-The project section can show the row `▲ Deployments` below `◷ Activity`
+The project section can show the row `▲ Deployments` below `≡ Queue`
 (9.7). The row shows when the project root has a link to a Vercel project
 and `ui.deployments` is `auto` (8.24). `App::deployments_shown` gives this
 condition. The condition does not change until the end of the TUI.
@@ -10212,7 +10251,7 @@ escape applies to the system prompt of a project session.
 | Unit | The usage report (8.34, `cli/usage.rs`): ten uses on one day, three uses on three days, a measured zero, an unmeasured feature, a new feature, the order, the ends of the period, the gaps, the conditions, `--unused`, and no measured day. | Temporary directories and a fixed clock. |
 | Integration | The usage counts of the commands (8.34, `crates/beadmux/tests/usage.rs`): successful, failed and cancelled commands, a batch, a long attach, pipes, probes and agents, a save that fails or hangs, the same output with and without the counts, and the content of the file. The report and the reset: a key of the TUI and a command in one row, no change by an agent, a probe, a hook and the report, no project, no program, a fresh install, the collection off, a damaged file and a newer version. | The binary on a pseudoterminal with a fake `bd`, a fake agent and a fake `tmux`. No tmux server. |
 | Unit | The start of the queue entries (8.30, `queue_starter/tests.rs`): an agent that ends, an idle moment, starts of other processes, little memory, a pause, two TUIs, a failed start, a claim of another person, and a crash before and after the start. | A fake `tmux` script that keeps its sessions in files. No agent and no tmux server. |
-| Unit | The queue window (8.30, `tui/app/queue_tests.rs`): snapshots of each state, the form, the approvals in the status bar, a change of another process, each key against the record, and the refused changes. | `TestBackend`, and the fake `tmux` script of the starter. No tmux server. |
+| Unit | The Queue row and panel (8.30, `tui/app/queue_tests.rs`): snapshots of each state, the row, the focus, the mouse, `Alt-Tab`, the way back after `Q`, the one-panel layout, the bead of `+`, the form, the approvals in the status bar, a change of another process, each key against the record, and the refused changes. | `TestBackend`, and the fake `tmux` script of the starter. No tmux server. |
 | Integration | The caller checks (8.20, `crates/beadmux/tests/caller.rs`): a helper session and a bead agent that remove or change `BDM_SESSION`, an agent of a different project, a tmux that does not work, `BDM_SOCKET` and `BDM_BD`, and the operator in a shell and in a terminal of `bdm`. | The binary with a fake `bd` script and a fake `tmux` script, as for `bdm queue`. No tmux server. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 | Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |

@@ -17,6 +17,7 @@ use crate::tui::app::{App, Overlay, PROJECT_ID, PrItem, ProjectRow};
 use crate::tui::deployments;
 use crate::tui::hit::{self, TreeLine};
 use crate::tui::mark::AgentMark;
+use crate::tui::queue;
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
 
@@ -349,6 +350,7 @@ fn project_section(app: &App, lines: &[TreeLine], area: Rect, buf: &mut Buffer) 
                 ]),
                 app.activity_selected(),
             ),
+            TreeLine::Queue => (queue::row_line(&app.queue, width), app.queue_selected()),
             TreeLine::Deployments => (
                 deployments::row_line(app, width),
                 app.deployments_selected(),

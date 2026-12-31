@@ -1,6 +1,6 @@
 //! The last pane (ARCHITECTURE 9.12): `Alt-Tab` selects the agent, the
-//! terminal, the Activity panel or the Deployments panel that the user used
-//! before the current one. A row that the selection only passes with a move
+//! terminal, the Activity panel, the Queue panel or the Deployments panel
+//! that the user used before the current one. A row that the selection only passes with a move
 //! by rows does not count.
 
 use beadmux_beads::BeadId;
@@ -25,6 +25,8 @@ pub enum RecentEntry {
     Pane(String),
     /// The Activity panel (9.15).
     Activity,
+    /// The Queue panel (8.30).
+    Queue,
     /// The Deployments panel.
     Deployments,
 }
@@ -34,6 +36,7 @@ enum EntryRow {
     Session { key: BeadId, name: String },
     Terminal { key: BeadId, name: String },
     Activity,
+    Queue,
     Deployments,
 }
 
@@ -61,11 +64,12 @@ impl App {
         self.entry_passing = stepped || !input;
     }
 
-    /// The entry of the selected row: the Activity panel, the Deployments
-    /// panel, or the live pane of the row.
+    /// The entry of the selected row: the Activity panel, the Queue panel,
+    /// the Deployments panel, or the live pane of the row.
     fn current_entry(&self) -> Option<RecentEntry> {
         match self.project_row {
             Some(ProjectRow::Activity) => Some(RecentEntry::Activity),
+            Some(ProjectRow::Queue) => Some(RecentEntry::Queue),
             Some(ProjectRow::Deployments) => Some(RecentEntry::Deployments),
             _ => {
                 let name = self.live_pane()?;
@@ -90,13 +94,14 @@ impl App {
             .find_map(|entry| Some((entry, self.entry_row(entry)?)))
     }
 
-    /// The row of `entry`, if the screen has it. The row of the
-    /// Activity panel is always on the screen. A project that has the
+    /// The row of `entry`, if the screen has it. The rows of the Activity
+    /// panel and of the Queue panel are always on the screen. A project that has the
     /// Deployments row has it at all times.
     fn entry_row(&self, entry: &RecentEntry) -> Option<EntryRow> {
         match entry {
             RecentEntry::Pane(name) => self.pane_row(name),
             RecentEntry::Activity => Some(EntryRow::Activity),
+            RecentEntry::Queue => Some(EntryRow::Queue),
             RecentEntry::Deployments => Some(EntryRow::Deployments),
         }
     }
@@ -133,21 +138,24 @@ impl App {
     }
 
     /// `Alt-Tab`: selects the row of [`Self::last_pane`] and shows the Agent
-    /// view, the Activity panel or the Deployments panel. When one of them
-    /// has the focus, the focus goes with the selection.
+    /// view, the Activity panel, the Queue panel or the Deployments panel.
+    /// When one of them has the focus, the focus goes with the selection.
     pub(super) fn go_to_last_pane(&mut self, cmds: &mut Vec<Cmd>) {
         let Some(row) = self.last_pane_row().map(|(_, row)| row) else {
             // The message names Deployments only when the project has the row.
             let text = if self.deployments_shown() {
-                "No agent, terminal, Activity or Deployments to go back to."
+                "No agent, terminal, Activity, Queue or Deployments to go back to."
             } else {
-                "No agent, terminal or Activity to go back to."
+                "No agent, terminal, Activity or Queue to go back to."
             };
             self.flash(Level::Info, text);
             return;
         };
         self.used(Feature::TreeLastPane);
-        let focused = self.focus.take().is_some() || self.activity.focus || self.deployments.focus;
+        let focused = self.focus.take().is_some()
+            || self.activity.focus
+            || self.queue.focus
+            || self.deployments.focus;
         match row {
             EntryRow::Terminal { key, name } => {
                 self.select_row(&key);
@@ -170,6 +178,13 @@ impl App {
                 self.show_right_panel();
                 if focused {
                     self.highlight_activity(None);
+                }
+            }
+            EntryRow::Queue => {
+                self.select_queue();
+                self.show_right_panel();
+                if focused {
+                    self.highlight_queue(None);
                 }
             }
             EntryRow::Deployments => {

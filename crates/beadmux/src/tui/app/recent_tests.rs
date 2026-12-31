@@ -12,7 +12,7 @@ const STORE: &str = "bdm-bdtest-hkd_2";
 const LOGIN: &str = "bdm-bdtest-hkd_1";
 const NODE: &str = "bdmsh-bdm-bdtest-hkd_2-1a2b3c4d";
 const ROOT: &str = "bdmsh-demo-5e6f7a8b";
-const NO_LAST_PANE: &str = "No agent, terminal or Activity to go back to.";
+const NO_LAST_PANE: &str = "No agent, terminal, Activity or Queue to go back to.";
 
 fn alt_tab() -> Msg {
     Msg::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::ALT))
@@ -427,14 +427,14 @@ fn moves_by_rows_over_activity_do_not_count() {
     for (up, down) in moves {
         let label = format!("{up:?}");
         let mut app = loaded(120, 30);
-        // From the first bead to Activity and back.
-        let steps = [(&up, true), (&down, false)];
+        // From the first bead over the Queue row to Activity and back.
+        let steps = [(&up, false), (&up, true), (&down, false), (&down, false)];
         for (step, row) in steps {
             update(&mut app, step.clone());
             assert_eq!(app.activity_selected(), row, "{label}");
             assert_eq!(app.last_pane(), None, "{label}");
             // A message of a background task is not an input, and the wheel
-            // does nothing on Activity without the focus.
+            // does nothing on Activity and Queue without the focus.
             update(&mut app, Msg::Sessions(testutil::sessions()));
             update(&mut app, mouse(MouseEventKind::ScrollDown, 100, 5));
         }

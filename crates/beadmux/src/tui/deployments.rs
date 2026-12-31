@@ -1102,7 +1102,9 @@ mod tests {
                 assert!(!loads(&update(&mut app, tick(600))));
                 assert!(!loads(&press(&mut app, 'R')));
                 press(&mut app, 'k');
+                press(&mut app, 'k');
                 assert!(app.activity_selected());
+                press(&mut app, 'j');
                 press(&mut app, 'j');
                 assert!(app.selected_bead().is_some());
             }
@@ -1116,7 +1118,7 @@ mod tests {
         assert_eq!(app.tree_height() + 1, without.tree_height());
         press(&mut app, 'g');
         let mut path = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..5 {
             press(&mut app, 'j');
             path.push(app.project_row());
         }
@@ -1125,6 +1127,7 @@ mod tests {
             [
                 Some(ProjectRow::Session),
                 Some(ProjectRow::Activity),
+                Some(ProjectRow::Queue),
                 Some(ProjectRow::Deployments),
                 None
             ]
@@ -1143,13 +1146,15 @@ mod tests {
             );
         }
         press(&mut app, 'k');
+        assert!(app.queue_selected());
+        press(&mut app, 'k');
         assert!(app.activity_selected());
         press(&mut app, 'k');
         assert!(app.project_selected());
     }
 
     #[test]
-    fn the_row_is_between_activity_and_the_pull_request_section() {
+    fn the_row_is_between_the_queue_and_the_pull_request_section() {
         let mut init = testutil::init(120, 40);
         init.ui.pull_requests = PrScope::Mine;
         init.deployments = Some(webapp());
@@ -1162,19 +1167,20 @@ mod tests {
         update(&mut app, prs);
         let lines = hit::tree_lines(&app, &app.rows());
         assert_eq!(
-            lines[..6],
+            lines[..7],
             [
                 TreeLine::ProjectTitle,
                 TreeLine::ProjectStart,
                 TreeLine::Activity,
+                TreeLine::Queue,
                 TreeLine::Deployments,
                 TreeLine::PrTitle,
                 TreeLine::PrRow(0),
             ]
         );
-        assert_eq!(lines[9], TreeLine::ProjectRule);
+        assert_eq!(lines[10], TreeLine::ProjectRule);
         press(&mut app, 'g');
-        for _ in 0..3 {
+        for _ in 0..4 {
             press(&mut app, 'j');
         }
         assert!(app.deployments_selected());
@@ -1197,7 +1203,7 @@ mod tests {
         };
         let tree = app.areas().tree.unwrap();
         let click = MouseEventKind::Down(MouseButton::Left);
-        update(&mut app, mouse(click, tree.x + 2, tree.y + 3));
+        update(&mut app, mouse(click, tree.x + 2, tree.y + 4));
         assert!(app.deployments_selected());
         let right = app.areas().right.unwrap();
         app.take_dirty();

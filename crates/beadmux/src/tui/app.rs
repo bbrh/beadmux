@@ -94,9 +94,9 @@ const UI_STATE_SAVE_DELAY: TimeDelta = TimeDelta::seconds(2);
 pub static PROJECT_ID: BeadId = BeadId(String::new());
 
 /// The lines of the project section other than its rows: the title, the
-/// Activity row and the rule below the rows. The Deployments row is one
-/// more line when the section shows it.
-pub const PROJECT_CHROME: usize = 3;
+/// Activity row, the Queue row and the rule below the rows. The Deployments
+/// row is one more line when the section shows it.
+pub const PROJECT_CHROME: usize = 4;
 
 /// The name of the project section in a message.
 const PROJECT_LABEL: &str = "the project root";
@@ -365,7 +365,7 @@ pub enum Cmd {
     Bell,
     /// A request of the browser of the conversation history (8.23).
     History(crate::tui::history::Request),
-    /// A request of the queue window (8.30).
+    /// A request of the Queue panel (8.30).
     Queue(crate::tui::queue::Request),
     /// Copies `text` to the system clipboard (ARCHITECTURE 9.9). `label`
     /// names the text in the message, for example `2 lines`. A copy is a use
@@ -907,7 +907,10 @@ pub enum ProjectRow {
     Terminal,
     /// The row `Activity`, below the session rows and the terminal rows.
     Activity,
-    /// The row `Deployments`, below Activity. The section shows it only
+    /// The row `Queue`, below Activity. The right panel shows the queue
+    /// (8.30).
+    Queue,
+    /// The row `Deployments`, below Queue. The section shows it only
     /// when the project root has a link to its deployments. The right
     /// panel shows the deployments.
     Deployments,
@@ -1148,8 +1151,10 @@ pub enum Overlay {
     Decisions(Box<Inbox>),
     /// The browser of the conversation history (`B`, 8.23).
     History(Box<crate::tui::history::Browser>),
-    /// The queue window (`Q`, 8.30).
-    Queue(Box<crate::tui::queue::QueueWindow>),
+    /// The form of an add to the queue or of an approval (8.30).
+    QueueForm(Box<crate::tui::queue::QueueForm>),
+    /// The question before the entry of this bead leaves the queue.
+    QueueRemove(String),
     /// The usage limits of the providers (`%`, 8.35).
     Capacity(Box<CapacityWindow>),
 }
@@ -1388,8 +1393,9 @@ pub struct App {
     alt_held: bool,
     /// The user holds AltGr, in the full kitty keyboard protocol.
     alt_gr_held: bool,
-    /// The panes, the Activity panel and the Deployments panel that the
-    /// user used, the most recent first. `Alt-Tab` goes back to them (9.12).
+    /// The panes, the Activity panel, the Queue panel and the Deployments
+    /// panel that the user used, the most recent first. `Alt-Tab` goes back
+    /// to them (9.12).
     recent: Vec<RecentEntry>,
     /// The history entry of the selected row at the last sync.
     selected_entry: Option<RecentEntry>,
@@ -1433,7 +1439,8 @@ pub struct App {
     /// The deployments of the project, for the Deployments row, and the
     /// focus on the Deployments panel.
     pub deployments: DeploymentsState,
-    /// The queue of the beads to start next (8.30).
+    /// The queue of the beads to start next (8.30), and the focus on the
+    /// Queue panel.
     pub queue: crate::tui::queue::QueueState,
     stream: Option<StreamTarget>,
     /// The uses of the features (ARCHITECTURE 8.34).
@@ -1607,13 +1614,14 @@ impl App {
         self.focus.is_some()
             || self.diff_view.is_some()
             || self.activity.focus
+            || self.queue.focus
             || self.deployments.focus
     }
 
     /// The full-screen key: gives the screen to the active panel, or shows
     /// the two panels again. The right panel is the active panel while it
     /// has the keys: in the live focus, in the diff view and in the focus
-    /// on Activity or Deployments. A narrow screen has no
+    /// on Activity, Queue or Deployments. A narrow screen has no
     /// full-screen mode.
     fn toggle_full_screen(&mut self) {
         if self.is_narrow() && !self.full_screen {
@@ -1652,10 +1660,10 @@ impl App {
 
     /// The selected row: [`PROJECT_ID`] for a row of the project section,
     /// else the selected bead. `None` for a row of the pull request section
-    /// and for the Activity and Deployments rows.
+    /// and for the Activity, Queue and Deployments rows.
     pub fn selected_id(&self) -> Option<&BeadId> {
         match self.project_row {
-            Some(ProjectRow::Activity | ProjectRow::Deployments) => None,
+            Some(ProjectRow::Activity | ProjectRow::Queue | ProjectRow::Deployments) => None,
             Some(row) if row.in_pr_section() => None,
             Some(_) => Some(&PROJECT_ID),
             None => self.tree_state.selected(),
@@ -2242,7 +2250,8 @@ impl App {
                 }
             }
             Some(ProjectRow::Activity) => self.select_last_project_row(),
-            Some(ProjectRow::Deployments) => self.select_activity(),
+            Some(ProjectRow::Queue) => self.select_activity(),
+            Some(ProjectRow::Deployments) => self.select_queue(),
             Some(ProjectRow::PrTitle) => self.select_above_prs(),
             Some(ProjectRow::Pr) => {
                 if !self.pr_up() {
@@ -2292,7 +2301,7 @@ impl App {
     }
 
     /// Selects the last row above the beads: the last row of the pull
-    /// request section, else the Deployments row, else Activity.
+    /// request section, else the Deployments row, else the Queue row.
     fn select_last_header_row(&mut self) {
         if !self.pr_section_shown() {
             self.select_above_prs();
@@ -2310,9 +2319,9 @@ impl App {
 
     /// Selects the row below. The first session row, or the start row,
     /// is below the title row, the terminal rows of the project section
-    /// follow, then Activity, the Deployments row, the pull request section
-    /// and the first bead. The terminal rows and the pull request rows of a
-    /// bead are below the bead.
+    /// follow, then Activity, the Queue row, the Deployments row, the pull
+    /// request section and the first bead. The terminal rows and the pull
+    /// request rows of a bead are below the bead.
     fn select_down(&mut self) {
         match self.project_row {
             Some(ProjectRow::Title) => {
@@ -2339,8 +2348,9 @@ impl App {
                     self.select_activity();
                 }
             }
-            Some(ProjectRow::Activity) if self.deployments_shown() => self.select_deployments(),
-            Some(ProjectRow::Activity | ProjectRow::Deployments) => self.select_after_project(),
+            Some(ProjectRow::Activity) => self.select_queue(),
+            Some(ProjectRow::Queue) if self.deployments_shown() => self.select_deployments(),
+            Some(ProjectRow::Queue | ProjectRow::Deployments) => self.select_after_project(),
             Some(ProjectRow::PrTitle | ProjectRow::Pr) => {
                 if !self.pr_down() {
                     self.first_bead();
@@ -2367,6 +2377,12 @@ impl App {
         self.select_sub(None);
     }
 
+    /// Selects the Queue row.
+    fn select_queue(&mut self) {
+        self.project_row = Some(ProjectRow::Queue);
+        self.select_sub(None);
+    }
+
     /// Selects the Deployments row.
     fn select_deployments(&mut self) {
         self.project_row = Some(ProjectRow::Deployments);
@@ -2374,12 +2390,12 @@ impl App {
     }
 
     /// Selects the row above the pull request section: the Deployments row,
-    /// else Activity.
+    /// else the Queue row.
     fn select_above_prs(&mut self) {
         if self.deployments_shown() {
             self.select_deployments();
         } else {
-            self.select_activity();
+            self.select_queue();
         }
     }
 
@@ -2469,7 +2485,7 @@ impl App {
         }
     }
 
-    /// Activity and Deployments show beads that the tree can hide.
+    /// Activity, Queue and Deployments show beads that the tree can hide.
     fn show_bead(&mut self, id: &BeadId) -> bool {
         let Some(bead) = self.tree.as_ref().and_then(|tree| tree.bead(id)) else {
             self.flash(Level::Info, format!("The tree has no bead {id}."));
@@ -2518,6 +2534,10 @@ impl App {
     fn scroll(&mut self, delta: isize, cmds: &mut Vec<Cmd>) {
         if self.activity.focus {
             self.move_activity(delta);
+            return;
+        }
+        if self.queue.focus {
+            self.move_queue(delta);
             return;
         }
         if self.deployments.focus {
@@ -2716,7 +2736,7 @@ impl App {
             return hints;
         };
         // The exit key wins, also when it is an `Alt` digit.
-        let panel_focus = self.activity.focus || self.deployments.focus;
+        let panel_focus = self.activity.focus || self.queue.focus || self.deployments.focus;
         let exits = (self.focus.is_some() || panel_focus)
             && self.overlay.is_none()
             && self.exit_key.matches(&key);
@@ -2781,6 +2801,10 @@ impl App {
                 self.end_activity_focus();
                 return;
             }
+            if self.queue.focus {
+                self.end_queue_focus();
+                return;
+            }
             if self.deployments.focus {
                 self.end_deployments_focus();
                 return;
@@ -2837,10 +2861,11 @@ impl App {
         // A selection that did not get its release goes away.
         let cleared = up.is_none() && self.selection.take().is_some_and(|s| s.is_active());
         let changed = match (up, panel) {
-            // The wheel does nothing on Activity and Deployments without
-            // their focus.
+            // The wheel does nothing on Activity, Queue and Deployments
+            // without their focus.
             (Some(_), Some(Panel::Right))
                 if (self.activity_selected() && !self.activity.focus)
+                    || (self.queue_selected() && !self.queue.focus)
                     || (self.deployments_selected() && !self.deployments.focus) =>
             {
                 false
@@ -2856,6 +2881,10 @@ impl App {
             }
             (None, Some(Panel::Right)) if self.activity_selected() => {
                 self.open_activity(Some(mouse.row));
+                true
+            }
+            (None, Some(Panel::Right)) if self.queue_selected() => {
+                self.open_queue_panel(Some(mouse.row));
                 true
             }
             (None, Some(Panel::Right)) if self.deployments_selected() => {
@@ -3170,6 +3199,7 @@ impl App {
                 self.sub_row = None;
             }
             Target::Activity => self.select_activity(),
+            Target::Queue => self.select_queue(),
             Target::Deployments => self.select_deployments(),
             Target::Session { bead, name } => self.click_session(bead, name),
             Target::Terminal { bead, name } => self.click_terminal(bead, name),
@@ -3412,7 +3442,10 @@ impl App {
             Overlay::Folders(picker) => self.on_folders_key(picker, key),
             Overlay::Paths(window) => self.on_paths_key(window, key, cmds),
             Overlay::Decisions(inbox) => self.on_inbox_key(inbox, key, cmds),
-            Overlay::Queue(window) => self.on_queue_key(window, key, cmds),
+            Overlay::QueueForm(form) => self
+                .on_queue_form_key(*form, key.code, cmds)
+                .map(|form| Overlay::QueueForm(Box::new(form))),
+            Overlay::QueueRemove(bead) => self.on_queue_remove_key(bead, key.code, cmds),
             Overlay::Capacity(window) => self.on_capacity_key(window, key),
             Overlay::Filter(mut input) => match key.code {
                 KeyCode::Esc => {
@@ -3511,6 +3544,9 @@ impl App {
             return;
         }
         if self.activity_selected() && self.on_activity_key(key.code) {
+            return;
+        }
+        if self.queue_selected() && self.on_queue_key(key, cmds) {
             return;
         }
         if self.deployments_selected() && self.on_deployments_key(key.code, cmds) {
@@ -3625,6 +3661,7 @@ impl App {
                 cmds.push(Cmd::ReloadBeads);
                 self.reload_prs();
                 self.deployments.reload();
+                self.queue.reload_room();
                 self.reload_diffs();
             }
             KeyCode::Char('?') => {

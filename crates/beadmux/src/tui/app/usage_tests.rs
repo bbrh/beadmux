@@ -83,6 +83,28 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
     ("Activity", "[ ]", When::Activity, counts(&[ActivityPeriod])),
     ("Activity", "esc", When::ActivityFocus, BACK),
     ("Activity", EXIT, When::ActivityFocus, BACK),
+    ("Queue", "⏎", When::QueueRow, counts(&[QueueList])),
+    ("Queue", "j k  ↓ ↑", When::QueueFocus, MOVE),
+    ("Queue", "g G", When::QueueFocus, MOVE),
+    ("Queue", "+", When::QueueFocus, counts(&[QueueAdd])),
+    ("Queue", "a", When::QueueFocus, counts(&[QueueApprove])),
+    (
+        "Queue",
+        "J K  ⇧↓ ⇧↑",
+        When::QueueFocus,
+        counts(&[QueueMove]),
+    ),
+    ("Queue", "x", When::QueueFocus, counts(&[QueueRemove])),
+    (
+        "Queue",
+        "p",
+        When::QueueFocus,
+        counts(&[QueuePause, QueueResume]),
+    ),
+    ("Queue", "⏎", When::QueueFocus, counts(&[QueueSource])),
+    ("Queue", "R", When::QueueFocus, LOADS),
+    ("Queue", "Q  esc", When::QueueFocus, BACK),
+    ("Queue", EXIT, When::QueueFocus, BACK),
     (
         "Deployments",
         "⏎",
@@ -243,26 +265,6 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
         When::Tmux,
         counts(&[DelegateSettle]),
     ),
-    ("Queue window", "j k  ↓ ↑", When::Always, MOVE),
-    ("Queue window", "g G", When::Always, MOVE),
-    ("Queue window", "+", When::Always, counts(&[QueueAdd])),
-    ("Queue window", "a", When::Always, counts(&[QueueApprove])),
-    (
-        "Queue window",
-        "J K  ⇧↓ ⇧↑",
-        When::Always,
-        counts(&[QueueMove]),
-    ),
-    ("Queue window", "x", When::Always, counts(&[QueueRemove])),
-    (
-        "Queue window",
-        "p",
-        When::Always,
-        counts(&[QueuePause, QueueResume]),
-    ),
-    ("Queue window", "⏎", When::Always, counts(&[QueueSource])),
-    ("Queue window", "R", When::Always, LOADS),
-    ("Queue window", "Q  q  esc", When::Always, BACK),
     ("General", "esc", When::Always, BACK),
     ("General", "^g", When::Always, counts(&[BeadEditor])),
     ("General", "B", When::Always, counts(&[HistoryOpen])),
@@ -332,6 +334,7 @@ fn click_policy(target: &Target) -> Policy {
         | Target::ProjectSession(_)
         | Target::ProjectStart
         | Target::Activity
+        | Target::Queue
         | Target::Deployments
         | Target::Session { .. }
         | Target::Terminal { .. }
@@ -342,7 +345,9 @@ fn click_policy(target: &Target) -> Policy {
         Target::Bead { arrow: true, .. } => counts(&[TreeExpand]),
         Target::Tab(_) => counts(&[ScreenPanelView]),
         Target::Separator => counts(&[ScreenPanelWidth]),
-        Target::Panel(Panel::Right) => counts(&[SessionFocus, ActivityOpen, DeploymentsOpen]),
+        Target::Panel(Panel::Right) => {
+            counts(&[SessionFocus, ActivityOpen, QueueList, DeploymentsOpen])
+        }
         Target::Panel(Panel::Tree) | Target::Outside => {
             Policy::NotCounted("The click has no effect.")
         }
