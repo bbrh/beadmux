@@ -525,8 +525,8 @@ comes from the timer only (7.3).
 
 **Measured contention** (`bd` 1.3.4, macOS, a workspace of 100 beads). A
 writer is a script that runs `bd update` and `bd show` on its own bead in a
-loop. A benchmark runs `BdCli` and `WorkspaceWatcher` with the default
-settings, as the TUI does: a reload after each watcher signal, and a status
+loop. The benchmark ran `BdCli` and `WorkspaceWatcher` with the old
+1 second gap between file signals, a reload after each signal and a status
 change (a UI write) every 3 seconds. The times are p50 / max, and p95 / max
 for the writers.
 
@@ -542,19 +542,18 @@ The results:
 
 - No `bd` command failed, and `bd` 1.3.4 printed no lock error. After the
   UI write timeout, `BdCli` ran the write check and reported the timeout.
-- A reload follows almost each write: 57 reloads in 90 seconds at the load
-  with a pause. Each reload holds the lock. Thus the agent writes wait
-  longer: the p95 of an agent update goes from 1.3 s to 8.1 s. With a
-  minimum gap of 3 seconds between two reloads (the default is 1 second),
-  `bdm` made 29 reloads, and the p95 was 3.0 s. An isolated change still
-  shows after the debounce of 250 ms.
+- With a 1 second gap, a reload followed almost each write. There were
+  57 reloads in 90 seconds at the load with a pause. Each reload held the
+  lock. The p95 of an agent update went from 1.3 s to 8.1 s. With a gap
+  of 3 seconds, `bdm` made 29 reloads, and the p95 was 3.0 s. Thus the
+  default gap is now 3 seconds.
 - Real agents write much less often than these writers.
 - `beads.command_timeout_secs` stays 15. At the load with a pause, the
   slowest `bdm` command took 5.5 seconds. Only the load without a pause
   caused a timeout, and `BdCli` handles a timeout.
-- `beads.reload_interval_secs` stays 10 in the embedded mode, because the
-  watcher gives the signal. In the server mode, set it to 2 (7.3). A reload
-  then costs about 0.15 seconds and waits for no lock.
+- The default for `beads.reload_interval_secs` stays 10 in the embedded
+  mode because the watcher gives the signal. In the server mode, the
+  default is 2 (7.3). A reload costs about 0.15 seconds and waits for no lock.
 - Recommend the server mode for more than five busy agents. Its commands
   are three times faster and do not wait for each other. `bd init --server`
   starts a managed `dolt sql-server`, and `bd dolt stop` stops it. In the
@@ -565,18 +564,21 @@ The results:
 `BeadsSync` reloads the snapshot when one of these events occurs:
 
 1. A file in the workspace directory changes. The debounce is 250 ms. The
-   minimum time between two reloads is 1 second. The signal comes about
-   0.5 seconds after a write.
-2. The fallback timer expires. The default is 10 seconds. The timer catches
-   changes that do not touch local files, for example in the server mode.
+   minimum time between two file signals is 3 seconds. A timer signal does
+   not start this wait. An isolated write gives a signal after about
+   0.5 seconds.
+2. The fallback timer expires. The default is 10 seconds in the embedded
+   mode and 2 seconds in the server mode. An explicit value of
+   `beads.reload_interval_secs` overrides both defaults. Zero stops the timer.
+   The timer catches changes that the file watcher misses.
    A write in the server mode (`bd` 1.3.4) changes the journal of the
    `dolt sql-server`, but the watcher does not see it. On macOS, FSEvents
    reports only `last-touched`, and the watcher ignores that file. On Linux,
    inotify reports the journal, but the journal has a fixed size of about
    4 MiB, and the write goes into the middle. The length and the first and
    last 64 KiB stay the same, so the fingerprint does not change. Thus the
-   timer is the only signal in the server mode. `.beads/metadata.json` gives
-   the mode (`"dolt_mode": "server"`).
+   timer is the only automatic signal in the server mode without the events
+   journal. `.beads/metadata.json` gives the mode (`"dolt_mode": "server"`).
 3. The user presses `R`.
 
 Every `bd` read also rewrites files under `.beads/embeddeddolt/`, with the
@@ -9896,7 +9898,7 @@ sort mode `default`, without a warning and without an error.
 bd_path = "bd"
 show_closed = false
 sort = "default"               # the sort mode of the tree at the start (7.4): default, priority, updated or created
-reload_interval_secs = 10
+# reload_interval_secs = 10    # default 10 in embedded mode, 2 in server mode. 0 stops the timer
 command_timeout_secs = 15      # also the time limit of one request to bd serve
 backend = "cli"                # cli: run bd; http: send requests to bd serve (7.6)
 # http_addr = "127.0.0.1:8411" # the address of bd serve: a loopback IP address and a port; only the global file sets it
@@ -10346,7 +10348,8 @@ the project root: the renames of `.bdm` and `.git`, and the writes to the
    mode allows one writer, and `bd` waits for the lock without a message.
    Five writers with no pause caused one reload timeout and one write
    timeout in 60 seconds. A load with a pause caused no timeout, but the
-   reloads of `bdm` made the agent writes wait longer. The defaults stay.
+   reloads of `bdm` made the agent writes wait longer. A gap of 3 seconds
+   between file signals reduced this wait (7.2).
    The server mode removes the contention and is the recommendation for
    many busy agents. Phase 2 checks the result of a write after a timeout.
 2. **Changes in the `bd` JSON output**: beads changes quickly. `bd` 1.3.4

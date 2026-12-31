@@ -540,7 +540,6 @@ sequence. Then the notification shows on the computer of the terminal.
   Older versions from 1.0 work without the events journal and the
   `bd serve` backend. The contract tests ran with `bd` 1.0.5 and `bd` 1.3.4.
   For more than five busy agents, use the server mode (`bd init --server`)
-  and set `beads.reload_interval_secs = 2`
   ([ARCHITECTURE.md](../ARCHITECTURE.md) 7.2).
 - The CLI of each agent that you use on the `PATH`: Claude Code (`claude`,
   the default), Codex (`codex`) or OpenCode (`opencode`). Log in to the agent
@@ -581,8 +580,17 @@ beads. Turn the journal on in the workspace:
 bd config set events-journal true
 ```
 
-Without the journal, `bdm` loads all beads after each change, as before.
+Without the journal, `bdm` loads all beads when the file watcher reports
+a change. The watcher groups changes and sends at most one file signal
+every 3 seconds. An isolated write does not have to wait for this interval.
 The setting `beads.journal = false` stops the journal follow of `bdm`.
+
+After an interval without a file signal, the timer loads all beads.
+At startup, `bdm` reads `.beads/metadata.json` to select the interval.
+The default is 2 seconds in server mode and 10 seconds in embedded mode.
+Set `beads.reload_interval_secs` to use a different interval. Zero stops
+the timer. In server mode, the file watcher can miss all writes. Without
+the timer or the journal, press `R` to see these changes.
 
 By default, `bdm` runs the `bd` CLI for each command. The `http` backend
 sends HTTP requests to `bd serve` instead. To use it:

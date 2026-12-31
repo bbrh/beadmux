@@ -37,7 +37,7 @@ pub struct WatchConfig {
     /// The debounce time of file events. A signal comes after this time
     /// without a change.
     pub debounce: Duration,
-    /// The minimum time between two reload signals. It is also the maximum
+    /// The minimum time between two file signals. It is also the maximum
     /// wait after the first change, when changes do not stop.
     pub min_gap: Duration,
     /// The time without a signal after which a fallback signal comes.
@@ -49,7 +49,7 @@ impl Default for WatchConfig {
     fn default() -> Self {
         Self {
             debounce: Duration::from_millis(250),
-            min_gap: Duration::from_secs(1),
+            min_gap: Duration::from_secs(3),
             fallback: Some(Duration::from_secs(10)),
         }
     }
@@ -88,7 +88,7 @@ pub enum WatchError {
 /// Sends [`ReloadReason`] values when the workspace changes.
 ///
 /// A file signal comes when no change came for [`WatchConfig::debounce`].
-/// The signals come at most once per [`WatchConfig::min_gap`]. A change that
+/// File signals come at most once per [`WatchConfig::min_gap`]. A change that
 /// comes during the gap is sent at the end of the gap. The watcher stops when
 /// it is dropped. It must be made inside a tokio runtime.
 #[derive(Debug)]
@@ -185,7 +185,7 @@ impl Drop for WorkspaceWatcher {
 }
 
 /// Sends a signal when no change came for `debounce`, at most `min_gap` after
-/// the first change, and never within `min_gap` of the last signal.
+/// the first change, and never within `min_gap` of the last file signal.
 ///
 /// The debouncer of `notify` works per path. One `bd` write changes the
 /// journal before `manifest`, so its changes can come in two batches. The
@@ -195,14 +195,14 @@ async fn run_signals(
     mut changes: Option<mpsc::UnboundedReceiver<()>>,
     out: mpsc::Sender<ReloadReason>,
 ) {
-    let mut last_signal: Option<Instant> = None;
+    let mut last_file_signal: Option<Instant> = None;
     // The times of the first and the last change since the last signal.
     let mut pending: Option<(Instant, Instant)> = None;
     let mut fallback_at = config.fallback.map(|d| Instant::now() + d);
     loop {
         let signal_at = pending.map(|(first, last)| {
             let quiet = (last + config.debounce).min(first + config.min_gap);
-            last_signal.map_or(quiet, |t| quiet.max(t + config.min_gap))
+            last_file_signal.map_or(quiet, |t| quiet.max(t + config.min_gap))
         });
         let reason = tokio::select! {
             change = recv_change(&mut changes) => {
@@ -224,7 +224,10 @@ async fn run_signals(
         };
         pending = None;
         let now = Instant::now();
-        last_signal = Some(now);
+        // A timer tick must not delay an isolated write.
+        if reason == ReloadReason::FilesChanged {
+            last_file_signal = Some(now);
+        }
         fallback_at = config.fallback.map(|d| now + d);
         tracing::debug!(?reason, "workspace reload signal");
         // A full channel already holds a signal, so this one can go.
@@ -441,12 +444,8 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn signals_respect_min_gap_and_fallback() {
-        let config = WatchConfig {
-            debounce: Duration::from_millis(10),
-            min_gap: Duration::from_secs(1),
-            fallback: Some(Duration::from_secs(10)),
-        };
+    async fn default_gap_limits_file_signals_but_a_timer_tick_does_not_delay_a_write() {
+        let config = WatchConfig::default();
         let (changes_tx, changes_rx) = mpsc::unbounded_channel();
         let (tx, mut rx) = mpsc::channel(4);
         let task = tokio::spawn(run_signals(config, Some(changes_rx), tx));
@@ -454,22 +453,26 @@ mod tests {
 
         changes_tx.send(()).unwrap();
         assert_eq!(rx.recv().await, Some(ReloadReason::FilesChanged));
-        assert_at(start, Duration::from_millis(10));
+        assert_at(start, Duration::from_millis(250));
 
         // Three changes in the gap give one signal at the end of the gap.
         for _ in 0..3 {
             changes_tx.send(()).unwrap();
         }
         assert_eq!(rx.recv().await, Some(ReloadReason::FilesChanged));
-        assert_at(start, Duration::from_millis(1010));
+        assert_at(start, Duration::from_millis(3250));
 
         assert_eq!(rx.recv().await, Some(ReloadReason::Fallback));
-        assert_at(start, Duration::from_millis(11010));
+        assert_at(start, Duration::from_millis(13250));
+
+        changes_tx.send(()).unwrap();
+        assert_eq!(rx.recv().await, Some(ReloadReason::FilesChanged));
+        assert_at(start, Duration::from_millis(13500));
 
         // The fallback timer still works after the file events stop.
         drop(changes_tx);
         assert_eq!(rx.recv().await, Some(ReloadReason::Fallback));
-        assert_at(start, Duration::from_millis(21010));
+        assert_at(start, Duration::from_millis(23500));
         task.abort();
     }
 

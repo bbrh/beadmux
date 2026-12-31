@@ -199,11 +199,7 @@ impl Executor {
         };
         let (stream, stream_rx) = watch::channel(None);
         let sync_config = SyncConfig {
-            watch: WatchConfig {
-                fallback: (config.beads.reload_interval_secs > 0)
-                    .then(|| Duration::from_secs(config.beads.reload_interval_secs)),
-                ..WatchConfig::default()
-            },
+            watch: config.beads.watch_config(&workspace),
             journal: config.beads.journal,
             mark: journal_mark,
         };
@@ -2544,6 +2540,37 @@ mod tests {
         let task = tokio::spawn(beads_sync(client, missing, config, reload_rx, tx));
         assert!(matches!(next(&mut rx).await, Msg::Notice(text) if text.contains("timer")));
         assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(_))));
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn server_changes_without_file_events_reload_every_two_seconds() {
+        let dir = tempfile::tempdir().unwrap();
+        let marks = tempfile::tempdir().unwrap();
+        let workspace = dir.path();
+        std::fs::write(workspace.join("metadata.json"), r#"{"dolt_mode":"server"}"#).unwrap();
+        let client = Arc::new(FakeBeadsClient::with_beads(Vec::new()));
+        let (_reload_tx, reload_rx) = mpsc::channel(1);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let config = SyncConfig {
+            watch: Config::default().beads.watch_config(workspace),
+            journal: false,
+            ..sync_config(&marks)
+        };
+        let task = tokio::spawn(beads_sync(
+            client.clone(),
+            workspace.to_path_buf(),
+            config,
+            reload_rx,
+            tx,
+        ));
+        assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(b)) if b.is_empty()));
+        for title in ["One", "Two"] {
+            let start = tokio::time::Instant::now();
+            client.set_beads(vec![bead("x-1", title)]);
+            assert!(matches!(next(&mut rx).await, Msg::BeadsLoaded(Ok(b)) if b[0].title == title));
+            assert_eq!(start.elapsed(), Duration::from_secs(2));
+        }
         task.abort();
     }
 
