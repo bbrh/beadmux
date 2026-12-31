@@ -2,7 +2,10 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use super::*;
-use crate::course::runner::{Actions, Next, Outcome, Report, Runner, State, Voyage};
+use crate::course::question::Revision;
+use crate::course::runner::{
+    Actions, Found, Next, Observed, Outcome, Report, Runner, State, Voyage,
+};
 use crate::slots::StartSlot;
 
 #[derive(Default)]
@@ -49,6 +52,7 @@ impl Actions for Fake {
         Report {
             outcome: self.script.pop_front().unwrap_or_else(|| passed(action)),
             evidence: vec![format!("report/{}", self.launches.len())],
+            session: None,
         }
     }
 
@@ -59,7 +63,20 @@ impl Actions for Fake {
         Report {
             outcome: passed(action),
             evidence: vec!["poll/1".into()],
+            session: None,
         }
+    }
+
+    async fn observe(&mut self, _voyage: &Voyage, _action: &Action) -> Observed {
+        Observed {
+            session: Found::No,
+            effect: Found::No,
+            result: None,
+        }
+    }
+
+    async fn revision(&mut self, _voyage: &Voyage) -> std::result::Result<Revision, String> {
+        Ok(Revision::default())
     }
 }
 

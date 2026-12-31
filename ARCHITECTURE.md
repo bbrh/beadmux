@@ -225,7 +225,7 @@ beadmux/
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons, the begin and the end of a start (8.30)
 │   │       ├── flock.rs        # the guard of an `flock` lock: its drop unlocks the file
 │   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
-│   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs)
+│   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs), the driver (runner.rs), the commands of the operator (control.rs), the questions (question.rs)
 │   │       ├── routing.rs      # the named profiles: the names of a project, the check, the choices of a start (8.36); the recommendation for a task in routing/recommend.rs (8.37)
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
@@ -8514,8 +8514,75 @@ driver records its operation id before launch and keeps it for each poll.
 A wait uses the same attempt and deadline. It writes the result, the
 remaining facts and the next action together. If the driver disappears,
 a read shows the interruption without changing the record. A new driver
-cannot replay that intent. A simulation has no real effects, so an
-interrupted simulation can release its issue.
+cannot replay that intent without a reconciliation. A simulation has no real
+effects, so an interrupted simulation can release its issue.
+
+**The controls** (`control.rs`). `Runner::pause`, `resume`, `retry`, `answer`
+and `take_over` need the operator (`StepCaller`). They launch no action.
+
+- The driver owns `progress.json` while it runs. Thus a pause and a handoff are
+  a `Hold` in `control.json`. The driver writes the intent of each launch under
+  the control lock, and only without a hold (`record_intent`). After a pause
+  returns, each launch that can have an effect has its intent in the record.
+- The lock order is selection, control, driver. The driver has its own lock
+  already when it takes the control lock, so a command only tries that lock.
+- A hold does not stop a poll. After a pause, the result of the action goes into
+  the record. After a handoff, the operation stays outstanding in the record.
+- `resume`, `retry` and `answer` write the state `resuming` under the driver
+  lock. The caller then starts one new driver. A second command finds this
+  state and changes nothing. Only `resume` ends a pause.
+- A voyage that released its issue takes it again under the selection lock. Its
+  own sessions (`Attempt::session`) can live.
+- `handed-off` is final and releases the issue.
+- The recovery reads only the voyage. It does not use the recovery of the
+  delegated runs (8.21), and a deliver run does not hold it.
+
+**The reconciliation.** `Actions::observe` is the hook for each action. An
+adapter looks for the work of the outstanding operation id and changes nothing.
+It gives a stored result of this operation, the live session and the effect.
+Each of the last two is `No`, `Yes` or `Unknown`. The runner decides:
+
+| Observation | Next step |
+| --- | --- |
+| A stored result | Record it, with the checks of each result. |
+| `Unknown` for one of the two | Hold for an inspection. |
+| A live session | Poll it. An idle session is live, and it is not a result. |
+| An effect without a session | Hold for an inspection. |
+| No session and no effect | Launch again with the same operation id. |
+
+An adapter must compare these things before it gives `No`:
+
+| Actions | Session | Effect |
+| --- | --- | --- |
+| `import-linear` | none | A bead with the reference of the issue. |
+| `read-bead`, `verify-completeness` | The agent session of the operation. | none |
+| `implement` | The agent session of the operation. | A commit after the start commit, and changes in the worktree. |
+| `run-tests` | The check process. | none |
+| `push-branch` | none | The commit of the remote branch. |
+| `check-ci` | none | none: it only reads. |
+| `open-pr`, `open-draft-pr`, `mark-ready` | none | The pull request of the branch and its state. |
+
+**The revision.** `Actions::revision` gives the fingerprint of the bead
+(`decisions::scope_of`) and the commit of the branch. The runner compares it
+before each launch, before it records a result and before it applies an answer.
+A result for an old revision is `Outcome::Rejected`, and the voyage asks. A retry
+then drops the facts about the old revision. After a change of the issue, it
+continues at the first navpoint after the import. The commit stays.
+
+**The questions** (`question.rs`). The voyage stores each question first, with a
+new id. With an inbox and a bead, the driver then makes one decision record
+(8.22). The id is the key of the record, and the voyage is its run. A driver
+that stopped finds the record by both, also after its answer, so `bdm` asks one
+time. `Decisions::deliver_again` gives a delivered answer again to the same
+receiver after the same checks. The voyage removes the open question in the
+write that applies the answer. An answer that is stale gives the question a new
+id on the voyage. Without a bead or an inbox, the question is only on the
+voyage. The command gives the runner no inbox for a simulation.
+
+`Outcome::Dialog` is a wait for the operator in a session. It makes no record,
+the runner sends nothing, and the time limit starts again after the dialog.
+
+The record version is 2. Version 1 is readable.
 
 ## 9. TUI
 
@@ -10247,7 +10314,7 @@ not change the panel.
 | `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, the proposal record `deliver.json` and the summary `summary.md` of a deliver run, and the lock files `run.lock`, `step.lock` and `deliver.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
 | `<data>/projects/<hash>/queue.json` | The queue of the beads to start next (8.30). `queue.lock` is its lock file. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm queue`. |
 | `<data>/projects/<hash>/courses/library.json` | The saved courses, the recent definitions and the navpoint library (8.39). `library.lock` is its lock file. With the default settings, the sandbox does not let an agent write them (8.13). | `CourseStore` in `beadmux-core`. |
-| `<data>/projects/<hash>/voyages/<voyage id>/progress.json` | Operator, branch, limits, state, facts, operation and attempts (8.39). `driver.lock` protects the run. | `course::runner` in `beadmux-core`. |
+| `<data>/projects/<hash>/voyages/<voyage id>/progress.json` | Operator, branch, limits, state, facts, operation, attempts and questions (8.39). `driver.lock` protects the run. `control.json` has the hold of the operator, and `control.lock` is its lock file. | `course::runner` in `beadmux-core`. |
 | `<data>/projects/<hash>/voyages/<voyage id>/start.json` | The start snapshot of one voyage (8.39). `bdm` writes it one time. | `CourseStore` in `beadmux-core`. |
 | `<data>/projects/<hash>/queue-starter.lock` | The lock of the TUI that starts the entries of the queue (8.30). | `bdm`. |
 | `<data>/slots/` | The agent slots of all projects (8.33): `count.lock`, and one lock file for each start at the same time. The files are empty. | `bdm`, and each command that starts an agent. |
@@ -10628,6 +10695,7 @@ escape applies to the system prompt of a project session.
 | Unit | The usage limits (8.35): both formats, shared limits, missing windows, the reset, old samples, sessions at the same time, the status line of the user, the messages of the probe, logins without limits, a time limit, too much output and a missing program. | Cleaned fixtures in `tests/fixtures/capacity/`, temporary directories and fake app servers. |
 | Unit | The recommendation of a profile (8.37): the two complexities, the reserve, the resets, agents that work, shared limits, data that is not fresh, pins, a project restriction, the JSON form, and the same text in the command and in the start window. | Reports with a fixed clock. |
 | Unit | The course model (8.39): the examples, a repeated navpoint with a custom reviewer, each problem of a definition and of a start, one action alone, an edit after a start, a copy from the history, two projects, writers at the same time, an old view, the callers and a newer version. | Temporary directories. No agent, no tmux and no `bd`. |
+| Unit | The controls of a voyage (8.39, `control_tests.rs`): a driver that stops before a launch, after an action and before the record, a live and an idle session, uncertain effects, a pause, a takeover, a dialog, an inbox question, a question without a bead, old answers and old results, a retry and the callers. | A world of actions that stays when a driver stops, and `MemoryBackend`. |
 | Unit | A profile for each bead of a run (8.38): two profiles, a fallback, a hold and its end, the shared limit, a changed configuration, a retry, a restart, an interrupted launch, the callers, old records, and a run without the opt-in. | The fixture of the delegated runs with reports of a fixed clock, and snapshots from the code before the change. |
 | Integration | `bdm status-line` (8.35, `crates/beadmux/tests/status_line.rs`): the input, the output and the exit code of the command of the user, also when the record fails. | The binary with small shell commands. |
 | Integration | The start of a session with and without the recorder of the usage limits (8.35, `crates/beadmux-core/tests/capacity.rs`). | A fake `tmux` that keeps its sessions in files. |

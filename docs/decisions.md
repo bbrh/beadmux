@@ -16,6 +16,7 @@ before.
 - [Exit codes and JSON](#exit-codes-and-json)
 - [The delivery of an answer](#the-delivery-of-an-answer)
 - [The inbox in the TUI](#the-inbox-in-the-tui)
+- [Questions of a voyage](#questions-of-a-voyage)
 - [Dialogs of a provider](#dialogs-of-a-provider)
 - [Records that bdm did not write](#records-that-bdm-did-not-write)
 - [Limits](#limits)
@@ -299,6 +300,29 @@ Beads. A row can show one of these problems:
 
 When one or more records wait, the Activity panel shows one row at its
 top, for example `Decisions · 2 open · 1 deferred · 1 dialog`.
+
+## Questions of a voyage
+
+A [voyage](guide.md#control-a-voyage) with a bead asks its questions in the
+inbox. The record has the bead as its target and as its blocked bead, and the
+voyage as its run. The context names the voyage, the navpoint, the attempt and
+the failure. The evidence has the references of the attempt.
+
+| Answer | Effect |
+| --- | --- |
+| Option `retry`, or a free text | One more attempt. The next attempt gets the text. |
+| Option `take-over`, or take over (`t`) | The operator has the remaining work. |
+| Option `stop`, or a rejection (`x`) | The voyage ends as failed. The work stays. |
+
+- Run `bdm course resume <voyage>` after the answer. The voyage does not look
+  for the answer by itself.
+- You can correct the bead before you answer. A change after the answer makes
+  the answer stale, and the voyage asks for a new answer with
+  `bdm course answer`.
+- A record that a person closed with `bd` gives no answer to a voyage, because
+  `bdm` does not know who closed it.
+- A takeover or a retry closes the open record.
+- The questions of a simulation are not in the inbox.
 
 ## Dialogs of a provider
 

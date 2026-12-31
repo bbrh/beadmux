@@ -690,9 +690,62 @@ bdm course preview --reuse voyage-0123456789ab --bead demo-3
 - Status shows the current step, attempt and next action. JSON also gives
   the start, limits, facts, operation id and attempt records. A lost
   driver leaves an interrupted voyage. Allow 30 seconds for a driver that
-  did not start. No command resumes an interrupted operation in this
-  version. Inspect the history. You can start a new simulation after an
-  interruption. Use `bdm start` as usual for real work.
+  did not start. You can resume the voyage, or start a new simulation.
+  Use `bdm start` as usual for real work.
+
+### Control a voyage
+
+```sh
+bdm course status voyage-0123456789ab     # attempts, evidence, open question
+bdm course pause voyage-0123456789ab --reason "Wait for the release"
+bdm course resume voyage-0123456789ab
+bdm course retry voyage-0123456789ab run-tests
+bdm course answer voyage-0123456789ab <question id> --option retry --text "Use the API"
+bdm course take-over voyage-0123456789ab
+```
+
+Only the operator can run these commands, not an agent session. No command
+changes the course, the target or a permission. A publication still needs its
+own approval, and this version refuses it.
+
+- **Pause.** No new action starts after the command returns. An action that
+  runs continues, and the status shows it. The voyage keeps its result and
+  then has the state `paused`. The issue stays reserved.
+- **Resume.** Ends a pause. After an interruption, `bdm` first compares the last
+  operation with the real work. It uses a stored result, or it continues to
+  watch the live session. It launches the operation only when the operation had
+  no effect. When this is not certain, the voyage stays `interrupted`, and the
+  status gives the reason. Correct the cause and resume again, or take over.
+- **Retry.** Runs the action that failed last one more time. Name its navpoint.
+  A voyage that failed reserves its issue again. A retry does not add to the
+  budget: the next failure of a used budget asks again.
+- **Take over.** You get the remaining work, and the voyage starts nothing
+  more. `bdm` stops no session and removes no branch and no worktree. The status
+  shows the branch and the session. This state is final, and the issue is free
+  for `bdm start`. When an action starts at that moment, the voyage first
+  records what it started.
+
+**Questions.** A voyage asks when a requirement is unclear, when a check
+refuses the work, when no retry is left, and when the issue or the commit
+changed. The options are `retry`, `take-over` and `stop`.
+
+- The question of a voyage with a bead is a record of the
+  [decision inbox](decisions.md#questions-of-a-voyage). Answer it there, then
+  run `bdm course resume`.
+- Before there is a bead, for example after a failed import, the question is
+  only on the voyage. This is also true for each simulation, because a
+  simulation writes no bead. Use `bdm course answer` with the question id of the
+  status.
+- An answer is for one question and one state of the work. When the issue or the
+  commit changes after the answer, `bdm` does not use the answer. The question
+  gets a new id on the voyage.
+- A retry after a change of the issue reads the issue again. The commit stays.
+  The old result of the requirements and of the completeness does not.
+
+**Dialogs.** An agent can show a dialog of its provider, for example a permission
+request. The status then gives `bdm attach <session>`. Answer the dialog in the
+session. A dialog is not a question of the voyage, and its time does not count
+for the time limit.
 
 ## Delegated runs
 

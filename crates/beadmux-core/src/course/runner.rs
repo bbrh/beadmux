@@ -6,15 +6,19 @@ use std::fs::{File, TryLockError};
 use std::sync::Arc;
 use std::time::Duration;
 
+use beadmux_beads::BdCli;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::check::is_value;
+use super::control::{Hold, HoldKind};
+use super::question::{self, Cause, Choice, Place, Question, Reply, Revision, Taken};
 use super::{
     Action, CheckedStart, CourseError, CourseStore, Executor, Exhausted, Fact, FailureKind,
     Navpoint, Response, Result, StartInputs, StartSnapshot,
 };
+use crate::decisions::{Backend, Decisions};
 use crate::delegate::run::{lock, read_versioned, write_record};
 use crate::delegate::{BeadState, StepCaller};
 use crate::error::io_err;
@@ -22,7 +26,8 @@ use crate::runtime::Runtime;
 use crate::slots::StartSlot;
 use crate::{Flock, worktree};
 
-const VERSION: u32 = 1;
+/// Version 2 has the question, the decisions and the sessions.
+const VERSION: u32 = 2;
 const RECORD: &str = "progress.json";
 const DRIVER: &str = "driver.lock";
 const START_GRACE: TimeDelta = TimeDelta::seconds(30);
@@ -31,12 +36,35 @@ const START_GRACE: TimeDelta = TimeDelta::seconds(30);
 #[serde(rename_all = "kebab-case")]
 pub enum State {
     Starting,
+    /// A new driver continues the voyage.
+    Resuming,
     Running,
     Waiting,
+    /// The operator paused the voyage before the next launch.
+    Paused,
     Failed,
     Decision,
     Interrupted,
+    /// The operator has the remaining work. This state is final.
+    HandedOff,
     Completed,
+}
+
+impl std::fmt::Display for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Starting => "starting",
+            Self::Resuming => "resuming",
+            Self::Running => "running",
+            Self::Waiting => "waiting",
+            Self::Paused => "paused",
+            Self::Failed => "failed",
+            Self::Decision => "decision",
+            Self::Interrupted => "interrupted",
+            Self::HandedOff => "handed-off",
+            Self::Completed => "completed",
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -55,6 +83,18 @@ pub enum Outcome {
     Passed(StartInputs),
     Failed(FailureKind, String),
     Waiting(String),
+    /// The agent session with this name shows a dialog of its provider. Only
+    /// the operator answers it, in the session.
+    Dialog(String),
+    /// The action had a result for an old issue or an old commit. Only the
+    /// runner gives this outcome.
+    Rejected(String),
+}
+
+impl Outcome {
+    fn is_wait(&self) -> bool {
+        matches!(self, Self::Waiting(_) | Self::Dialog(_))
+    }
 }
 
 /// The first write is the intent. Polls keep the operation id and deadline.
@@ -69,6 +109,9 @@ pub struct Attempt {
     pub outcome: Option<Outcome>,
     pub evidence: Vec<String>,
     pub finished_at: Option<DateTime<Utc>>,
+    /// The agent session of the operation.
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -89,20 +132,59 @@ pub struct Progress {
     pub updated_at: DateTime<Utc>,
     pub facts: StartInputs,
     pub attempts: Vec<Attempt>,
+    /// The fingerprint of the bead that the completed work is for.
+    #[serde(default)]
+    pub issue: Option<String>,
+    /// The open question.
+    #[serde(default)]
+    pub question: Option<Question>,
+    /// The questions with an applied answer, the oldest first. The text of
+    /// the last one is a note for the next attempt.
+    #[serde(default)]
+    pub decisions: Vec<Question>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Voyage {
     pub start: StartSnapshot,
     pub progress: Progress,
+    /// The request of the operator. An action that runs can continue.
+    pub hold: Option<Hold>,
 }
 
 /// Only trusted adapters construct reports. Agent text is evidence.
 pub struct Report {
     pub outcome: Outcome,
     pub evidence: Vec<String>,
+    /// The agent session of the operation.
+    pub session: Option<String>,
 }
 
+/// One thing that an adapter looked for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Found {
+    /// The adapter looked, and the thing does not exist.
+    No,
+    Yes(String),
+    /// The adapter cannot tell. The text gives the reason.
+    Unknown(String),
+}
+
+/// What an operation left after its driver stopped.
+pub struct Observed {
+    /// The live agent session or check process of this operation. An idle
+    /// session is a live one, and never a result. A session that ended
+    /// without a result is `Unknown`.
+    pub session: Found,
+    /// The effect outside the session: the bead, the commit, the pushed
+    /// branch or the pull request.
+    pub effect: Found,
+    /// The stored result of exactly this operation.
+    pub result: Option<Report>,
+}
+
+/// The adapter of the actions. Each method selects the action with
+/// [`Action::kind`].
 pub trait Actions {
     fn launch(
         &mut self,
@@ -112,10 +194,24 @@ pub trait Actions {
     ) -> impl Future<Output = Report> + Send;
     /// Observe the outstanding operation without launching it again.
     fn poll(&mut self, voyage: &Voyage, action: &Action) -> impl Future<Output = Report> + Send;
+    /// The reconciliation hook: compare the outstanding operation with the
+    /// real bead, session, commit and remote records. It changes nothing. The
+    /// runner decides what follows ([`Observed`]).
+    fn observe(
+        &mut self,
+        voyage: &Voyage,
+        action: &Action,
+    ) -> impl Future<Output = Observed> + Send;
+    /// The bead and the branch now. A bead that is closed or gone, and a
+    /// failed read, are errors.
+    fn revision(
+        &mut self,
+        voyage: &Voyage,
+    ) -> impl Future<Output = Result<Revision, String>> + Send;
 }
 
 impl CourseStore {
-    fn progress(&self, id: &str) -> Result<Option<Progress>> {
+    pub(super) fn progress(&self, id: &str) -> Result<Option<Progress>> {
         let path = self.voyage_dir(id)?.join(RECORD);
         let value: Option<Progress> = read_versioned(&path, VERSION)?;
         if value.as_ref().is_some_and(|p| p.id != id) {
@@ -124,12 +220,16 @@ impl CourseStore {
         Ok(value)
     }
 
-    fn save(&self, progress: &Progress) -> Result<()> {
+    pub(super) fn save(&self, progress: &Progress) -> Result<()> {
         let path = self.voyage_dir(&progress.id)?.join(RECORD);
-        Ok(write_record(&path, progress)?)
+        let progress = Progress {
+            version: VERSION,
+            ..progress.clone()
+        };
+        Ok(write_record(&path, &progress)?)
     }
 
-    fn driver(&self, id: &str, write: bool) -> Result<Option<Flock>> {
+    pub(super) fn driver(&self, id: &str, write: bool) -> Result<Option<Flock>> {
         let path = self.voyage_dir(id)?.join(DRIVER);
         let file = File::options()
             .read(true)
@@ -150,7 +250,7 @@ impl CourseStore {
 
     /// Never create a lock on a read. If we can take the driver lock,
     /// read again in case the driver has just written its final result.
-    fn observe(&self, id: &str) -> Result<Option<Progress>> {
+    fn observe(&self, id: &str) -> Result<Option<(Progress, Option<Hold>)>> {
         let Some(mut progress) = self.progress(id)? else {
             return Ok(None);
         };
@@ -164,22 +264,37 @@ impl CourseStore {
                 progress.interrupt("guest driver stopped");
             }
         }
-        Ok(Some(progress))
+        let hold = self.hold(id)?;
+        if hold.as_ref().is_some_and(Hold::is_hand_off)
+            && !progress.is_active()
+            && !matches!(progress.state, State::Completed | State::Failed)
+        {
+            progress.hand_off();
+        }
+        Ok(Some((progress, hold)))
     }
 
     pub fn status(&self, id: &str) -> Result<Voyage> {
         let start = self.snapshot(id)?;
-        let progress = self
+        let (progress, hold) = self
             .observe(id)?
             .ok_or_else(|| CourseError::UnknownVoyage(id.into()))?;
-        Ok(Voyage { start, progress })
+        Ok(Voyage {
+            start,
+            progress,
+            hold,
+        })
     }
 
     pub fn history(&self) -> Result<Vec<Voyage>> {
         let mut voyages = Vec::new();
         for start in self.snapshots()? {
-            if let Some(progress) = self.observe(&start.id)? {
-                voyages.push(Voyage { start, progress });
+            if let Some((progress, hold)) = self.observe(&start.id)? {
+                voyages.push(Voyage {
+                    start,
+                    progress,
+                    hold,
+                });
             }
         }
         Ok(voyages)
@@ -195,7 +310,7 @@ impl CourseStore {
     fn reservations(&self, fact: Fact) -> Result<BTreeMap<String, String>> {
         let mut owners = BTreeMap::new();
         for id in self.voyage_ids()? {
-            if let Some(p) = self.observe(&id)?
+            if let Some((p, _)) = self.observe(&id)?
                 && p.owns_issue()
                 && let Some(issue) = p.facts.get(&fact)
             {
@@ -205,7 +320,7 @@ impl CourseStore {
         Ok(owners)
     }
 
-    fn check_owner(&self, fact: Fact, issue: &str, own: Option<&str>) -> Result<()> {
+    pub(super) fn check_owner(&self, fact: Fact, issue: &str, own: Option<&str>) -> Result<()> {
         let busy = |owner| CourseError::Owned {
             issue: issue.into(),
             owner,
@@ -229,20 +344,48 @@ impl CourseStore {
 }
 
 impl Progress {
-    fn needs_driver(&self) -> bool {
-        matches!(self.state, State::Running | State::Waiting)
-            || (self.state == State::Starting && Utc::now() - self.updated_at >= START_GRACE)
+    pub(super) fn needs_driver(&self) -> bool {
+        self.is_active() && !self.is_starting()
     }
 
-    fn owns_issue(&self) -> bool {
+    /// A driver can still come up.
+    pub(super) fn is_starting(&self) -> bool {
+        matches!(self.state, State::Starting | State::Resuming)
+            && Utc::now() - self.updated_at < START_GRACE
+    }
+
+    /// The record tells that a driver runs or starts.
+    pub(super) fn is_active(&self) -> bool {
+        matches!(
+            self.state,
+            State::Starting | State::Resuming | State::Running | State::Waiting
+        )
+    }
+
+    /// The bead or the Linear issue of the voyage.
+    pub(super) fn subject(&self) -> Result<(Fact, String)> {
+        [Fact::Bead, Fact::LinearIssue]
+            .into_iter()
+            .find_map(|fact| Some((fact, self.facts.get(&fact)?.clone())))
+            .ok_or_else(|| CourseError::InvalidRecord(self.id.clone()))
+    }
+
+    pub(super) fn owns_issue(&self) -> bool {
         match self.state {
-            State::Completed | State::Failed => false,
+            State::Completed | State::Failed | State::HandedOff => false,
             State::Interrupted => !self.simulation,
             _ => true,
         }
     }
 
-    fn interrupt(&mut self, reason: &str) {
+    /// The outstanding operation stays in the record without a result.
+    pub(super) fn hand_off(&mut self) {
+        self.state = State::HandedOff;
+        self.next = Next::Stop;
+        self.reason = Some("the operator has the remaining work".into());
+    }
+
+    pub(super) fn interrupt(&mut self, reason: &str) {
         self.state = State::Interrupted;
         self.next = Next::Inspect;
         self.reason = Some(reason.into());
@@ -255,13 +398,105 @@ impl Progress {
         self.state = State::Running;
     }
 
-    fn failure(&mut self, step: &Navpoint, kind: FailureKind, reason: &str) {
+    /// What the next result must be for.
+    fn revision(&self) -> Revision {
+        Revision {
+            issue: self.issue.clone(),
+            commit: self.facts.get(&Fact::Commit).cloned(),
+        }
+    }
+
+    /// Stops with a question for the operator.
+    pub(super) fn ask(&mut self, cause: Cause, text: &str, revision: Revision) {
+        let last = self
+            .attempts
+            .last()
+            .filter(|a| a.navpoint == self.current && a.number == self.attempt);
+        self.question = Some(Question {
+            id: Uuid::new_v4(),
+            cause,
+            navpoint: self.current.clone(),
+            attempt: last.map(|a| a.number),
+            operation: last.map(|a| a.operation),
+            text: text.into(),
+            evidence: last.map(|a| a.evidence.clone()).unwrap_or_default(),
+            revision,
+            asked_at: Utc::now(),
+            place: Place::Pending,
+            answer: None,
+        });
+        self.state = State::Decision;
+        self.next = Next::Ask;
+        self.reason = Some(text.into());
+    }
+
+    /// Applies the answer. `now` is the revision that the operator decided
+    /// on. The completed work stays, but a judgment on an old issue or an old
+    /// commit does not.
+    fn answer(&mut self, steps: &[Navpoint], reply: Reply, now: &Revision) -> Result<()> {
+        let Some(mut question) = self.question.take() else {
+            return Err(CourseError::InvalidRecord(self.id.clone()));
+        };
+        let choice = reply.choice;
+        question.answer = Some(reply);
+        self.decisions.push(question);
+        match choice {
+            Choice::TakeOver => self.hand_off(),
+            Choice::Stop => {
+                self.state = State::Failed;
+                self.next = Next::Stop;
+                self.reason = Some("the operator ended the voyage".into());
+            }
+            Choice::Retry => {
+                let old = self.revision();
+                let gives = |fact: Fact| {
+                    move |step: &Navpoint| {
+                        step.def.action().is_some_and(|a| a.gives.contains(&fact))
+                    }
+                };
+                let mut target = steps
+                    .iter()
+                    .position(|step| step.id == self.current)
+                    .ok_or_else(|| CourseError::InvalidRecord(self.id.clone()))?;
+                let differs =
+                    |a: &Option<String>, b: &Option<String>| a.is_some() && b.is_some() && a != b;
+                if differs(&old.commit, &now.commit) {
+                    self.facts
+                        .retain(|&f, _| f != Fact::Commit && !f.depends_on(Fact::Commit));
+                    if let Some(at) = steps.iter().position(gives(Fact::Commit)) {
+                        target = target.min(at);
+                    }
+                }
+                if differs(&old.issue, &now.issue) {
+                    self.facts
+                        .retain(|f, _| !matches!(f, Fact::Requirements | Fact::Completeness));
+                    let first = steps.iter().position(|step| !gives(Fact::Bead)(step));
+                    target = target.min(first.unwrap_or_default());
+                }
+                self.issue = now.issue.clone().or(old.issue);
+                self.reason = None;
+                self.select(&steps[target].id);
+            }
+        }
+        Ok(())
+    }
+
+    fn failure(&mut self, step: &Navpoint, kind: FailureKind, reason: &str, revision: Revision) {
         let rules = &step.on_failure;
         let response = match kind {
             FailureKind::Trouble => &rules.trouble,
             FailureKind::Defect => &rules.defect,
         };
         self.reason = Some(reason.into());
+        let unclear = step
+            .def
+            .action()
+            .is_some_and(|action| action.gives.contains(&Fact::Requirements));
+        let mut cause = match kind {
+            FailureKind::Trouble => Cause::Exhausted,
+            FailureKind::Defect if unclear => Cause::Unclear,
+            FailureKind::Defect => Cause::Dispute,
+        };
         let ask = match response {
             Response::Ask => true,
             Response::Stop => false,
@@ -282,21 +517,26 @@ impl Progress {
                     return;
                 }
                 self.reason = Some(format!("{kind} budget exhausted: {reason}"));
+                cause = Cause::Exhausted;
                 rules.exhausted == Exhausted::Ask
             }
         };
-        (self.state, self.next) = if ask {
-            (State::Decision, Next::Ask)
+        if ask {
+            let text = self.reason.clone().unwrap_or_default();
+            self.ask(cause, &text, revision);
         } else {
-            (State::Failed, Next::Stop)
-        };
+            (self.state, self.next) = (State::Failed, Next::Stop);
+        }
     }
 }
 
 /// Guest entry point for courses and standalone actions.
-pub struct Runner<'a> {
-    store: CourseStore,
+pub struct Runner<'a, B = BdCli> {
+    pub(super) store: CourseStore,
     runtime: Option<&'a Runtime>,
+    /// Without an inbox, or before there is a bead, a question stays on the
+    /// voyage.
+    pub(super) inbox: Option<Decisions<B>>,
 }
 
 impl<'a> Runner<'a> {
@@ -305,6 +545,7 @@ impl<'a> Runner<'a> {
         Self {
             store,
             runtime: None,
+            inbox: None,
         }
     }
 
@@ -312,14 +553,29 @@ impl<'a> Runner<'a> {
         Self {
             store: CourseStore::for_workspace(runtime.paths(), &runtime.options().workspace),
             runtime: Some(runtime),
+            inbox: None,
+        }
+    }
+}
+
+impl<'a, B: Backend> Runner<'a, B> {
+    pub fn with_inbox<C: Backend>(self, inbox: Decisions<C>) -> Runner<'a, C> {
+        Runner {
+            store: self.store,
+            runtime: self.runtime,
+            inbox: Some(inbox),
         }
     }
 
     /// The selection lock orders a new owner with manual and delegated
     /// starts. Never hold it across an action or a wait.
-    async fn reserve(&self, bead: Option<&str>) -> Result<crate::runtime::locks::FileLock> {
+    pub(super) async fn reserve(
+        &self,
+        bead: Option<&str>,
+        known: &[String],
+    ) -> Result<crate::runtime::locks::FileLock> {
         match self.runtime {
-            Some(runtime) => Ok(runtime.reserve_voyage(bead).await?),
+            Some(runtime) => Ok(runtime.reserve_voyage(bead, known).await?),
             None => {
                 self.store
                     .run(|store| {
@@ -363,7 +619,7 @@ impl<'a> Runner<'a> {
             .id
             .clone();
         let selection = self
-            .reserve(start.inputs.get(&Fact::Bead).map(String::as_str))
+            .reserve(start.inputs.get(&Fact::Bead).map(String::as_str), &[])
             .await?;
         let caller = caller.clone();
         self.store
@@ -392,10 +648,17 @@ impl<'a> Runner<'a> {
                     updated_at: start.started_at,
                     facts: start.inputs.clone(),
                     attempts: Vec::new(),
+                    issue: None,
+                    question: None,
+                    decisions: Vec::new(),
                 };
                 drop(lock(&store.voyage_dir(&start.id)?.join(DRIVER))?);
                 store.save(&progress)?;
-                Ok(Voyage { start, progress })
+                Ok(Voyage {
+                    start,
+                    progress,
+                    hold: None,
+                })
             })
             .await
     }
@@ -430,12 +693,23 @@ impl<'a> Runner<'a> {
 
 // A blocking write can outlive a cancelled async task. Keep the driver
 // lock until that write has also finished.
-struct Driver<'a> {
-    runner: &'a Runner<'a>,
+struct Driver<'a, B> {
+    runner: &'a Runner<'a, B>,
     lock: Arc<Flock>,
 }
 
-impl Driver<'_> {
+/// How an attempt starts.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Entry {
+    /// A new operation.
+    New,
+    /// The recorded operation, which had no effect.
+    Again,
+    /// The recorded operation runs.
+    Poll,
+}
+
+impl<B: Backend> Driver<'_, B> {
     async fn run(&self, mut voyage: Voyage, actions: &mut impl Actions) -> Result<Voyage> {
         let id = voyage.start.id.clone();
         if !voyage.progress.simulation
@@ -448,7 +722,7 @@ impl Driver<'_> {
                     || voyage.progress.outstanding.is_some()
                     || voyage.progress.facts != voyage.start.inputs))
         {
-            return Err(CourseError::InvalidRecord(id.clone()));
+            return Err(CourseError::InvalidRecord(id));
         }
         if voyage.progress.needs_driver() {
             voyage
@@ -456,45 +730,220 @@ impl Driver<'_> {
                 .interrupt("previous driver stopped; inspect its last operation");
             self.persist(&mut voyage).await?;
         }
-        if voyage.progress.state != State::Starting {
-            return Ok(voyage);
+        let entry = match voyage.progress.state {
+            State::Starting => Some(Entry::New),
+            State::Resuming => self.recover(&mut voyage, actions).await?,
+            _ => return Ok(voyage),
+        };
+        if let Some(entry) = entry {
+            self.sail(&mut voyage, actions, entry).await?;
         }
-        loop {
-            let step = voyage
-                .start
-                .course
-                .navpoint(&voyage.progress.current)
-                .ok_or_else(|| CourseError::InvalidRecord(id.clone()))?;
-            let action = step
-                .def
-                .action()
-                .ok_or_else(|| CourseError::InvalidRecord(id.clone()))?;
-            if !action
-                .needs
-                .iter()
-                .all(|fact| voyage.progress.facts.contains_key(fact))
-            {
-                voyage.progress.interrupt("a required fact is missing");
-                self.persist(&mut voyage).await?;
-                break;
+        self.finish(&mut voyage).await?;
+        Ok(voyage)
+    }
+
+    /// Settles what the last driver left. `None`: the voyage stops here.
+    async fn recover(
+        &self,
+        voyage: &mut Voyage,
+        actions: &mut impl Actions,
+    ) -> Result<Option<Entry>> {
+        if voyage.progress.question.is_some() {
+            self.settle(voyage, actions).await?;
+            self.persist(voyage).await?;
+            return Ok((voyage.progress.state == State::Running).then_some(Entry::New));
+        }
+        if voyage.progress.outstanding.is_none() {
+            return Ok(Some(Entry::New));
+        }
+        let action = action_of(voyage)?;
+        let last = voyage.progress.attempts.last();
+        let stored = last.and_then(|a| a.outcome.clone());
+        let observed = match stored.filter(|outcome| !outcome.is_wait()) {
+            // The result is in the record. Only its use is missing.
+            Some(outcome) => Observed {
+                session: Found::No,
+                effect: Found::No,
+                result: Some(Report {
+                    outcome,
+                    evidence: Vec::new(),
+                    session: None,
+                }),
+            },
+            None => actions.observe(voyage, action).await,
+        };
+        match observed {
+            Observed {
+                result: Some(report),
+                ..
+            } => {
+                let is_wait = report.outcome.is_wait();
+                self.record(voyage, action, report, actions).await?;
+                Ok(match voyage.progress.state {
+                    State::Running => Some(Entry::New),
+                    State::Waiting if is_wait => Some(Entry::Poll),
+                    _ => None,
+                })
             }
-            let &minutes = voyage
+            Observed {
+                session: Found::Unknown(why),
+                ..
+            }
+            | Observed {
+                effect: Found::Unknown(why),
+                ..
+            } => self.inspect(voyage, &why).await,
+            Observed {
+                session: Found::Yes(session),
+                ..
+            } => {
+                if let Some(attempt) = voyage.progress.attempts.last_mut() {
+                    attempt.session = Some(session);
+                }
+                Ok(Some(Entry::Poll))
+            }
+            Observed {
+                effect: Found::Yes(effect),
+                ..
+            } => {
+                self.inspect(voyage, &format!("{effect} exists without a result"))
+                    .await
+            }
+            Observed { .. } => Ok(Some(Entry::Again)),
+        }
+    }
+
+    async fn inspect(&self, voyage: &mut Voyage, why: &str) -> Result<Option<Entry>> {
+        voyage
+            .progress
+            .interrupt(&format!("inspect the last operation: {why}"));
+        self.persist(voyage).await?;
+        Ok(None)
+    }
+
+    /// Applies the answer to the open question, or asks it.
+    async fn settle(&self, voyage: &mut Voyage, actions: &mut impl Actions) -> Result<()> {
+        let id = voyage.start.id.clone();
+        let Some(question) = voyage.progress.question.clone() else {
+            return Err(CourseError::InvalidRecord(id));
+        };
+        voyage.progress.state = State::Decision;
+        voyage.progress.next = Next::Ask;
+        voyage.progress.reason = Some(question.text.clone());
+        let now = match actions.revision(voyage).await {
+            Ok(now) => now,
+            Err(why) => {
+                voyage.progress.reason = Some(format!("cannot check the answer: {why}"));
+                return Ok(());
+            }
+        };
+        let taken = match (&question.answer, &question.place, &self.runner.inbox) {
+            (Some(reply), ..) => match reply.revision.moved(&now) {
+                Some(why) => Taken::Refused(format!("{why} after the answer")),
+                None => Taken::Reply(reply.clone()),
+            },
+            (None, Place::Inbox(record), Some(inbox)) => {
+                match question::take(inbox, &id, &question, record, &now).await {
+                    Ok(taken) => taken,
+                    Err(error) => {
+                        voyage.progress.reason = Some(format!("cannot read the answer: {error}"));
+                        return Ok(());
+                    }
+                }
+            }
+            (None, ..) => Taken::Open,
+        };
+        match taken {
+            Taken::Open => {}
+            Taken::Reply(reply) => {
+                let steps = &voyage.start.course.navpoints;
+                voyage.progress.answer(steps, reply, &now)?;
+            }
+            Taken::Refused(why) => {
+                voyage.progress.reason = Some(format!("{}. Answer again: {why}", question.text));
+                voyage.progress.question = Some(Question {
+                    id: Uuid::new_v4(),
+                    place: Place::Voyage,
+                    answer: None,
+                    ..question
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn sail(
+        &self,
+        voyage: &mut Voyage,
+        actions: &mut impl Actions,
+        mut entry: Entry,
+    ) -> Result<()> {
+        loop {
+            let action = action_of(voyage)?;
+            let facts = &voyage.progress.facts;
+            if !action.needs.iter().all(|fact| facts.contains_key(fact)) {
+                voyage.progress.interrupt("a required fact is missing");
+                return self.persist(voyage).await;
+            }
+            let limit = voyage
                 .progress
                 .limits_minutes
-                .get(&step.id)
-                .ok_or_else(|| CourseError::InvalidRecord(id.clone()))?;
-            let deadline = Utc::now() + TimeDelta::minutes(i64::from(minutes));
-            let slot = self.wait_for_slot(&mut voyage, action, deadline).await?;
-            if voyage.progress.state == State::Interrupted {
-                break;
+                .get(&voyage.progress.current)
+                .map(|&minutes| TimeDelta::minutes(i64::from(minutes)))
+                .ok_or_else(|| CourseError::InvalidRecord(voyage.start.id.clone()))?;
+            let mut slot = None;
+            if entry != Entry::Poll {
+                slot = self
+                    .wait_for_slot(voyage, action, Utc::now() + limit)
+                    .await?;
+                if matches!(voyage.progress.state, State::Interrupted | State::Paused) {
+                    return Ok(());
+                }
+                if !self.check_revision(voyage, actions).await? {
+                    return Ok(());
+                }
             }
-            self.attempt(&mut voyage, action, actions, slot, deadline)
+            self.attempt(voyage, action, actions, slot, limit, entry)
                 .await?;
             if voyage.progress.state != State::Running {
-                break;
+                return Ok(());
             }
+            entry = Entry::New;
         }
-        Ok(voyage)
+    }
+
+    /// Compares the bead and the branch with the completed work before a
+    /// launch.
+    async fn check_revision(
+        &self,
+        voyage: &mut Voyage,
+        actions: &mut impl Actions,
+    ) -> Result<bool> {
+        let now = match actions.revision(voyage).await {
+            Ok(now) => now,
+            Err(why) => {
+                let p = &mut voyage.progress;
+                p.interrupt(&format!("cannot check the issue: {why}"));
+                self.persist(voyage).await?;
+                return Ok(false);
+            }
+        };
+        let p = &mut voyage.progress;
+        if let Some(why) = p.revision().moved(&now) {
+            let text = format!("{why} before the action");
+            // A recorded intent had no effect, so it ends here.
+            if p.outstanding.take().is_some()
+                && let Some(attempt) = p.attempts.last_mut()
+            {
+                attempt.outcome = Some(Outcome::Rejected(text.clone()));
+                attempt.finished_at = Some(Utc::now());
+            }
+            p.ask(Cause::Changed, &text, now);
+            self.persist(voyage).await?;
+            return Ok(false);
+        }
+        p.issue = now.issue.or(p.issue.take());
+        Ok(true)
     }
 
     async fn wait_for_slot(
@@ -524,6 +973,10 @@ impl Driver<'_> {
                 self.persist(voyage).await?;
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
+            if self.hold(voyage).await?.is_some() {
+                self.pause(voyage).await?;
+                return Ok(None);
+            }
             if Utc::now() >= deadline {
                 voyage
                     .progress
@@ -534,34 +987,58 @@ impl Driver<'_> {
         }
     }
 
+    async fn hold(&self, voyage: &mut Voyage) -> Result<Option<HoldKind>> {
+        let id = voyage.start.id.clone();
+        voyage.hold = self.runner.store.run(move |store| store.hold(&id)).await?;
+        Ok(voyage.hold.as_ref().map(|hold| hold.kind))
+    }
+
+    /// Stops before a launch. A handoff becomes final in [`Driver::finish`].
+    async fn pause(&self, voyage: &mut Voyage) -> Result<()> {
+        voyage.progress.state = State::Paused;
+        voyage.progress.reason = Some("paused by the operator".into());
+        self.persist(voyage).await
+    }
+
     async fn attempt(
         &self,
         voyage: &mut Voyage,
         action: &Action,
         actions: &mut impl Actions,
-        slot: Option<StartSlot>,
-        deadline: DateTime<Utc>,
+        mut slot: Option<StartSlot>,
+        limit: TimeDelta,
+        entry: Entry,
     ) -> Result<()> {
-        let p = &mut voyage.progress;
-        let operation = Uuid::new_v4();
-        p.attempts.push(Attempt {
-            navpoint: p.current.clone(),
-            number: p.attempt,
-            operation,
-            started_at: Utc::now(),
-            deadline,
-            outcome: None,
-            evidence: Vec::new(),
-            finished_at: None,
-        });
-        p.outstanding = Some(operation);
-        p.next = Next::Poll;
-        let mut first = true;
-        let mut slot = slot;
-        loop {
-            voyage.progress.state = State::Running;
-            voyage.progress.reason = None;
+        let mut deadline = Utc::now() + limit;
+        let mut next = voyage.progress.clone();
+        if entry == Entry::New {
+            let operation = Uuid::new_v4();
+            next.attempts.push(Attempt {
+                navpoint: next.current.clone(),
+                number: next.attempt,
+                operation,
+                started_at: Utc::now(),
+                deadline,
+                outcome: None,
+                evidence: Vec::new(),
+                finished_at: None,
+                session: None,
+            });
+            next.outstanding = Some(operation);
+        } else if let Some(attempt) = next.attempts.last_mut() {
+            attempt.deadline = deadline;
+        }
+        next.next = Next::Poll;
+        next.state = State::Running;
+        next.reason = None;
+        if entry == Entry::Poll {
+            voyage.progress = next;
             self.persist(voyage).await?;
+        } else if !self.record_intent(voyage, next).await? {
+            return self.pause(voyage).await;
+        }
+        let mut first = entry != Entry::Poll;
+        loop {
             let remaining = (deadline - Utc::now()).to_std().unwrap_or_default();
             if remaining.is_zero() {
                 break;
@@ -576,14 +1053,90 @@ impl Driver<'_> {
             let Ok(report) = tokio::time::timeout(remaining, run).await else {
                 break;
             };
-            self.record(voyage, action, report).await?;
+            let is_dialog = matches!(report.outcome, Outcome::Dialog(_));
+            self.record(voyage, action, report, actions).await?;
             if voyage.progress.state != State::Waiting {
+                return Ok(());
+            }
+            // A pause lets the operation end. A handoff leaves it as it is.
+            if self.hold(voyage).await? == Some(HoldKind::HandOff) {
                 return Ok(());
             }
             first = false;
             tokio::time::sleep(Duration::from_secs(1)).await;
+            // The time of the operator is not the time of the action.
+            if is_dialog {
+                deadline = Utc::now() + limit;
+                if let Some(attempt) = voyage.progress.attempts.last_mut() {
+                    attempt.deadline = deadline;
+                }
+            }
         }
         voyage.progress.interrupt("operation timed out");
+        self.persist(voyage).await
+    }
+
+    /// Writes the intent of a launch, unless the operator holds the voyage.
+    /// The control lock orders the two: after a pause returns, the intent is
+    /// in the record, or no launch follows.
+    async fn record_intent(&self, voyage: &mut Voyage, mut next: Progress) -> Result<bool> {
+        next.updated_at = Utc::now();
+        let lock = self.lock.clone();
+        let (hold, next) = self
+            .runner
+            .store
+            .run(move |store| {
+                let _lock = lock;
+                let _control = store.lock_control(&next.id)?;
+                let hold = store.hold(&next.id)?;
+                if hold.is_none() {
+                    store.save(&next)?;
+                }
+                Ok((hold, next))
+            })
+            .await?;
+        voyage.hold = hold;
+        if voyage.hold.is_some() {
+            return Ok(false);
+        }
+        voyage.progress = next;
+        Ok(true)
+    }
+
+    /// The last writes of a driver: the handoff and the question.
+    async fn finish(&self, voyage: &mut Voyage) -> Result<()> {
+        let is_final = matches!(
+            voyage.progress.state,
+            State::Completed | State::Failed | State::HandedOff
+        );
+        if !is_final && self.hold(voyage).await? == Some(HoldKind::HandOff) {
+            voyage.progress.hand_off();
+            return self.persist(voyage).await;
+        }
+        if voyage.progress.state != State::Decision {
+            return Ok(());
+        }
+        let Some(mut question) = voyage.progress.question.clone() else {
+            return Ok(());
+        };
+        if question.place != Place::Pending {
+            return Ok(());
+        }
+        question.place = match (&self.runner.inbox, voyage.progress.facts.get(&Fact::Bead)) {
+            (Some(inbox), Some(bead)) => {
+                match question::ask(inbox, voyage, &question, bead).await {
+                    Ok(record) => Place::Inbox(record),
+                    Err(error) => {
+                        let reason =
+                            format!("{}. The inbox has no question: {error}", question.text);
+                        voyage.progress.reason = Some(reason);
+                        return self.persist(voyage).await;
+                    }
+                }
+            }
+            _ => Place::Voyage,
+        };
+        voyage.progress.question = Some(question);
         self.persist(voyage).await
     }
 
@@ -605,7 +1158,7 @@ impl Driver<'_> {
         bead: String,
         voyage: String,
     ) -> Result<crate::runtime::locks::FileLock> {
-        let guard = self.runner.reserve(Some(&bead)).await?;
+        let guard = self.runner.reserve(Some(&bead), &[]).await?;
         self.runner
             .store
             .run(move |store| {
@@ -615,7 +1168,13 @@ impl Driver<'_> {
             .await
     }
 
-    async fn record(&self, voyage: &mut Voyage, action: &Action, report: Report) -> Result<()> {
+    async fn record(
+        &self,
+        voyage: &mut Voyage,
+        action: &Action,
+        report: Report,
+        actions: &mut impl Actions,
+    ) -> Result<()> {
         let p = &mut voyage.progress;
         let attempt = p
             .attempts
@@ -626,7 +1185,8 @@ impl Driver<'_> {
                 attempt.evidence.push(reference);
             }
         }
-        let outcome = match report.outcome {
+        attempt.session = report.session.or(attempt.session.take());
+        let mut outcome = match report.outcome {
             Outcome::Passed(values)
                 if values.len() != action.gives.len()
                     || values.iter().any(|(&fact, value)| {
@@ -635,13 +1195,50 @@ impl Driver<'_> {
             {
                 Outcome::Failed(FailureKind::Trouble, "invalid action outputs".into())
             }
+            Outcome::Rejected(_) => {
+                Outcome::Failed(FailureKind::Trouble, "invalid action outcome".into())
+            }
             outcome => outcome,
         };
-        attempt.outcome = Some(outcome.clone());
-        if let Outcome::Waiting(reason) = outcome {
+        let wait = match &outcome {
+            Outcome::Waiting(reason) => Some(reason.clone()),
+            Outcome::Dialog(session) => {
+                attempt.session = Some(session.clone());
+                Some(format!(
+                    "the session {session} shows a dialog. Answer it with: bdm attach {session}"
+                ))
+            }
+            _ => None,
+        };
+        if let Some(reason) = wait {
+            attempt.outcome = Some(outcome);
             p.state = State::Waiting;
             p.reason = Some(reason);
             return self.persist(voyage).await;
+        }
+        let now = match actions.revision(voyage).await {
+            Ok(now) => now,
+            Err(why) => {
+                // The operation keeps its result. A resume reads it again.
+                let p = &mut voyage.progress;
+                p.interrupt(&format!("cannot check the issue of the result: {why}"));
+                return self.persist(voyage).await;
+            }
+        };
+        let p = &mut voyage.progress;
+        let mut expected = p.revision();
+        if action.gives.contains(&Fact::Commit) {
+            expected.commit = match &outcome {
+                Outcome::Passed(values) => values.get(&Fact::Commit).cloned(),
+                _ => None,
+            };
+        }
+        let moved = expected.moved(&now);
+        if let Some(why) = moved {
+            outcome = Outcome::Rejected(format!("{why} during the action"));
+        }
+        if let Some(attempt) = p.attempts.last_mut() {
+            attempt.outcome = Some(outcome.clone());
         }
         let mut selection = None;
         if let Outcome::Passed(values) = &outcome
@@ -657,7 +1254,9 @@ impl Driver<'_> {
             }
             p.branch = Some(worktree::default_branch(bead));
         }
-        attempt.finished_at = Some(Utc::now());
+        if let Some(attempt) = p.attempts.last_mut() {
+            attempt.finished_at = Some(Utc::now());
+        }
         p.outstanding = None;
         let steps = &voyage.start.course.navpoints;
         let index = steps
@@ -677,14 +1276,29 @@ impl Driver<'_> {
                 action.after_success(&before)
             }
             Outcome::Failed(kind, reason) => {
-                p.failure(&steps[index], kind, &reason);
+                p.failure(&steps[index], kind, &reason, now);
                 action.after_failure(&before)
             }
-            Outcome::Waiting(_) => return Err(CourseError::InvalidRecord(p.id.clone())),
+            Outcome::Rejected(why) => {
+                p.ask(Cause::Changed, &why, now);
+                action.after_failure(&before)
+            }
+            Outcome::Waiting(_) | Outcome::Dialog(_) => {
+                return Err(CourseError::InvalidRecord(p.id.clone()));
+            }
         };
         p.facts.retain(|fact, _| after.contains(fact));
         self.persist(voyage).await?;
         drop(selection);
         Ok(())
     }
+}
+
+fn action_of(voyage: &Voyage) -> Result<&'static Action> {
+    voyage
+        .start
+        .course
+        .navpoint(&voyage.progress.current)
+        .and_then(|step| step.def.action())
+        .ok_or_else(|| CourseError::InvalidRecord(voyage.start.id.clone()))
 }

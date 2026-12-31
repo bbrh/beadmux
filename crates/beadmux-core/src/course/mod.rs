@@ -8,12 +8,17 @@
 //! - [`model`]: a course and its navpoints.
 //! - [`check`]: the checks of a course and of a start.
 //! - [`examples`]: the courses that `bdm` has.
+//! - [`runner`]: the driver of a voyage and its record.
+//! - [`control`]: the commands of the operator on a voyage.
+//! - [`question`]: the questions of a voyage.
 //! - [`store`]: the library and the snapshots of a project.
 
 pub mod catalog;
 pub mod check;
+pub mod control;
 pub mod examples;
 pub mod model;
+pub mod question;
 pub mod runner;
 pub mod store;
 
@@ -57,6 +62,16 @@ pub enum CourseError {
     Owned { issue: String, owner: String },
     #[error("another process runs {0}")]
     Busy(String),
+    /// The voyage does not accept the command now. `bdm` wrote nothing.
+    #[error("cannot {step} {id}: {reason}")]
+    Refused {
+        id: String,
+        step: &'static str,
+        reason: String,
+    },
+    /// The inbox did not do its part.
+    #[error(transparent)]
+    Decision(#[from] crate::decisions::DecisionError),
     #[error("invalid voyage record: {0}")]
     InvalidRecord(String),
     #[error("the guest cannot run this course: {0}")]

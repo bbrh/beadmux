@@ -2623,14 +2623,23 @@ impl Runtime {
         }
     }
 
-    /// Reserve an issue until the voyage has written its ownership.
-    pub(crate) async fn reserve_voyage(&self, bead: Option<&str>) -> Result<locks::FileLock> {
+    /// Reserve an issue until the voyage has written its ownership. `known`
+    /// has the sessions of the voyage itself: they can live.
+    pub(crate) async fn reserve_voyage(
+        &self,
+        bead: Option<&str>,
+        known: &[String],
+    ) -> Result<locks::FileLock> {
         let mut state = self.inner.state.lock().await;
         let dir = self.starts_dir();
         let selection = blocking(move || locks::lock_selection(&dir)).await?;
         if let Some(bead) = bead {
             self.tick(&mut state, false).await?;
-            self.refuse_live_bead(bead, None).await?;
+            let mut live = self.bead_sessions(bead);
+            live.retain(SessionView::is_live);
+            if live.is_empty() || live.iter().any(|v| !known.contains(&v.session.name)) {
+                self.refuse_live_bead(bead, None).await?;
+            }
         }
         Ok(selection)
     }
