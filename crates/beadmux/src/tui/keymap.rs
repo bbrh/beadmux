@@ -94,6 +94,10 @@ pub enum When {
     DeploymentsRow,
     /// The Deployments panel has the focus.
     DeploymentsFocus,
+    /// As `DeploymentsFocus`, with the highlight on a heading.
+    DeploymentsHeading,
+    /// As `DeploymentsFocus`, with the highlight on a deployment.
+    DeploymentsItem,
 }
 
 /// One row of the help: the keys, the action and the condition.
@@ -254,19 +258,30 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("⏎", "Give the focus to Deployments", When::DeploymentsRow),
             (
                 "j k  ↓ ↑",
-                "Go to the next or previous deployment",
+                "Go to the next or previous deployment or heading",
+                When::DeploymentsFocus,
+            ),
+            (
+                "h l  space",
+                "Close or open the section of an environment",
                 When::DeploymentsFocus,
             ),
             (
                 "⏎",
+                "Open or close the section of the heading",
+                When::DeploymentsHeading,
+            ),
+            (
+                "⏎",
                 "Select the bead or the pull request of the deployment",
-                When::DeploymentsFocus,
+                When::DeploymentsItem,
             ),
             (
                 "y",
-                "Copy the URL of the deployment",
-                When::DeploymentsFocus,
+                "Copy the URL: in Preview, the URL of the branch",
+                When::DeploymentsItem,
             ),
+            ("Y", "Copy the URL of the deployment", When::DeploymentsItem),
             ("esc", "Go back to the tree", When::DeploymentsFocus),
             (EXIT_KEY, "Go back to the tree", When::DeploymentsFocus),
         ],
@@ -563,8 +578,10 @@ pub const DEPLOYMENTS_ROW_HINTS: &[(&str, &str)] = &[
 ];
 
 /// The hints while the Deployments panel has the focus.
+/// `⏎` and `y` show only on a deployment.
 pub const DEPLOYMENTS_HINTS: &[(&str, &str)] = &[
     ("j k", "move"),
+    ("h l", "close or open"),
     ("⏎", "select in the tree"),
     ("y", "copy URL"),
     ("esc", "back"),

@@ -56,9 +56,9 @@ fn deployment(id: &str, branch: &str, minutes: i64) -> Deployment {
 }
 
 /// The current production deployment `p1`, then 5 preview deployments,
-/// the newest first: `a1` to `a5`. The panel shows them on 14 lines: a
-/// heading and 2 lines for `p1`, then a heading and 2 lines for each
-/// preview deployment.
+/// the newest first: `a1` to `a5`. The panel shows them on 8 lines: a
+/// heading and `p1`, then a heading and the preview deployments. The
+/// highlighted deployment has one more line.
 fn list() -> Vec<Deployment> {
     let mut production = deployment("p1", "main", 120);
     production.environment = Environment::Production;
@@ -102,10 +102,29 @@ fn focused(width: u16, height: u16, prs: bool) -> App {
     app
 }
 
-/// The id of the highlighted deployment.
-fn item(app: &App) -> &str {
-    app.highlighted_deployment().unwrap().id.as_str()
+/// The id of the highlighted deployment, or the text of the highlighted
+/// heading.
+fn item(app: &App) -> String {
+    match app.highlighted_deployment() {
+        Some(deployment) => deployment.id.clone(),
+        None => band(app).join("\n"),
+    }
 }
+
+/// The copies of `cmds`: the text of each one.
+fn copies(cmds: Vec<Cmd>) -> Vec<String> {
+    let text = |cmd| match cmd {
+        Cmd::Copy { text, label, .. } => {
+            assert_eq!(text, label);
+            Some(text)
+        }
+        _ => None,
+    };
+    cmds.into_iter().filter_map(text).collect()
+}
+
+const PRODUCTION: &str = "▸ Production · 1";
+const PREVIEW: &str = "▾ Preview · 5";
 
 /// Moves the highlight to the deployment `id` with `j`.
 fn go_to(app: &mut App, id: &str) {
@@ -205,7 +224,7 @@ fn enter_on_the_row_gives_the_focus_and_esc_or_the_exit_key_ends_it() {
             assert!(!app.right_has_keys());
             enter(&mut app);
             assert!(app.deployments.focus && app.right_has_keys() && app.right_visible());
-            assert_eq!(item(&app), "dpl_p1");
+            assert_eq!(item(&app), PRODUCTION);
             update(&mut app, exit);
             assert!(!app.deployments.focus && app.deployments_selected());
             assert_eq!(app.right_visible(), width == 120);
@@ -242,34 +261,60 @@ fn a_click_in_the_panel_gives_the_focus_and_a_click_on_an_item_highlights_it() {
     assert!(app.deployments_selected() && !app.deployments.focus);
     assert!(band(&app).is_empty());
     let right = app.areas().right.unwrap();
-    // A click on a heading gives the focus. The first item has the highlight.
-    click(&mut app, right.x, right.y);
+    // A click on an empty line gives the focus. The first item has the
+    // highlight.
+    click(&mut app, right.x, right.y + 20);
     assert!(app.deployments.focus && app.right_has_keys());
-    assert_eq!(item(&app), "dpl_p1");
-    // The first line of an item.
-    click(&mut app, right.x + 30, right.y + 6);
+    assert_eq!(item(&app), PRODUCTION);
+    click(&mut app, right.x + 30, right.y + 4);
     assert_eq!(item(&app), "dpl_a2");
-    // The line of the URL.
-    click(&mut app, right.x, right.y + 9);
+    // The line below the second line of the highlighted deployment.
+    click(&mut app, right.x, right.y + 6);
     assert_eq!(item(&app), "dpl_a3");
     let lines = panel(&app);
     let bands: Vec<usize> = (0..lines.len())
         .filter(|&i| lines[i].1 == theme::SELECTION_BG)
         .collect();
-    assert_eq!(bands, [8, 9], "the two lines of the item");
-    assert!(lines[8].0.contains("deps/tokio #9 a300000 Change a3"));
-    assert_eq!(lines[9].0, "    https://webapp-a3-example-team.vercel.app");
-    // The URL of the highlighted item is brighter than the other URLs.
-    assert_eq!(lines[9].2, Some(theme::DIM));
-    assert_eq!(lines[7].2, Some(theme::FAINT));
+    assert_eq!(bands, [5, 6], "the two lines of the deployment");
+    assert!(lines[5].0.contains("deps/tokio #9 Change a3"));
+    assert_eq!(
+        lines[6].0,
+        "    https://webapp-a3-example-team.vercel.app · a300000 · 52s"
+    );
+    // The second line and an empty line keep the highlight.
+    click(&mut app, right.x, right.y + 6);
+    click(&mut app, right.x, right.y + 20);
+    assert_eq!(item(&app), "dpl_a3");
     // The border of the right panel has the accent color.
     let term = terminal(&app);
     assert_eq!(term.backend().buffer()[(119, 3)].fg, theme::ACCENT);
-    // A heading and an empty line keep the highlight.
-    click(&mut app, right.x, right.y + 3);
-    click(&mut app, right.x, right.y + 20);
-    assert_eq!(item(&app), "dpl_a3");
+    // A click on the name of a heading highlights it.
+    click(&mut app, right.x + 4, right.y + 2);
+    assert_eq!(item(&app), PREVIEW);
     assert!(app.deployments.focus);
+}
+
+#[test]
+fn a_click_on_the_arrow_of_a_heading_opens_or_closes_the_section() {
+    let mut app = linked(120, 30, false);
+    load(&mut app, list());
+    press(&mut app, 'k');
+    let right = app.areas().right.unwrap();
+    // Also the click that gives the focus.
+    click(&mut app, right.x, right.y + 2);
+    assert!(app.deployments.focus);
+    assert_eq!(item(&app), "▸ Preview · 5");
+    assert_eq!(panel(&app)[3].0, "");
+    click(&mut app, right.x + 1, right.y + 2);
+    assert_eq!(item(&app), PREVIEW);
+    click(&mut app, right.x + 2, right.y + 2);
+    assert_eq!(item(&app), PREVIEW, "the name of the heading");
+    click(&mut app, right.x, right.y);
+    assert_eq!(item(&app), "▾ Production · 1");
+    // The arrow column of a deployment is not an arrow.
+    click(&mut app, right.x, right.y + 1);
+    assert_eq!(item(&app), "dpl_p1");
+    assert_eq!(panel(&app)[0].0, "▾ Production · 1");
 }
 
 #[test]
@@ -278,87 +323,146 @@ fn the_wheel_moves_the_highlight_only_in_the_focus() {
     load(&mut app, list());
     press(&mut app, 'k');
     let right = app.areas().right.unwrap();
+    let wheel = |app: &mut App, kind| update(app, mouse(kind, right.x, right.y));
     app.take_dirty();
-    update(
-        &mut app,
-        mouse(MouseEventKind::ScrollDown, right.x, right.y),
-    );
+    wheel(&mut app, MouseEventKind::ScrollDown);
     assert!(!app.take_dirty() && !app.deployments.focus);
     enter(&mut app);
-    assert_eq!(item(&app), "dpl_p1");
-    update(
-        &mut app,
-        mouse(MouseEventKind::ScrollDown, right.x, right.y),
-    );
-    assert_eq!(item(&app), "dpl_a3");
-    update(
-        &mut app,
-        mouse(MouseEventKind::ScrollDown, right.x, right.y),
-    );
-    assert_eq!(item(&app), "dpl_a5", "the last item");
-    update(&mut app, mouse(MouseEventKind::ScrollUp, right.x, right.y));
+    assert_eq!(item(&app), PRODUCTION);
+    for id in ["dpl_a1", "dpl_a4", "dpl_a5"] {
+        wheel(&mut app, MouseEventKind::ScrollDown);
+        assert_eq!(item(&app), id);
+    }
+    wheel(&mut app, MouseEventKind::ScrollUp);
     assert_eq!(item(&app), "dpl_a2");
-    // PgDn moves the highlight as the wheel does.
+    // PgUp and PgDn move the highlight as the wheel does.
+    update(&mut app, key(KeyCode::PageUp));
+    assert_eq!(item(&app), "dpl_p1");
     update(&mut app, key(KeyCode::PageDown));
+    assert_eq!(item(&app), "dpl_a2");
+    // Half a page has more lines than the items.
+    update(&mut app, ctrl('u'));
+    assert_eq!(item(&app), PRODUCTION);
+    update(&mut app, ctrl('d'));
     assert_eq!(item(&app), "dpl_a5");
 }
 
 #[test]
 fn j_and_k_move_the_highlight_and_the_panel_scrolls_to_keep_it_on_the_screen() {
-    // The right panel has 10 lines, and the deployments have 14 lines.
-    let mut app = focused(120, 14, false);
-    assert_eq!(app.areas().right.unwrap().height, 10);
+    // The right panel has 6 lines, and the deployments have 8 lines.
+    let mut app = focused(120, 10, false);
+    assert_eq!(app.areas().right.unwrap().height, 6);
     let texts = |app: &App| -> Vec<String> {
         let lines = panel(app);
         lines.into_iter().map(|(text, _, _)| text).collect()
     };
-    assert_eq!(item(&app), "dpl_p1");
-    assert_eq!(texts(&app)[0], "Production · 1");
-    assert_eq!(band(&app)[1], "https://webapp-p1-example-team.vercel.app");
-    assert!(draw(&app).contains("↓ 4 more"));
-
-    press(&mut app, 'j');
-    assert_eq!(item(&app), "dpl_a1");
-    update(&mut app, key(KeyCode::Down));
-    assert_eq!(item(&app), "dpl_a2");
-    assert_eq!(texts(&app)[0], "Production · 1", "no scroll is necessary");
-    press(&mut app, 'j');
-    press(&mut app, 'j');
-    assert_eq!(item(&app), "dpl_a4");
-    // The two lines of the item are the last lines of the panel.
-    let lines = texts(&app);
-    assert!(lines[8].contains("feat/gone #99 a400000 Change a4"));
-    assert_eq!(lines[9], "    https://webapp-a4-example-team.vercel.app");
-    assert_eq!(band(&app).len(), 2);
+    let mut path = vec![item(&app)];
+    assert_eq!(band(&app).len(), 1, "a heading has one line");
     assert!(draw(&app).contains("↓ 2 more"));
-    press(&mut app, 'j');
-    assert_eq!(item(&app), "dpl_a5");
-    assert_eq!(band(&app)[1], "https://webapp-a5-example-team.vercel.app");
-    assert!(!draw(&app).contains("more"));
-    press(&mut app, 'j');
-    assert_eq!(item(&app), "dpl_a5", "the last item");
+    for down in [key(KeyCode::Char('j')), key(KeyCode::Down)] {
+        update(&mut app, down);
+        path.push(item(&app));
+        assert_eq!(texts(&app)[0], PRODUCTION, "no scroll is necessary");
+    }
+    for _ in 0..4 {
+        press(&mut app, 'j');
+        path.push(item(&app));
+    }
+    assert_eq!(
+        path,
+        [
+            PRODUCTION, "dpl_p1", PREVIEW, "dpl_a1", "dpl_a2", "dpl_a3", "dpl_a4"
+        ]
+    );
+    // The two lines of the deployment are the last lines of the panel.
+    let lines = texts(&app);
+    assert!(lines[4].contains("feat/gone #99 Change a4"));
+    assert!(lines[5].starts_with("    https://webapp-a4-example-team.vercel.app"));
+    assert_eq!(band(&app).len(), 2);
+    assert!(draw(&app).contains("↓ 1 more"));
+    for _ in 0..2 {
+        press(&mut app, 'j');
+        assert_eq!(item(&app), "dpl_a5", "the last item");
+        assert_eq!(band(&app).len(), 2);
+        assert!(!draw(&app).contains("more"));
+    }
 
     press(&mut app, 'k');
     update(&mut app, key(KeyCode::Up));
     assert_eq!(item(&app), "dpl_a3");
-    assert_eq!(band(&app).len(), 2, "no scroll is necessary");
-    press(&mut app, 'k');
-    press(&mut app, 'k');
-    assert_eq!(item(&app), "dpl_a1");
-    // The first line of the item is the first line of the panel.
-    assert!(texts(&app)[0].contains("bead/bdtest-hkd.2 #7 a100000 Change a1"));
-    press(&mut app, 'k');
+    for _ in 0..3 {
+        press(&mut app, 'k');
+    }
+    // The heading is the first line of the panel.
+    assert_eq!(item(&app), PREVIEW);
+    assert_eq!(texts(&app)[0], PREVIEW);
+    for _ in 0..3 {
+        press(&mut app, 'k');
+    }
+    assert_eq!(item(&app), PRODUCTION, "the first item");
+    assert_eq!(texts(&app)[0], PRODUCTION);
+}
+
+#[test]
+fn each_key_opens_or_closes_the_section_of_the_highlighted_item() {
+    let closed = "▸ Preview · 5";
+    for (close, open) in [
+        (KeyCode::Char('h'), KeyCode::Char('l')),
+        (KeyCode::Left, KeyCode::Right),
+        (KeyCode::Char(' '), KeyCode::Char(' ')),
+        (KeyCode::Enter, KeyCode::Enter),
+    ] {
+        let mut app = focused(120, 30, false);
+        press(&mut app, 'j');
+        press(&mut app, 'j');
+        assert_eq!(item(&app), PREVIEW);
+        update(&mut app, key(close));
+        assert_eq!(item(&app), closed, "{close:?}");
+        assert_eq!(panel(&app)[3].0, "", "no deployment is in progress");
+        update(&mut app, key(open));
+        assert_eq!(item(&app), PREVIEW, "{open:?}");
+        assert!(panel(&app)[3].0.contains("Change a1"));
+        // A key on a deployment closes its section. The highlight goes to
+        // the heading, and it stays there when the section opens.
+        if close != KeyCode::Enter {
+            go_to(&mut app, "dpl_a3");
+            update(&mut app, key(close));
+            assert_eq!(item(&app), closed, "{close:?}");
+            update(&mut app, key(open));
+            assert_eq!(item(&app), PREVIEW, "{open:?}");
+        }
+        assert!(app.deployments.focus && app.flash.is_none());
+    }
+
+    // A second `h` or `l` changes nothing. `Shift` with an arrow is a key
+    // of the tree.
+    let mut app = focused(120, 30, false);
+    let texts = panel(&app);
+    press(&mut app, 'h');
+    let shift_right = KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT);
+    update(&mut app, Msg::Key(shift_right));
+    assert_eq!(panel(&app), texts);
+
+    // The highlight stays on a deployment that the closed section shows.
+    press(&mut app, 'l');
+    press(&mut app, 'j');
+    press(&mut app, 'h');
     assert_eq!(item(&app), "dpl_p1");
-    assert_eq!(texts(&app)[0], "Production · 1", "the heading shows");
-    press(&mut app, 'k');
-    assert_eq!(item(&app), "dpl_p1", "the first item");
+
+    // The sections keep their state after a load and after the focus.
+    go_to(&mut app, "dpl_a1");
+    press(&mut app, 'h');
+    load(&mut app, list());
+    update(&mut app, key(KeyCode::Esc));
+    enter(&mut app);
+    assert_eq!(item(&app), closed);
 }
 
 #[test]
 fn the_highlight_stays_on_its_deployment_after_a_load() {
     let mut app = focused(120, 14, false);
     go_to(&mut app, "dpl_a2");
-    // A build in progress and a new preview deployment add 5 lines above.
+    // A build in progress and a new preview deployment add 2 lines above.
     let mut building = deployment("b1", "feat/new", 0);
     building.state = DeploymentState::Building;
     building.ready_at = None;
@@ -370,7 +474,7 @@ fn the_highlight_stays_on_its_deployment_after_a_load() {
     assert!(app.deployments.focus);
     let lines = band(&app);
     assert!(lines[0].contains("Change a2"), "{lines:?}");
-    assert_eq!(lines[1], "https://webapp-a2-example-team.vercel.app");
+    assert!(lines[1].starts_with("https://webapp-a2-example-team.vercel.app"));
     press(&mut app, 'k');
     assert_eq!(item(&app), "dpl_a1");
     press(&mut app, 'j');
@@ -389,11 +493,19 @@ fn the_highlight_stays_on_its_deployment_after_a_load() {
     update(&mut app, Msg::Deployments(Err(error)));
     assert_eq!(item(&app), "dpl_a2");
 
-    // The deployment goes away: the first item has the highlight.
+    // The deployment goes away: the heading of its section has the
+    // highlight, also when a later list has the deployment.
+    let with = more.clone();
     more.retain(|d| d.id != "dpl_a2");
     load(&mut app, more);
-    assert_eq!(item(&app), "dpl_a0");
+    assert_eq!(item(&app), "▾ Preview · 4");
     assert!(app.deployments.focus);
+    load(&mut app, with);
+    assert_eq!(item(&app), PREVIEW);
+
+    // The section goes away: the first item has the highlight.
+    load(&mut app, vec![list().remove(0)]);
+    assert_eq!(item(&app), PRODUCTION);
 }
 
 #[test]
@@ -408,6 +520,7 @@ fn enter_on_an_item_selects_the_bead_of_its_branch() {
         assert!(!app.tree_state.is_expanded(&BeadId::from("bdtest-hkd")));
         load(&mut app, vec![deployment("a1", branch, 10)]);
         focus(&mut app);
+        go_to(&mut app, "dpl_a1");
         enter(&mut app);
         assert!(!app.deployments.focus && !app.deployments_selected());
         assert_eq!(selected(&app), bead, "{branch}");
@@ -428,6 +541,7 @@ fn enter_on_an_item_selects_the_bead_of_its_branch() {
         update(&mut app, Msg::Sessions(Arc::new(vec![view])));
         load(&mut app, vec![deployment("a1", branch, 10)]);
         focus(&mut app);
+        go_to(&mut app, "dpl_a1");
         enter(&mut app);
         assert_eq!(selected(&app), "bdtest-k2m.1", "{branch}");
         assert!(!app.deployments.focus);
@@ -503,7 +617,7 @@ fn enter_on_an_item_without_a_bead_and_without_a_pull_request_row_shows_a_messag
     // The deployment has no pull request, with and without a branch.
     for prs in [true, false] {
         let mut app = focused(120, 30, prs);
-        assert_eq!(item(&app), "dpl_p1");
+        go_to(&mut app, "dpl_p1");
         enter(&mut app);
         assert_eq!(
             flash_text(&app),
@@ -516,6 +630,7 @@ fn enter_on_an_item_without_a_bead_and_without_a_pull_request_row_shows_a_messag
     let mut app = linked(120, 30, false);
     load(&mut app, vec![no_branch]);
     focus(&mut app);
+    go_to(&mut app, "dpl_n1");
     enter(&mut app);
     assert_eq!(
         flash_text(&app),
@@ -563,7 +678,7 @@ fn alt_tab_during_another_focus_gives_the_focus_to_the_panel() {
         load(&mut app, list());
         press(&mut app, 'k');
         enter(&mut app);
-        press(&mut app, 'j');
+        go_to(&mut app, "dpl_a1");
         update(&mut app, key(KeyCode::Esc));
         select(&mut app, "bdtest-hkd.1");
         enter(&mut app);
@@ -603,37 +718,60 @@ fn alt_tab_during_another_focus_gives_the_focus_to_the_panel() {
 }
 
 #[test]
-fn y_copies_the_url_of_the_highlighted_deployment() {
-    let copies = |cmds: Vec<Cmd>| -> Vec<Cmd> {
-        let copy = |cmd: &Cmd| matches!(cmd, Cmd::Copy { .. });
-        cmds.into_iter().filter(copy).collect()
-    };
-    let mut app = focused(120, 30, false);
-    go_to(&mut app, "dpl_a1");
-    let url = "https://webapp-a1-example-team.vercel.app".to_owned();
-    let copy = Cmd::Copy {
-        text: url.clone(),
-        label: url,
-        feature: Feature::DeploymentsCopyUrl,
-    };
-    assert_eq!(copies(press(&mut app, 'y')), [copy]);
-    assert!(app.deployments.focus && app.flash.is_none());
+fn y_and_shift_y_copy_the_url_of_the_branch_or_of_the_deployment() {
+    let url = |id: &str| format!("https://webapp-{id}-example-team.vercel.app");
+    let mut with_branch_urls = list();
+    with_branch_urls.push({
+        let mut dev = deployment("d1", "dev", 60);
+        dev.environment = Environment::Custom("dev".to_owned());
+        dev
+    });
+    for d in &mut with_branch_urls {
+        d.branch_url = Some("https://webapp-git-x-example-team.vercel.app".to_owned());
+    }
+    with_branch_urls[2].branch_url = None;
+    let mut app = linked(120, 30, false);
+    load(&mut app, with_branch_urls);
+    focus(&mut app);
+    // A heading copies nothing.
+    assert_eq!(item(&app), PRODUCTION);
+    for c in ['y', 'Y'] {
+        assert!(copies(press(&mut app, c)).is_empty());
+        assert!(app.flash.is_none());
+    }
+    // Only `Preview` has the URL of the branch.
+    for (id, y) in [
+        ("p1", url("p1")),
+        ("d1", url("d1")),
+        ("a1", url("git-x")),
+        ("a2", url("a2")),
+    ] {
+        go_to(&mut app, &format!("dpl_{id}"));
+        let cmds = press(&mut app, 'y');
+        assert!(cmds.iter().all(|cmd| match cmd {
+            Cmd::Copy { feature, .. } => *feature == Feature::DeploymentsCopyUrl,
+            _ => true,
+        }));
+        assert_eq!(copies(cmds), [y], "{id}");
+        assert_eq!(copies(press(&mut app, 'Y')), [url(id)], "{id}");
+        assert!(app.deployments.focus && app.flash.is_none());
+    }
     // Without the focus, the key copies nothing.
     update(&mut app, key(KeyCode::Esc));
     assert!(copies(press(&mut app, 'y')).is_empty());
 
-    // A deployment without a URL has one line.
+    // A deployment without a URL.
     let mut no_url = deployment("n1", "feat/x", 5);
     no_url.url = String::new();
-    let mut app = linked(120, 30, false);
-    load(&mut app, vec![no_url, deployment("a1", "feat/y", 10)]);
-    focus(&mut app);
-    assert_eq!(band(&app).len(), 1);
-    assert!(copies(press(&mut app, 'y')).is_empty());
-    assert_eq!(flash_text(&app), "The deployment has no URL.");
-    press(&mut app, 'j');
-    assert_eq!(item(&app), "dpl_a1");
-    assert_eq!(band(&app).len(), 2);
+    for c in ['y', 'Y'] {
+        let mut app = linked(120, 30, false);
+        load(&mut app, vec![no_url.clone()]);
+        focus(&mut app);
+        go_to(&mut app, "dpl_n1");
+        assert_eq!(band(&app)[1], "n100000 · 52s");
+        assert!(copies(press(&mut app, c)).is_empty());
+        assert_eq!(flash_text(&app), "The deployment has no URL.");
+    }
 }
 
 #[test]
@@ -647,7 +785,11 @@ fn the_focus_on_a_panel_without_items_changes_nothing() {
         key(KeyCode::Char('j')),
         key(KeyCode::Char('k')),
         key(KeyCode::Enter),
+        key(KeyCode::Char('h')),
+        key(KeyCode::Char('l')),
+        key(KeyCode::Char(' ')),
         key(KeyCode::Char('y')),
+        key(KeyCode::Char('Y')),
     ] {
         let cmds = update(&mut app, input);
         assert!(!cmds.iter().any(|cmd| matches!(cmd, Cmd::Copy { .. })));
@@ -656,8 +798,7 @@ fn the_focus_on_a_panel_without_items_changes_nothing() {
     }
     // The first list comes during the focus.
     load(&mut app, list());
-    assert_eq!(item(&app), "dpl_p1");
-    assert_eq!(band(&app).len(), 2);
+    assert_eq!(item(&app), PRODUCTION);
     update(&mut app, key(KeyCode::Esc));
     assert!(!app.deployments.focus);
 }
@@ -716,13 +857,13 @@ fn the_status_bar_shows_the_keys_of_the_row_and_of_the_focus() {
         "{row}"
     );
     enter(&mut app);
-    let focus = hints(&app);
-    assert!(
-        focus.contains(
-            " j k move  ⏎ select in the tree  y copy URL  esc back  Ctrl-z full screen  ? help "
-        ),
-        "{focus}"
-    );
+    let heading = hints(&app);
+    let text = " j k move  h l close or open  esc back  Ctrl-z full screen  ? help ";
+    assert!(heading.contains(text), "{heading}");
+    press(&mut app, 'j');
+    let deployment = hints(&app);
+    let text = " j k move  h l close or open  ⏎ select in the tree  y copy URL  esc back  ";
+    assert!(deployment.contains(text), "{deployment}");
     update(&mut app, key(KeyCode::Esc));
     assert_eq!(hints(&app), row);
 }
@@ -736,14 +877,20 @@ fn the_help_shows_the_keys_of_the_focus() {
         line.spans.first()?.style.fg
     }
     const ROW: &str = "Give the focus to Deployments";
-    const FOCUS: [&str; 3] = [
+    const FOCUS: [&str; 2] = [
         "Go to the next or previous deployment",
+        "Close or open the section of an environment",
+    ];
+    const HEADING: &str = "Open or close the section of the heading";
+    const DEPLOYMENT: [&str; 3] = [
         "Select the bead or the pull request of the deployment",
+        "Copy the URL: in Preview, the URL of the branch",
         "Copy the URL of the deployment",
     ];
     let mut app = linked(120, 30, false);
     load(&mut app, list());
-    for action in FOCUS.into_iter().chain([ROW]) {
+    let all = FOCUS.into_iter().chain(DEPLOYMENT).chain([ROW, HEADING]);
+    for action in all {
         assert_eq!(key_color(&app, action), Some(theme::DIM), "{action}");
     }
     press(&mut app, 'k');
@@ -751,8 +898,16 @@ fn the_help_shows_the_keys_of_the_focus() {
     assert_eq!(key_color(&app, FOCUS[0]), Some(theme::DIM));
     enter(&mut app);
     assert_eq!(key_color(&app, ROW), Some(theme::DIM));
-    for action in FOCUS {
-        assert_eq!(key_color(&app, action), Some(theme::ACCENT), "{action}");
+    for heading in [true, false] {
+        let color = |on: bool| Some(if on { theme::ACCENT } else { theme::DIM });
+        for action in FOCUS {
+            assert_eq!(key_color(&app, action), color(true), "{action}");
+        }
+        assert_eq!(key_color(&app, HEADING), color(heading));
+        for action in DEPLOYMENT {
+            assert_eq!(key_color(&app, action), color(!heading), "{action}");
+        }
+        press(&mut app, 'j');
     }
     // `Alt-Tab` can go back to the panel.
     go_to(&mut app, "dpl_a2");
@@ -769,9 +924,12 @@ fn the_help_shows_the_keys_of_the_focus() {
     let frame = draw(&app);
     for text in [
         "⏎           Give the focus to Deployments",
-        "j k  ↓ ↑    Go to the next or previous deployment",
+        "j k  ↓ ↑    Go to the next or previous deployment or heading",
+        "h l  space  Close or open the section of an environment",
+        "⏎           Open or close the section of the heading",
         "⏎           Select the bead or the pull request of the deployment",
-        "y           Copy the URL of the deployment",
+        "y           Copy the URL: in Preview, the URL of the branch",
+        "Y           Copy the URL of the deployment",
         "⌥tab        Go back to the last agent, terminal, Activity,",
     ] {
         assert!(frame.contains(text), "{text}\n{frame}");

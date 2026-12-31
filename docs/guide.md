@@ -1064,9 +1064,9 @@ exit codes, and the rules for when an agent must ask.
 ## The Deployments panel
 
 The Deployments panel shows the deployments of a project on Vercel: the
-builds in progress, the production deployments and the preview
-deployments. `bdm` shows only the Vercel project that the project root
-links.
+production deployments, the deployments of each custom environment and the
+preview deployments, also while their build is in progress. `bdm` shows
+only the Vercel project that the project root links.
 
 ### When the row shows
 
@@ -1138,7 +1138,7 @@ variable `BDM_DATA_DIR` to a directory outside the project.
   `not available`, and the panel shows the reason. Install or update the
   Vercel CLI, then press `R`.
 
-### The row and the groups
+### The row and the sections
 
 The row shows one summary of the deployments at its right side:
 
@@ -1163,56 +1163,63 @@ deployment. A narrow tree panel can also hide the summary.
 Select the row to see the deployments in the right panel:
 
 ```text
-In progress · 2
-  ◌ main 4c1d9e2 Add the price page                production queued   10s
-    https://webapp-k3x9a1b2c-example-team.vercel.app
-  ◌ feat/login #61 8a02f7b Check the token                    building 59s
-    https://webapp-p7q2m4n8d-example-team.vercel.app
-Production · 2
-  ✓ main 3f2c1ab Fix the footer link                     current 08:04 52s
-    https://webapp-h5t8w2r6f-example-team.vercel.app
-  ✕ main b71e440 Update the build script                            1d  8s
-    https://webapp-c9v1z3x7g-example-team.vercel.app
-Preview · 2
-  ✓ bead/bdtest-a91 #57 9d81e0c Fix typo in footer               09:34 52s
-    https://webapp-m2n4b6v8h-example-team.vercel.app
-  ✓ dev e5a9d13 Merge the release                            dev    1d 52s
-    https://webapp-q1w3e5r7j-example-team.vercel.app
+▸ Production · 10
+  ✓ #61 Fix the footer link                         current 12-30 08:04 1d
+▾ dev · 4
+  ◌ #64 Add the price page                        building             59s
+  ✕ Update the build script                                12-31 09:12 35m
+  ✓ #62 Check the token                   current          12-30 17:40 16h
+  ✓ Merge the release                                      12-29 11:05  2d
+▾ Preview · 2
+  ✓ bead/bdtest-a91 #57 Fix typo in footer                 12-31 09:34 13m
+  ◌ feat/login #65 Check the token                building             59s
 ```
 
-A deployment is in one group only. A group without deployments does not
-show.
+A section without deployments does not show. The sections are in this
+order:
 
-| Group | Deployments |
+| Section | Deployments |
 | --- | --- |
-| `In progress` | All deployments in progress, also those of the production environment. |
-| `Production` | The current production deployment first, then the newest production deployments. The group shows at most 5 deployments. |
-| `Preview` | The other deployments that are not in progress: for each branch, the newest deployment of each environment. A deployment of a custom environment shows the name of its environment, for example `dev`. |
+| `Production` | The newest deployments of the production environment. |
+| The name of a custom environment, for example `dev` | The newest deployments of this environment. Each custom environment with a deployment in the list has its own section. |
+| `Preview` | The newest deployment of each branch in the preview environment. |
 
-Each deployment has two lines. The first line shows the state, the branch,
-the number of the pull request, the commit and the first line of the
-commit message. The second line shows the URL. The title of the panel
-shows the project name and the number of deployments in each group.
+`Production` and the section of a custom environment show at most 10
+deployments, the newest first. `current` marks the current deployment. In
+the section of a custom environment, this is the newest ready deployment.
+When the current deployment is older than the newest 10, it is the last row
+after the newest 9.
+
+A section is closed (`▸`) or open (`▾`). The number in the heading is the
+number of deployments of the open section.
+
+- A closed `Production` and a closed custom environment show the current
+  deployment and each newer deployment. Without a current deployment, they
+  show only the newest deployment.
+- A closed `Preview` shows only the deployments in progress.
+- At the start of `bdm`, `Preview` is open and the other sections are
+  closed. `bdm` does not keep your changes for the next start.
+
+Each deployment has one line: the state, the number of the pull request,
+the first line of the commit message, the local date and time of the
+creation, and the age. The branch shows in `Preview`. In another section, it
+shows only when the section has more than one branch. The title of the panel
+shows the project name and the number of deployments in progress.
 
 - `✓` marks a ready deployment, and `✕` a failed deployment. The line of a
   failed deployment is red. `⊘` marks a cancelled deployment.
 - `?` marks a state that `bdm` does not know, and the line shows the name
   of the state, for example `BLOCKED`.
-- `current` marks the current production deployment.
-- A deployment that is not in progress shows the local time of its
-  creation, or its age when the creation was not today. The build time
-  comes next, for example `52s`.
-- A narrow panel hides the build time first, then the mark, then the
+- A narrow panel hides the date first, then the mark `current`, then the
   state word.
 
 ### A build in progress
 
 A deployment is in progress while its state is queued, initializing or
-building. Such a deployment shows `◌` in the group `In progress`, with the
-word `queued`, `initializing` or `building`. The time is the time since
-the start of the build. Before the start of the build, it is the time
-since the creation of the deployment. A production deployment in progress
-has the mark `production`.
+building. Such a deployment shows `◌` in the section of its environment,
+with the word `queued`, `initializing` or `building`. It has no date, and
+its age is the time since the start of the build. Before the start of the
+build, it is the time since the creation of the deployment.
 
 The row `▲ Deployments` shows the number of deployments in progress, for
 example `◌ 2 building`. Thus you see a build also when another row is
@@ -1224,17 +1231,25 @@ after each result. At other times, it loads the list again 60 seconds
 after each result. `R` loads the list at once.
 
 When a load fails, the panel keeps the last list and shows the error above
-the groups. The title of the panel shows `stale`, and the status bar shows
+the sections. The title of the panel shows `stale`, and the status bar shows
 the error one time.
 
 ### The focus
 
 Press `Enter` on `▲ Deployments` or click in the panel to give it the
 focus. Use `j` and `k` or the down and up arrows to move the highlight
-between the deployments. You can also click a deployment. The highlight
-stays on its deployment when the list loads again.
+between the headings and the deployments. You can also click a heading or a
+deployment. The highlight stays on its item when the list loads again.
 
-- Press `Enter` to select the bead of the deployment in the tree. `bdm`
+The highlighted deployment has a second line with its URL, the first 7
+characters of the commit and the build time.
+
+- Press `l` or the right arrow to open the section of the highlighted item,
+  and `h` or the left arrow to close it. `Space` opens or closes it. On a
+  heading, `Enter` does the same. You can also click the arrow of the
+  heading.
+
+- On a deployment, press `Enter` to select its bead in the tree. `bdm`
   finds the bead from the branch of the deployment, as for a pull request.
   An agent session with that branch gives the bead, else the branch name
   (`bead/<id>` or `bead/<id>-<n>`) gives it. For a closed bead, `bdm`
@@ -1243,7 +1258,10 @@ stays on its deployment when the list loads again.
 - If the deployment has no bead, `Enter` selects the row of its pull
   request in the section `Pull requests`. If it also has no pull request
   row, `bdm` shows a message and the focus stays in the panel.
-- Press `y` to copy the URL of the deployment to the clipboard.
+- Press `Y` to copy the URL of the deployment to the clipboard. `y` copies
+  the same URL, but in `Preview` it copies the URL of the branch. The URL of
+  the branch always shows the newest deployment of the branch. When Vercel
+  gives no URL of the branch, `y` copies the URL of the deployment.
 - Press `Alt-Tab` to go back from the tree to the panel. The next focus
   starts at the same deployment. See [keys.md](keys.md#the-last-pane).
 - Press `Esc` or the exit key (`Ctrl-q`) to go back to `▲ Deployments`.

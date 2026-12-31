@@ -114,14 +114,32 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
     ("Deployments", "j k  ↓ ↑", When::DeploymentsFocus, MOVE),
     (
         "Deployments",
-        "⏎",
+        "h l  space",
         When::DeploymentsFocus,
+        counts(&[DeploymentsSection]),
+    ),
+    (
+        "Deployments",
+        "⏎",
+        When::DeploymentsHeading,
+        counts(&[DeploymentsSection]),
+    ),
+    (
+        "Deployments",
+        "⏎",
+        When::DeploymentsItem,
         counts(&[DeploymentsSelect]),
     ),
     (
         "Deployments",
         "y",
-        When::DeploymentsFocus,
+        When::DeploymentsItem,
+        counts(&[DeploymentsCopyUrl]),
+    ),
+    (
+        "Deployments",
+        "Y",
+        When::DeploymentsItem,
         counts(&[DeploymentsCopyUrl]),
     ),
     ("Deployments", "esc", When::DeploymentsFocus, BACK),
@@ -1293,8 +1311,23 @@ fn panels() -> BTreeSet<Feature> {
     tui.app.select_deployments();
     tui.enter();
     tui.used(&[DeploymentsOpen]);
-    tui.keys("y");
-    tui.used(&[DeploymentsCopyUrl]);
+    // The highlight is on the heading of the open section `Preview`.
+    tui.keys("l");
+    tui.used(&[]);
+    tui.keys("h");
+    tui.used(&[DeploymentsSection]);
+    tui.keys("h");
+    tui.used(&[]);
+    tui.enter();
+    tui.used(&[DeploymentsSection]);
+    tui.keys("  ");
+    tui.used(&[DeploymentsSection, DeploymentsSection]);
+    tui.keys("yY");
+    tui.used(&[]);
+    tui.keys("j");
+    tui.used(&[]);
+    tui.keys("yY");
+    tui.used(&[DeploymentsCopyUrl, DeploymentsCopyUrl]);
     tui.enter();
     tui.used(&[DeploymentsSelect]);
     assert_eq!(

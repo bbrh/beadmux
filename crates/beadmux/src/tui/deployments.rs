@@ -7,6 +7,7 @@ use std::path::Path;
 
 use beadmux_core::config::{DeploymentsMode, UiConfig};
 use beadmux_core::deployments::{Deployment, DeploymentState, Environment};
+use beadmux_core::usage::Feature;
 use beadmux_core::vercel::{self, VercelError};
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use ratatui::buffer::Buffer;
@@ -16,7 +17,7 @@ use ratatui::text::{Line, Span};
 
 use super::app::{App, Cmd, ProjectRow};
 use super::text::{self, DocLine};
-use super::{layout, theme, view};
+use super::{hit, layout, theme, view};
 
 /// The text of the row, and the title of the panel.
 const TITLE: &str = "Deployments";
@@ -28,16 +29,17 @@ const ACTIVE_INTERVAL: TimeDelta = TimeDelta::seconds(10);
 /// The time from a result to the next load at other times.
 const IDLE_INTERVAL: TimeDelta = TimeDelta::seconds(60);
 
-/// The most rows of the group `Production`.
-const PRODUCTION_ROWS: usize = 5;
-/// The columns of an item before the branch: the indent, the state glyph
-/// and a space.
+/// The most rows of the section of the production environment or of a
+/// custom environment.
+const ENVIRONMENT_ROWS: usize = 10;
+/// The columns of a deployment before its left part: the indent, the state
+/// glyph and a space.
 const ITEM_INDENT: usize = 4;
-/// The longest branch name of an item, in columns.
+/// The longest branch name of a deployment, in columns.
 const MAX_BRANCH: usize = 24;
-/// The columns that the right columns leave for the branch, the commit and
-/// the commit message of an item. With less room, the panel hides right
-/// columns.
+/// The columns that the right columns leave for the branch, the pull
+/// request and the commit message of a deployment. With less room, the
+/// panel hides right columns.
 const MIN_LEFT: usize = 24;
 
 /// The longest text of an error, in columns. The text can be the stderr of
@@ -104,9 +106,12 @@ pub struct DeploymentsState {
     unavailable: Option<String>,
     /// The panel has the focus: the keys move the highlight.
     pub focus: bool,
-    /// The id of the highlighted deployment. The highlight stays on this
-    /// deployment when a load changes the lines above it.
-    cursor: Option<String>,
+    /// The highlighted item. The highlight stays on this item when a load
+    /// changes the lines above it.
+    cursor: Option<Item>,
+    /// The sections that the operator opened or closed, so that they are
+    /// not in their state of the start ([`Self::is_open`]).
+    changed: Vec<Environment>,
     /// The first line of the panel on the screen.
     top: usize,
 }
@@ -144,6 +149,7 @@ impl DeploymentsState {
                 list.sort_by_key(|deployment| std::cmp::Reverse(deployment.created_at));
                 self.list = Some(list);
                 self.error = None;
+                self.settle();
                 None
             }
             Err(error) if error.unavailable => {
@@ -241,77 +247,134 @@ impl App {
         if self.deployments_visible()
             && let Some(list) = &self.deployments.list
         {
-            let time = |d| time_text(d, self.clock, self.local_offset);
-            times.extend(list.iter().map(time));
+            times.extend(list.iter().map(|d| age_text(d, self.clock)));
         }
         times
     }
 }
 
-/// A group of the panel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Group {
-    InProgress,
-    Production,
-    Preview,
+/// An item of the highlight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Item {
+    /// The heading of the section of an environment.
+    Heading(Environment),
+    /// A deployment: its environment and its id.
+    Deployment(Environment, String),
 }
 
-impl Group {
-    /// The heading of the group.
-    fn heading(self) -> &'static str {
-        match self {
-            Self::InProgress => "In progress",
-            Self::Production => "Production",
-            Self::Preview => "Preview",
-        }
+impl Item {
+    fn of(d: &Deployment) -> Self {
+        Self::Deployment(d.environment.clone(), d.id.clone())
     }
 
-    /// The name of the group after its count in the panel title.
-    fn count_name(self) -> &'static str {
+    /// The environment of the section with the item.
+    fn section(&self) -> &Environment {
         match self {
-            Self::InProgress => "in progress",
-            Self::Production => "production",
-            Self::Preview => "preview",
+            Self::Heading(environment) | Self::Deployment(environment, _) => environment,
         }
     }
 }
 
-/// The deployments of each group of the panel, from `list`, which has the
-/// newest deployment first. Each group keeps this order. A deployment is in
-/// one group at most.
-///
-/// - `In progress`: all deployments in progress.
-/// - `Production`: the current production deployment, then the newest
-///   other production deployments, [`PRODUCTION_ROWS`] at most.
-/// - `Preview`: the newest deployment of each branch in each environment
-///   that is not the production environment. The deployments without a
-///   branch count as one branch.
-fn groups(list: &[Deployment]) -> [(Group, Vec<&Deployment>); 3] {
-    let (in_progress, done): (Vec<&Deployment>, Vec<&Deployment>) =
-        list.iter().partition(|d| d.state.in_progress());
-    let (mut production, others): (Vec<&Deployment>, Vec<&Deployment>) = done
-        .into_iter()
-        .partition(|d| d.environment == Environment::Production);
-    // The sort is stable: the other deployments keep their order.
-    production.sort_by_key(|d| !d.current);
-    production.truncate(PRODUCTION_ROWS);
-    let mut branches: Vec<(&Environment, Option<&str>)> = Vec::new();
-    let preview = others
-        .into_iter()
-        .filter(|d| {
-            let branch = (&d.environment, d.branch.as_deref());
-            let newest = !branches.contains(&branch);
-            if newest {
-                branches.push(branch);
+/// The section of one environment.
+struct Section<'a> {
+    environment: Environment,
+    /// The rows of the open section, the newest deployment first.
+    rows: Vec<&'a Deployment>,
+    /// The index of the current deployment in `rows`.
+    current: Option<usize>,
+}
+
+impl<'a> Section<'a> {
+    /// The section of `environment`, from `list`, which has the newest
+    /// deployment first. `None` when the list has no deployment of the
+    /// environment.
+    fn of(environment: Environment, list: &'a [Deployment]) -> Option<Self> {
+        let mut rows: Vec<&Deployment> = list
+            .iter()
+            .filter(|d| d.environment == environment)
+            .collect();
+        let mut current = match &environment {
+            Environment::Production => rows.iter().position(|d| d.current),
+            // Vercel sets `current` only on a production deployment.
+            Environment::Custom(_) => rows.iter().position(|d| d.state == DeploymentState::Ready),
+            Environment::Preview => None,
+        };
+        if environment == Environment::Preview {
+            let mut branches: Vec<Option<&str>> = Vec::new();
+            rows.retain(|d| {
+                let branch = d.branch.as_deref();
+                let newest = !branches.contains(&branch);
+                if newest {
+                    branches.push(branch);
+                }
+                newest
+            });
+        } else {
+            if let Some(index) = current.filter(|index| *index >= ENVIRONMENT_ROWS) {
+                rows.swap(ENVIRONMENT_ROWS - 1, index);
+                current = Some(ENVIRONMENT_ROWS - 1);
             }
-            newest
+            rows.truncate(ENVIRONMENT_ROWS);
+        }
+        (!rows.is_empty()).then_some(Self {
+            environment,
+            rows,
+            current,
+        })
+    }
+
+    fn name(&self) -> &str {
+        match &self.environment {
+            Environment::Production => "Production",
+            Environment::Preview => "Preview",
+            Environment::Custom(name) => name,
+        }
+    }
+
+    /// The rows that the open or the closed section shows. A closed
+    /// environment section ends at the current deployment, or after the
+    /// first row. A closed `Preview` has only the deployments in progress.
+    fn shown(&self, open: bool) -> Vec<&'a Deployment> {
+        let mut rows = self.rows.clone();
+        if !open {
+            if self.environment == Environment::Preview {
+                rows.retain(|d| d.state.in_progress());
+            } else {
+                rows.truncate(self.current.unwrap_or(0) + 1);
+            }
+        }
+        rows
+    }
+
+    /// True when the deployments show their branch: in `Preview`, and in a
+    /// section with more than one branch.
+    fn shows_branch(&self) -> bool {
+        self.environment == Environment::Preview
+            || self.rows.windows(2).any(|d| d[0].branch != d[1].branch)
+    }
+}
+
+/// The sections of `list` in their order: `Production`, the custom
+/// environments in the order of their names, and `Preview`. A section
+/// without deployments is not in the result.
+fn sections(list: &[Deployment]) -> Vec<Section<'_>> {
+    let mut names: Vec<&str> = list
+        .iter()
+        .filter_map(|d| match &d.environment {
+            Environment::Custom(name) => Some(name.as_str()),
+            Environment::Production | Environment::Preview => None,
         })
         .collect();
-    [
-        (Group::InProgress, in_progress),
-        (Group::Production, production),
-        (Group::Preview, preview),
-    ]
+    names.sort_unstable();
+    names.dedup();
+    let custom = names
+        .into_iter()
+        .map(|name| Environment::Custom(name.to_owned()));
+    std::iter::once(Environment::Production)
+        .chain(custom)
+        .chain([Environment::Preview])
+        .filter_map(|environment| Section::of(environment, list))
+        .collect()
 }
 
 /// The glyph of a state, its style, and the word of the state when the
@@ -343,90 +406,73 @@ fn duration(delta: TimeDelta) -> String {
     }
 }
 
-/// The time of an item. A deployment in progress shows the time since the
-/// build start, or since the creation when the build did not start. Other
-/// deployments show the local time of the creation when it is of the local
-/// day of `clock`, else the age.
-fn time_text(d: &Deployment, clock: DateTime<Utc>, offset: FixedOffset) -> String {
+/// The text of the age column. A deployment in progress shows the time since
+/// the build start, or since the creation when the build did not start.
+fn age_text(d: &Deployment, clock: DateTime<Utc>) -> String {
     if d.state.in_progress() {
-        return duration(clock - d.building_at.unwrap_or(d.created_at));
-    }
-    let created = d.created_at.with_timezone(&offset);
-    if created.date_naive() == clock.with_timezone(&offset).date_naive() {
-        created.format("%H:%M").to_string()
+        duration(clock - d.building_at.unwrap_or(d.created_at))
     } else {
         text::coarse_age(clock - d.created_at)
     }
 }
 
-/// The right cells of an item.
+/// The right cells of a deployment.
 struct Cells {
-    /// `current` on the current production deployment, `production` on a
-    /// production deployment in progress, or the name of a custom
-    /// environment.
-    mark: Option<(String, Style)>,
+    /// `current` on the current deployment of its section.
+    mark: &'static str,
     /// The word of the state ([`state_mark`]).
     state: Option<(String, Style)>,
-    time: String,
-    /// The build time, when the deployment has the start and the end of
-    /// the build.
-    build: Option<String>,
+    /// The local time of the creation. Empty for a deployment in progress.
+    date: String,
+    age: String,
 }
 
 impl Cells {
-    fn of(d: &Deployment, clock: DateTime<Utc>, offset: FixedOffset) -> Self {
-        let mark = match &d.environment {
-            Environment::Production if d.current => {
-                Some(("current".to_owned(), Style::new().fg(theme::GREEN)))
-            }
-            Environment::Production if d.state.in_progress() => {
-                Some(("production".to_owned(), theme::accent()))
-            }
-            Environment::Production | Environment::Preview => None,
-            Environment::Custom(name) => Some((name.clone(), theme::code())),
-        };
+    fn of(d: &Deployment, current: bool, clock: DateTime<Utc>, offset: FixedOffset) -> Self {
         let (_, style, word) = state_mark(&d.state);
-        let build = match (d.building_at, d.ready_at) {
-            (Some(start), Some(end)) if end >= start => Some(duration(end - start)),
-            _ => None,
+        let date = if d.state.in_progress() {
+            String::new()
+        } else {
+            let created = d.created_at.with_timezone(&offset);
+            created.format("%m-%d %H:%M").to_string()
         };
         Self {
-            mark,
+            mark: if current { "current" } else { "" },
             state: word.map(|word| (word.to_owned(), style)),
-            time: time_text(d, clock, offset),
-            build,
+            date,
+            age: age_text(d, clock),
         }
     }
 }
 
-/// The widths of the right columns of the items of one group. A column of
-/// 0 does not show.
+/// The widths of the right columns of the deployments of one section. A
+/// column of 0 does not show.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Columns {
     mark: usize,
     state: usize,
-    time: usize,
-    build: usize,
+    date: usize,
+    age: usize,
 }
 
 impl Columns {
     /// The columns of `cells` in a panel of `width` columns. When the left
-    /// part of an item would get less than [`MIN_LEFT`] columns, the build
-    /// time does not show, then the mark, then the state.
+    /// part of a deployment would get less than [`MIN_LEFT`] columns, the
+    /// date does not show, then the mark, then the state.
     fn of(cells: &[Cells], width: usize) -> Self {
-        fn word_width(cell: &Option<(String, Style)>) -> usize {
-            cell.as_ref().map_or(0, |(word, _)| text::width(word))
-        }
-        let widest = |cell: fn(&Cells) -> usize| cells.iter().map(cell).max().unwrap_or(0);
+        let widest = |cell: fn(&Cells) -> &str| {
+            let widths = cells.iter().map(|cells| text::width(cell(cells)));
+            widths.max().unwrap_or(0)
+        };
         let mut columns = Self {
-            mark: widest(|c| word_width(&c.mark)),
-            state: widest(|c| word_width(&c.state)),
-            time: widest(|c| text::width(&c.time)),
-            build: widest(|c| c.build.as_deref().map_or(0, text::width)),
+            mark: widest(|c| c.mark),
+            state: widest(|c| c.state.as_ref().map_or("", |(word, _)| word)),
+            date: widest(|c| &c.date),
+            age: widest(|c| &c.age),
         };
         let fits = |columns: &Self| ITEM_INDENT + MIN_LEFT + columns.width() <= width;
         if !fits(&columns) {
-            columns.build = 0;
+            columns.date = 0;
         }
         if !fits(&columns) {
             columns.mark = 0;
@@ -439,7 +485,7 @@ impl Columns {
 
     /// The width of the columns that show, each with the space before it.
     fn width(&self) -> usize {
-        [self.mark, self.state, self.time, self.build]
+        [self.mark, self.state, self.date, self.age]
             .into_iter()
             .filter(|column| *column > 0)
             .map(|column| column + 1)
@@ -447,49 +493,68 @@ impl Columns {
     }
 }
 
-/// One line of the panel. An item has two lines, or one line without a
-/// URL.
+/// One line of the panel.
 enum Row<'a> {
     Text(Line<'static>),
-    /// The first line of an item, with the columns of its group.
-    Item(&'a Deployment, Cells, Columns),
-    /// The second line of an item: its URL.
-    Url(&'a Deployment),
+    /// The heading of the section of an environment.
+    Heading(Environment, Line<'static>),
+    /// The line of a deployment.
+    Item(&'a Deployment, Line<'static>),
+    /// The second line of the highlighted deployment.
+    Detail(Line<'static>),
 }
 
-impl<'a> Row<'a> {
-    /// The deployment of the first line of an item.
-    fn item(&self) -> Option<&'a Deployment> {
+impl Row<'_> {
+    /// The item of the highlight that starts on this line.
+    fn item(&self) -> Option<Item> {
         match self {
-            Self::Item(d, ..) => Some(*d),
-            Self::Text(_) | Self::Url(_) => None,
+            Self::Heading(environment, _) => Some(Item::Heading(environment.clone())),
+            Self::Item(d, _) => Some(Item::of(d)),
+            Self::Text(_) | Self::Detail(_) => None,
         }
     }
 }
 
 /// The last line of the item with the first line `first`.
 fn last_line(rows: &[Row<'_>], first: usize) -> usize {
-    first + usize::from(matches!(rows.get(first + 1), Some(Row::Url(_))))
+    first + usize::from(matches!(rows.get(first + 1), Some(Row::Detail(_))))
 }
 
-/// The first line of an item: the state glyph, the branch, the pull request
-/// number, the first 7 characters of the commit and the first line of the
-/// commit message, then the right columns. A long branch and a long
-/// message lose their end.
-fn item_line(d: &Deployment, cells: &Cells, columns: Columns, width: usize) -> Line<'static> {
+/// The heading of a section: the arrow of the tree, the name and the number
+/// of rows of the open section.
+fn heading_line(section: &Section<'_>, open: bool) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(if open { "▾ " } else { "▸ " }, theme::accent()),
+        Span::styled(section.name().to_owned(), theme::heading()),
+        Span::styled(format!(" · {}", section.rows.len()), theme::dim()),
+    ])
+}
+
+/// The line of a deployment: the state glyph, the branch when `branch` is
+/// true, the pull request number and the first line of the commit message,
+/// then the right columns. A long branch and a long message lose their end.
+fn item_line(
+    d: &Deployment,
+    branch: bool,
+    cells: &Cells,
+    columns: Columns,
+    width: usize,
+) -> Line<'static> {
     let failed = d.state == DeploymentState::Error;
     // A failed deployment is red.
     let style = |style: Style| if failed { theme::error() } else { style };
     let (glyph, glyph_style, _) = state_mark(&d.state);
-    let commit = d.commit.as_deref().map(|id| id.chars().take(7).collect());
-    let parts: [(Option<String>, Style, usize); 4] = [
-        (d.branch.clone(), theme::accent(), MAX_BRANCH),
+    let parts: [(Option<String>, Style, usize); 3] = [
+        (
+            d.branch.clone().filter(|_| branch),
+            theme::accent(),
+            MAX_BRANCH,
+        ),
         (
             d.pull_request.map(|number| format!("#{number}")),
             theme::dim(),
             usize::MAX,
         ),
-        (commit, theme::dim(), usize::MAX),
         (d.commit_subject.clone(), Style::new(), usize::MAX),
     ];
     let room = width.saturating_sub(ITEM_INDENT + columns.width());
@@ -513,42 +578,49 @@ fn item_line(d: &Deployment, cells: &Cells, columns: Columns, width: usize) -> L
         spans.push(Span::styled(shown, style(part_style)));
     }
     spans.push(Span::raw(" ".repeat(room.saturating_sub(used))));
-    let word = |cell: &Option<(String, Style)>, column: usize| {
-        let (word, word_style) = cell.clone().unwrap_or_default();
-        Span::styled(format!(" {}", text::pad(&word, column)), style(word_style))
+    let word = |word: &str, column: usize, word_style: Style| {
+        Span::styled(format!(" {}", text::pad(word, column)), style(word_style))
     };
     let number = |cell: &str, column: usize| {
         let gap = column.saturating_sub(text::width(cell)) + 1;
         Span::styled(format!("{}{cell}", " ".repeat(gap)), style(theme::dim()))
     };
     if columns.mark > 0 {
-        spans.push(word(&cells.mark, columns.mark));
+        let green = Style::new().fg(theme::GREEN);
+        spans.push(word(cells.mark, columns.mark, green));
     }
     if columns.state > 0 {
-        spans.push(word(&cells.state, columns.state));
+        let (state, state_style) = cells.state.clone().unwrap_or_default();
+        spans.push(word(&state, columns.state, state_style));
     }
-    if columns.time > 0 {
-        spans.push(number(&cells.time, columns.time));
+    if columns.date > 0 {
+        spans.push(number(&cells.date, columns.date));
     }
-    if columns.build > 0 {
-        spans.push(number(cells.build.as_deref().unwrap_or(""), columns.build));
+    if columns.age > 0 {
+        spans.push(number(&cells.age, columns.age));
     }
     Line::from(spans)
 }
 
-/// The second line of an item: the URL below the branch, in a faint style.
-/// The highlight makes the URL brighter, because `y` copies it.
-fn url_line(d: &Deployment, width: usize, highlighted: bool) -> Line<'static> {
-    let room = width.saturating_sub(ITEM_INDENT);
-    let style = if highlighted {
-        theme::dim()
-    } else {
-        theme::faint()
+/// The second line of the highlighted deployment: the URL, the first 7
+/// characters of the commit and the build time. `None` for a deployment
+/// without these values.
+fn detail_line(d: &Deployment, width: usize) -> Option<Line<'static>> {
+    let url = (!d.url.is_empty()).then(|| d.url.clone());
+    let commit = d.commit.as_deref().map(|id| id.chars().take(7).collect());
+    let build = match (d.building_at, d.ready_at) {
+        (Some(start), Some(end)) if end >= start => Some(duration(end - start)),
+        _ => None,
     };
-    Line::from(vec![
+    let parts: Vec<String> = [url, commit, build].into_iter().flatten().collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let room = width.saturating_sub(ITEM_INDENT);
+    Some(Line::from(vec![
         Span::raw(" ".repeat(ITEM_INDENT)),
-        Span::styled(text::truncate(&d.url, room), style),
-    ])
+        Span::styled(text::truncate(&parts.join(" · "), room), theme::dim()),
+    ]))
 }
 
 /// A text of the panel on lines of `width` columns.
@@ -556,9 +628,9 @@ fn text_lines(text: String, style: Style, width: usize) -> Vec<Line<'static>> {
     text::wrap(&[DocLine::new(vec![Span::styled(text, style)])], width)
 }
 
-/// The lines of the panel for a width of `width` columns. A group that is
-/// empty does not show. The view, the keys and the mouse use the same
-/// lines.
+/// The lines of the panel for a width of `width` columns. During the focus,
+/// the highlighted deployment has a second line. The view, the keys and the
+/// mouse use the same lines.
 fn rows(app: &App, width: usize) -> Vec<Row<'_>> {
     let state = &app.deployments;
     let mut rows = Vec::new();
@@ -593,23 +665,23 @@ fn rows(app: &App, width: usize) -> Vec<Row<'_>> {
         let line = Line::styled("The project has no deployments.", theme::dim());
         rows.push(Row::Text(line));
     }
-    for (group, items) in groups(list) {
-        if items.is_empty() {
-            continue;
-        }
-        rows.push(Row::Text(Line::from(vec![
-            Span::styled(group.heading(), theme::heading()),
-            Span::styled(format!(" · {}", items.len()), theme::dim()),
-        ])));
-        let cells: Vec<Cells> = items
+    let highlighted = state.selected().filter(|_| state.focus);
+    for section in sections(list) {
+        let open = state.is_open(&section.environment);
+        let heading = heading_line(&section, open);
+        rows.push(Row::Heading(section.environment.clone(), heading));
+        let shown = section.shown(open);
+        let cells: Vec<Cells> = shown
             .iter()
-            .map(|d| Cells::of(d, app.clock, app.local_offset))
+            .enumerate()
+            .map(|(i, d)| Cells::of(d, section.current == Some(i), app.clock, app.local_offset))
             .collect();
         let columns = Columns::of(&cells, width);
-        for (d, cells) in items.into_iter().zip(cells) {
-            rows.push(Row::Item(d, cells, columns));
-            if !d.url.is_empty() {
-                rows.push(Row::Url(d));
+        let branch = section.shows_branch();
+        for (d, cells) in shown.into_iter().zip(&cells) {
+            rows.push(Row::Item(d, item_line(d, branch, cells, columns, width)));
+            if highlighted.as_ref() == Some(&Item::of(d)) {
+                rows.extend(detail_line(d, width).map(Row::Detail));
             }
         }
     }
@@ -617,8 +689,8 @@ fn rows(app: &App, width: usize) -> Vec<Row<'_>> {
 }
 
 /// The panel title: `Deployments`, the project name, the state of the last
-/// load and the count of each group that is not empty. The project name
-/// shows only when the title has room for it.
+/// load and the number of deployments in progress. The project name shows
+/// only when the title has room for it.
 fn title(app: &App, width: usize) -> Line<'static> {
     let state = &app.deployments;
     let with = |project: Option<&str>| {
@@ -634,16 +706,10 @@ fn title(app: &App, width: usize) -> Line<'static> {
             }
             (_, None) => {}
         }
-        let counts: Vec<String> = groups(state.list.as_deref().unwrap_or_default())
-            .iter()
-            .filter(|(_, items)| !items.is_empty())
-            .map(|(group, items)| format!("{} {}", items.len(), group.count_name()))
-            .collect();
-        if !counts.is_empty() {
-            spans.push(Span::styled(
-                format!("· {} ", counts.join(" · ")),
-                theme::dim(),
-            ));
+        let in_progress = state.in_progress();
+        if in_progress > 0 {
+            let text = format!("· {in_progress} in progress ");
+            spans.push(Span::styled(text, theme::dim()));
         }
         Line::from(spans)
     };
@@ -710,17 +776,48 @@ pub fn row_line(app: &App, width: usize) -> Line<'static> {
 }
 
 impl DeploymentsState {
-    /// The first line of the highlighted item: the item of the cursor,
-    /// else the first item.
-    fn selected(&self, rows: &[Row<'_>]) -> Option<usize> {
-        let item_of = |id: &str| {
-            rows.iter()
-                .position(|row| row.item().is_some_and(|d| d.id == id))
-        };
+    /// True when the section of `environment` is open. At the start, only
+    /// `Preview` is open.
+    fn is_open(&self, environment: &Environment) -> bool {
+        (*environment == Environment::Preview) != self.changed.contains(environment)
+    }
+
+    /// The items of the highlight in the order of the panel.
+    fn items(&self) -> Vec<Item> {
+        let mut items = Vec::new();
+        for section in sections(self.list.as_deref().unwrap_or_default()) {
+            let shown = section.shown(self.is_open(&section.environment));
+            items.push(Item::Heading(section.environment));
+            items.extend(shown.into_iter().map(Item::of));
+        }
+        items
+    }
+
+    /// The highlighted item: the item of the cursor, else the heading of its
+    /// section, else the first item.
+    fn selected(&self) -> Option<Item> {
+        let items = self.items();
+        let heading = |item: &Item| Item::Heading(item.section().clone());
         self.cursor
-            .as_deref()
-            .and_then(item_of)
-            .or_else(|| rows.iter().position(|row| row.item().is_some()))
+            .iter()
+            .flat_map(|cursor| [cursor.clone(), heading(cursor)])
+            .find(|item| items.contains(item))
+            .or_else(|| items.into_iter().next())
+    }
+
+    /// Moves the cursor to the highlighted item after a change of the
+    /// items. Thus the highlight does not go back when an item shows again.
+    fn settle(&mut self) {
+        if self.focus || self.cursor.is_some() {
+            self.cursor = self.selected().or_else(|| self.cursor.take());
+        }
+    }
+
+    /// The first line of the highlighted item.
+    fn selected_line(&self, rows: &[Row<'_>]) -> Option<usize> {
+        let selected = self.selected()?;
+        rows.iter()
+            .position(|row| row.item().as_ref() == Some(&selected))
     }
 
     /// The first line on the screen of a panel of `height` lines. The
@@ -740,70 +837,111 @@ impl DeploymentsState {
 }
 
 impl App {
-    /// The highlighted deployment of the panel.
+    /// The highlighted deployment of the panel. `None` on a heading.
     pub(super) fn highlighted_deployment(&self) -> Option<&Deployment> {
-        let (width, _) = self.areas().right_size();
-        let rows = rows(self, usize::from(width));
-        rows.get(self.deployments.selected(&rows)?)?.item()
+        let Item::Deployment(_, id) = self.deployments.selected()? else {
+            return None;
+        };
+        self.deployments.list.as_ref()?.iter().find(|d| d.id == id)
     }
 
-    /// Gives the focus to the panel. A click on a line of an item
-    /// highlights the item. A click uses the lines that were on the screen
-    /// before the click.
-    pub(super) fn highlight_deployment(&mut self, click: Option<u16>) {
+    /// True when the highlight is on the heading of a section.
+    pub(super) fn deployments_heading(&self) -> bool {
+        matches!(self.deployments.selected(), Some(Item::Heading(_)))
+    }
+
+    /// Gives the focus to the panel. A click at a column and a row of the
+    /// screen highlights the item on this line, and a click on the arrow of
+    /// a heading opens or closes the section. A click uses the lines that
+    /// were on the screen before the click.
+    pub(super) fn highlight_deployment(&mut self, click: Option<(u16, u16)>) {
         let Some(area) = self.areas().right else {
             return;
         };
         let rows = rows(self, usize::from(area.width));
         let state = &self.deployments;
-        let selected = state.selected(&rows);
-        let height = usize::from(area.height);
-        let top = state.offset(&rows, height, selected.filter(|_| state.focus));
-        let hit = click
-            .and_then(|y| y.checked_sub(area.y))
-            .map(|y| top + usize::from(y))
-            .and_then(|i| match rows.get(i)? {
-                Row::Item(..) => Some(i),
-                // The first line of the item is above its URL.
-                Row::Url(_) => i.checked_sub(1),
+        let selected = state.selected_line(&rows).filter(|_| state.focus);
+        let top = state.offset(&rows, usize::from(area.height), selected);
+        let hit = click.and_then(|(x, y)| {
+            let line = top + usize::from(y.checked_sub(area.y)?);
+            match rows.get(line)? {
+                row @ Row::Heading(..) => {
+                    let column = x.checked_sub(area.x).map(usize::from);
+                    let arrow = column.is_some_and(|c| hit::arrow_columns(0).contains(&c));
+                    Some((row.item()?, arrow))
+                }
+                row @ Row::Item(..) => Some((row.item()?, false)),
+                // The line of the deployment is above its second line.
+                Row::Detail(_) => Some((rows.get(line.checked_sub(1)?)?.item()?, false)),
                 Row::Text(_) => None,
-            });
-        let next = hit.or(selected);
-        let cursor = next.and_then(|i| rows[i].item()).map(|d| d.id.clone());
-        let top = state.offset(&rows, height, next);
+            }
+        });
+        let (item, arrow) = hit.unzip();
+        let cursor = item.or_else(|| state.selected());
         self.deployments.top = top;
         self.deployments.cursor = cursor;
         self.deployments.focus = true;
+        if arrow == Some(true) {
+            self.toggle_deployments_section();
+        }
+        self.show_highlight();
+    }
+
+    /// Scrolls the panel to keep the highlighted item on the screen.
+    fn show_highlight(&mut self) {
+        let (width, height) = self.areas().right_size();
+        let rows = rows(self, usize::from(width));
+        let state = &self.deployments;
+        let top = state.offset(&rows, usize::from(height), state.selected_line(&rows));
+        self.deployments.top = top;
     }
 
     /// Moves the highlight by `delta` items. A negative value moves it up.
     /// The panel scrolls to keep the highlight on the screen.
     pub(super) fn move_deployment(&mut self, delta: isize) {
-        let (width, height) = self.areas().right_size();
-        let rows = rows(self, usize::from(width));
-        let Some(mut at) = self.deployments.selected(&rows) else {
+        let state = &mut self.deployments;
+        let Some(selected) = state.selected() else {
             return;
         };
-        let item = |row: &Row| row.item().is_some();
-        for _ in 0..delta.unsigned_abs() {
-            let next = if delta < 0 {
-                rows[..at].iter().rposition(item)
-            } else {
-                rows[at + 1..].iter().position(item).map(|i| at + 1 + i)
-            };
-            let Some(i) = next else { break };
-            at = i;
+        let items = state.items();
+        let at = items.iter().position(|item| *item == selected).unwrap_or(0);
+        let next = at.saturating_add_signed(delta).min(items.len() - 1);
+        state.cursor = items.into_iter().nth(next);
+        if next == 0 {
+            // The first item shows with the lines above it.
+            state.top = 0;
         }
-        let cursor = rows[at].item().map(|d| d.id.clone());
-        // The first item shows with the lines above it.
-        let top = if rows[..at].iter().any(item) {
-            self.deployments
-                .offset(&rows, usize::from(height), Some(at))
-        } else {
-            0
+        self.show_highlight();
+    }
+
+    /// Opens or closes the section of the highlighted item. When a closed
+    /// section does not show the item, its heading gets the highlight.
+    pub(super) fn toggle_deployments_section(&mut self) {
+        let state = &mut self.deployments;
+        let Some(selected) = state.selected() else {
+            return;
         };
-        self.deployments.top = top;
-        self.deployments.cursor = cursor;
+        let environment = selected.section();
+        if state.changed.contains(environment) {
+            state.changed.retain(|changed| changed != environment);
+        } else {
+            state.changed.push(environment.clone());
+        }
+        state.settle();
+        self.show_highlight();
+        self.used(Feature::DeploymentsSection);
+    }
+
+    /// Opens the section of the highlighted item, or closes it. A section
+    /// that is in this state does not change.
+    pub(super) fn set_deployments_section(&mut self, open: bool) {
+        let state = &self.deployments;
+        if state
+            .selected()
+            .is_some_and(|item| state.is_open(item.section()) != open)
+        {
+            self.toggle_deployments_section();
+        }
     }
 }
 
@@ -819,23 +957,19 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
     );
     let rows = rows(app, width);
     let state = &app.deployments;
-    let selected = state.selected(&rows).filter(|_| state.focus);
+    let selected = state.selected_line(&rows).filter(|_| state.focus);
     let height = usize::from(area.height);
     let top = state.offset(&rows, height, selected);
     let hidden = rows.len().saturating_sub(top + height);
     let highlight = selected.map(|first| first..=last_line(&rows, first));
-    for (y, (i, row)) in (area.y..area.bottom()).zip(rows.into_iter().enumerate().skip(top)) {
-        let highlighted = highlight.as_ref().is_some_and(|lines| lines.contains(&i));
-        let line = match row {
-            Row::Text(line) => line,
-            Row::Item(d, cells, columns) => item_line(d, &cells, columns, width),
-            Row::Url(d) => url_line(d, width, highlighted),
-        };
-        if highlighted {
+    for (y, (i, row)) in (area.y..area.bottom()).zip(rows.iter().enumerate().skip(top)) {
+        if highlight.as_ref().is_some_and(|lines| lines.contains(&i)) {
             let band = Rect::new(area.x - 1, y, area.width + 2, 1);
             buf.set_style(band, Style::new().bg(theme::SELECTION_BG));
         }
-        buf.set_line(area.x, y, &line, area.width);
+        let (Row::Text(line) | Row::Heading(_, line) | Row::Item(_, line) | Row::Detail(line)) =
+            row;
+        buf.set_line(area.x, y, line, area.width);
     }
     view::more(hidden, area, buf);
 }
@@ -934,9 +1068,15 @@ mod tests {
         building
     }
 
-    /// Deployments for each group, not in the order of the creation: 2 in
-    /// progress, 3 of the production environment, and 5 others. One of the
-    /// others is an older deployment of the branch `bead/bdtest-a91`.
+    fn dev() -> Environment {
+        Environment::Custom("dev".to_owned())
+    }
+
+    /// Deployments of each section, not in the order of the creation: 4 of
+    /// the production environment, 1 of the custom environment `dev`, and 5
+    /// of the preview environment. One of the preview deployments is an
+    /// older deployment of the branch `bead/bdtest-a91`. 2 deployments are
+    /// in progress.
     fn sample() -> Vec<Deployment> {
         const DAY: i64 = 1440;
         let mut queued = deployment(
@@ -960,12 +1100,7 @@ mod tests {
         let mut preview = ready("ex2", "bead/bdtest-a91", Environment::Preview, 30);
         preview.pull_request = Some(57);
         let older = ready("ex0", "bead/bdtest-a91", Environment::Preview, 180);
-        let custom = ready(
-            "ex3",
-            "dev",
-            Environment::Custom("dev".to_owned()),
-            DAY + 60,
-        );
+        let custom = ready("ex3", "dev", dev(), DAY + 60);
         let mut blocked = deployment(
             "ex8",
             "feat/example",
@@ -1054,6 +1189,28 @@ mod tests {
                     .map(|x| buffer[(x, y)].symbol())
                     .collect();
                 line.trim_end().to_owned()
+            })
+            .collect()
+    }
+
+    /// Gives the focus to the panel and presses `keys`.
+    fn focus(app: &mut App, keys: &str) {
+        update(app, key(KeyCode::Enter));
+        assert!(app.deployments.focus);
+        for c in keys.chars() {
+            press(app, c);
+        }
+    }
+
+    /// The name, the ids of the shown rows and the number of the open rows
+    /// of each section.
+    fn shown(list: &[Deployment], open: bool) -> Vec<(String, Vec<String>, usize)> {
+        let id = |d: &Deployment| d.id.trim_start_matches("dpl_").to_owned();
+        sections(list)
+            .iter()
+            .map(|section| {
+                let rows = section.shown(open).into_iter().map(id).collect();
+                (section.name().to_owned(), rows, section.rows.len())
             })
             .collect()
     }
@@ -1274,175 +1431,301 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_shows_the_three_groups() {
+    fn the_panel_shows_one_section_for_each_environment() {
         let mut app = linked(126, 28);
         loaded(&mut app, sample());
         select_row(&mut app);
         let frame = draw(&app);
         let title = frame.lines().next().unwrap();
         assert!(
-            title.contains(" Deployments · webapp · 2 in progress · 3 production · 4 preview "),
+            title.contains(" Deployments · webapp · 2 in progress ─"),
             "{title}"
         );
         assert!(!title.contains("Details") && !title.contains("stale"));
         let lines = panel(&app);
-        let line = |text: &str| {
-            lines
-                .iter()
-                .find(|line| line.contains(text))
-                .unwrap_or_else(|| panic!("{text}\n{frame}"))
-                .as_str()
-        };
-        // The build did not start: the time since the creation.
-        let queued = line("◌ main ex70000 Change ex7");
-        assert!(queued.ends_with(" production queued   10s"), "{queued}");
-        let building = line("◌ feat/login #61 ex60000 Change ex6");
-        assert!(building.ends_with(" building 59s"), "{building}");
-        // The deployment is of the local day: the local time.
-        let current = line("✓ main ex10000 Change ex1");
-        assert!(current.ends_with(" current 08:04 52s"), "{current}");
-        assert!(line("✕ main ex50000 Change ex5").ends_with("    1d  8s"));
-        let preview = line("✓ bead/bdtest-a91 #57 ex20000 Change ex2");
-        assert!(preview.ends_with(" 09:34 52s"), "{preview}");
-        assert!(line("✓ dev ex30000 Change ex3").contains(" dev "));
-        // A state that bdm does not know shows as its text.
-        let blocked = line("? feat/example #57 ex80000 Change ex8");
-        assert!(blocked.ends_with(" BLOCKED    107d"), "{blocked}");
-        assert!(line("⊘ feat/old ex90000 Change ex9").contains(" cancelled "));
-        // The older deployment of a branch does not show.
-        assert!(!frame.contains("ex0"), "{frame}");
-        let headings: Vec<usize> = ["In progress · 2", "Production · 3", "Preview · 4"]
-            .iter()
-            .map(|heading| lines.iter().position(|l| l == heading).unwrap())
-            .collect();
-        assert_eq!(headings, [0, 5, 12]);
-        // The current production deployment is first in its group.
-        assert_eq!(lines[6], current);
-        assert_eq!(lines[7], "    https://webapp-ex1-example-team.vercel.app");
+        // The environment sections are closed, and Preview is open. The
+        // build of ex7 did not start: the time since the creation.
+        let start = [
+            ("▸ Production · 4", ""),
+            ("  ◌ Change ex7", " queued             10s"),
+            ("  ✓ Change ex1", " current        12-04 08:04  2h"),
+            ("▸ dev · 1", ""),
+            ("  ✓ Change ex3", " current 12-03 09:04 1d"),
+            ("▾ Preview · 4", ""),
+            (
+                "  ◌ feat/login #61 Change ex6",
+                " building               59s",
+            ),
+            (
+                "  ✓ bead/bdtest-a91 #57 Change ex2",
+                "           12-04 09:34  30m",
+            ),
+            ("  ⊘ feat/old Change ex9", " cancelled 12-01 10:04   3d"),
+            (
+                "  ? feat/example #57 Change ex8",
+                " BLOCKED   08-19 10:04 107d",
+            ),
+            ("", ""),
+        ];
+        for (line, (left, right)) in lines.iter().zip(start) {
+            assert!(
+                line.starts_with(left) && line.ends_with(right),
+                "{left}{right}
+{frame}"
+            );
+        }
+        // The commit, the build time and the URL do not show, and the older
+        // deployment of a branch does not show.
+        for text in ["ex10000", "52s", "https://", "ex0"] {
+            assert!(
+                !frame.contains(text),
+                "{text}
+{frame}"
+            );
+        }
+
+        // The open sections, with the highlight on a deployment.
+        focus(&mut app, "ljjjjjljjjj");
+        let frame = draw(&app);
+        let lines = panel(&app);
+        assert_eq!(lines[0], "▾ Production · 4");
+        assert!(lines[3].starts_with("  ✕ Change ex5") && lines[3].ends_with("12-03 09:34  1d"));
+        assert_eq!(lines[5], "▾ dev · 1");
+        assert!(lines[9].starts_with("  ✓ bead/bdtest-a91 #57 Change ex2"));
+        assert_eq!(
+            lines[10],
+            "    https://webapp-ex2-example-team.vercel.app · ex20000 · 52s"
+        );
+        assert_eq!(frame.matches("https://").count(), 1, "{frame}");
         insta::assert_snapshot!(frame);
+
+        // Without the focus, no deployment shows its URL.
+        update(&mut app, key(KeyCode::Esc));
+        assert!(!draw(&app).contains("https://"));
     }
 
     #[test]
-    fn a_failed_deployment_is_red_and_the_url_is_faint() {
+    fn a_failed_deployment_is_red_and_the_current_mark_is_green() {
         let mut app = linked(126, 28);
         loaded(&mut app, sample());
         select_row(&mut app);
+        focus(&mut app, "ljjj");
         let lines = panel(&app);
         let right = app.areas().right.unwrap();
         let term = terminal(&app);
         let buffer = term.backend().buffer();
-        let colors = |text: &str| -> Vec<Color> {
+        let colors = |text: &str| -> Vec<(String, Color)> {
             let index = lines.iter().position(|l| l.contains(text)).unwrap();
             let y = right.y + u16::try_from(index).unwrap();
             (right.x..right.right())
                 .map(|x| &buffer[(x, y)])
                 .filter(|cell| cell.symbol() != " ")
-                .map(|cell| cell.fg)
+                .map(|cell| (cell.symbol().to_owned(), cell.fg))
                 .collect()
         };
         let failed = colors("Change ex5");
-        assert!(failed.iter().all(|color| *color == theme::RED));
+        assert!(failed.iter().all(|(_, color)| *color == theme::RED));
         let url = colors("https://webapp-ex5-example-team.vercel.app");
-        assert!(url.iter().all(|color| *color == theme::FAINT));
-        let building = colors("Change ex6");
-        assert_eq!(building[0], theme::AMBER);
+        assert!(url.iter().all(|(_, color)| *color == theme::DIM));
+        assert_eq!(colors("Change ex6")[0].1, theme::AMBER);
         let current = colors("Change ex1");
-        assert_eq!(current[0], theme::GREEN);
-        assert!(current.contains(&theme::ACCENT) && !current.contains(&theme::RED));
+        assert_eq!(current[0].1, theme::GREEN);
+        let mark: String = current
+            .iter()
+            .skip(1)
+            .filter(|(_, color)| *color == theme::GREEN)
+            .map(|(symbol, _)| symbol.as_str())
+            .collect();
+        assert_eq!(mark, "current");
+        assert!(
+            colors("Change ex2")
+                .iter()
+                .any(|(_, c)| *c == theme::ACCENT)
+        );
     }
 
     #[test]
-    fn the_production_group_has_at_most_5_rows_and_the_current_one_first() {
-        let mut list: Vec<Deployment> = (1..=8)
-            .map(|n| {
-                let id = format!("p{n}");
-                ready(&id, "main", Environment::Production, n * 10)
-            })
-            .collect();
-        list[6].current = true;
-        let grouped = groups(&list);
-        let ids = |group: usize| -> Vec<&str> {
-            grouped[group].1.iter().map(|d| d.id.as_str()).collect()
+    fn the_sections_are_in_order_and_a_section_without_deployments_does_not_show() {
+        let custom = |name: &str| Environment::Custom(name.to_owned());
+        let list = [
+            ready("v1", "feat/x", Environment::Preview, 1),
+            ready("s1", "main", custom("staging"), 2),
+            ready("d1", "main", custom("dev"), 3),
+            ready("p1", "main", Environment::Production, 4),
+        ];
+        let names = |list: &[Deployment]| -> Vec<String> {
+            let sections = shown(list, true);
+            sections.into_iter().map(|(name, ..)| name).collect()
         };
-        assert!(ids(0).is_empty());
-        assert_eq!(ids(1), ["dpl_p7", "dpl_p1", "dpl_p2", "dpl_p3", "dpl_p4"]);
-        assert!(ids(2).is_empty());
+        assert_eq!(names(&list), ["Production", "dev", "staging", "Preview"]);
+        assert_eq!(names(&list[1..3]), ["dev", "staging"]);
+        assert_eq!(names(&list[3..]), ["Production"]);
+        assert!(names(&[]).is_empty());
+    }
 
-        // The newest deployment of a branch that is not in progress shows
-        // in Preview. A custom environment has its own branches.
-        let custom = || Environment::Custom("dev".to_owned());
+    #[test]
+    fn an_environment_section_has_the_newest_10_rows_and_the_current_deployment() {
+        let twelve = |environment: &Environment, state: &DeploymentState| -> Vec<Deployment> {
+            (1..=12)
+                .map(|n| {
+                    let id = format!("n{n}");
+                    deployment(&id, "main", state.clone(), environment.clone(), n)
+                })
+                .collect()
+        };
+        let ids = |list: &[Deployment], open: bool| -> Vec<String> {
+            let mut sections = shown(list, open);
+            assert_eq!((sections.len(), sections[0].2), (1, 10));
+            sections.remove(0).1
+        };
+        let newest =
+            |count: usize| -> Vec<String> { (1..=count).map(|n| format!("n{n}")).collect() };
+
+        // Production: the deployment with `current`.
+        let mut list = twelve(&Environment::Production, &DeploymentState::Ready);
+        assert_eq!(ids(&list, true), newest(10));
+        assert_eq!(ids(&list, false), ["n1"], "no current deployment");
+        list[2].current = true;
+        assert_eq!(ids(&list, true), newest(10));
+        assert_eq!(ids(&list, false), newest(3));
+        list[2].current = false;
+        list[9].current = true;
+        assert_eq!(ids(&list, true), newest(10), "the row 10");
+        // Not one of the newest 10: the last row, after the newest 9.
+        list[9].current = false;
+        list[11].current = true;
+        let mut rows = newest(9);
+        rows.push("n12".to_owned());
+        assert_eq!(ids(&list, true), rows);
+        assert_eq!(ids(&list, false), rows);
+        assert_eq!(sections(&list)[0].current, Some(9));
+
+        // A custom environment: the newest deployment that is ready.
+        let mut list = twelve(&dev(), &DeploymentState::Error);
+        assert_eq!(ids(&list, false), ["n1"], "no current deployment");
+        list[10].state = DeploymentState::Ready;
+        list[11].state = DeploymentState::Ready;
+        let mut rows = newest(9);
+        rows.push("n11".to_owned());
+        assert_eq!(ids(&list, true), rows);
+        list[1].state = DeploymentState::Ready;
+        list[0].state = DeploymentState::Building;
+        assert_eq!(ids(&list, false), newest(2));
+        assert_eq!(ids(&list, true), newest(10));
+    }
+
+    #[test]
+    fn preview_has_the_newest_deployment_of_each_branch() {
         let mut running = building();
         running.branch = Some("feat/x".to_owned());
         let mut no_branch = ready("n1", "", Environment::Preview, 3);
         no_branch.branch = None;
         let mut no_branch_older = ready("n2", "", Environment::Preview, 4);
         no_branch_older.branch = None;
-        let list = vec![
+        let list = [
             running,
             ready("a1", "feat/x", Environment::Preview, 2),
             no_branch,
             no_branch_older,
-            ready("a2", "feat/x", Environment::Preview, 5),
-            ready("c1", "feat/x", custom(), 6),
-            ready("c2", "feat/x", custom(), 7),
+            ready("a2", "feat/y", Environment::Preview, 5),
+            ready("a3", "feat/y", Environment::Preview, 6),
         ];
-        let grouped = groups(&list);
-        let ids = |group: usize| -> Vec<&str> {
-            grouped[group].1.iter().map(|d| d.id.as_str()).collect()
+        let preview = |rows: &[&str]| {
+            let rows = rows.iter().map(|id| (*id).to_owned()).collect();
+            [("Preview".to_owned(), rows, 3)]
         };
-        assert_eq!(ids(0), ["dpl_ex6"]);
-        assert_eq!(ids(2), ["dpl_a1", "dpl_n1", "dpl_c1"]);
+        assert_eq!(shown(&list, true), preview(&["ex6", "n1", "a2"]));
+        // A closed section shows only the deployments in progress.
+        assert_eq!(shown(&list, false), preview(&["ex6"]));
+        assert_eq!(sections(&list)[0].current, None);
     }
 
     #[test]
-    fn a_narrow_panel_hides_the_build_time_then_the_mark_then_the_state() {
+    fn an_environment_section_shows_the_branch_only_with_more_than_one_branch() {
+        let mut app = linked(126, 28);
+        select_row(&mut app);
+        let mut list = vec![
+            current(),
+            ready("ex4", "main", Environment::Production, 200),
+            ready("ex3", "dev", dev(), 5),
+        ];
+        loaded(&mut app, list.clone());
+        let lines = panel(&app);
+        assert!(lines[1].starts_with("  ✓ Change ex1"), "{lines:?}");
+        assert!(lines[3].starts_with("  ✓ Change ex3"), "{lines:?}");
+        // The branch of a row that the closed section hides counts.
+        list[1].branch = Some("hotfix".to_owned());
+        loaded(&mut app, list);
+        let lines = panel(&app);
+        assert!(lines[1].starts_with("  ✓ main Change ex1"), "{lines:?}");
+        assert!(lines[3].starts_with("  ✓ Change ex3"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_narrow_panel_hides_the_date_then_the_mark_then_the_state() {
         let state = DeploymentState::Cancelled;
-        let custom = Environment::Custom("dev".to_owned());
-        let d = deployment("ex9", "feat/old", state, custom, 3 * 1440);
-        let cells = [Cells::of(&d, clock(), Utc.fix())];
+        let d = deployment("ex9", "feat/old", state, dev(), 3 * 1440);
+        let cells = [Cells::of(&d, true, clock(), Utc.fix())];
         let all = Columns {
-            mark: 3,
+            mark: 7,
             state: 9,
-            time: 2,
-            build: 3,
+            date: 11,
+            age: 2,
+        };
+        let no_date = Columns { date: 0, ..all };
+        let no_mark = Columns { mark: 0, ..no_date };
+        let only_age = Columns {
+            state: 0,
+            ..no_mark
         };
         for (width, columns) in [
-            (49, all),
-            (48, Columns { build: 0, ..all }),
-            (45, Columns { build: 0, ..all }),
-            (
-                44,
-                Columns {
-                    build: 0,
-                    mark: 0,
-                    ..all
-                },
-            ),
-            (
-                40,
-                Columns {
-                    time: 2,
-                    ..Columns::default()
-                },
-            ),
+            (61, all),
+            (60, no_date),
+            (49, no_date),
+            (48, no_mark),
+            (41, no_mark),
+            (40, only_age),
+            (20, only_age),
         ] {
             assert_eq!(Columns::of(&cells, width), columns, "{width}");
-            let line = item_line(&d, &cells[0], columns, width);
+            let line = item_line(&d, true, &cells[0], columns, width);
             assert_eq!(line.width(), width, "{line}");
         }
-        let line = item_line(&d, &cells[0], all, 52);
+        let line = item_line(&d, true, &cells[0], all, 61);
         assert_eq!(
             line.to_string(),
-            "  ⊘ feat/old ex90000 Change ex9 dev cancelled 3d 52s"
+            "  ⊘ feat/old Change ex9      current cancelled 12-01 10:04 3d"
         );
         let mut long = d.clone();
         long.branch = Some("feat/a-branch-with-a-very-long-name".to_owned());
         long.commit_subject = Some("A commit message that does not fit in the line".to_owned());
-        let line = item_line(&long, &cells[0], all, 70);
+        let line = item_line(&long, true, &cells[0], all, 77);
         assert_eq!(
             line.to_string(),
-            "  ⊘ feat/a-branch-with-a-ve… ex90000 A commit me… dev cancelled 3d 52s"
+            "  ⊘ feat/a-branch-with-a-ve… A commit messa… current cancelled 12-01 10:04 3d"
         );
+    }
+
+    #[test]
+    fn the_date_uses_the_local_time() {
+        let offset = FixedOffset::east_opt(2 * 3600).unwrap();
+        let mut d = ready("ex1", "main", Environment::Production, 0);
+        d.created_at = "2026-12-30T23:30:00Z".parse().unwrap();
+        let cells = Cells::of(&d, false, clock(), offset);
+        assert_eq!(cells.date, "12-31 01:30");
+    }
+
+    #[test]
+    fn the_second_line_has_only_the_values_of_the_deployment() {
+        let text = |d: &Deployment, width| detail_line(d, width).map(|line| line.to_string());
+        let mut d = building();
+        let url = "    https://webapp-ex6-example-team.vercel.app";
+        assert_eq!(text(&d, 74), Some(format!("{url} · ex60000")));
+        d.commit = None;
+        assert_eq!(text(&d, 74).as_deref(), Some(url));
+        assert_eq!(text(&d, 20).as_deref(), Some("    https://webapp-…"));
+        d.url = String::new();
+        assert_eq!(text(&d, 74), None);
     }
 
     #[test]
@@ -1475,10 +1758,7 @@ mod tests {
         loaded(&mut app, vec![shop]);
         let frame = draw(&app);
         let title = frame.lines().next().unwrap();
-        assert!(
-            title.contains(" Deployments · shop · 1 production ─"),
-            "{title}"
-        );
+        assert!(title.contains(" Deployments · shop ─"), "{title}");
     }
 
     #[test]
@@ -1539,7 +1819,7 @@ mod tests {
         let frame = draw(&app);
         let title = frame.lines().next().unwrap();
         assert!(
-            title.contains(" Deployments · webapp · stale · 2 in progress · 3 production "),
+            title.contains(" Deployments · webapp · stale · 2 in progress ─"),
             "{title}"
         );
         let lines = panel(&app);
@@ -1630,7 +1910,7 @@ mod tests {
         assert!(!loads(&update(&mut app, tick(68))));
         assert!(loads(&update(&mut app, tick(69))));
         let frame = draw(&app);
-        assert!(frame.contains("✓ main ex10000 Change ex1"), "{frame}");
+        assert!(frame.contains("✓ Change ex1"), "{frame}");
     }
 
     #[test]
@@ -1649,11 +1929,12 @@ mod tests {
         let mut app = linked(126, 28);
         loaded(&mut app, vec![current(), building()]);
         select_row(&mut app);
-        assert!(panel(&app)[1].ends_with(" building 59s"));
+        let line = |app: &App| panel(app)[3].clone();
+        assert!(line(&app).ends_with(" building 59s"));
         app.take_dirty();
         update(&mut app, tick(1));
         assert!(app.take_dirty());
-        assert!(panel(&app)[1].ends_with(" building 1m00s"));
+        assert!(line(&app).ends_with(" building 1m00s"));
     }
 
     #[test]

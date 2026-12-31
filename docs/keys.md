@@ -163,22 +163,28 @@ screen of less than 70 columns, it shows only `Q 2`.
 
 Select `▲ Deployments` in `⌂ Project root`. The row shows only when the
 project root has a link to a Vercel project. See
-[The Deployments panel](guide.md#the-deployments-panel) for the groups, the
+[The Deployments panel](guide.md#the-deployments-panel) for the sections, the
 requirements and the limits.
 
 | Key | Action |
 | --- | --- |
 | `R` | Load the deployments again, with the beads and the pull requests. Also when the row shows `not available` |
 | `Enter` on the tree row | Give the focus to the panel |
-| `j` `k` or `↓` `↑` in the panel | Go to the next or previous deployment. Skip the group titles |
-| `PgUp` `PgDn` in the panel | Move the highlight up or down 3 deployments |
+| `j` `k` or `↓` `↑` in the panel | Go to the next or previous heading or deployment |
+| `PgUp` `PgDn` in the panel | Move the highlight up or down 3 headings or deployments |
 | `Ctrl-u` `Ctrl-d` in the panel | Move the highlight up or down half a page |
+| `l` or `→` in the panel | Open the section of the highlighted heading or deployment |
+| `h` or `←` in the panel | Close the section of the highlighted heading or deployment |
+| `Space` in the panel | Open or close the section of the highlighted heading or deployment |
+| `Enter` on a heading | Open or close the section |
 | `Enter` on a deployment | Select the bead of the branch of the deployment in the tree. Without a bead, select the row of the pull request of the deployment if it has one |
-| `y` on a deployment | Copy the URL of the deployment to the clipboard |
+| `y` on a deployment | Copy the URL of the deployment to the clipboard. In `Preview`, copy the URL of the branch if the deployment has one |
+| `Y` on a deployment | Copy the URL of the deployment to the clipboard |
 | `Alt-Tab` after `Enter` on a deployment | Go back from the tree to the panel. The next focus starts at the same deployment. See [The last pane](#the-last-pane) |
 | `Esc` or the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. Keep `▲ Deployments` selected |
 
-The keys of the rows `in the panel` and `on a deployment` need the focus.
+The keys of the rows `in the panel`, `on a heading` and `on a deployment`
+need the focus.
 `R` works also without the focus.
 
 ## The picked beads
@@ -537,15 +543,15 @@ mode, the panel stays in `bdm`, with its status bar and its keys.
 | Mouse | Action |
 | --- | --- |
 | Click on a row of the tree | Select the bead, the title row `⌂ Project root`, a project session, the start row, a terminal, `◷ Activity`, `≡ Queue`, `▲ Deployments` or a pull request. A click never starts an agent |
-| Click on `▸` `▾` | Collapse or expand the bead, or hide or show the rows of the section `Pull requests` |
+| Click on `▸` `▾` | Collapse or expand the bead, hide or show the rows of the section `Pull requests`, or open or close a section of the Deployments panel |
 | Click on the tab `Agent` or `Details` in the right panel title | Change the right panel view, as `Tab` does |
 | Click in the Agent view of the right panel | Focus the agent or the terminal, as `Enter` does. The click does not resume an agent that exited |
 | Click in the Activity panel | Give the focus to the panel. A click on an item also highlights it |
 | Wheel over the Activity panel during the focus | Move the highlight 3 items for each wheel step |
 | Click in the Queue panel | Give the focus to the panel. A click on a bead also selects it |
 | Wheel over the Queue panel during the focus | Move the selection 3 beads for each wheel step |
-| Click in the Deployments panel | Give the focus to the panel. A click on a deployment also highlights it |
-| Wheel over the Deployments panel during the focus | Move the highlight 3 deployments for each wheel step |
+| Click in the Deployments panel | Give the focus to the panel. A click on a heading or a deployment also highlights it |
+| Wheel over the Deployments panel during the focus | Move the highlight 3 headings or deployments for each wheel step |
 | Drag in a panel | Select text in the panel. A drag past the top or the bottom edge scrolls the Details view or the agent output. The release copies the text to the clipboard |
 | Wheel over the tree | Move the selection one row for each wheel step |
 | Wheel over the right panel | Scroll the Details view or the agent output 3 lines for each wheel step. When Claude Code uses the alternate screen, each wheel step goes to the agent, and Claude Code scrolls as with the wheel in its own terminal. When the program in the alternate screen does not read the mouse, 3 wheel steps in one direction send one `PgUp` or `PgDn` to the agent |
