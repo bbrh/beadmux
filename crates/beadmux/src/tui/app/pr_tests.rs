@@ -809,3 +809,47 @@ fn n_and_shift_n_go_to_the_waiting_review_agents() {
     assert_eq!(row(&app), "bdtest-hkd.2 #7");
     assert_eq!(app.session_position(), Some((2, 2)));
 }
+
+/// Picks the closed bead `bdtest-a91`, which the tree shows.
+fn pick_closed(app: &mut App) {
+    select(app, "bdtest-a91");
+    press(app, ' ');
+    assert_eq!(app.picked_count(), 1);
+    app.flash = None;
+}
+
+const DROPPED: &str = "The list does not show 1 picked bead now. It is not picked.";
+
+#[test]
+fn a_closed_picked_bead_leaves_the_picked_beads_with_its_pull_request() {
+    let mut app = with_prs(120, 40);
+    pick_closed(&mut app);
+    let mut list = open_prs();
+    list.retain(|pr| pr.number != 8);
+    update(&mut app, prs_msg(PrScope::Mine, Ok(list)));
+    assert_eq!(app.picked_count(), 0);
+    assert_eq!(flash_text(&app), DROPPED);
+}
+
+#[test]
+fn a_change_of_the_marks_and_of_the_kept_beads_counts_a_picked_bead_once() {
+    // An agent and a review of a pull request that is not in the list show
+    // the closed bead. Both end in one message.
+    let mut app = with_prs(120, 40);
+    let agent = testutil::session("bdtest-a91", AgentStatus::Idle);
+    let review = review_view(5, "bdtest-a91", AgentStatus::Idle);
+    with_reviews(&mut app, vec![agent.clone(), review.clone()]);
+    update(&mut app, prs_msg(PrScope::Mine, Ok(Vec::new())));
+    pick_closed(&mut app);
+    with_reviews(&mut app, Vec::new());
+    assert_eq!(app.picked_count(), 0);
+    assert_eq!(flash_text(&app), DROPPED);
+    assert!(app.notices.is_empty(), "one message");
+
+    // The agent ends, and the review keeps the bead in the same message.
+    with_reviews(&mut app, vec![agent]);
+    pick_closed(&mut app);
+    with_reviews(&mut app, vec![review]);
+    assert_eq!(app.picked_count(), 1);
+    assert_eq!(flash_text(&app), "");
+}

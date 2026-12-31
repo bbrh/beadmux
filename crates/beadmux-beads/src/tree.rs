@@ -87,6 +87,14 @@ impl TreeFilter {
     pub fn is_narrowing(&self) -> bool {
         self.agents_only || !self.query.trim().is_empty()
     }
+
+    /// Returns true when the operator changed no part of the filter: only
+    /// `keep` can be different.
+    pub fn same_choices(&self, other: &Self) -> bool {
+        self.show_closed == other.show_closed
+            && self.agents_only == other.agents_only
+            && self.query == other.query
+    }
 }
 
 /// One visible row of the tree, in display order.
@@ -554,8 +562,10 @@ fn compare_default<M>(group: Group, a: &Node<M>, b: &Node<M>) -> Ordering {
 /// [`TreeState::sync`].
 ///
 /// The picked beads are a set for an action on more than one bead. A picked
-/// bead stays picked when the filter hides it or when its parent collapses.
-/// [`TreeState::sync`] removes the beads that are not in the tree.
+/// bead stays picked when the operator hides it with the filter or collapses
+/// its parent. [`TreeState::drop_hidden`] removes the beads that a different
+/// change hides. [`TreeState::sync`] removes the beads that are not in the
+/// tree.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TreeState {
     expanded: HashSet<BeadId>,
@@ -628,6 +638,29 @@ impl TreeState {
             .filter(|bead| self.picked.contains(&bead.id))
             .map(|bead| bead.id.clone())
             .collect()
+    }
+
+    /// Returns the picked beads that the filter shows, also those below a
+    /// collapsed parent. Give them to [`TreeState::drop_hidden`] after a
+    /// change of the tree.
+    pub fn picked_shown<M: Copy + Ord>(&self, tree: &BeadTree<M>) -> Vec<BeadId> {
+        self.picked
+            .iter()
+            .filter(|id| tree.is_visible(id))
+            .cloned()
+            .collect()
+    }
+
+    /// Removes the beads of `shown` that the tree does not show now from the
+    /// picked beads. `shown` is the result of [`TreeState::picked_shown`]
+    /// before the change. Returns the number of beads that left the picked
+    /// beads, also those that [`TreeState::sync`] removed after the change.
+    pub fn drop_hidden<M: Copy + Ord>(&mut self, tree: &BeadTree<M>, shown: &[BeadId]) -> usize {
+        shown
+            .iter()
+            .filter(|id| !tree.is_visible(id))
+            .filter(|id| self.picked.remove(*id) || !tree.contains(id))
+            .count()
     }
 
     /// Picks the selected bead, or removes it from the picked beads when it
@@ -1664,6 +1697,44 @@ mod tests {
         state.sync(&tree);
         assert_eq!(state.picked_count(), 1);
         assert_eq!(state.picked(&tree), [id("ws1-nz6")]);
+    }
+
+    #[test]
+    fn a_picked_bead_that_a_change_hides_leaves_the_picked_beads() {
+        let build = |beads: Vec<Bead>| -> BeadTree {
+            BeadTree::build(
+                beads,
+                &TreeFilter::default(),
+                TreeSort::Default,
+                &Marks::new(),
+            )
+        };
+        let tree = build(fixture());
+        let mut state = TreeState::new();
+        for bead in ["ws1-nz6", "ws1-ofc.1.1", "ws1-7on"] {
+            assert!(state.reveal(&tree, &id(bead)));
+            assert!(state.toggle_picked(&tree));
+        }
+        state.collapse_all();
+        let shown = state.picked_shown(&tree);
+        assert_eq!(shown.len(), 3, "a collapsed parent does not hide a bead");
+
+        // One bead closes, and one bead is gone.
+        let mut beads = fixture();
+        beads.retain(|b| b.id != id("ws1-7on"));
+        for bead in &mut beads {
+            if bead.id == id("ws1-nz6") {
+                bead.status = BeadStatus::Closed;
+            }
+        }
+        let tree = build(beads);
+        let mut synced = state.clone();
+        synced.sync(&tree);
+        for mut state in [state, synced] {
+            assert_eq!(state.drop_hidden(&tree, &shown), 2);
+            assert_eq!(state.picked(&tree), [id("ws1-ofc.1.1")]);
+            assert_eq!(state.picked_count(), 1);
+        }
     }
 
     #[test]
