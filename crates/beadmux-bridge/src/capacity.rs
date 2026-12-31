@@ -178,6 +178,19 @@ impl Capacity {
         replies.find(|reply| reply.provider == provider.id())
     }
 
+    /// The guest has the login of `provider`, as far as the last read tells.
+    pub fn can_ask(&self, provider: Provider) -> bool {
+        !matches!(
+            self.problem(provider),
+            Some(
+                Reason::NoSource
+                    | Reason::NotLoggedIn
+                    | Reason::UnsupportedLogin
+                    | Reason::ToolNotInstalled
+            )
+        )
+    }
+
     /// The guest has values of `provider`, perhaps old ones.
     pub fn has_sample(&self, provider: Provider) -> bool {
         let reply = self.provider(provider);

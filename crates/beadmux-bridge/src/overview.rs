@@ -18,11 +18,31 @@ use crate::clock::{Clock, Moment};
 use crate::config::{Accounts, GuestDirectory, Machine, Provider, Target};
 use crate::resources::{Disk, NewKills, OomWatch, Resources};
 use crate::summary::{Agents, BeadCounts, InvalidReply};
-use crate::transport::{MachineReply, StatusError, StatusLimits, StatusReply, Transport};
+use crate::transport::{LimitsFrom, StatusError, StatusLimits, StatusReply, Transport};
 
 /// The time from the end of a check to the next check of the same target or
 /// machine.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(15);
+
+/// The time between two reads of the usage limits of a machine while the list
+/// shows. The limits change slowly, and the list shows only a count of them.
+pub const LIMITS_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+/// The same while the Capacity view shows, and the least time between two
+/// questions to Codex for one account. `bdm` in a guest has the same time.
+pub const WATCH_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The time limit of a question to Codex. `bdm` in the guest waits up to 25
+/// seconds for a different question to end, or up to 22 for the answer.
+pub const ASK_TIMEOUT: Duration = Duration::from_secs(50);
+
+/// The maximum number of questions to Codex at the same time. The other places
+/// stay free for the reads of the stored limits.
+const MAX_ASKS: usize = 4;
+
+/// The time after which the count of the agents that work is old, also when
+/// the machine answers.
+const COUNT_AGE: Duration = Duration::from_secs(120);
 
 /// The time without a good check after which a source is slow. A check starts
 /// each 15 seconds and ends after 10 seconds, so one check is missed or late.
@@ -224,8 +244,9 @@ impl<T> Source<T> {
         }
     }
 
-    fn finish(&mut self, result: Result<T, CheckError>, now: Moment) {
-        self.check = Check::Due(now.at + CHECK_INTERVAL);
+    /// Ends the check. The next one starts after `interval`.
+    fn finish(&mut self, result: Result<T, CheckError>, now: Moment, interval: Duration) {
+        self.check = Check::Due(now.at + interval);
         self.record.finish(result, now);
     }
 
@@ -308,7 +329,7 @@ impl Row {
             Ok((agents, beads)) => (Ok(agents), beads),
             Err(error) => (Err(error.clone()), Err(error)),
         };
-        self.agents.finish(agents, now);
+        self.agents.finish(agents, now, CHECK_INTERVAL);
         self.beads.finish(beads, now);
     }
 
@@ -333,8 +354,10 @@ pub struct MachineRow {
     directories: Vec<GuestDirectory>,
     resources: Source<Resources>,
     oom: OomWatch,
-    /// From the same checks as the resources.
-    capacity: Record<Capacity>,
+    capacity: Source<Capacity>,
+    /// The start or the end of the last question to Codex.
+    asked: Option<Instant>,
+    is_asking: bool,
     accounts: Accounts,
 }
 
@@ -357,36 +380,49 @@ impl MachineRow {
     }
 
     pub fn capacity(&self) -> &CheckState<Capacity> {
-        &self.capacity.state
+        &self.capacity.record.state
     }
 
-    pub fn capacity_reading(&self) -> Reading<'_, Capacity> {
-        self.capacity.reading()
+    /// The machine asks Codex for new limits now.
+    pub fn is_asking(&self) -> bool {
+        self.is_asking
     }
 
-    fn finish(&mut self, result: Result<Sampled, CheckError>, now: Moment) {
-        let (resources, capacity) = match result {
-            Ok((resources, capacity)) => (resources, capacity),
-            Err(error) => (Err(error.clone()), Err(error)),
-        };
-        if let Ok(sample) = &resources {
+    /// The count of the agents that work tells the state now.
+    pub fn is_count_current(&self) -> bool {
+        let is_recent = |good: &Good<Capacity>| good.at.elapsed() < COUNT_AGE;
+        matches!(self.capacity(), CheckState::Current(good) if is_recent(good))
+            && self.reading().is_answering()
+    }
+
+    fn finish(&mut self, result: Result<Resources, CheckError>, now: Moment) {
+        if let Ok(sample) = &result {
             self.oom.observe(sample.past.as_ref(), now);
         }
-        self.resources.finish(resources, now);
-        self.capacity.finish(capacity, now);
+        self.resources.finish(result, now, CHECK_INTERVAL);
+    }
+
+    fn finish_limits(
+        &mut self,
+        result: Result<Capacity, CheckError>,
+        now: Moment,
+        interval: Duration,
+    ) {
+        if std::mem::take(&mut self.is_asking) {
+            self.asked = Some(now.at);
+        }
+        self.capacity.finish(result, now, interval);
     }
 }
 
 /// The values of a good check of a target. The bead counts can be absent.
 type Counted = (Agents, Result<BeadCounts, CheckError>);
 
-/// The values of a good check of a machine. Each of them can be absent.
-type Sampled = (Result<Resources, CheckError>, Result<Capacity, CheckError>);
-
 /// The end of a check, with the index of its row or machine.
 enum Ended {
     Target(usize, Result<Counted, CheckError>),
-    Machine(usize, Box<Result<Sampled, CheckError>>),
+    Resources(usize, Box<Result<Resources, CheckError>>),
+    Limits(usize, Box<Result<Capacity, CheckError>>),
 }
 
 /// The targets and the machines with their states.
@@ -399,6 +435,8 @@ pub struct Overview {
     machines: Vec<MachineRow>,
     probes: FuturesUnordered<BoxFuture<'static, Ended>>,
     suspended: bool,
+    /// The Capacity view shows.
+    watches_limits: bool,
     clock: Clock,
 }
 
@@ -419,7 +457,9 @@ impl Overview {
                     directories: Vec::new(),
                     resources: Source::new(now),
                     oom: OomWatch::default(),
-                    capacity: Record::new(now),
+                    capacity: Source::new(now),
+                    asked: None,
+                    is_asking: false,
                     accounts: target.accounts.clone(),
                 },
             );
@@ -443,6 +483,7 @@ impl Overview {
             machines,
             probes: FuturesUnordered::new(),
             suspended: false,
+            watches_limits: false,
             clock,
         }
     }
@@ -473,7 +514,7 @@ impl Overview {
             .iter()
             .filter_map(|index| {
                 let row = &self.machines[*index];
-                let good = row.capacity.state.last_good()?;
+                let good = row.capacity().last_good()?;
                 Some(capacity::Source {
                     machine: &row.machine,
                     capacity: &good.value,
@@ -482,6 +523,18 @@ impl Overview {
             })
             .collect();
         capacity::merge(account.provider, &sources)
+    }
+
+    /// Tells whether the Capacity view shows. Then the limits are read at once
+    /// and more often, and one machine of each account asks Codex.
+    pub fn watch_limits(&mut self, watch: bool) {
+        if watch && !self.watches_limits {
+            let now = Instant::now();
+            for machine in &mut self.machines {
+                machine.capacity.refresh(now);
+            }
+        }
+        self.watches_limits = watch;
     }
 
     /// The clock of the host.
@@ -502,7 +555,11 @@ impl Overview {
                     let now = Moment::now(&self.clock);
                     match ended {
                         Ended::Target(index, result) => self.rows[index].finish(result, now),
-                        Ended::Machine(index, result) => self.machines[index].finish(*result, now),
+                        Ended::Resources(index, result) => self.machines[index].finish(*result, now),
+                        Ended::Limits(index, result) => {
+                            let interval = self.limits_interval();
+                            self.machines[index].finish_limits(*result, now, interval);
+                        }
                     }
                     return;
                 }
@@ -525,6 +582,7 @@ impl Overview {
         }
         for machine in &mut self.machines {
             machine.resources.refresh(now);
+            machine.capacity.refresh(now);
         }
     }
 
@@ -543,7 +601,8 @@ impl Overview {
         }
         for machine in &mut self.machines {
             machine.resources.suspend(now);
-            machine.capacity.suspend();
+            machine.capacity.suspend(now);
+            machine.is_asking = false;
         }
     }
 
@@ -559,7 +618,7 @@ impl Overview {
         }
         for machine in &mut self.machines {
             machine.resources.resume(now);
-            machine.capacity.since = now;
+            machine.capacity.resume(now);
         }
     }
 
@@ -578,11 +637,26 @@ impl Overview {
         };
         let resources = loop {
             match next_due(self.machines.iter().map(|row| &row.resources)) {
-                Some((at, index)) if at <= now => self.start_machine(index),
+                Some((at, index)) if at <= now => self.start_resources(index),
                 next => break next,
             }
         };
-        agents.into_iter().chain(resources).map(|(at, _)| at).min()
+        let limits = loop {
+            match next_due(self.machines.iter().map(|row| &row.capacity)) {
+                Some((at, index)) if at <= now => self.start_limits(index, LimitsFrom::Store),
+                next => break next,
+            }
+        };
+        // The stored limits are first: they come at once, and they tell which
+        // machines answer.
+        let ask = loop {
+            match self.next_ask(now) {
+                Some((at, index)) if at <= now => self.start_limits(index, LimitsFrom::Providers),
+                next => break next,
+            }
+        };
+        let next = [agents, resources, limits, ask].into_iter().flatten();
+        next.map(|(at, _)| at).min()
     }
 
     fn start_target(&mut self, index: usize) {
@@ -599,7 +673,7 @@ impl Overview {
         }));
     }
 
-    fn start_machine(&mut self, index: usize) {
+    fn start_resources(&mut self, index: usize) {
         let row = &mut self.machines[index];
         row.resources.check = Check::Running;
         let machine = row.machine.clone();
@@ -607,15 +681,87 @@ impl Overview {
         let transport = Arc::clone(&self.transport);
         self.probes.push(Box::pin(async move {
             let limits = StatusLimits::default();
-            let result = match transport.machine(&machine, &directories, limits).await {
-                Ok(reply) => Ok(sampled(reply, directories.len())),
+            let result = match transport.resources(&machine, &directories, limits).await {
+                Ok(reply) => Resources::parse(&reply, directories.len()).map_err(CheckError::from),
                 Err(StatusError::CommandFailed {
                     code: Some(UNKNOWN_COMMAND),
                     ..
                 }) => Err(CheckError::NoResources),
                 Err(err) => Err(err.into()),
             };
-            Ended::Machine(index, Box::new(result))
+            Ended::Resources(index, Box::new(result))
+        }));
+    }
+
+    fn limits_interval(&self) -> Duration {
+        if self.watches_limits {
+            WATCH_INTERVAL
+        } else {
+            LIMITS_INTERVAL
+        }
+    }
+
+    /// The next question to Codex and its machine: one machine for each
+    /// account, and only while the Capacity view shows.
+    fn next_ask(&self, now: Instant) -> Option<(Instant, usize)> {
+        let cannot_ask = |index: usize| {
+            let good = self.machines[index].capacity().last_good();
+            !good.is_some_and(|good| good.value.can_ask(Provider::Codex))
+        };
+        let asks = self.machines.iter().filter(|row| row.is_asking).count();
+        if !self.watches_limits || asks >= MAX_ASKS {
+            return None;
+        }
+        let accounts = self.accounts(Provider::Codex).into_iter();
+        let next = accounts.filter_map(|account| {
+            let machines = account.machines.iter().map(|index| &self.machines[*index]);
+            // The reads tell which machine has the login, so all of them end first.
+            let mut checks = machines.clone().map(|row| row.capacity.check);
+            if checks.any(|check| !matches!(check, Check::Due(at) if at > now)) {
+                return None;
+            }
+            let last = machines.filter_map(|row| row.asked).max();
+            let at = last.map_or(now, |last| last + WATCH_INTERVAL);
+            // A login that works is first. Then the machines take turns.
+            let index = account
+                .machines
+                .into_iter()
+                .filter(|index| {
+                    let state = self.machines[*index].capacity();
+                    matches!(state, CheckState::Current(_))
+                })
+                .min_by_key(|index| (cannot_ask(*index), self.machines[*index].asked))?;
+            // The accounts with a login do not wait for the others.
+            Some((at.max(now), cannot_ask(index), index))
+        });
+        next.min().map(|(at, _, index)| (at, index))
+    }
+
+    /// Reads the limits of a machine. A question to Codex also gives the stored
+    /// limits, so it takes the place of a read.
+    fn start_limits(&mut self, index: usize, from: LimitsFrom) {
+        let row = &mut self.machines[index];
+        row.capacity.check = Check::Running;
+        let mut limits = StatusLimits::default();
+        if from == LimitsFrom::Providers {
+            row.is_asking = true;
+            row.asked = Some(Instant::now());
+            limits.timeout = ASK_TIMEOUT;
+        }
+        let machine = row.machine.clone();
+        let directories = row.directories.clone();
+        let transport = Arc::clone(&self.transport);
+        self.probes.push(Box::pin(async move {
+            let reply = transport.capacity(&machine, &directories, from, limits);
+            let result = match reply.await {
+                Ok(reply) => Capacity::parse(&reply).map_err(CheckError::from),
+                Err(StatusError::CommandFailed {
+                    code: Some(UNKNOWN_COMMAND),
+                    ..
+                }) => Err(CheckError::NoCapacity),
+                Err(err) => Err(err.into()),
+            };
+            Ended::Limits(index, Box::new(result))
         }));
     }
 }
@@ -631,19 +777,6 @@ fn counted(reply: StatusReply) -> Result<Counted, CheckError> {
         Err(err) => Err(err.into()),
     };
     Ok((agents, beads))
-}
-
-fn sampled(reply: MachineReply, directories: usize) -> Sampled {
-    let resources = Resources::parse(&reply.resources, directories).map_err(CheckError::from);
-    let capacity = match reply.capacity {
-        Ok(capacity) => Capacity::parse(&capacity).map_err(CheckError::from),
-        Err(StatusError::CommandFailed {
-            code: Some(UNKNOWN_COMMAND),
-            ..
-        }) => Err(CheckError::NoCapacity),
-        Err(err) => Err(err.into()),
-    };
-    (resources, capacity)
 }
 
 /// The index of the first item that `is_it` accepts, else of a new item.

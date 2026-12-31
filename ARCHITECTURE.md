@@ -10460,8 +10460,8 @@ limits and the open live checks.
         host                                   guest
  terminal ── bdm-bridge ──┬── orb run ──┬── bdm ls --json, then
                           │             │   bdm beads --json   (a check)
-                          └── ssh ──────┼── bdm resources --json, then
-                                        │   bdm capacity --json --cached (a check)
+                          └── ssh ──────┼── bdm resources --json (a check)
+                                        ├── bdm capacity --json  (a check)
                                         ├── bdm ── tmux server (Enter)
                                         └── the login shell    (t)
 ```
@@ -10477,8 +10477,8 @@ limits and the open live checks.
   correct this rule: a session with a value in `review_branch` (the review of a
   branch) or in `checks_run` (a validation) also has no bead, but it is a
   worker.
-- **No project command on the host.** The trait `Transport` has only three
-  operations: `status`, `machine`, and `open` for `bdm` or a shell.
+- **No project command on the host.** The trait `Transport` has only four
+  operations: `status`, `resources`, `capacity`, and `open` for `bdm` or a shell.
   `HostTools` starts only `orb` and `ssh`. There is no local fallback.
 - **The directory is data.** `guest.rs` has fixed scripts. The directory is an
   argument of `sh` in the guest, and only the guest expands `~/`. The script
@@ -10512,9 +10512,9 @@ limits and the open live checks.
   (transport and name). A `MachineRow` has its own check and its own 8 places,
   so it never delays a target. One connection runs `bdm resources` for each
   directory: the values of the machine come from one sample, and each target
-  has the disk of its directory. The same connection then runs `bdm capacity` one time,
-  after an `RS` byte as in a check of a target. `Source<T>` and `CheckState<T>` are the check
-  and the state of one source, so a machine can get a second source.
+  has the disk of its directory. `Source<T>` and `CheckState<T>` are the check
+  and the state of one source, and the usage limits are a second source of a
+  machine with its own check and its own 8 places.
 - **A shared limit shows one time.** Only `[accounts.<provider>.<name>]` of the
   operator puts machines into one account: a reply has no account data, and equal
   values prove nothing. A table names targets, because a target name is unique, and
@@ -10523,9 +10523,16 @@ limits and the open live checks.
   known age. It never adds. An age is that of the reply plus the time since the reply,
   so the clocks of the guests are not compared. A value that cannot be an earlier
   value of the same window is a conflict on the screen.
-- **The host asks no provider.** `--cached` gives only the values that `bdm` stored in the
-  guest. A question to Codex can take 20 seconds, which is more than the limit of a
-  check, and it is an operation of the guest.
+- **The limits have their own times.** They change slowly, so the list reads the stored
+  limits (`--cached`) every 5 minutes. While the Capacity view shows
+  (`Overview::watch_limits`), the read is every minute. A separate connection keeps a
+  slow read away from the resources, and a failure of one keeps the other.
+- **Only the view asks Codex, and only in a guest.** `Overview::next_ask` selects one
+  machine for each Codex account, at most every minute, after the reads of the account
+  ended: one whose last read was good, first those with a login that works, then the one with the oldest question. The
+  question is `bdm capacity` without `--cached`. It has a limit of 50 seconds, because
+  `bdm` can wait for 20 seconds and for a lock. At most 4 run at the same time, so
+  the reads always have free places. It takes the place of the read of its machine.
 - **New OOM kills are a difference.** `OomWatch` (`resources.rs`) compares only
   counters with the same scope and the same `counters_id`. Each other sample is
   a new base. The bridge shows no sum over machines, because they can share a

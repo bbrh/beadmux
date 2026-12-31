@@ -21,7 +21,7 @@ use crate::config::{GuestDirectory, Machine, Target, TransportKind};
 use crate::guest::{self, End, Failure, Operation, SEPARATOR};
 use crate::process::{CaptureError, Captured, capture};
 use crate::transport::{
-    GuestProgram, MachineReply, OpenError, StatusError, StatusLimits, StatusReply, Transport,
+    GuestProgram, LimitsFrom, OpenError, StatusError, StatusLimits, StatusReply, Transport,
 };
 
 /// The variables that a connection tool gets, and each `LC_*`. The tools can
@@ -188,38 +188,6 @@ impl HostTools {
             .unwrap_or(Err(StatusError::TimedOut))
     }
 
-    /// Runs a check with two commands. An error is a failure of the first one.
-    /// After it, each failure is only in the second output.
-    async fn check(
-        &self,
-        machine: &Machine,
-        operation: Operation,
-        directories: &[GuestDirectory],
-        limits: StatusLimits,
-    ) -> Result<(Vec<u8>, Result<Vec<u8>, StatusError>), StatusError> {
-        let mut first = Vec::new();
-        let result = self
-            .request(machine, operation, directories, limits, &mut first)
-            .await;
-        let Some(end) = first.iter().position(|byte| *byte == SEPARATOR) else {
-            // Without the separator, the first command did not come to a good
-            // end.
-            result?;
-            return Err(unavailable("the reply of the guest is not complete"));
-        };
-        let second = first.split_off(end + 1);
-        first.truncate(end);
-        let second = result.map(|()| second).map_err(|err| match err {
-            // After the separator, only the second command can fail.
-            StatusError::CommandFailed { code, .. } => StatusError::CommandFailed {
-                code,
-                reason: bdm_failure(operation.second_name().unwrap_or(operation.name()), code),
-            },
-            err => err,
-        });
-        Ok((first, second))
-    }
-
     async fn unlimited(
         &self,
         machine: &Machine,
@@ -293,25 +261,60 @@ impl Transport for HostTools {
     ) -> Result<StatusReply, StatusError> {
         let directory = std::slice::from_ref(&target.directory);
         let machine = target.on_machine();
-        let (agents, beads) = self
-            .check(&machine, Operation::Status, directory, limits)
-            .await?;
-        Ok(StatusReply { agents, beads })
+        let mut agents = Vec::new();
+        let result = self
+            .request(&machine, Operation::Status, directory, limits, &mut agents)
+            .await;
+        let Some(end) = agents.iter().position(|byte| *byte == SEPARATOR) else {
+            // Without the separator, `bdm ls` did not come to a good end.
+            result?;
+            return Err(unavailable("the reply of the guest is not complete"));
+        };
+        let beads = agents.split_off(end + 1);
+        agents.truncate(end);
+        Ok(StatusReply {
+            agents,
+            beads: result.map(|()| beads).map_err(|err| match err {
+                // After the separator, only the second command can fail.
+                StatusError::CommandFailed { code, .. } => StatusError::CommandFailed {
+                    code,
+                    reason: bdm_failure("bdm beads --json", code),
+                },
+                err => err,
+            }),
+        })
     }
 
-    async fn machine(
+    async fn resources(
         &self,
         machine: &Machine,
         directories: &[GuestDirectory],
         limits: StatusLimits,
-    ) -> Result<MachineReply, StatusError> {
-        let (resources, capacity) = self
-            .check(machine, Operation::Machine, directories, limits)
+    ) -> Result<Vec<u8>, StatusError> {
+        let mut samples = Vec::new();
+        self.request(
+            machine,
+            Operation::Resources,
+            directories,
+            limits,
+            &mut samples,
+        )
+        .await?;
+        Ok(samples)
+    }
+
+    async fn capacity(
+        &self,
+        machine: &Machine,
+        directories: &[GuestDirectory],
+        from: LimitsFrom,
+        limits: StatusLimits,
+    ) -> Result<Vec<u8>, StatusError> {
+        let mut reply = Vec::new();
+        let operation = Operation::Capacity(from);
+        self.request(machine, operation, directories, limits, &mut reply)
             .await?;
-        Ok(MachineReply {
-            resources,
-            capacity,
-        })
+        Ok(reply)
     }
 
     async fn open(&self, target: &Target, program: GuestProgram) -> Result<(), OpenError> {

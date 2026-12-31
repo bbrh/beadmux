@@ -8,12 +8,13 @@ use async_trait::async_trait;
 use beadmux_bridge::clock;
 use beadmux_bridge::config::{Accounts, GuestDirectory, Machine, Provider, Target, TransportKind};
 use beadmux_bridge::overview::{
-    CHECK_INTERVAL, CheckError, CheckState, Condition, MAX_CHECKS, Overview, TargetState,
+    CHECK_INTERVAL, CheckError, CheckState, Condition, LIMITS_INTERVAL, MAX_CHECKS, Overview,
+    TargetState, WATCH_INTERVAL,
 };
 use beadmux_bridge::resources::Resources;
 use beadmux_bridge::summary::{Agents, InvalidReply};
 use beadmux_bridge::transport::{
-    GuestProgram, MachineReply, OpenError, StatusError, StatusLimits, StatusReply, Transport,
+    GuestProgram, LimitsFrom, OpenError, StatusError, StatusLimits, StatusReply, Transport,
 };
 use tokio::time::{Instant, sleep, timeout};
 
@@ -37,8 +38,6 @@ struct Log {
     replies: HashMap<String, VecDeque<(Duration, Reply)>>,
     /// The replies for the bead counts. Without one, the reply is good.
     beads: HashMap<String, VecDeque<Reply>>,
-    /// The same for the usage limits of a machine.
-    capacity: HashMap<String, VecDeque<Reply>>,
     started: Vec<String>,
     active: usize,
     max_active: usize,
@@ -98,25 +97,43 @@ impl Transport for Fake {
         Ok(StatusReply { agents, beads })
     }
 
-    async fn machine(
+    async fn resources(
         &self,
         machine: &Machine,
         directories: &[GuestDirectory],
         limits: StatusLimits,
-    ) -> Result<MachineReply, StatusError> {
+    ) -> Reply {
         if machine.name.as_str() == "vm" {
             return std::future::pending().await;
         }
         let directories = directories.iter().map(ToString::to_string).collect();
         self.log().directories.push(directories);
-        let resources = self.request(machine.to_string(), limits).await?;
-        let mut log = self.log();
-        let replies = log.capacity.get_mut(&machine.to_string());
-        let capacity = replies.and_then(VecDeque::pop_front);
-        Ok(MachineReply {
-            resources,
-            capacity: capacity.unwrap_or_else(|| Ok(CAPACITY.into())),
-        })
+        self.request(machine.to_string(), limits).await
+    }
+
+    /// The key is `limits <machine>`, or `ask <machine>` for a question to
+    /// Codex. Without a reply of the test, the reply is good.
+    async fn capacity(
+        &self,
+        machine: &Machine,
+        _: &[GuestDirectory],
+        from: LimitsFrom,
+        limits: StatusLimits,
+    ) -> Reply {
+        if machine.name.as_str() == "vm" {
+            return std::future::pending().await;
+        }
+        let kind = match from {
+            LimitsFrom::Store => "limits",
+            LimitsFrom::Providers => "ask",
+        };
+        let name = format!("{kind} {machine}");
+        let has_reply = self.log().replies.get(&name).is_some_and(|r| !r.is_empty());
+        if !has_reply {
+            self.log().started.push(name);
+            return Ok(CAPACITY.into());
+        }
+        self.request(name, limits).await
     }
 
     async fn open(&self, _: &Target, _: GuestProgram) -> Result<(), OpenError> {
@@ -749,44 +766,138 @@ async fn the_time_starts_again_after_a_guest() {
     }
 }
 
+/// Two projects on `one`, which shares its accounts with `two`. The accounts of
+/// `three` are not known.
+fn open_accounts() -> (Arc<Fake>, Overview) {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("config.toml");
+    let text = r#"
+targets.a = { transport = "orb", machine = "one", directory = "/a" }
+targets.b = { transport = "orb", machine = "one", directory = "/b" }
+targets.c = { transport = "orb", machine = "two", directory = "/c" }
+targets.d = { transport = "orb", machine = "three", directory = "/d" }
+accounts.codex.home.targets = ["a", "c"]
+"#;
+    std::fs::write(&path, text).expect("write the file");
+    let targets = beadmux_bridge::config::load(&path).expect("good targets");
+    let fake = Arc::new(Fake::default());
+    let transport = Arc::clone(&fake) as Arc<dyn Transport>;
+    (fake, Overview::new(targets, transport, clock::host()))
+}
+
+const MACHINES: [&str; 3] = ["orb one", "orb two", "orb three"];
+
+/// The number of reads of the limits and of questions for each machine.
+fn reads(fake: &Fake, kind: &str) -> [usize; 3] {
+    MACHINES.map(|machine| fake.started(&format!("{kind} {machine}")))
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_list_reads_the_limits_each_5_minutes_and_asks_nobody() {
+    let (fake, mut overview) = open_accounts();
+    run(&mut overview, LIMITS_INTERVAL - SECOND).await;
+    // One read for two projects.
+    assert_eq!(reads(&fake, "limits"), [1, 1, 1]);
+    assert!(fake.started("a") > 10);
+    run(&mut overview, 2 * SECOND).await;
+    assert_eq!(reads(&fake, "limits"), [2, 2, 2]);
+    overview.refresh();
+    run(&mut overview, SECOND).await;
+    assert_eq!(reads(&fake, "limits"), [3, 3, 3]);
+    assert_eq!(reads(&fake, "ask"), [0, 0, 0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_view_reads_at_once_and_asks_one_machine_of_each_account() {
+    let (fake, mut overview) = open_accounts();
+    run(&mut overview, 10 * SECOND).await;
+    fake.reply("ask orb one", 7 * SECOND, Ok(CAPACITY.into()));
+    overview.watch_limits(true);
+    run(&mut overview, SECOND).await;
+    assert_eq!(reads(&fake, "limits"), [2, 2, 2]);
+    assert_eq!(reads(&fake, "ask"), [1, 0, 1]);
+    assert!(overview.machines()[0].is_asking());
+
+    // A new view and `r` do not ask again before the end of the minute.
+    overview.watch_limits(false);
+    overview.watch_limits(true);
+    overview.refresh();
+    run(&mut overview, 50 * SECOND).await;
+    assert!(!overview.machines()[0].is_asking());
+    assert_eq!(reads(&fake, "ask"), [1, 0, 1]);
+
+    // Then the machines of the account take turns.
+    run(&mut overview, WATCH_INTERVAL).await;
+    assert_eq!(reads(&fake, "ask"), [1, 1, 2]);
+
+    // The list asks nobody.
+    overview.watch_limits(false);
+    run(&mut overview, 4 * WATCH_INTERVAL).await;
+    assert_eq!(reads(&fake, "ask"), [1, 1, 2]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_machine_that_answers_and_has_the_login_asks_codex() {
+    let no_login = CAPACITY.replace("\"timed_out\"", "\"not_logged_in\"");
+    let (fake, mut overview) = open_accounts();
+    for _ in 0..12 {
+        fake.reply("limits orb one", SECOND, Ok(no_login.clone().into()));
+        fake.reply("limits orb three", SECOND, Err(StatusError::Stopped));
+    }
+    overview.watch_limits(true);
+    run(&mut overview, 4 * WATCH_INTERVAL).await;
+    let [one, two, three] = reads(&fake, "ask");
+    assert_eq!((one, three), (0, 0));
+    assert!(two >= 3, "{two}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_question_without_an_answer_delays_nothing_and_ends_with_a_guest() {
+    let (fake, mut overview) = open_accounts();
+    for name in MACHINES {
+        fake.reply(&format!("ask {name}"), 500 * SECOND, Ok(CAPACITY.into()));
+    }
+    fake.reply("a", SECOND, waiting(1));
+    fake.reply("a", SECOND, waiting(2));
+    overview.watch_limits(true);
+    run(&mut overview, CHECK_INTERVAL + 3 * SECOND).await;
+    assert!(overview.machines()[0].is_asking());
+    assert_eq!(current(&overview, 0), Some(2));
+    // The stored values stay while the question runs.
+    assert!(matches!(
+        overview.machines()[0].capacity(),
+        CheckState::Current(_)
+    ));
+    overview.suspend();
+    assert!(!overview.machines()[0].is_asking());
+    assert_eq!(fake.active(), 0);
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_limits_fail_without_the_resources_and_the_agents() {
-    let failed = |code| {
-        Err(StatusError::CommandFailed {
-            code: Some(code),
-            reason: "failed".to_owned(),
-        })
+    let failed = |code| StatusError::CommandFailed {
+        code: Some(code),
+        reason: "failed".to_owned(),
     };
-    let older: CheckError = CheckError::NoCapacity;
     for (reply, error) in [
         // An older guest.
-        (failed(2), Some(older)),
-        (failed(1), None),
-        (
-            Err(StatusError::TimedOut),
-            Some(StatusError::TimedOut.into()),
-        ),
-        (Ok(b"{}".to_vec()), Some(InvalidReply::Capacity.into())),
+        (Err(failed(2)), CheckError::NoCapacity),
+        (Err(failed(1)), failed(1).into()),
+        (Err(StatusError::TimedOut), StatusError::TimedOut.into()),
+        (Ok(b"{}".to_vec()), InvalidReply::Capacity.into()),
     ] {
-        let (fake, mut overview) = open_on(&[
-            ("a", TransportKind::Orb, "one", "/a"),
-            ("b", TransportKind::Orb, "one", "/b"),
-        ]);
-        for _ in 0..2 {
-            fake.reply("a", SECOND, waiting(1));
-            fake.reply("orb one", SECOND, sample(&[1, 2], 2));
-        }
-        fake.log()
-            .capacity
-            .insert("orb one".to_owned(), [Ok(CAPACITY.into()), reply].into());
+        let (fake, mut overview) = open_on(&[("a", TransportKind::Orb, "one", "/a")]);
+        fake.reply("a", SECOND, waiting(1));
+        fake.reply("orb one", SECOND, sample(&[1], 2));
+        fake.reply("limits orb one", SECOND, Ok(CAPACITY.into()));
+        fake.reply("limits orb one", SECOND, reply);
         run(&mut overview, 2 * SECOND).await;
-        // One query for two projects.
-        assert_eq!(fake.started("orb one"), 1);
         assert!(matches!(
             overview.machines()[0].capacity(),
             CheckState::Current(_)
         ));
-        run(&mut overview, CHECK_INTERVAL).await;
+        overview.watch_limits(true);
+        run(&mut overview, 2 * SECOND).await;
         let CheckState::Failed {
             error: found,
             last_good: Some(_),
@@ -794,7 +905,7 @@ async fn the_limits_fail_without_the_resources_and_the_agents() {
         else {
             panic!("the check failed and keeps the last values");
         };
-        assert!(error.is_none_or(|error| *found == error), "{found:?}");
+        assert_eq!(*found, error);
         assert!(resources(&overview, 0).is_some());
         assert_eq!(current(&overview, 0), Some(1));
         // The last values still give the limits of the account.
@@ -802,4 +913,14 @@ async fn the_limits_fail_without_the_resources_and_the_agents() {
         assert_eq!(accounts.len(), 1);
         assert_eq!(overview.limits(&accounts[0]).limits.len(), 1);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_of_the_resources_keeps_the_limits() {
+    let (fake, mut overview) = open_on(&[("a", TransportKind::Orb, "one", "/a")]);
+    fake.reply("orb one", SECOND, Ok(b"{".to_vec()));
+    run(&mut overview, 2 * SECOND).await;
+    assert!(resources(&overview, 0).is_none());
+    let accounts = overview.accounts(Provider::Codex);
+    assert!(overview.limits(&accounts[0]).has_sample);
 }
