@@ -48,13 +48,15 @@ pub enum Cause {
     Exhausted,
     /// The issue or the commit changed during the voyage.
     Changed,
+    /// The action needs the operator before it can continue.
+    Held,
 }
 
 impl Cause {
     fn kind(self) -> Kind {
         match self {
             Self::Unclear => Kind::Intent,
-            Self::Dispute => Kind::TradeOff,
+            Self::Dispute | Self::Held => Kind::TradeOff,
             Self::Exhausted => Kind::Budget,
             Self::Changed => Kind::ScopeChange,
         }

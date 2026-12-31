@@ -225,7 +225,7 @@ beadmux/
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons, the begin and the end of a start (8.30)
 │   │       ├── flock.rs        # the guard of an `flock` lock: its drop unlocks the file
 │   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
-│   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs), the driver (runner.rs), the commands of the operator (control.rs), the questions (question.rs), the import and the read (intake.rs, 8.40)
+│   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs), the driver (runner.rs), the commands of the operator (control.rs), the questions (question.rs), the way to the real adapters (dispatch.rs), the import and the read (intake.rs, 8.40), the worker (worker.rs, 8.41)
 │   │       ├── routing.rs      # the named profiles: the names of a project, the check, the choices of a start (8.36); the recommendation for a task in routing/recommend.rs (8.37)
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
@@ -260,6 +260,7 @@ beadmux/
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
 │           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
 │           ├── recommend.rs    # the checks of the candidates and the text of a recommendation (8.37); the fields of the start window are in tui/app/task.rs
+│           ├── course_worker.rs # the starts of the workers of a voyage (8.41)
 │           ├── delegate.rs     # the delegated runs for the CLI and the TUI (8.21); the commands are in cli/delegate.rs, the Delegate window in tui/app/delegate.rs, tui/view/delegate.rs and tui/exec/delegate.rs
 │           ├── queue_ops.rs    # the changes of the queue for `bdm queue` and the Queue panel (8.30)
 │           ├── queue_starter.rs # the start of the queue entries while the TUI is open (8.30)
@@ -8509,9 +8510,14 @@ an unknown one.
 **The guest runner.** `course::runner::Runner` takes a checked start. The
 operator starts one detached driver on the guest runtime's tmux server.
 The driver has no agent options and exits with its program. It needs no
-TUI or bridge process. A simulation has fake actions. A real voyage has the
-actions of 8.40, and `check_available` refuses each other action before
-`bdm` writes something. The driver
+TUI or bridge process. A simulation has fake actions. In a real voyage,
+`Action::adapter` tells which module does the work of an action: `intake` (8.40)
+or `worker` (8.41). `check_available` refuses a course with another action before
+`bdm` writes something, at the start and in each new driver. `dispatch::Adapters`
+gives each launch, poll and observation to the adapter of the action. The revision
+comes from the worker from the step `implement` on, because the worker closes the
+bead and moves the branch, and from the intake before that. A new adapter needs a variant of
+`Adapter` and a field of `Adapters`. The driver
 passes an agent slot to each agent action. It releases the slot before a
 poll. An action can report a result, evidence or a wait. Only the runner
 can select the next navpoint and apply the budgets.
@@ -8592,7 +8598,7 @@ voyage. The command gives the runner no inbox for a simulation.
 `Outcome::Dialog` is a wait for the operator in a session. It makes no record,
 the runner sends nothing, and the time limit starts again after the dialog.
 
-The record version is 2. Version 1 is readable.
+The record version is 3. The versions 1 and 2 are readable.
 
 ### 8.40 Import from Linear and Read bead
 
@@ -8660,6 +8666,59 @@ trouble. `bdm` stops the session after its result. Its worktree stays until
 **Credentials.** `Intake` replaces the values of the `LINEAR_*` keys of its
 environment, and each word that starts with `lin_api_` or `lin_oauth_`, in each
 record and prompt.
+
+### 8.41 Implement
+
+`course/worker.rs` has the real adapter of `implement`: `Worker`. Its trait
+`Machine` gives the sessions, git and the starts. `VoyageHost` (in the crate
+`beadmux`) implements it with the start functions of the delegated workers (8.21),
+so both use the same worktree, branch, sandbox and start point.
+
+- **The start.** The bead must be in `bd ready`, without an assignee and without a
+  live session, and it is not an epic. The work of each closed blocker must be in
+  the base (`check_blockers`). The runner takes the agent slot first. Then
+  `claim_unassigned` claims the bead for the operator, `prepare_start_point` moves
+  an old branch without work to the base, and the worker starts. A start that fails
+  releases the claim. A claim with an error stays, because `bd` can fail after its
+  write.
+- **The answers.** The answers of the operator to the questions of `read-bead` are
+  only on the voyage. The first prompt of a worker has them, the newest first. The
+  text of a reader does not go to the worker, because it is not checked.
+- **The owner.** `StartOptions::voyage` names the voyage that starts the session.
+  `Runtime::check_voyage` accepts only the owner of the bead. Each other start,
+  resume and promotion fails while a voyage owns the bead.
+- **The result.** `bdm` sets the bead in progress before each attempt, and the
+  worker closes it. The result needs: the worker is idle or ended, the bead is
+  closed, the worktree is on the session branch and clean, and the branch has a new
+  commit after the commit of the last result. The head of the branch is the commit.
+  An idle worker with an open bead only ended a turn, so the voyage waits.
+- **The correction.** The same session gets one prompt with the failure, its
+  evidence and the note of the operator, each quoted. Before it, the branch must be
+  at the head that the voyage knows or the operator accepted, and
+  `set_in_progress` reopens the closed bead only for the same assignee.
+- **The replacement.** When the worker is gone, the voyage compares the branch and
+  the worktree with its record, changes nothing and asks. Only the answer `retry`
+  to this question starts a new worker, with `continue_agent_with`: the same
+  worktree and branch, with all commits and changes.
+- **The record.** `voyages/<id>/worker.json` has the session, the worktree, the
+  branch, the base, the start commit, the expected paths and one entry for each
+  attempt. Each step writes its phase before its effect. `observe` reads the phase,
+  so a new driver makes no second claim, session or prompt.
+
+`Outcome::Held` stops the voyage with a question, whatever the failure rules tell. A
+lost worker, a changed branch and a bead that is not free give it. A retry rule thus
+never replaces a worker or takes a bead without the operator.
+
+**The bead and the voyage.** The status of the bead tells about the implementation
+and not about the voyage. A closed bead can still wait for its checks and its pull
+request, and the voyage owns it until its own end. Thus `revision` accepts a closed
+bead. The inbox refuses a question about a closed bead, so that question stays on the
+voyage.
+
+**No early publication.** The worker has the promotion stage `none`, because no
+operator confirms a stage for it. The setting `promote.on_finish` then does nothing.
+`Runtime::promote` also refuses each bead of a voyage. The worker runs only in the
+sandbox (`agent.sandbox`), and `bdm` refuses the start without it.
 
 ## 9. TUI
 
@@ -10422,7 +10481,7 @@ start from the window, and a course that publishes cannot start.
 | `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, the proposal record `deliver.json` and the summary `summary.md` of a deliver run, and the lock files `run.lock`, `step.lock` and `deliver.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
 | `<data>/projects/<hash>/queue.json` | The queue of the beads to start next (8.30). `queue.lock` is its lock file. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm queue`. |
 | `<data>/projects/<hash>/courses/library.json` | The saved courses, the recent definitions and the navpoint library (8.39). `library.lock` is its lock file. With the default settings, the sandbox does not let an agent write them (8.13). | `CourseStore` in `beadmux-core`. |
-| `<data>/projects/<hash>/voyages/<voyage id>/progress.json` | Operator, branch, limits, state, facts, operation, attempts and questions (8.39). `driver.lock` protects the run. `control.json` has the hold of the operator, and `control.lock` is its lock file. | `course::runner` in `beadmux-core`. |
+| `<data>/projects/<hash>/voyages/<voyage id>/progress.json` | Operator, branch, limits, state, facts, operation, attempts and questions (8.39). `worker.json` next to it has the line of work of `implement` (8.41). `driver.lock` protects the run. `control.json` has the hold of the operator, and `control.lock` is its lock file. | `course::runner` in `beadmux-core`. |
 | `<data>/projects/<hash>/voyages/<voyage id>/start.json` | The start snapshot of one voyage (8.39). `bdm` writes it one time. | `CourseStore` in `beadmux-core`. |
 | `<data>/projects/<hash>/queue-starter.lock` | The lock of the TUI that starts the entries of the queue (8.30). | `bdm`. |
 | `<data>/slots/` | The agent slots of all projects (8.33): `count.lock`, and one lock file for each start at the same time. The files are empty. | `bdm`, and each command that starts an agent. |
@@ -10805,6 +10864,7 @@ escape applies to the system prompt of a project session.
 | Unit | The course model (8.39): the examples, a repeated navpoint with a custom reviewer, each problem of a definition and of a start, one action alone, an edit after a start, a copy from the history, two projects, writers at the same time, an old view, the callers and a newer version. | Temporary directories. No agent, no tmux and no `bd`. |
 | Unit | The controls of a voyage (8.39, `control_tests.rs`): a driver that stops before a launch, after an action and before the record, a live and an idle session, uncertain effects, a pause, a takeover, a dialog, an inbox question, a question without a bead, old answers and old results, a retry and the callers. | A world of actions that stays when a driver stops, and `MemoryBackend`. |
 | Unit | Import from Linear and Read bead (8.40, `intake_tests.rs`): a new and an existing issue, a duplicate start, an interrupted import, an ambiguous match, missing credentials, an unreadable bead, a question and its answer, the prompt, results that are not valid, a dialog, an idle reader and a new driver. | A fake Linear, fake beads and fake readers that stay when a driver stops. |
+| Unit | Implement (8.41, `worker_tests.rs`): a correction for the same worker, a racing claim, a failed start, an idle turn, a lost worker, a changed branch, a dirty worktree, an old branch and a new driver. `dispatch_tests.rs`: the import, the read and the worker in one voyage, and a course with an action that is not available. | A real git repository, `FakeBeadsClient`, fake readers and a fake worker. |
 | Contract | `bd linear pull` in `beadmux-beads`, and both actions with the binary (`beadmux/tests/intake.rs`). | The real `bd` in a temporary workspace, a fake Linear server, a fake agent and a fake `tmux`. |
 | Unit | The window Chart a course (9.17): a course from the empty one, a repeated check, a save, a changed copy, another issue, one action alone, a Linear key, a bead that goes away, a wrong order, a changed return, a cancel, a late answer, a long name and a small terminal. | `update` with a `CourseStore` in a temporary directory. No driver, no agent and no `bd`. |
 | Unit | A profile for each bead of a run (8.38): two profiles, a fallback, a hold and its end, the shared limit, a changed configuration, a retry, a restart, an interrupted launch, the callers, old records, and a run without the opt-in. | The fixture of the delegated runs with reports of a fixed clock, and snapshots from the code before the change. |

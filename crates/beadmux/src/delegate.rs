@@ -660,7 +660,7 @@ fn check_enabled(config: &Config) -> Result<(), String> {
 }
 
 /// Refuses an agent choice of the workers with a `bd` actor of its own.
-fn check_worker_actor(config: &Config, worker: &RunAgent) -> Result<(), String> {
+pub(crate) fn check_worker_actor(config: &Config, worker: &RunAgent) -> Result<(), String> {
     let id = worker.agent.as_deref().unwrap_or(&config.agent.default);
     if config.agent_config(id).actor.is_none() {
         return Ok(());
@@ -1863,6 +1863,7 @@ async fn start_coordinator(
         no_earlier_work: false,
         unlock: false,
         slot: None,
+        voyage: None,
     };
     let view = runtime.start_project_session_with(options).await?;
     Ok(SessionIdentity::of(&view.session))
@@ -1881,7 +1882,7 @@ pub(crate) async fn exited_at_once(runtime: &Runtime, name: &str) -> Option<Stri
 
 /// What the first prompt of a worker shows. The run claimed the bead before.
 /// `earlier_work`: the worktree has the work of an earlier worker.
-fn worker_brief(bead: &BeadDetail, earlier_work: bool) -> BeadBrief {
+pub(crate) fn worker_brief(bead: &BeadDetail, earlier_work: bool) -> BeadBrief {
     BeadBrief {
         title: bead.title.clone(),
         issue_type: bead.issue_type.clone(),
@@ -1894,13 +1895,14 @@ fn worker_brief(bead: &BeadDetail, earlier_work: bool) -> BeadBrief {
         }),
         claimed: true,
         earlier_work,
+        note: None,
     }
 }
 
 /// The start options of a worker with the agent choice `worker` and the owner
 /// `owner`. No operator confirms the stage of a worker, so its record gets the
 /// stage `none`.
-fn worker_options(
+pub(crate) fn worker_options(
     worker: &RunAgent,
     size: (u16, u16),
     owner: Option<String>,
@@ -1926,6 +1928,7 @@ fn worker_options(
         no_earlier_work: false,
         unlock: false,
         slot: None,
+        voyage: None,
     }
 }
 
@@ -2073,6 +2076,26 @@ fn result_time(dir: &Path) -> Option<DateTime<Utc>> {
     meta.modified().ok().map(DateTime::from)
 }
 
+/// The agent sessions after the last refresh of `runtime`.
+pub(crate) async fn seen_sessions(runtime: &Runtime) -> Vec<SeenSession> {
+    let in_tmux = runtime.tmux_sessions().await;
+    let views = runtime.sessions().borrow().clone();
+    let seen = views.iter().map(|view| {
+        let session = &view.session;
+        SeenSession {
+            identity: SessionIdentity::of(session),
+            bead: session.bead_id.clone(),
+            owner: session.owner.clone(),
+            status: view.status,
+            in_tmux: in_tmux.contains(&session.name),
+            ended_at: session.ended_at,
+            worktree: session.worktree.clone(),
+            is_review: session.is_review(),
+        }
+    });
+    seen.collect()
+}
+
 /// The machine behind the steps of a run: the agent runtime, git and the
 /// result files ([`WorkerHost`]).
 pub struct RuntimeHost<'a> {
@@ -2108,8 +2131,104 @@ impl RuntimeHost<'_> {
     }
 
     /// The promotion and the expected paths of a worker on `bead` (8.25, 8.26).
-    async fn start_values(&self, bead: &BeadId) -> Result<StartValues, String> {
+    pub(crate) async fn start_values(&self, bead: &BeadId) -> Result<StartValues, String> {
         read_for_session(&self.config.promote, self.beads, bead).await
+    }
+
+    /// Starts a worker on a claimed bead at the start point `point`. After an
+    /// error, its session does not run.
+    pub(crate) async fn start_worker(
+        &self,
+        bead: &BeadId,
+        brief: &BeadBrief,
+        point: &StartPoint,
+        options: StartOptions,
+    ) -> Result<Launched, String> {
+        let runtime = self.runtime.ok_or("the agent runtime is not available")?;
+        let options = StartOptions {
+            no_earlier_work: true,
+            ..options
+        };
+        let started = runtime
+            .start_agent_with(bead.as_str(), brief, options)
+            .await
+            .map_err(|error| error.to_string())?;
+        let session = started.view.session;
+        let identity = SessionIdentity::of(&session);
+        let name = session.name.clone();
+        let base = session.base().map(str::to_owned);
+        let Some(tree) = session.worktree else {
+            stop(runtime, &name).await;
+            return Err(format!("the session {name} has no worktree"));
+        };
+        // A branch that another worktree has checked out gives a new
+        // branch at HEAD, without the commit of the blocker.
+        if let StartPoint::Branch { branch, .. } = point
+            && tree.branch != *branch
+        {
+            stop(runtime, &name).await;
+            return Err(format!(
+                "the session {name} got the branch {}, not the branch {branch} with the commit of \
+                 the blocker. Another worktree has the branch {branch} checked out",
+                tree.branch
+            ));
+        }
+        // The session branch can get commits between the check of the
+        // start point and the start of the worktree.
+        let checked = check_worker_start(self.project_root, &tree.path, point, base.as_deref());
+        let base_commit = match checked.await {
+            Ok(head) => head,
+            Err(error) => {
+                stop(runtime, &name).await;
+                return Err(format!("the session {name} cannot do its work: {error}"));
+            }
+        };
+        if let Some(status) = exited_at_once(runtime, &name).await {
+            return Err(format!("the agent in {name} exited at once: {status}"));
+        }
+        Ok(Launched {
+            session: identity,
+            worktree: Some(tree.path),
+            branch: Some(tree.branch),
+            base_commit: Some(base_commit),
+            choice: None,
+        })
+    }
+
+    /// Starts a worker in the worktree and on the branch of `earlier`.
+    pub(crate) async fn continue_worker(
+        &self,
+        bead: &BeadId,
+        brief: &BeadBrief,
+        earlier: EarlierWork,
+        options: StartOptions,
+    ) -> Result<Launched, RestartError> {
+        let failed = |reason: String| RestartError {
+            reason,
+            session: None,
+        };
+        let runtime = self.runtime;
+        let runtime =
+            runtime.ok_or_else(|| failed("the agent runtime is not available".to_owned()))?;
+        let started = runtime
+            .continue_agent_with(bead.as_str(), brief, &earlier, options)
+            .await
+            .map_err(|error| failed(error.to_string()))?;
+        let identity = SessionIdentity::of(&started.view.session);
+        let name = identity.name.clone();
+        if let Some(status) = exited_at_once(runtime, &name).await {
+            return Err(RestartError {
+                reason: format!("the agent in {name} exited at once: {status}"),
+                session: Some(identity),
+            });
+        }
+        Ok(Launched {
+            session: identity,
+            worktree: Some(earlier.worktree.path),
+            branch: Some(earlier.worktree.branch),
+            base_commit: Some(earlier.start_commit),
+            choice: None,
+        })
     }
 }
 
@@ -2203,55 +2322,9 @@ impl WorkerHost for RuntimeHost<'_> {
         let detail = request.bead;
         let brief = worker_brief(detail, false);
         let values = self.start_values(&detail.id).await?;
-        let options = StartOptions {
-            no_earlier_work: true,
-            ..options_of(runtime, request.run, request.route, self.size, values)?
-        };
-        let started = runtime
-            .start_agent_with(detail.id.as_str(), &brief, options)
+        let options = options_of(runtime, request.run, request.route, self.size, values)?;
+        self.start_worker(&detail.id, &brief, request.start_point, options)
             .await
-            .map_err(|error| error.to_string())?;
-        let session = started.view.session;
-        let identity = SessionIdentity::of(&session);
-        let name = session.name.clone();
-        let base = session.base().map(str::to_owned);
-        let Some(tree) = session.worktree else {
-            stop(runtime, &name).await;
-            return Err(format!("the session {name} has no worktree"));
-        };
-        // A branch that another worktree has checked out gives a new
-        // branch at HEAD, without the commit of the blocker.
-        if let StartPoint::Branch { branch, .. } = request.start_point
-            && tree.branch != *branch
-        {
-            stop(runtime, &name).await;
-            return Err(format!(
-                "the session {name} got the branch {}, not the branch {branch} with the commit of \
-                 the blocker. Another worktree has the branch {branch} checked out",
-                tree.branch
-            ));
-        }
-        // The session branch can get commits between the check of the
-        // start point and the start of the worktree.
-        let (root, point) = (self.project_root, request.start_point);
-        let checked = check_worker_start(root, &tree.path, point, base.as_deref());
-        let base_commit = match checked.await {
-            Ok(head) => head,
-            Err(error) => {
-                stop(runtime, &name).await;
-                return Err(format!("the session {name} cannot do its work: {error}"));
-            }
-        };
-        if let Some(status) = exited_at_once(runtime, &name).await {
-            return Err(format!("the agent in {name} exited at once: {status}"));
-        }
-        Ok(Launched {
-            session: identity,
-            worktree: Some(tree.path),
-            branch: Some(tree.branch),
-            base_commit: Some(base_commit),
-            choice: None,
-        })
     }
 
     async fn restart(&self, request: RestartRequest<'_>) -> Result<Launched, RestartError> {
@@ -2277,25 +2350,8 @@ impl WorkerHost for RuntimeHost<'_> {
             start_commit: request.base_commit.to_owned(),
         };
         let brief = worker_brief(detail, true);
-        let started = runtime
-            .continue_agent_with(detail.id.as_str(), &brief, &earlier, options)
+        self.continue_worker(&detail.id, &brief, earlier, options)
             .await
-            .map_err(|error| failed(error.to_string()))?;
-        let identity = SessionIdentity::of(&started.view.session);
-        let name = identity.name.clone();
-        if let Some(status) = exited_at_once(runtime, &name).await {
-            return Err(RestartError {
-                reason: format!("the agent in {name} exited at once: {status}"),
-                session: Some(identity),
-            });
-        }
-        Ok(Launched {
-            session: identity,
-            worktree: Some(earlier.worktree.path),
-            branch: Some(earlier.worktree.branch),
-            base_commit: Some(earlier.start_commit),
-            choice: None,
-        })
     }
 
     async fn check_adoption(&self, request: AdoptRequest<'_>) -> Result<Launched, String> {
@@ -2380,22 +2436,7 @@ impl WorkerHost for RuntimeHost<'_> {
         if !self.refresh(runtime).await {
             return None;
         }
-        let in_tmux = runtime.tmux_sessions().await;
-        let views = runtime.sessions().borrow().clone();
-        let seen = views.iter().map(|view| {
-            let session = &view.session;
-            SeenSession {
-                identity: SessionIdentity::of(session),
-                bead: session.bead_id.clone(),
-                owner: session.owner.clone(),
-                status: view.status,
-                in_tmux: in_tmux.contains(&session.name),
-                ended_at: session.ended_at,
-                worktree: session.worktree.clone(),
-                is_review: session.is_review(),
-            }
-        });
-        Some(seen.collect())
+        Some(seen_sessions(runtime).await)
     }
 
     async fn git_facts(&self, queries: &[GitQuery]) -> Vec<GitFacts> {

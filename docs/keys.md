@@ -29,7 +29,7 @@ Press `?` in `bdm` to see and search these keys.
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
-| `V` | Chart a course: build, save and reuse a course for the selected bead or a Linear issue, or run one action. This version only simulates. The key itself starts nothing. See [The window Chart a course](#the-window-chart-a-course) |
+| `V` | Chart a course: build, save and reuse a course for the selected bead or a Linear issue, or run one action. The TUI only simulates. The key itself starts nothing. See [The window Chart a course](#the-window-chart-a-course) |
 | `O` | Open the Delegate window: start a delegated run on the selected epic or bead, or on the picked beads, or show the run of the project. This is an opt-in start: the other start keys do not change. See [The Delegate window](#the-delegate-window) |
 | `T` | Start a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` starts the terminal and gives it the keyboard, `w` opens the directory in a window outside `bdm`, `Esc` closes the menu |
 | `[` `]` | Select the previous or next agent session of the bead |
@@ -307,8 +307,8 @@ A change of the setting replaces the kept sort mode.
 `V` opens the window on the selected bead. The window keeps this issue, also
 when another process changes the beads. `i` selects another issue: type a
 bead id, a Linear key such as `ENG-123`, or the address of a Linear issue.
-The window starts only simulations. See
-[Course simulations](guide.md#course-simulations) for the limits of this version. The keys `t` and `w` start an agent directly, as before.
+The window starts only simulations. See [Courses](guide.md#courses) for the limits
+of this version. The keys `t` and `w` start an agent directly, as before.
 
 The first list shows the courses of `bdm`, the saved courses, the recent
 courses, the navpoint library and the actions that ran alone on this issue.

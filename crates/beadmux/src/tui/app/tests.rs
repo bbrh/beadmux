@@ -308,6 +308,7 @@ fn start_produces_a_command_with_the_pane_size() {
             no_earlier_work: false,
             unlock: false,
             slot: None,
+            voyage: None,
         },
     }));
     assert_eq!(app.view, PanelView::Agent);
@@ -2877,6 +2878,7 @@ fn a_second_agent_needs_a_confirmation() {
         no_earlier_work: false,
         unlock: false,
         slot: None,
+        voyage: None,
     };
     assert_eq!(
         start_options(&cmds),
@@ -5146,6 +5148,7 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
         no_earlier_work: false,
         unlock: false,
         slot: None,
+        voyage: None,
     };
     assert_eq!(
         start_options(&cmds),
@@ -5727,6 +5730,7 @@ fn t_with_picked_beads_starts_an_agent_on_each_picked_bead() {
         no_earlier_work: false,
         unlock: false,
         slot: None,
+        voyage: None,
     };
     let beads = vec![
         (

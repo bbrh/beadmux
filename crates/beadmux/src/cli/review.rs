@@ -143,6 +143,7 @@ async fn checked_options(
         stage_confirmed: false,
         paths: None,
         slot: None,
+        voyage: None,
     };
     let id = options
         .agent

@@ -773,5 +773,8 @@ fn a_course_from_runs_has_no_retry_and_no_value() {
     assert!(!course.is_standalone());
     assert!(Course::standalone(reviewer()).is_standalone());
 }
+
 #[path = "intake_tests.rs"]
 mod intake_tests;
+#[path = "worker_tests.rs"]
+mod worker_tests;

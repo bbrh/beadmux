@@ -862,5 +862,5 @@ async fn a_record_of_the_first_version_is_readable() {
     }
     std::fs::write(&file, value.to_string()).unwrap();
     assert_eq!(trip.drive().await.state, State::Completed);
-    assert_eq!(trip.progress().version, 2);
+    assert_eq!(trip.progress().version, 3);
 }

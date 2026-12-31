@@ -8,11 +8,14 @@ use anyhow::{Context, bail, ensure};
 use beadmux_beads::{BdCli, bd_actor};
 use beadmux_core::agent::hook::SESSION_ENV;
 use beadmux_core::agent::launch::BD_ENV;
+use beadmux_core::course::catalog::Adapter;
 use beadmux_core::course::control::{Decided, HoldKind, Woken};
+use beadmux_core::course::dispatch::Adapters;
 use beadmux_core::course::question::{Choice, Place, Question, Revision};
 use beadmux_core::course::runner::{
     Actions, Found, Observed, Outcome, Report, Runner, State, Voyage, check_available,
 };
+use beadmux_core::course::worker::{Worker, WorkerRecord};
 use beadmux_core::course::{
     Action, CheckedStart, Course, CourseStore, Environment, Fact, Navpoint, NavpointDef, Response,
     StartInputs, catalog, examples,
@@ -30,6 +33,7 @@ use uuid::Uuid;
 
 use super::intake;
 use crate::context::{LoadOptions, discover, project_root_of, workspace_bd};
+use crate::course_worker::{self, VoyageHost};
 
 #[derive(Debug, Subcommand)]
 pub(super) enum CourseCommand {
@@ -37,8 +41,9 @@ pub(super) enum CourseCommand {
     List,
     /// Check inputs and show the steps without starting anything.
     Preview(Plan),
-    /// Start a detached voyage. Only import-linear and read-bead do real work.
-    /// Use --simulate for a course with other actions.
+    /// Start a detached voyage. Only import-linear, read-bead and implement do
+    /// real work: implement claims the bead and starts a sandboxed worker. Use
+    /// --simulate for a course with other actions.
     Start {
         #[command(flatten)]
         plan: Plan,
@@ -207,7 +212,7 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
         Ok((config, agents))
     };
     enum Job {
-        Start(CheckedStart, bool),
+        Start { start: CheckedStart, simulate: bool },
         Drive(String),
         Control(String, Control),
     }
@@ -218,7 +223,7 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
     let (job, config, agents) = match command {
         CourseCommand::List => return list(&store, json),
         CourseCommand::Status { id } => {
-            show(&store.status(&id)?, json, true);
+            show(&store.status(&id)?, store.worker(&id)?.as_ref(), json, true);
             return Ok(());
         }
         CourseCommand::History => {
@@ -229,7 +234,7 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
                 println!("No voyages");
             } else {
                 for voyage in voyages {
-                    show(&voyage, false, false);
+                    show(&voyage, None, false, false);
                 }
             }
             return Ok(());
@@ -254,8 +259,10 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             ensure!(!checked.course().publishes(), "publication is unavailable");
             if !simulate {
                 check_available(checked.course())?;
+                course_worker::check_start(&config, &checked).map_err(anyhow::Error::msg)?;
             }
-            (Job::Start(checked, simulate), config, agents)
+            let start = checked;
+            (Job::Start { start, simulate }, config, agents)
         }
         CourseCommand::Drive { id, .. } => {
             let (config, agents) = load()?;
@@ -291,18 +298,24 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
         gh: "gh".into(),
         lock_program: None,
     };
-    let runtime = Runtime::open(paths, config, agents, settings).await?;
+    let runtime = Runtime::open(paths, config.clone(), agents, settings).await?;
     match job {
-        Job::Start(start, true) => show(&start_simulation(&runtime, start).await?, json, false),
-        Job::Start(start, false) => show(&start_real(&runtime, start).await?, json, false),
+        Job::Start { start, simulate } => {
+            let voyage = if simulate {
+                start_simulation(&runtime, start).await?
+            } else {
+                start_voyage(&runtime, start, false).await?
+            };
+            show(&voyage, None, json, false);
+        }
         Job::Drive(id) => {
             let caller = caller(&runtime).await?;
             let runner = Runner::new(&runtime);
             if store.status(&id)?.progress.simulation {
                 runner.drive(&caller, &id, &mut Simulation).await?;
             } else {
-                let mut actions = intake::adapter(&runtime, bd.clone());
-                let runner = runner.with_inbox(inbox(&runtime, bd).await);
+                let mut actions = adapters(&runtime, &config, &store, &bd);
+                let runner = runner.with_inbox(inbox(&runtime, bd.clone()).await);
                 runner.drive(&caller, &id, &mut actions).await?;
             }
         }
@@ -317,14 +330,32 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
                 let actions = &mut Simulation;
                 control(&runtime, &runner, &caller, &id, operator, command, actions).await?
             } else {
-                let actions = &mut intake::adapter(&runtime, bd.clone());
-                let runner = runner.with_inbox(inbox(&runtime, bd).await);
+                let actions = &mut adapters(&runtime, &config, &store, &bd);
+                let runner = runner.with_inbox(inbox(&runtime, bd.clone()).await);
                 control(&runtime, &runner, &caller, &id, operator, command, actions).await?
             };
-            show(&voyage, json, true);
+            show(&voyage, store.worker(&id)?.as_ref(), json, true);
         }
     }
     Ok(())
+}
+
+/// The real actions of a voyage.
+fn adapters<'a>(
+    runtime: &'a Runtime,
+    config: &'a Config,
+    store: &CourseStore,
+    beads: &'a BdCli,
+) -> Adapters<impl Actions + Send + 'a, impl Actions + Send + 'a> {
+    let host = VoyageHost {
+        runtime,
+        config,
+        beads,
+    };
+    Adapters {
+        intake: intake::adapter(runtime, beads.clone()),
+        worker: Worker::new(store.clone(), beads, host),
+    }
 }
 
 async fn inbox(runtime: &Runtime, bd: BdCli) -> Decisions<BdCli> {
@@ -390,28 +421,29 @@ pub(crate) async fn caller(runtime: &Runtime) -> anyhow::Result<StepCaller> {
     Ok(caller.map_or(StepCaller::Operator, StepCaller::Unknown))
 }
 
-/// Records the start and runs its detached driver, for `bdm course start` and
-/// for the TUI.
+/// [`start_voyage`] for a simulation, also for the TUI.
 pub(crate) async fn start_simulation(
     runtime: &Runtime,
     start: CheckedStart,
 ) -> anyhow::Result<Voyage> {
-    let caller = caller(runtime).await?;
-    caller.check_operator("start a course")?;
-    let operator = bd_actor(&runtime.options().project_root).await;
-    let voyage = Runner::new(runtime).begin(&caller, operator, start).await?;
-    launch_driver(runtime, &voyage).await?;
-    Ok(voyage)
+    start_voyage(runtime, start, true).await
 }
 
-/// Records the start of real actions and runs its detached driver.
-async fn start_real(runtime: &Runtime, start: CheckedStart) -> anyhow::Result<Voyage> {
+/// Records the start and runs its detached driver.
+async fn start_voyage(
+    runtime: &Runtime,
+    start: CheckedStart,
+    simulate: bool,
+) -> anyhow::Result<Voyage> {
     let caller = caller(runtime).await?;
     caller.check_operator("start a course")?;
     let operator = bd_actor(&runtime.options().project_root).await;
-    let voyage = Runner::new(runtime)
-        .begin_real(&caller, operator, start)
-        .await?;
+    let runner = Runner::new(runtime);
+    let voyage = if simulate {
+        runner.begin(&caller, operator, start).await?
+    } else {
+        runner.begin_real(&caller, operator, start).await?
+    };
     launch_driver(runtime, &voyage).await?;
     Ok(voyage)
 }
@@ -510,11 +542,10 @@ pub(crate) fn response(rule: &Response) -> String {
 fn preview(checked: &CheckedStart, json: bool) -> anyhow::Result<()> {
     let course = checked.course();
     let inputs = checked.inputs();
+    let simulation_only = check_available(course).is_err();
     let branch = inputs
         .get(&Fact::Bead)
         .map(|id| worktree::default_branch(id));
-    let is_real = |step: &Navpoint| step.def.action().is_some_and(Action::is_available);
-    let simulation_only = !course.navpoints.iter().all(is_real);
     if json {
         println!(
             "{}",
@@ -546,14 +577,26 @@ fn preview(checked: &CheckedStart, json: bool) -> anyhow::Result<()> {
             println!("Simulation only. Publication is unavailable.");
         } else {
             println!("This course can run without --simulate.");
+            let adapter = |step: &Navpoint| step.def.action().and_then(Action::adapter);
+            if course
+                .navpoints
+                .iter()
+                .any(|step| adapter(step) == Some(Adapter::Worker))
+            {
+                println!("It claims the bead and starts a worker.");
+            }
         }
     }
     Ok(())
 }
 
-fn show(voyage: &Voyage, json: bool, detail: bool) {
+fn show(voyage: &Voyage, worker: Option<&WorkerRecord>, json: bool, detail: bool) {
     if json {
-        println!("{}", json!(voyage));
+        let mut value = json!(voyage);
+        if let Some(worker) = worker {
+            value["worker"] = json!(worker);
+        }
+        println!("{value}");
         return;
     }
     let p = &voyage.progress;
@@ -613,6 +656,7 @@ fn show(voyage: &Voyage, json: bool, detail: bool) {
                 Some(Outcome::Waiting(reason)) => format!("waiting for {reason}"),
                 Some(Outcome::Failed(kind, reason)) => format!("{kind}  {reason}"),
                 Some(Outcome::Dialog(session)) => format!("dialog in {session}"),
+                Some(Outcome::Held(reason)) => format!("held  {reason}"),
                 Some(Outcome::Rejected(reason)) => format!("rejected  {reason}"),
             };
             let line = format!(
@@ -624,9 +668,31 @@ fn show(voyage: &Voyage, json: bool, detail: bool) {
             );
             println!("  {}", one_line(&line, 600));
         }
+        if let Some(worker) = worker {
+            show_worker(worker);
+        }
         if let Some(question) = &p.question {
             ask(&p.id, question);
         }
+    }
+}
+
+/// The line of work: a closed bead does not end the voyage, so the commit is on
+/// a line of its own.
+fn show_worker(worker: &WorkerRecord) {
+    let or_none = |value: Option<&str>| one_line(value.unwrap_or("-"), 200);
+    let worktree = worker.worktree.as_ref().map(|path| path.to_string_lossy());
+    println!(
+        "Worker {}  branch {}  base {}\n  worktree {}\n  start commit {}\n  result commit {}",
+        or_none(worker.session.as_ref().map(|s| s.name.as_str())),
+        or_none(worker.branch.as_deref()),
+        or_none(worker.base.as_deref()),
+        or_none(worktree.as_deref()),
+        or_none(worker.start_commit.as_deref()),
+        or_none(worker.commit()),
+    );
+    if let Some(paths) = &worker.expected_paths {
+        println!("  expected paths {}", one_line(&paths.join(", "), 600));
     }
 }
 

@@ -473,6 +473,7 @@ impl Executor {
                     no_earlier_work: false,
                     unlock,
                     slot: None,
+                    voyage: None,
                 };
                 self.spawn_agent_job(move |rt, tx| async move {
                     if let Err(error) = check_cli(cli).await {
@@ -1132,7 +1133,7 @@ async fn start_on_bead(
     options: StartOptions,
 ) -> Result<Msg, String> {
     runtime
-        .check_voyage(bead.as_str())
+        .check_voyage(bead.as_str(), None)
         .await
         .map_err(|e| e.to_string())?;
     // Before the claim, as the other checks.
@@ -2207,6 +2208,7 @@ mod tests {
             no_earlier_work: false,
             unlock: false,
             slot: None,
+            voyage: None,
         };
         let start = |agent: Option<&str>| Cmd::StartAgent {
             bead: BeadId::from("x-1"),
@@ -2488,6 +2490,7 @@ mod tests {
                 no_earlier_work: false,
                 unlock: false,
                 slot: None,
+                voyage: None,
             },
         };
 

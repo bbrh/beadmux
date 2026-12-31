@@ -3051,7 +3051,15 @@ fn course_reads_and_rejected_starts_do_not_launch_or_write() {
     );
     for args in [
         vec!["status", "voyage-123456789abc"],
-        vec!["start", "--bead", "t-1", "--navpoint", "implement"],
+        vec![
+            "start",
+            "--bead",
+            "t-1",
+            "--navpoint",
+            "check-ci",
+            "--input",
+            "pushed-commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ],
         vec![
             "start",
             "--simulate",
@@ -3359,4 +3367,100 @@ fn course_controls_pause_answer_and_hand_off_a_detached_voyage() {
     assert!(!fx.bdm(&["course", "resume", &id]).status.success());
     assert!(!fx.base.join("bd-updates.log").exists());
     assert!(!fx.base.join("data/argv").exists());
+}
+
+#[test]
+fn a_real_course_start_waits_for_a_slot_before_the_claim() {
+    use beadmux_core::course::runner::State;
+    use beadmux_core::course::{Course, Fact, FailureRules, NavpointDef};
+    use beadmux_core::delegate::StepCaller;
+    let fx = course_fixture();
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let store =
+        beadmux_core::course::CourseStore::for_workspace(&paths, &fx.project.join(".beads"));
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(paths.config_file())
+        .unwrap();
+    writeln!(config, "\n[queue]\nmax_agents = 1\nneed_mib = 0").unwrap();
+    std::fs::create_dir_all(paths.slots_dir()).unwrap();
+    let slot = std::fs::File::create(paths.slots_dir().join("another-project-0")).unwrap();
+    slot.lock().unwrap();
+    let args = [
+        "course",
+        "start",
+        "--navpoint",
+        "implement",
+        "--bead",
+        "t-1",
+    ];
+    let refused = |output: Output, text: &str| {
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(error.contains(text), "expected: {text}");
+    };
+    let agent = fx.command(&args).env("BDM_SESSION", "bdm-unknown").output();
+    refused(agent.unwrap(), "only the operator");
+    refused(fx.bdm(&[&["--no-sandbox"], &args[..]].concat()), "sandbox");
+    refused(
+        fx.bdm(&[
+            "course",
+            "start",
+            "--navpoint",
+            "verify-completeness",
+            "--bead",
+            "t-1",
+            "--input",
+            &format!("commit={}", "a".repeat(40)),
+        ]),
+        "is not available",
+    );
+    // A step that is not available stops the whole course.
+    let mut course = Course::new("Read and implement", [Fact::Bead]);
+    for (at, action) in ["read-bead", "implement", "verify-completeness"]
+        .iter()
+        .enumerate()
+    {
+        course.insert(at, NavpointDef::plain(action), FailureRules::default());
+    }
+    let known = Course {
+        name: "Read then implement".to_owned(),
+        navpoints: course.navpoints[..2].to_vec(),
+        ..course.clone()
+    };
+    for course in [&course, &known] {
+        store
+            .save_course(&StepCaller::Operator, course, None)
+            .unwrap();
+    }
+    let custom = |command, name| fx.bdm(&["course", command, "--course", name, "--bead", "t-1"]);
+    refused(custom("start", &course.name), "is not available");
+    let preview = custom("preview", &known.name);
+    let preview = String::from_utf8_lossy(&preview.stdout).into_owned();
+    assert!(preview.contains("can run without --simulate"));
+    assert!(preview.contains("starts a worker"));
+    assert!(store.history().unwrap().is_empty());
+
+    let preview = fx.bdm_ok(&[
+        "course",
+        "preview",
+        "--navpoint",
+        "implement",
+        "--bead",
+        "t-1",
+    ]);
+    assert!(!preview.contains("Simulation only"));
+    let started = fx.bdm_ok(&[&args[..], &["--json"]].concat());
+    let started: serde_json::Value = serde_json::from_str(&started).unwrap();
+    let id = started["start"]["id"].as_str().unwrap();
+    assert_eq!(started["progress"]["simulation"], false);
+    let waiting = wait_for_course(&store, id, State::Waiting);
+    assert!(waiting.attempts.is_empty());
+    assert!(!fx.base.join("bd-updates.log").exists());
+    refused(fx.bdm(&["start", "t-1"]), id);
+    fx.bdm_ok(&["course", "take-over", id]);
+    wait_for_course(&store, id, State::HandedOff);
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert!(!fx.base.join("data/argv").exists());
+    slot.unlock().unwrap();
 }

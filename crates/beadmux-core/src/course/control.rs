@@ -278,7 +278,7 @@ impl<B: Backend> Runner<'_, B> {
                 last.navpoint == navpoint
                     && matches!(
                         last.outcome,
-                        Some(Outcome::Failed(..) | Outcome::Rejected(_))
+                        Some(Outcome::Failed(..) | Outcome::Rejected(_) | Outcome::Held(_))
                     )
             });
             if !failed || progress.outstanding.is_some() || progress.attempts.len() != seen {

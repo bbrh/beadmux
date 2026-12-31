@@ -207,6 +207,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         no_earlier_work: false,
         unlock: false,
         slot: None,
+        voyage: None,
     };
     let (id, prepared, options) = match &args.target {
         StartTarget::Project => return start_project(runtime, args, caller, &ctx.usage).await,
@@ -215,7 +216,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
                 .show(&BeadId::new(bead))
                 .await
                 .with_context(|| format!("cannot read bead {bead}"))?;
-            runtime.check_voyage(detail.id.as_str()).await?;
+            runtime.check_voyage(detail.id.as_str(), None).await?;
             let options = with_promotion(ctx, runtime, &detail.id, options, !args.json).await?;
             let options = with_slot(runtime, options).await;
             let id = detail.id.as_str().to_owned();
@@ -425,6 +426,7 @@ async fn start_project(
         no_earlier_work: false,
         unlock: args.unlock,
         slot: None,
+        voyage: None,
     };
     // Only a helper session uses a slot.
     let options = match runtime.check_caller(options.caller.as_deref())? {

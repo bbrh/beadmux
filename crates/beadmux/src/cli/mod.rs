@@ -475,7 +475,7 @@ enum Command {
     },
     /// Check bd, tmux, gh and the agent CLI, and show the paths of bdm.
     Doctor,
-    /// Inspect courses and run a local simulation in the guest.
+    /// Inspect courses, run a simulation, or start one bead on the navpoint implement.
     Course {
         #[arg(long, global = true)]
         json: bool,

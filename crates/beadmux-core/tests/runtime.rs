@@ -1309,6 +1309,7 @@ async fn a_start_with_the_largest_bead_content_gives_the_prompt_unchanged() {
             }),
             claimed: true,
             earlier_work: false,
+            note: None,
         };
         let started = runtime
             .start_agent_with(id, &bead, options(None, false))

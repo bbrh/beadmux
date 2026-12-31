@@ -2,6 +2,7 @@ mod brief;
 mod capacity;
 mod cli;
 mod context;
+mod course_worker;
 mod delegate;
 mod promoter;
 mod promotion;
