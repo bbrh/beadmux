@@ -27,6 +27,38 @@ pub(super) fn secrets() -> Secrets {
     Secrets::new(env)
 }
 
+/// The untrusted result file `file` of a session. `None`: there is no file.
+pub(super) async fn result_of(
+    runtime: &Runtime,
+    session: &str,
+    file: &'static str,
+) -> Result<Option<Result<String, String>>, String> {
+    let dir = runtime.paths().session_result_dir(session);
+    let read = move || match read_untrusted_file(&dir, file) {
+        Ok((text, _)) => Some(Ok(text)),
+        Err(ResultError::Missing(_)) => None,
+        Err(error) => Some(Err(error.to_string())),
+    };
+    let result = tokio::task::spawn_blocking(read).await;
+    result.map_err(|error| error.to_string())
+}
+
+/// Refuses a session that exited at once and left no `file`. An agent can also
+/// end its work that fast, so the next look at the session judges a file.
+pub(super) async fn check_started(
+    runtime: &Runtime,
+    session: &str,
+    file: &'static str,
+) -> Result<(), String> {
+    let Some(status) = exited_at_once(runtime, session).await else {
+        return Ok(());
+    };
+    match result_of(runtime, session, file).await? {
+        Some(_) => Ok(()),
+        None => Err(format!("the agent in {session} exited at once: {status}")),
+    }
+}
+
 /// The reader sessions of the project.
 pub(super) struct Sessions<'a> {
     runtime: &'a Runtime,
@@ -59,10 +91,8 @@ impl Readers for Sessions<'_> {
             .await
             .map_err(|error| error.to_string())?;
         let name = started.view.session.name;
-        match exited_at_once(self.runtime, &name).await {
-            Some(status) => Err(format!("the agent in {name} exited at once: {status}")),
-            None => Ok(name),
-        }
+        check_started(self.runtime, &name, READING_FILE_NAME).await?;
+        Ok(name)
     }
 
     async fn find(&mut self, operation: Uuid) -> Result<Option<Reader>, String> {
@@ -83,17 +113,11 @@ impl Readers for Sessions<'_> {
             AgentStatus::Idle | AgentStatus::Unknown => ReaderStatus::Idle,
             AgentStatus::Exited { .. } => ReaderStatus::Ended,
         };
-        let dir = self.runtime.paths().session_result_dir(&session);
-        let read = move || match read_untrusted_file(&dir, READING_FILE_NAME) {
-            Ok((text, _)) => Some(Ok(text)),
-            Err(ResultError::Missing(_)) => None,
-            Err(error) => Some(Err(error.to_string())),
-        };
-        let result = tokio::task::spawn_blocking(read).await;
+        let result = result_of(self.runtime, &session, READING_FILE_NAME).await?;
         Ok(Some(Reader {
             session,
             status,
-            result: result.map_err(|error| error.to_string())?,
+            result,
         }))
     }
 

@@ -17,8 +17,6 @@ use beadmux_core::{
 };
 
 use super::intake;
-use super::result::{ResultError, read_untrusted_file};
-use crate::delegate::exited_at_once;
 
 /// The size of the terminal of a session that nobody shows yet.
 const SIZE: (u16, u16) = (120, 40);
@@ -62,13 +60,6 @@ impl Sessions<'_> {
     async fn views(&self) -> Result<Vec<SessionView>, String> {
         self.runtime.refresh().await.map_err(text)?;
         Ok(self.runtime.sessions().borrow().to_vec())
-    }
-
-    async fn check_started(&self, name: &str) -> Result<(), String> {
-        match exited_at_once(self.runtime, name).await {
-            Some(status) => Err(format!("the agent in {name} exited at once: {status}")),
-            None => Ok(()),
-        }
     }
 }
 
@@ -128,8 +119,8 @@ impl Bench for Sessions<'_> {
             .runtime
             .start_reading(review.bead, &brief, options)
             .await;
-        let started = started.map_err(text)?;
-        self.check_started(&started.view.session.name).await
+        let session = started.map_err(text)?.view.session.name;
+        intake::check_started(self.runtime, &session, COMPLETENESS_FILE_NAME).await
     }
 
     async fn start_checks(
@@ -147,8 +138,8 @@ impl Bench for Sessions<'_> {
         };
         let options = options(&AgentChoice::default(), slot);
         let started = self.runtime.start_validation(&brief, options).await;
-        let started = started.map_err(text)?;
-        self.check_started(&started.view.session.name).await
+        let session = started.map_err(text)?.view.session.name;
+        intake::check_started(self.runtime, &session, CHECK_REPORT_FILE_NAME).await
     }
 
     async fn find(&self, seat: &Seat) -> Result<Option<Sitting>, String> {
@@ -175,13 +166,7 @@ impl Bench for Sessions<'_> {
             return Ok(None);
         };
         let session = &view.session;
-        let dir = self.runtime.paths().session_result_dir(&session.name);
-        let read = move || match read_untrusted_file(&dir, file) {
-            Ok((text, _)) => Some(Ok(text)),
-            Err(ResultError::Missing(_)) => None,
-            Err(error) => Some(Err(error.to_string())),
-        };
-        let result = tokio::task::spawn_blocking(read).await.map_err(text)?;
+        let result = intake::result_of(self.runtime, &session.name, file).await?;
         let is_sandboxed = session.sandbox == Some(true);
         Ok(Some(Sitting {
             examiner: Examiner {
