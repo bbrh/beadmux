@@ -271,6 +271,8 @@ features! {
     DeploymentsOpen("deployments.open", "Open the Deployments panel", VERCEL),
     /// The tree selects the bead or the pull request of a deployment.
     DeploymentsSelect("deployments.select", "Go to the bead of a deployment", VERCEL),
+    /// The section of an environment closes or opens.
+    DeploymentsSection("deployments.section", "Close or open a section of the Deployments panel", VERCEL),
     /// The URL goes to the clipboard.
     DeploymentsCopyUrl("deployments.copy-url", "Copy the URL of a deployment", VERCEL),
 

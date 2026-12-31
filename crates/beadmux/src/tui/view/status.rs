@@ -256,6 +256,9 @@ fn bead_hints(app: &App) -> Hints {
             keymap::DEPLOYMENTS_ROW_HINTS
         }
         .to_vec();
+        if app.deployments.focus && app.highlighted_deployment().is_none() {
+            set.retain(|(key, _)| !["⏎", "y"].contains(key));
+        }
         if !app.one_panel() {
             set.retain(|(key, _)| *key != "tab");
         }

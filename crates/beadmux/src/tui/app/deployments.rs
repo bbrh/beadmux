@@ -1,16 +1,20 @@
 //! Focus and tree selection for the Deployments panel.
 
 use beadmux_beads::BeadId;
+use beadmux_core::deployments::Environment;
 use beadmux_core::pr_list;
 use beadmux_core::usage::Feature;
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{App, Cmd, Level, Panel, review_key};
 
 impl App {
     /// A key on the Deployments row. Returns false for a key that the
     /// panel does not use.
-    pub(super) fn on_deployments_key(&mut self, key: KeyCode, cmds: &mut Vec<Cmd>) -> bool {
+    pub(super) fn on_deployments_key(&mut self, key: KeyEvent, cmds: &mut Vec<Cmd>) -> bool {
+        // `Shift` with a left or right arrow is a key of the tree.
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let key = key.code;
         if !self.deployments.focus {
             if key != KeyCode::Enter {
                 return false;
@@ -22,8 +26,14 @@ impl App {
         match key {
             KeyCode::Char('j') | KeyCode::Down => self.move_deployment(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_deployment(-1),
+            KeyCode::Left | KeyCode::Right if shift => return false,
+            KeyCode::Char('h') | KeyCode::Left => self.set_deployments_section(false),
+            KeyCode::Char('l') | KeyCode::Right => self.set_deployments_section(true),
+            KeyCode::Char(' ') => self.toggle_deployments_section(),
+            KeyCode::Enter if self.deployments_heading() => self.toggle_deployments_section(),
             KeyCode::Enter => self.open_deployment(),
-            KeyCode::Char('y') => self.copy_deployment_url(cmds),
+            KeyCode::Char('y') => self.copy_deployment_url(true, cmds),
+            KeyCode::Char('Y') => self.copy_deployment_url(false, cmds),
             KeyCode::Esc => self.end_deployments_focus(),
             _ => return false,
         }
@@ -50,7 +60,7 @@ impl App {
         tree.bead(&id).is_some().then_some(id)
     }
 
-    /// `Enter` in the focus: selects the bead of the branch of the
+    /// `Enter` on a deployment: selects the bead of the branch of the
     /// highlighted deployment in the tree. Without a bead, it selects the
     /// row of the pull request of the deployment. A message tells why the
     /// selection does not change, and the panel keeps the focus.
@@ -90,16 +100,22 @@ impl App {
         self.used(Feature::DeploymentsSelect);
     }
 
-    /// `y` in the focus: copies the URL of the highlighted deployment.
-    fn copy_deployment_url(&mut self, cmds: &mut Vec<Cmd>) {
+    /// `y` and `Y` on a deployment: copies its URL. With `of_branch`, a
+    /// deployment of the preview environment gives the URL of its branch
+    /// when it has one.
+    fn copy_deployment_url(&mut self, of_branch: bool, cmds: &mut Vec<Cmd>) {
         let Some(deployment) = self.highlighted_deployment() else {
             return;
         };
-        if deployment.url.is_empty() {
+        let branch_url = deployment
+            .branch_url
+            .as_ref()
+            .filter(|_| of_branch && deployment.environment == Environment::Preview);
+        let text = branch_url.unwrap_or(&deployment.url).clone();
+        if text.is_empty() {
             self.flash(Level::Info, "The deployment has no URL.");
             return;
         }
-        let text = deployment.url.clone();
         cmds.push(Cmd::Copy {
             label: text.clone(),
             text,

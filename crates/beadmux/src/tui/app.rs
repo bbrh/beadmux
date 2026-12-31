@@ -2913,7 +2913,7 @@ impl App {
                 true
             }
             (None, Some(Panel::Right)) if self.deployments_selected() => {
-                self.open_deployments(Some(mouse.row));
+                self.open_deployments(Some((mouse.column, mouse.row)));
                 true
             }
             _ if self.focus.is_some() => cleared,
@@ -3574,7 +3574,7 @@ impl App {
         if self.queue_selected() && self.on_queue_key(key, cmds) {
             return;
         }
-        if self.deployments_selected() && self.on_deployments_key(key.code, cmds) {
+        if self.deployments_selected() && self.on_deployments_key(key, cmds) {
             return;
         }
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);

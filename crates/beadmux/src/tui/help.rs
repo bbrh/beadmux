@@ -259,6 +259,8 @@ fn usable(app: &App, when: When) -> bool {
         When::QueueFocus => app.queue.focus,
         When::DeploymentsRow => app.deployments_selected() && !app.deployments.focus,
         When::DeploymentsFocus => app.deployments.focus,
+        When::DeploymentsHeading => app.deployments.focus && app.deployments_heading(),
+        When::DeploymentsItem => app.deployments.focus && app.highlighted_deployment().is_some(),
         When::Paths => session.is_some_and(|s| s.session.paths.is_some()),
         When::Rename => tmux && (app.selected_terminal().is_some() || session.is_some()),
     }

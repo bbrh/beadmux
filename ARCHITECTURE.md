@@ -9881,23 +9881,50 @@ gives the summary:
 | A production deployment is the current one. | `✓ <age>`: the age of the current production deployment, in the units of 9.8. |
 | No condition applies, for example for an empty list. | No summary. |
 
-**The groups.** The function `groups` puts each deployment of the list in
-one group at most. Each group has the newest deployment first, and a group
-without deployments does not show. A heading shows the name of the group
-and the number of its items, for example `Production · 3`.
+**The sections.** The function `sections` makes one section for each
+environment that has a deployment in the list. The sections are in this
+order:
 
-| Group | Deployments |
-| --- | --- |
-| `In progress` | All deployments in progress (`DeploymentState::in_progress`, 8.24), of each environment. |
-| `Production` | The production deployments that are not in progress: the current production deployment first, then the newest ones. The group has at most 5 items (`PRODUCTION_ROWS`). |
-| `Preview` | The other deployments that are not in progress: the newest deployment of each branch in each environment. A deployment of a custom environment is in this group. The deployments without a branch count as one branch. |
+1. `Production`: the deployments of the production environment.
+2. One section for each custom environment. The heading is the name of the
+   environment, for example `dev`. These sections are in the order of their
+   names.
+3. `Preview`: the newest deployment of each branch in the preview
+   environment, in each state. The deployments without a branch count as
+   one branch. An older deployment of a branch does not show.
 
-Thus a production deployment in progress shows only in `In progress`, and
-an older deployment of a branch does not show.
+`Production` and the section of a custom environment are environment
+sections. An environment section has the newest deployments of the
+environment, at most 10 (`ENVIRONMENT_ROWS`). Each section has the newest
+deployment first. A deployment in progress (`DeploymentState::in_progress`,
+8.24) is a row of the section of its environment.
+
+The current deployment of `Production` is the deployment with `current`.
+Vercel sets `current` only on a production deployment. Thus the current
+deployment of a custom environment is its newest deployment with the state
+`Ready`. `Preview` has no current deployment. When the current deployment is
+not one of the newest 10, it is the last row, and the newest 9 are before
+it.
+
+A section is closed or open:
+
+| Section | Closed | Open |
+| --- | --- | --- |
+| Environment section | The rows from the first row to the current deployment. Without a current deployment, only the first row. | All rows. |
+| `Preview` | Only the deployments in progress. | All rows. |
+
+At the start of the TUI, the environment sections are closed and `Preview`
+is open. `DeploymentsState::changed` has the sections that are not in this
+state. `bdm` does not keep it for the next start.
+
+The heading shows the arrow of the tree (`▸` closed, `▾` open), the name
+and the number of rows of the open section, for example
+`▸ Production · 10`.
 
 **The title.** The panel title shows `Deployments`, the project name, the
-state of the last load and the number of items of each group that shows:
-` Deployments · webapp · stale · 2 in progress · 3 production · 4 preview `.
+state of the last load and the number of deployments in progress, for
+example ` Deployments · webapp · stale · 2 in progress `. Without a
+deployment in progress, the title shows no number.
 
 - The project name is the `project_name` of the link (8.24), else the
   project name of the newest deployment. The title shows the name only
@@ -9907,34 +9934,26 @@ state of the last load and the number of items of each group that shows:
   `not available`. After a load without an error, the title shows no
   state.
 
-**The items.** An item has two lines. The first line shows the state
-glyph, the branch, the number of the pull request, the commit and the
-commit message. It shows the first 7 characters of the commit and the
-first line of the commit message. The right columns come next: the mark,
-the state word, the time and the build time. The second line shows the URL
-in a faint style. An item without a URL has one line.
+**The deployments.** A deployment has one line. The left part shows the
+state glyph, the branch, the number of the pull request and the first line
+of the commit message. The right columns are the mark, the state word, the
+date and the age.
 
 ```text
-In progress · 2
-  ◌ main 4c1d9e2 Add the price page                production queued   10s
-    https://webapp-k3x9a1b2c-example-team.vercel.app
-  ◌ feat/login #61 8a02f7b Check the token                    building 59s
-    https://webapp-p7q2m4n8d-example-team.vercel.app
-Production · 2
-  ✓ main 3f2c1ab Fix the footer link                     current 08:04 52s
-    https://webapp-h5t8w2r6f-example-team.vercel.app
-  ✕ main b71e440 Update the build script                            1d  8s
-    https://webapp-c9v1z3x7g-example-team.vercel.app
-Preview · 4
-  ✓ bead/bdtest-a91 #57 9d81e0c Fix typo in footer               09:34 52s
-    https://webapp-m2n4b6v8h-example-team.vercel.app
-  ✓ dev e5a9d13 Merge the release                  dev              1d 52s
-    https://webapp-q1w3e5r7j-example-team.vercel.app
-  ⊘ feat/old 27c6b08 Try a second store                cancelled    3d
-    https://webapp-a2s4d6f8k-example-team.vercel.app
-  ? feat/example #48 d40f9a5 Change the theme          BLOCKED    107d
-    https://webapp-z9x7c5v3l-example-team.vercel.app
+▸ Production · 10
+  ✓ #61 Fix the footer link                         current 12-30 08:04 1d
+▾ dev · 4
+  ◌ #64 Add the price page                        building             59s
+  ✕ Update the build script                                12-31 09:12 35m
+  ✓ #62 Check the token                   current          12-30 17:40 16h
+  ✓ Merge the release                                      12-29 11:05  2d
+▾ Preview · 2
+  ✓ bead/bdtest-a91 #57 Fix typo in footer                 12-31 09:34 13m
+  ◌ feat/login #65 Check the token                building             59s
 ```
+
+In the example, `Production` is closed, and the two other sections are
+open.
 
 The state gives the state glyph and the state word:
 
@@ -9946,24 +9965,28 @@ The state gives the state glyph and the state word:
 | `Cancelled` | `⊘`, dim | `cancelled` |
 | A state that `bdm` does not know | `?`, dim | The text of the state, for example `BLOCKED`. An empty text gives `unknown`. |
 
-- The mark is `current` on the current production deployment,
-  `production` on a production deployment in progress, or the name of a
-  custom environment.
-- For a deployment in progress, the time is the time since the start of
-  the build: `52s`, `1m04s` or `1h02m`. When the build did not start, it
-  is the time since the creation.
-- For another deployment, the time is the local time of its creation, for
-  example `08:04`. When the creation is not of the current local day, the
-  time is the age in the units of 9.8.
-- The build time is the time from `building_at` to `ready_at`, in the
-  format of the time of a deployment in progress. A deployment without one
-  of the two times has no build time.
+- The branch shows in `Preview`. In an environment section, it shows only
+  when the rows of the open section have more than one branch. Rows without
+  a branch count as one branch.
+- The mark is `current`, green, on the current deployment of an environment
+  section.
+- The date is the local time of the creation, for example `12-30 08:04`. A
+  deployment in progress has no date.
+- The age uses the units of 9.8. For a deployment in progress, the column
+  shows the time since the start of the build: `52s`, `1m04s` or `1h02m`.
+  When the build did not start, it is the time since the creation.
 - A branch name has at most 24 columns (`MAX_BRANCH`). A long branch name
   and a long commit message lose their end.
-- The right columns have the same widths for all items of one group. The
-  left part of an item gets 24 columns or more (`MIN_LEFT`). Without this
-  room, the group hides the build time, then the mark, then the state
-  word. The time stays.
+- The right columns have the same widths for all rows of one section. The
+  left part of a deployment gets 24 columns or more (`MIN_LEFT`). Without
+  this room, the section hides the date, then the mark, then the state
+  word. The age stays.
+
+During the focus, the highlighted deployment has a second line: its URL,
+the first 7 characters of the commit and the build time, for example
+`https://webapp-h5t8w2r6f-example-team.vercel.app · 3f2c1ab · 52s`. The
+build time is the time from `building_at` to `ready_at`. The line shows only
+the values that the deployment has. No other deployment shows its URL.
 
 Before the first result, the panel shows `Loading the deployments…`. An
 empty list shows `The project has no deployments.`. When the panel has
@@ -9992,7 +10015,7 @@ The executor runs `vercel::list` (8.24) without an environment, with
 - A list replaces the last list and clears the error.
 - An error keeps the last list, and the loads continue. The title shows
   `stale`, and the panel shows `Cannot list the deployments: <error>` in
-  red above the groups. Without a list, the title shows `error`, and the
+  red above the sections. Without a list, the title shows `error`, and the
   panel shows only this text. The status bar shows the same text one time.
   A load that fails with the error text of the load before gives no second
   message.
@@ -10012,39 +10035,50 @@ screen again only when a time on the row or in the panel changed.
 to the panel (`DeploymentsState::focus`). In a one-panel layout, `Enter`
 also shows the right panel. When `Alt-Tab` goes to the panel during
 another focus, the panel gets the focus (9.12). The view, the keys and the
-mouse use the same lines. A band in the selection color shows the lines of
-the highlighted item, and the URL of this item is brighter.
+mouse use the same lines. The headings and the deployments are the items of
+the highlight. A band in the selection color shows the lines of the
+highlighted item.
 
 | Key | Action |
 | --- | --- |
 | `j` `k`, `↓` `↑` | Go to the next or previous item. |
 | `PgUp` `PgDn`, the wheel | Move the highlight 3 items. |
 | `Ctrl-u` `Ctrl-d` | Move the highlight one item for each line of a half page. |
-| `Enter` | Select the bead or the pull request of the highlighted deployment in the tree (see below). |
-| `y` | Copy the URL of the highlighted deployment to the clipboard (`Cmd::Copy`, 9.9). For a deployment without a URL, the message `The deployment has no URL.` shows. |
+| `l`, `→` | Open the section of the highlighted item. |
+| `h`, `←` | Close the section of the highlighted item. |
+| `Space` | Open or close the section of the highlighted item. |
+| `Enter` on a heading | Open or close the section. |
+| `Enter` on a deployment | Select the bead or the pull request of the deployment in the tree (see below). |
+| `y` on a deployment of `Preview` | Copy the URL of the branch (`Deployment::branch_url`) to the clipboard (`Cmd::Copy`, 9.9). Without a URL of the branch, copy the URL of the deployment. |
+| `y` on another deployment, `Y` on each deployment | Copy the URL of the deployment. For a deployment without a URL, the message `The deployment has no URL.` shows. |
 | `Esc`, the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. The row stays selected. In a one-panel layout, the tree panel shows again. |
 | `Tab` in a one-panel layout | End the focus and show the tree panel. The row stays selected. |
+
+On a heading, `y` and `Y` do nothing. A click on the arrow of a heading
+opens or closes the section.
 
 Other keys work as in the tree view, for example `R` and the full-screen
 key (9.14). With two panels, `Tab` does nothing, because the panel has no
 second view. Without the focus, the wheel over the panel does nothing.
 
-- The first focus highlights the first item. A click on a line of an item
-  highlights the item. A click on another line keeps the highlight.
-- `DeploymentsState` keeps the id of the highlighted deployment. Thus the
-  highlight stays on its deployment when a load changes the lines above
-  it. When the new list does not have the deployment, the first item gets
+- The first focus highlights the first item. A click on a heading or on a
+  line of a deployment highlights the item. A click on another line keeps
   the highlight.
+- `DeploymentsState::cursor` keeps the highlighted item. Thus the highlight
+  stays on its item when a load changes the lines above it. When the item
+  does not show after a load or after the close of its section, the
+  highlight goes to the heading of the section. Without this section, it
+  goes to the first item.
 - The panel scrolls by lines, and only to keep the lines of the
-  highlighted item on the screen. On the first item, the panel starts at
-  its first line, so the heading above the item shows.
+  highlighted item on the screen. A move to the first item shows the panel
+  from its first line, so an error text above the item shows.
 - In a panel without items, the panel keeps the focus and the keys of the
   highlight do nothing.
 - `App::sync_deployments` ends the focus when the row is not selected, or
   when the right panel is not on the screen.
 
-`Enter` on an item uses the branch and the pull request number of the
-deployment. The first step that applies gives the result:
+`Enter` on a deployment uses its branch and its pull request number. The
+first step that applies gives the result:
 
 1. `pr_list::linked_bead` finds the bead of the branch, with the branch
    rules of 8.16: the session record with that branch, else the branch
@@ -10060,14 +10094,15 @@ deployment. The first step that applies gives the result:
    has no bead, and pull request #<n> has no row.` or `The deployment has
    no bead and no pull request.`
 
-After `Enter` on an item, `Alt-Tab` goes back to the row (9.12). The next
-focus starts at the same item.
+After `Enter` on a deployment, `Alt-Tab` goes back to the row (9.12). The
+next focus starts at the same item.
 
 **The hints and the help.** On the row, the status bar shows
 `⏎ focus Deployments`, `R reload`, `/ filter` and `q quit`. In a one-panel
 layout, it also shows `tab view`. In the focus, the status bar shows
-`j k move`, `⏎ select in the tree`, `y copy URL` and `esc back`. The help
-has the group `Deployments` after the group `Activity`.
+`j k move`, `h l close or open`, `⏎ select in the tree`, `y copy URL` and
+`esc back`. On a heading, it does not show `⏎` and `y`. The help has the
+group `Deployments` after the group `Activity`.
 
 **Not in this version.** The limits of 8.24 apply. The panel shows no
 build logs and has no action on a deployment. The filter of the tree does
@@ -10443,7 +10478,7 @@ escape applies to the system prompt of a project session.
 | Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
 | Unit | The Vercel source of the deployments (8.24): the link file, the rules of its values, the call, the fields, the states, the environments, the URL of the branch, the control characters, the order and the errors. The list of one environment, the names of the custom environments and the rule of the names. The private directory: its place in the given directory of `bdm`, its content, its modes, its removal and the variable `PWD`. The old private directories: the removal, a newer private directory that stays, and a symbolic link that the removal does not follow. A directory of `bdm` that is in the project root. The setting `ui.deployments`: each pair of the global value and the project value, the warning, and a value that is not valid in each file. | A fake runner that reads the working directory of each call, a fake `vercel` script that writes its working directory to a log, `env` as the program for the variable `PWD`, link files in a temporary directory and the fixtures `list.json` and `environments.json` in `tests/fixtures/vercel/`. `environments.json` is a recorded output with an example id and example times. `list.json` is the cleaned output of Vercel CLI 69.8.0, with example names and ids. The tests make the rows of the states `QUEUED`, `INITIALIZING`, `BUILDING`, `ERROR` and `CANCELED` by hand, because no build ran during the recording. The tests never run the real `vercel`. |
-| Unit | The Deployments row and panel (9.16): the condition of the row, the order of the rows, the summary, the groups, the columns of a narrow panel, the texts, the loads and the errors. The focus: the highlight, the scroll, `Enter` on an item, `y`, `Alt-Tab`, `Tab`, the full-screen key, the hints and the help. | `update` with messages and a clock, the view on a ratatui `TestBackend`, and one snapshot of the panel. |
+| Unit | The Deployments row and panel (9.16): the condition of the row, the order of the rows, the summary, the sections, their closed and open rows, the columns of a narrow panel, the texts, the loads and the errors. The focus: the highlight, the scroll, the keys and the click that open or close a section, `Enter` on an item, `y`, `Y`, `Alt-Tab`, `Tab`, the full-screen key, the hints and the help. | `update` with messages and a clock, the view on a ratatui `TestBackend`, and one snapshot of the panel. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
 | Unit | The conversation history (8.23): the readers, the project scope, the links, the search, the excerpt, the checks of a share, the CLI output and the browser. | Synthetic conversation files from `beadmux-testutil/fixtures/history/`, written into temporary provider directories: an old and a current form, worktrees, two projects, ambiguous ids, malformed and cut lines, and terminal escape sequences. A fake sender stands for the runtime. The browser tests use `update` and a test buffer. |

@@ -108,7 +108,7 @@ impl App {
     }
 
     /// Adds one use of `feature`.
-    pub(super) fn used(&mut self, feature: Feature) {
+    pub(in crate::tui) fn used(&mut self, feature: Feature) {
         self.uses.done.push(feature);
     }
 
@@ -316,8 +316,9 @@ impl App {
         }
     }
 
-    /// As [`App::open_activity`], for the Deployments panel.
-    pub(super) fn open_deployments(&mut self, click: Option<u16>) {
+    /// As [`App::open_activity`], for the Deployments panel. `click` is a
+    /// column and a row of the screen.
+    pub(super) fn open_deployments(&mut self, click: Option<(u16, u16)>) {
         let had_focus = self.deployments.focus;
         self.highlight_deployment(click);
         if self.deployments.focus && !had_focus {
