@@ -5487,8 +5487,8 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
   its attempt stays in `history` with the phase `failed`. At `max_attempts`, the
   worker gets no prompt and the bead becomes `escalated`
   (`RetryReport::Escalated`). A paused run and an ended run give an error. A
-  bead that another person has gives `DelegateError::Refused`. A bead without an
-  assignee passes.
+  bead that another person has or a bead without an
+  assignee gives `DelegateError::Refused`.
 - `bd` has no condition for a prompt. Thus `retry` reads the facts of the worker
   first and the bead last, directly before the intent and the prompt. It does not
   see a change of another person after this read.
