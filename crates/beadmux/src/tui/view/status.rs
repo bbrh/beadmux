@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span};
 use crate::context::ToolState;
 use crate::tui::app::{App, BeadForm, FormField, Level, Overlay, StartField};
 use crate::tui::keymap;
-use crate::tui::queue::{FormKind, QueueWindow};
+use crate::tui::queue::FormKind;
 use crate::tui::text;
 use crate::tui::theme;
 
@@ -110,7 +110,14 @@ fn hint_set(app: &App) -> Hints {
             keymap::DECISION_PROMPT_HINTS
         }
         Some(Overlay::Decisions(_)) => keymap::DECISIONS_HINTS,
-        Some(Overlay::Queue(ref window)) => return queue_hints(app, window),
+        Some(Overlay::QueueForm(ref form)) => {
+            let set = match form.kind {
+                FormKind::Add { .. } => keymap::QUEUE_ADD_HINTS,
+                FormKind::Approve(_) => keymap::QUEUE_APPROVE_HINTS,
+            };
+            return keep_last(set.to_vec());
+        }
+        Some(Overlay::QueueRemove(_)) => keymap::QUEUE_REMOVE_HINTS,
         Some(Overlay::Capacity(_)) => keymap::CAPACITY_HINTS,
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
         Some(Overlay::StartForm(ref form)) if form.field == StartField::Branch => {
@@ -170,20 +177,29 @@ fn hint_set(app: &App) -> Hints {
     Hints::of(set)
 }
 
-/// The hints of the queue window. `esc` stays also on a narrow screen.
-fn queue_hints(app: &App, window: &QueueWindow) -> Hints {
-    let set = match &window.form {
-        _ if window.removing.is_some() => return Hints::of(keymap::QUEUE_REMOVE_HINTS),
-        Some(form) if matches!(form.kind, FormKind::Add { .. }) => keymap::QUEUE_ADD_HINTS,
-        Some(_) => keymap::QUEUE_APPROVE_HINTS,
-        None => keymap::QUEUE_HINTS,
-    };
-    let mut set = set.to_vec();
+/// The hints of the Queue row, or of the panel during its focus.
+fn queue_hints(app: &App) -> Hints {
+    if !app.queue.focus {
+        let mut set = keymap::QUEUE_ROW_HINTS.to_vec();
+        if !app.one_panel() {
+            set.retain(|(key, _)| *key != "tab");
+        }
+        return Hints {
+            set,
+            last: Some(keymap::HELP_HINT),
+        };
+    }
+    let mut set = keymap::QUEUE_HINTS.to_vec();
     if app.queue.record.paused
         && let Some(hint) = set.iter_mut().find(|(key, _)| *key == "p")
     {
         hint.1 = "continue";
     }
+    keep_last(set)
+}
+
+/// Hints whose last one, `esc`, stays also on a narrow screen.
+fn keep_last(mut set: Vec<(&'static str, &'static str)>) -> Hints {
     let last = set.pop();
     Hints { set, last }
 }
@@ -229,6 +245,9 @@ fn bead_hints(app: &App) -> Hints {
             .to_vec(),
             last: Some(keymap::HELP_HINT),
         };
+    }
+    if app.queue_selected() {
+        return queue_hints(app);
     }
     if app.deployments_selected() {
         let mut set = if app.deployments.focus {
@@ -388,10 +407,8 @@ fn health(app: &App) -> Line<'static> {
         spans.push(Span::styled(text, theme::picked()));
         spans.push(Span::raw("  "));
     }
-    // The title of the queue window has the number too.
-    let window = matches!(app.overlay, Some(Overlay::Queue(_)));
     let approvals = app.queue.approvals();
-    if approvals > 0 && !window {
+    if approvals > 0 {
         spans.push(Span::styled("Q", theme::accent()));
         let text = if app.screen.width < SHORT_WIDTH {
             format!(" {approvals}  ")

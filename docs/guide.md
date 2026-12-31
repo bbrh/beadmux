@@ -12,7 +12,7 @@ shows the tree of beads. The status marker of a bead with a live agent shows
 the status of the agent. The right panel shows the description of the
 selected bead, or the live terminal output of its agent. The panel that gets the keys has a border in the
 accent color: the tree panel, or the right panel during the focus on an
-agent, a terminal, the Activity panel or the Deployments panel,
+agent, a terminal, the Activity panel, the Queue panel or the Deployments panel,
 and in the diff view.
 
 ```
@@ -131,8 +131,8 @@ session, `±` tells that the project root changed during the session. `▌` at t
   keeps the name of an agent session in its record in the session store,
   and the name of a terminal in an option of its tmux session. The name of
   a terminal ends with the terminal. See ARCHITECTURE 9.5.
-- Go back to the last agent, terminal, Activity panel or Deployments
-  panel with `Alt-Tab`. A second `Alt-Tab` goes back again, so
+- Go back to the last agent, terminal, Activity panel, Queue panel or
+  Deployments panel with `Alt-Tab`. A second `Alt-Tab` goes back again, so
   the key changes between two of them, for example two agents, or an agent
   and the Activity panel. During the focus, the focus goes with the selection. The
   rows that `j` `k` only pass do not count. See
@@ -697,19 +697,26 @@ POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
   open blockers.
 - The entry of a project session waits for your approval:
   `bdm queue approve <bead>...`. Your own entry is approved at once.
-- You can change the agent of an entry at the approval: in the form of the queue
-  window, or with `--agent <id>`. Without this option, the entry keeps its agent.
+- You can change the agent of an entry at the approval: in the form of the
+  Queue panel, or with `--agent <id>`. Without this option, the entry keeps its agent.
   The entry also keeps its position.
 - You confirm the [promotion](#the-promotion-of-a-bead) stage at the add or at
-  the approval: `bdm` asks on a terminal, and the queue window has a field. An
+  the approval: `bdm` asks on a terminal, and the form of the Queue panel has a field. An
   agent cannot confirm a stage.
   Without your confirmation, the entry has the stage `none`, and `bdm` gives a
   warning. To change the stage or the agent of an approved entry, remove it and
   add it again.
-- Press `Q` in the TUI to see and change the queue: the used agent slots, the
-  beads in their order and why each one waits. The keys do the same as the
-  commands below. The status bar shows how many beads wait for your approval,
-  for example `Q 2 to approve`. See [keys.md](keys.md#the-queue-window).
+- The TUI shows the row `≡ Queue` below `◷ Activity` in `⌂ Project root`, with
+  the number of beads and the number that wait for your approval. Select the row
+  to see the queue in the right panel: the used agent slots, the beads in their
+  order and why each one waits. The tree stays on the screen.
+- Press `Enter` on the row, or `Q` on any row, to give the panel the focus and to
+  change the queue. The keys do the same as the commands below. `Esc` after `Q`
+  goes back to the row that you selected before. `+` adds the picked beads, else
+  the bead that you selected last. The last line of the panel shows its name. See
+  [keys.md](keys.md#the-queue-panel).
+- The status bar shows how many beads wait for your approval, for example
+  `Q 2 to approve`.
 - `bdm queue pause` stops the starts of the queue. An agent that runs continues.
 - A bead that cannot start keeps its place, and `WAITS FOR` shows the reason. It
   does not stop the beads after it. `bdm` tries a failed start at most 3 times.
@@ -1059,7 +1066,7 @@ links.
 
 ### When the row shows
 
-`bdm` shows the row `▲ Deployments` below `◷ Activity` in `⌂ Project root`
+`bdm` shows the row `▲ Deployments` below `≡ Queue` in `⌂ Project root`
 only when the project root has the file `.vercel/project.json`. The Vercel
 CLI writes this file when it links a directory to a Vercel project, for
 example with `vercel link`. Without the file, `bdm` shows no row and does
@@ -1121,7 +1128,8 @@ The row shows one summary of the deployments at its right side:
 
 ```text
 ◷ Activity
-▲ Deployments                      ◌ 2 building
+≡ Queue             3 beads · 1 to approve
+▲ Deployments                 ◌ 2 building
 ```
 
 | Summary | Meaning |

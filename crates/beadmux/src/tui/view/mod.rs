@@ -287,6 +287,10 @@ fn right(app: &App, area: Rect, buf: &mut Buffer) -> Option<Cursor> {
         activity::render(app, area, buf);
         return None;
     }
+    if app.queue_selected() {
+        queue::render(app, area, buf);
+        return None;
+    }
     if app.deployments_selected() {
         deployments::render(app, area, buf);
         return None;

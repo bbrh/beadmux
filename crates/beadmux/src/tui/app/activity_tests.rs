@@ -14,6 +14,7 @@ fn enter(app: &mut App) {
 fn focused(width: u16) -> App {
     let mut app = loaded(width, 24);
     press(&mut app, 'k');
+    press(&mut app, 'k');
     assert!(app.activity_selected());
     enter(&mut app);
     assert!(app.activity.focus && app.right_has_keys() && app.right_visible());
@@ -71,6 +72,7 @@ fn the_focus_uses_the_exit_key_and_ends_on_a_selection_change() {
     let mut app = App::new(init);
     update(&mut app, Msg::BeadsLoaded(Ok(beads())));
     press(&mut app, 'k');
+    press(&mut app, 'k');
     enter(&mut app);
     update(&mut app, ctrl('q'));
     assert!(app.activity.focus);
@@ -88,6 +90,7 @@ fn the_focus_uses_the_exit_key_and_ends_on_a_selection_change() {
 fn enter_reveals_beads_and_the_period_keys_still_work_in_the_focus() {
     let mut app = loaded(120, 24);
     press(&mut app, 'H');
+    press(&mut app, 'k');
     press(&mut app, 'k');
     enter(&mut app);
     assert_eq!(item(&app), "bdtest-hkd.2");

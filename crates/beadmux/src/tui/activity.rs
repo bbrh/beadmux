@@ -572,6 +572,7 @@ mod tests {
     #[test]
     fn the_row_is_above_the_beads_and_off_hides_both_pr_groups() {
         let mut app = loaded(120, 26);
+        press(&mut app, 'k');
         assert_eq!(load(&press(&mut app, 'k')), None);
         assert!(app.activity_selected());
         assert!(!draw(&app).contains("PRs "));
@@ -587,6 +588,7 @@ mod tests {
         assert!(app.project_selected());
         press(&mut app, 'j');
         assert!(app.activity_selected());
+        press(&mut app, 'j');
         press(&mut app, 'j');
         assert!(app.selected_bead().is_some());
     }

@@ -63,31 +63,32 @@ fn tree_styles_marks_and_selection() {
     select(&mut app, "bdtest-hkd.2");
     let terminal = terminal(&app);
     let buf = terminal.backend().buffer();
-    // The project section uses the rows 1 to 4: the title, the start row,
-    // Activity and the rule.
+    // The project section uses the rows 1 to 5: the title, the start row,
+    // Activity, Queue and the rule.
     assert_eq!(buf[(2, 1)].symbol(), "⌂");
     assert_eq!(buf[(2, 1)].fg, crate::tui::theme::ACCENT);
     assert_eq!(buf[(2, 3)].symbol(), "◷");
     assert_eq!(buf[(2, 3)].fg, theme::ACCENT);
-    assert_eq!(buf[(2, 4)].symbol(), "─");
-    assert_eq!(buf[(2, 4)].fg, crate::tui::theme::BORDER);
+    assert_eq!(buf[(2, 4)].symbol(), "≡");
+    assert_eq!(buf[(2, 5)].symbol(), "─");
+    assert_eq!(buf[(2, 5)].fg, crate::tui::theme::BORDER);
     let row = (0..buf.area.width)
-        .map(|x| buf[(x, 6)].symbol().to_owned())
+        .map(|x| buf[(x, 7)].symbol().to_owned())
         .collect::<String>();
     assert!(row.contains("bdtest-hkd.2"), "{row}");
-    let mark = (0..44).find(|&x| buf[(x, 6)].symbol() == "■").unwrap();
-    assert_eq!(buf[(mark, 6)].fg, crate::tui::theme::GREEN);
-    assert_eq!(buf[(5, 6)].bg, crate::tui::theme::SELECTION_BG);
-    let waiting = (0..44).find(|&x| buf[(x, 7)].symbol() == "◆").unwrap();
-    assert_eq!(buf[(waiting, 7)].fg, crate::tui::theme::AMBER);
-    assert_ne!(buf[(5, 9)].bg, crate::tui::theme::SELECTION_BG);
+    let mark = (0..44).find(|&x| buf[(x, 7)].symbol() == "■").unwrap();
+    assert_eq!(buf[(mark, 7)].fg, crate::tui::theme::GREEN);
+    assert_eq!(buf[(5, 7)].bg, crate::tui::theme::SELECTION_BG);
+    let waiting = (0..44).find(|&x| buf[(x, 8)].symbol() == "◆").unwrap();
+    assert_eq!(buf[(waiting, 8)].fg, crate::tui::theme::AMBER);
+    assert_ne!(buf[(5, 10)].bg, crate::tui::theme::SELECTION_BG);
     assert_ne!(buf[(5, 2)].bg, crate::tui::theme::SELECTION_BG);
     // The tree panel gets the keys: its border has the accent color.
     assert_eq!(buf[(0, 0)].fg, crate::tui::theme::ACCENT);
-    assert_eq!(buf[(0, 5)].fg, crate::tui::theme::ACCENT);
-    assert_eq!(buf[(44, 5)].fg, crate::tui::theme::ACCENT, "the separator");
+    assert_eq!(buf[(0, 6)].fg, crate::tui::theme::ACCENT);
+    assert_eq!(buf[(44, 6)].fg, crate::tui::theme::ACCENT, "the separator");
     assert_eq!(
-        buf[(109, 5)].fg,
+        buf[(109, 6)].fg,
         crate::tui::theme::BORDER,
         "the right border"
     );
@@ -456,21 +457,21 @@ fn the_picked_marker_shows_together_with_the_selection_highlight() {
     select(&mut app, "bdtest-hkd.2");
     let terminal = terminal(&app);
     let buf = terminal.backend().buffer();
-    // The rows 6 and 7 are `bdtest-hkd.2` and `bdtest-hkd.1`. The marker is
+    // The rows 7 and 8 are `bdtest-hkd.2` and `bdtest-hkd.1`. The marker is
     // in the padding column between the border and the row.
-    assert!(tree_line(buf, 6).contains("bdtest-hkd.2"));
-    let marker = &buf[(1, 6)];
+    assert!(tree_line(buf, 7).contains("bdtest-hkd.2"));
+    let marker = &buf[(1, 7)];
     assert_eq!(marker.symbol(), theme::PICKED_GLYPH.to_string());
     assert_eq!(marker.fg, theme::ACCENT_BRIGHT);
     assert_eq!(marker.bg, theme::SELECTION_BG, "the selected row");
-    assert_eq!(buf[(1, 7)].symbol(), " ", "a row that is not picked");
+    assert_eq!(buf[(1, 8)].symbol(), " ", "a row that is not picked");
 
     // The marker stays when the selection goes to a different row.
     press(&mut app, 'j');
     let terminal = self::terminal(&app);
     let buf = terminal.backend().buffer();
-    assert_eq!(buf[(1, 6)].symbol(), theme::PICKED_GLYPH.to_string());
-    assert_ne!(buf[(1, 6)].bg, theme::SELECTION_BG);
+    assert_eq!(buf[(1, 7)].symbol(), theme::PICKED_GLYPH.to_string());
+    assert_ne!(buf[(1, 7)].bg, theme::SELECTION_BG);
     let status = (0..buf.area.width)
         .map(|x| buf[(x, buf.area.height - 2)].symbol().to_owned())
         .collect::<String>();
@@ -483,9 +484,9 @@ fn the_picked_marker_shows_together_with_the_selection_highlight() {
 
 #[test]
 fn help_with_picked_beads_marks_the_keys_that_apply_to_them() {
-    // The search scrolls to `t` in the group `Agents`. The screen has the
+    // The search scrolls to `+` in the group `Queue`. The screen has the
     // rows for the group `Beads` below it.
-    let mut app = loaded(110, 40);
+    let mut app = loaded(110, 120);
     press(&mut app, 'g');
     press(&mut app, '?');
     type_text(&mut app, "picked");
@@ -1077,6 +1078,7 @@ fn pull_request_section_and_rows_below_a_bead() {
     press(&mut app, 'j');
     press(&mut app, 'j');
     press(&mut app, 'j');
+    press(&mut app, 'j');
     let title = draw(&app);
     press(&mut app, 'h');
     let collapsed = draw(&app);
@@ -1100,8 +1102,8 @@ fn pull_request_rows_have_colored_checks() {
     let failing = find("✕");
     assert_eq!(buf[failing].fg, theme::RED);
     // The title of the section uses the accent color.
-    assert_eq!(buf[(4, 4)].symbol(), "P");
-    assert_eq!(buf[(4, 4)].fg, theme::ACCENT);
+    assert_eq!(buf[(4, 5)].symbol(), "P");
+    assert_eq!(buf[(4, 5)].fg, theme::ACCENT);
 }
 
 #[test]
@@ -1382,6 +1384,7 @@ fn the_panel_with_the_keys_has_the_accent_border() {
     let on_activity = |width| {
         let mut app = loaded(width, 20);
         press(&mut app, 'k');
+        press(&mut app, 'k');
         assert!(app.activity_selected());
         app
     };
@@ -1440,6 +1443,7 @@ fn project_section_with_the_start_row() {
     let mut app = loaded(110, 14);
     press(&mut app, 'k');
     press(&mut app, 'k');
+    press(&mut app, 'k');
     let start = draw(&app);
     press_start(&mut app);
     let starting = draw(&app);
@@ -1468,7 +1472,7 @@ fn a_starting_agent_marks_the_bead_row_at_once() {
 
 #[test]
 fn project_section_with_its_sessions_and_the_confirmation() {
-    let mut app = loaded(110, 14);
+    let mut app = loaded(110, 16);
     let mut first = session("", AgentStatus::Idle);
     first.session.name = "bdm-root-demo".to_owned();
     let mut second = session("", AgentStatus::Waiting);
@@ -1881,8 +1885,8 @@ fn an_empty_line_separates_the_groups_of_the_tree() {
     press(&mut app, 'a');
     let drawn = terminal(&app);
     let buf = drawn.backend().buffer();
-    // The bead rows start below the project section, on line 5.
-    let lines: Vec<String> = (5..14).map(|y| tree_line(buf, y)).collect();
+    // The bead rows start below the project section, on line 6.
+    let lines: Vec<String> = (6..15).map(|y| tree_line(buf, y)).collect();
     let ids: Vec<&str> = lines
         .iter()
         .map(|l| l.split_whitespace().nth(2).unwrap_or(""))
@@ -1898,7 +1902,7 @@ fn an_empty_line_separates_the_groups_of_the_tree() {
     press(&mut app, 'G');
     let drawn = terminal(&app);
     let buf = drawn.backend().buffer();
-    let last = 5 + u16::try_from(app.tree_height()).unwrap() - 1;
+    let last = 6 + u16::try_from(app.tree_height()).unwrap() - 1;
     assert!(
         tree_line(buf, last).contains("x-g"),
         "{}",

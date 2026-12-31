@@ -1,0 +1,24 @@
+---
+source: crates/beadmux/src/tui/app/queue_tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ─────┬ Queue · 2 beads · 1 waits for approval ──────────────────╮"
+"│ ⌂ Project root                        │ Agent slots: 1 of 3 in use                               │"
+"│   + Start in the project root         │ ──────────────────────────────────────────────────────── │"
+"│ ◷ Activity                            │   1 bdtest-k2m.1  Invoice export with a long title that… │"
+"│ ≡ Queue        2 beads · 1 to approve │     waits: approval of the operator · agent codex · add… │"
+"│ ───────────────────────────────────── │   2 bdtest-hkd.3  Logout button                          │"
+"│ ▾ ◆ P1 bdtest-hkd    Epic: auth       │     waits: blocked by bdtest-hkd.1 · agent default · ad… │"
+"│     ■ P2 bdtest-hkd.2  Session store  │                                                          │"
+"│     ◆ P2 bdtest-hkd.1  Login form     │                                                          │"
+"│     ⊘ P3 bdtest-hkd.3  Logout button  │                                                          │"
+"│ ▾ ○ P2 bdtest-k2m    Epic: billing    │                                                          │"
+"│     ○ P2 bdtest-k2m.1  Invoice expor… │                                                          │"
+"│   ◌ P3 bdtest-q7d    Dark mode        │                                                          │"
+"│                                       │                                                          │"
+"│                                       │                                                          │"
+"│                                       │ ──────────────────────────────────────────────────────── │"
+"│                                       │ + adds bdtest-hkd  Epic: auth                            │"
+"├───────────────────────────────────────┴──────────────────────────────────────────────────────────┤"
+"│ ⏎ focus the queue  / filter  Ctrl-z full screen  q quit  ? help     Q 1 to approve  bd ✓  tmux ✓ │"
+"╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"

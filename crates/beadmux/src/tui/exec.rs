@@ -958,7 +958,7 @@ impl Executor {
             .ok_or_else(|| CoreError::UnknownAgent(id.to_owned()).to_string())
     }
 
-    /// Runs a request of the queue window. The answer to a change has the
+    /// Runs a request of the Queue panel. The answer to a change has the
     /// record after it, so the window does not wait for [`queue_records`].
     fn run_queue(&self, request: queue::Request) {
         let (env, tx) = (self.delegate.clone(), self.tx.clone());

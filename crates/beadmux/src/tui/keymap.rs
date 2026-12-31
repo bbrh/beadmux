@@ -71,7 +71,7 @@ pub enum When {
     /// A pull request row is selected, tmux is available, and no bead is
     /// picked.
     Review,
-    /// `Alt-Tab` can go back to a live agent, a terminal, Activity
+    /// `Alt-Tab` can go back to a live agent, a terminal, Activity, Queue
     /// or Deployments.
     LastPane,
     /// tmux runs, and the selected row is a terminal or has an agent.
@@ -86,6 +86,10 @@ pub enum When {
     Activity,
     ActivityRow,
     ActivityFocus,
+    /// The Queue row is selected, without the focus on the panel.
+    QueueRow,
+    /// The Queue panel has the focus.
+    QueueFocus,
     /// The Deployments row is selected, without the focus on the panel.
     DeploymentsRow,
     /// The Deployments panel has the focus.
@@ -119,7 +123,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ("[ ]", "Previous or next agent of the bead", When::TwoAgents),
             (
                 "⌥tab",
-                "Go back to the last agent, terminal, Activity or Deployments",
+                "Go back to the last agent, terminal, Activity, Queue or Deployments",
                 When::LastPane,
             ),
         ],
@@ -160,7 +164,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             (
                 "Q",
-                "Open the queue: the beads that bdm starts next",
+                "Go to the queue: the beads that bdm starts next",
                 When::Always,
             ),
             (
@@ -201,6 +205,47 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             ("esc", "Go back to the tree", When::ActivityFocus),
             (EXIT_KEY, "Go back to the tree", When::ActivityFocus),
+        ],
+    ),
+    (
+        "Queue",
+        &[
+            ("⏎", "Give the focus to the queue", When::QueueRow),
+            ("j k  ↓ ↑", "Select an entry", When::QueueFocus),
+            (
+                "g G",
+                "Select the first or the last entry",
+                When::QueueFocus,
+            ),
+            (
+                "+",
+                "Add the picked beads, or the bead selected before",
+                When::QueueFocus,
+            ),
+            (
+                "a",
+                "Approve the entry of an agent, with its agent and stage",
+                When::QueueFocus,
+            ),
+            (
+                "J K  ⇧↓ ⇧↑",
+                "Move the entry one place down or up",
+                When::QueueFocus,
+            ),
+            (
+                "x",
+                "Remove the entry after a confirmation",
+                When::QueueFocus,
+            ),
+            ("p", "Pause or continue the queue", When::QueueFocus),
+            ("⏎", "Select the bead in the tree", When::QueueFocus),
+            ("R", "Count the agent slots again", When::QueueFocus),
+            (
+                "Q  esc",
+                "Go back to the row before Q, or to the tree",
+                When::QueueFocus,
+            ),
+            (EXIT_KEY, "The same as esc", When::QueueFocus),
         ],
     ),
     (
@@ -381,33 +426,6 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "Settle a step that did not end, or its claim",
                 When::Tmux,
             ),
-        ],
-    ),
-    (
-        "Queue window",
-        &[
-            ("j k  ↓ ↑", "Select an entry", When::Always),
-            ("g G", "Select the first or the last entry", When::Always),
-            (
-                "+",
-                "Add the selected bead, or the picked beads",
-                When::Always,
-            ),
-            (
-                "a",
-                "Approve the entry of an agent, with its agent and stage",
-                When::Always,
-            ),
-            (
-                "J K  ⇧↓ ⇧↑",
-                "Move the entry one place down or up",
-                When::Always,
-            ),
-            ("x", "Remove the entry after a confirmation", When::Always),
-            ("p", "Pause or continue the queue", When::Always),
-            ("⏎", "Select the bead in the tree", When::Always),
-            ("R", "Count the agent slots again", When::Always),
-            ("Q  q  esc", "Close the queue", When::Always),
         ],
     ),
     (
@@ -618,8 +636,17 @@ pub const DECISIONS_HINTS: &[(&str, &str)] = &[
     ("R", "reload"),
 ];
 
-/// The hints of the queue window (`Q`). The last one stays on a narrow
-/// screen, also in the two sets of its form.
+/// The hints for the Queue row. `tab` shows only when the screen shows one
+/// panel.
+pub const QUEUE_ROW_HINTS: &[(&str, &str)] = &[
+    ("⏎", "focus the queue"),
+    ("tab", "view"),
+    ("/", "filter"),
+    ("q", "quit"),
+];
+
+/// The hints while the Queue panel has the focus. The last one stays on a
+/// narrow screen, also in the two sets of the form.
 pub const QUEUE_HINTS: &[(&str, &str)] = &[
     ("a", "approve"),
     ("+", "add"),
@@ -629,7 +656,7 @@ pub const QUEUE_HINTS: &[(&str, &str)] = &[
     ("⏎", "bead"),
     ("j k", "select"),
     ("R", "count"),
-    ("esc", "close"),
+    ("esc", "back"),
 ];
 
 /// The hints of the form that adds a bead to the queue.

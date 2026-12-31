@@ -1,5 +1,7 @@
-//! The queue window (`Q`, ARCHITECTURE 8.30): its state, its changes and its
+//! The queue (ARCHITECTURE 8.30): the state of its panel, its changes and its
 //! text. The changes are those of `bdm queue` ([`QueueOps`]).
+
+use std::ops::Range;
 
 use beadmux_beads::BeadId;
 use beadmux_core::decisions::clean_line;
@@ -11,15 +13,16 @@ use chrono::{DateTime, TimeDelta, Utc};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::app::{App, Level};
+use super::app::{App, Level, ProjectRow, SubRow};
+use super::layout::Panel;
 use super::text::{self, DocLine};
 use super::{theme, view};
 use crate::cli::queue::{adder_text, agent_text};
 use crate::cli::slots::used_text;
 use crate::queue_ops::{QueueOps, no_stage_text};
 
-/// The time from a count of the agent slots to the next one while the window
-/// is open.
+/// The time from a count of the agent slots to the next one while the panel
+/// is on the screen.
 const ROOM_INTERVAL: TimeDelta = TimeDelta::seconds(5);
 
 /// A request to the executor.
@@ -258,6 +261,24 @@ pub struct QueueState {
     /// A change runs. The next one waits for its record, because a position
     /// is a place in the list on the screen.
     pub changing: bool,
+    /// The Queue panel has the keys.
+    pub focus: bool,
+    /// The selected entry of the panel.
+    pub cursor: Cursor,
+    /// The bead that the tree selected last. `+` adds it, because the Queue
+    /// row has no bead.
+    pub bead: Option<BeadId>,
+    /// The row before `Q`. `Esc` and `Q` go back to it.
+    pub back: Option<Back>,
+}
+
+/// The place that `Q` left.
+#[derive(Debug)]
+pub struct Back {
+    pub row: Option<ProjectRow>,
+    pub sub_row: Option<SubRow>,
+    /// The panel on the screen, when the screen shows one panel.
+    pub panel: Panel,
 }
 
 impl QueueState {
@@ -290,7 +311,7 @@ impl QueueState {
         self.room_at = None;
     }
 
-    /// True when the open window needs a count now. One count runs at a time.
+    /// True when the panel on the screen needs a count now. One count runs at a time.
     pub fn takes_room(&mut self, now: DateTime<Utc>) -> bool {
         let due = self.room_at.is_none_or(|at| now - at >= ROOM_INTERVAL);
         if self.room_loads || !due {
@@ -312,21 +333,17 @@ impl QueueState {
     }
 }
 
-/// The state of the queue window.
-#[derive(Debug, Clone, Default)]
-pub struct QueueWindow {
+/// The selected entry of the Queue panel.
+#[derive(Debug, Default)]
+pub struct Cursor {
     /// The bead of the selected entry.
     pub selected: Option<String>,
     /// The last place of the selected entry, from 0: when the entry leaves the
     /// queue, the entry at its place is selected.
-    pub index: usize,
-    /// The question before the removal of the entry of this bead.
-    pub removing: Option<String>,
-    /// The form of an add or of an approval.
-    pub form: Option<QueueForm>,
+    index: usize,
 }
 
-impl QueueWindow {
+impl Cursor {
     /// The place of the selected entry, from 0. `None`: the queue is empty.
     pub fn index(&self, entries: &[QueueEntry]) -> Option<usize> {
         let last = entries.len().checked_sub(1)?;
@@ -435,7 +452,7 @@ impl QueueForm {
     }
 }
 
-/// The title of the window.
+/// The title of the panel.
 pub fn title(queue: &QueueState) -> String {
     let count = queue.record.entries.len();
     let noun = if count == 1 { "bead" } else { "beads" };
@@ -451,19 +468,70 @@ pub fn title(queue: &QueueState) -> String {
     title
 }
 
+/// The row of the project section: `≡ Queue`, and at the right the number of
+/// beads and of the entries that wait for the approval. A narrow panel gets
+/// the numbers without their words.
+pub fn row_line(queue: &QueueState, width: usize) -> Line<'static> {
+    let count = queue.record.entries.len();
+    let noun = if count == 1 { "bead" } else { "beads" };
+    let state = match (&queue.error, queue.record.paused) {
+        (Some(_), _) => Some(Span::styled("error", theme::error())),
+        (None, true) => Some(Span::styled("paused", theme::work())),
+        (None, false) => None,
+    };
+    let numbers = |words: bool| {
+        let (beads, approve) = match words {
+            true => (format!("{count} {noun}"), " to approve"),
+            false => (count.to_string(), ""),
+        };
+        let mut spans = vec![Span::styled(beads, theme::dim())];
+        let approvals = queue.approvals();
+        if approvals > 0 {
+            spans.push(Span::styled(" · ", theme::faint()));
+            spans.push(Span::styled(format!("{approvals}{approve}"), theme::work()));
+        }
+        spans
+    };
+    let with_state = |words| {
+        let mut spans = Vec::new();
+        if let Some(state) = &state {
+            spans.extend([state.clone(), Span::styled(" · ", theme::faint())]);
+        }
+        spans.extend(numbers(words));
+        spans
+    };
+    let mut spans = vec![Span::styled("≡ ", theme::accent()), Span::raw("Queue")];
+    let columns = |spans: &[Span<'_>]| spans.iter().map(Span::width).sum::<usize>();
+    let used = columns(&spans);
+    let summaries = [
+        with_state(true),
+        with_state(false),
+        numbers(true),
+        numbers(false),
+    ];
+    let mut fitting = summaries.into_iter().map(|summary| {
+        let gap = width.saturating_sub(used + columns(&summary));
+        (gap, summary)
+    });
+    if let Some((gap, summary)) = fitting.find(|(gap, _)| *gap > 0) {
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.extend(summary);
+    }
+    Line::from(spans)
+}
+
 /// The lines above the entries, the most important one first: the pause, the
 /// agent slots, and the error of the record.
-pub fn header(queue: &QueueState) -> Vec<Line<'static>> {
+pub fn header(queue: &QueueState) -> Vec<DocLine> {
+    let styled = |text: String, style| DocLine::new(vec![Span::styled(text, style)]);
     let mut lines = Vec::new();
     if let Some(error) = &queue.error {
         let text = format!("Cannot read the queue: {error}");
-        lines.push(Line::styled(text, theme::error()));
+        lines.push(styled(text, theme::error()));
     }
     if queue.record.paused {
-        lines.push(Line::styled(
-            "The queue is paused. p continues it.",
-            theme::work(),
-        ));
+        let text = "The queue is paused. p continues it.";
+        lines.push(styled(text.to_owned(), theme::work()));
     }
     let slots = match &queue.room {
         None => "Agent slots: counting…".to_owned(),
@@ -489,25 +557,25 @@ pub fn header(queue: &QueueState) -> Vec<Line<'static>> {
         Some(_) => theme::work(),
         None => Style::new(),
     };
-    lines.push(Line::styled(slots, style));
+    lines.push(styled(slots, style));
     lines
 }
 
 /// The lines of all entries in `width` columns, and the range of the lines of
-/// the selected entry. An entry has two lines: the bead with its title, and
-/// the agent, who added it, the stage and why it waits. The selected entry
-/// shows these texts in full.
+/// each entry. An entry has two lines: the bead with its title, and why it
+/// waits, the agent, who added it and the stage. The reason is first, because
+/// a narrow panel cuts the line. The selected entry shows these texts in full.
 pub fn entry_lines(
     app: &App,
     selected: Option<usize>,
     width: usize,
-) -> (Vec<Line<'static>>, std::ops::Range<usize>) {
+) -> (Vec<Line<'static>>, Vec<Range<usize>>) {
     let entries = &app.queue.record.entries;
     let full = app.queue.full();
     let number_width = entries.len().to_string().len();
     let indent = 2 + number_width + 1;
     let mut lines = Vec::new();
-    let mut range = 0..0;
+    let mut ranges = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         let is_selected = selected == Some(index);
         let bead = app.tree.as_ref();
@@ -526,7 +594,7 @@ pub fn entry_lines(
             Span::raw(bead.map_or(String::new(), |bead| clean_line(&bead.title))),
         ]);
         let facts = format!(
-            "agent {} · added by {} · stage {} · ",
+            "agent {} · added by {} · stage {}",
             agent_text(entry),
             adder_text(&entry.added_by),
             entry.stage()
@@ -534,21 +602,22 @@ pub fn entry_lines(
         let (state, state_style) = state(app, entry, full.as_ref());
         let second = DocLine::new(vec![
             Span::raw(" ".repeat(indent)),
-            Span::styled(clean_line(&facts) + " ", theme::dim()),
             Span::styled(state, state_style),
+            Span::styled(" · ", theme::faint()),
+            Span::styled(clean_line(&facts), theme::dim()),
         ]);
         let start = lines.len();
         if is_selected {
             let docs = [first, second].map(|line| line.indented(indent));
             lines.extend(text::wrap(&docs, width));
-            range = start..lines.len();
         } else {
             let columns = u16::try_from(width).unwrap_or(u16::MAX);
             let short = [first, second].map(|line| view::fit(Line::from(line.spans), columns));
             lines.extend(short);
         }
+        ranges.push(start..lines.len());
     }
-    (lines, range)
+    (lines, ranges)
 }
 
 /// Why the entry waits, or that it can start.

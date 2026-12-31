@@ -16,11 +16,12 @@ Press `?` in `bdm` to see and search these keys.
 | `s` | Select the next sort mode of the beads: `default`, `priority`, `updated`, `created`, then `default` again. `bdm` keeps the sort mode for the next start of the workspace. A change of the setting `beads.sort` replaces the kept sort mode. See [The sort modes](#the-sort-modes) |
 | `M` | Show your pull requests or those of all authors in the section `Pull requests` and in the Activity panel |
 | `n` `N` | Go to the next or previous agent that waits for input |
-| `Alt-Tab` | Go to the agent, the terminal, the [Activity panel](#the-activity-panel) or the [Deployments panel](#the-deployments-panel) that you used before the current one. A second `Alt-Tab` goes back. When one of them has the focus, the focus goes with the selection. When there is nothing to go back to, the focused program gets the key. See [The last pane](#the-last-pane) |
+| `Alt-Tab` | Go to the agent, the terminal, the [Activity panel](#the-activity-panel), the [Queue panel](#the-queue-panel) or the [Deployments panel](#the-deployments-panel) that you used before the current one. A second `Alt-Tab` goes back. When one of them has the focus, the focus goes with the selection. When there is nothing to go back to, the focused program gets the key. See [The last pane](#the-last-pane) |
 | `Tab` | Change the right panel between Details and Agent. On the title row `⌂ Project root`, the right panel shows only the project summary. On a project session row, Details is the project summary |
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel: `PgUp` `PgDn` 3 lines, `Ctrl-u` `Ctrl-d` a half page. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output: `PgUp` `PgDn` send one wheel step, and `Ctrl-u` `Ctrl-d` send `PgUp` `PgDn` (a half screen). `/scroll-speed` in Claude Code sets the lines of one wheel step. `Esc` goes back to the live end |
 | `d` | Show the diff in the right panel: of the selected pull request (`gh pr diff`), or of the branch of the selected agent with a worktree (`git diff <base>...HEAD`). In the diff view: `j` `k` scroll one line, `g` `G` go to the start or the end, `]` `[` go to the next or previous file, `d` or `Esc` closes the view. The view also closes when the selection changes |
 | `Enter` on `◷ Activity` | Give the focus to the [Activity panel](#the-activity-panel) |
+| `Enter` on `≡ Queue` | Give the focus to the [Queue panel](#the-queue-panel) |
 | `Enter` on `▲ Deployments` | Give the focus to the [Deployments panel](#the-deployments-panel). The row shows only in a project with a link to a Vercel project |
 | `Ctrl-z` | Change the full-screen mode on or off (setting `ui.full_screen_key`). The active panel fills the screen, and `bdm` hides the other panel. The same key shows the two panels again. Also during the focus on an agent or a terminal: the agent does not get the key. Only on a screen of 100 columns or more. See [The full-screen mode](#the-full-screen-mode) |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdm` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
@@ -53,7 +54,7 @@ Press `?` in `bdm` to see and search these keys.
 | `Esc` | Close a dialog. In the tree, one press does the first of these steps that applies: go back to the live end of the agent output, remove all beads from the picked beads, clear the filter |
 | `Y` | Copy the path of the directory of the selected agent or terminal to the clipboard. On a row without an agent or a terminal, copy the path of the project root |
 | `i` | Open the decision inbox: the questions of agents for the operator, and the agent sessions that show a dialog. See [The decision inbox](#the-decision-inbox) |
-| `Q` | Open the queue: the beads that `bdm` starts next. See [The queue window](#the-queue-window) |
+| `Q` | Go to the queue: the beads that `bdm` starts next. A second `Q` or `Esc` goes back. See [The queue panel](#the-queue-panel) |
 | `%` | Show the usage limits of Claude Code and Codex, and the number of agent sessions that work. While the window is open, `bdm` asks Codex for new values one time in 1 minute. `j` `k`, `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d`, `g` and `G` scroll, `Esc`, `Enter`, `q` or `%` closes the window. See [capacity.md](capacity.md) |
 | `B` | Open the browser of the conversation history: the past prompts and the visible replies of the agents in this project. In the list: `j` `k` move, `Enter` opens a conversation, `/` searches, `p` `b` `d` filter by provider, bead and period, `r` reads again, `Esc` closes. In a conversation: `j` `k` select an entry, `]` `[` go to the next or previous exchange, `g` shows the generated text, space and `x` mark entries, `s` opens the share window, `Esc` goes back. The history is off by default (setting `history.enabled`): then the key shows how to turn it on. See [The conversation history](history.md) |
 | `?` | Show all key bindings in groups. Type a key or a word to search: the rows that do not match become gray. A search of one character finds only that key, so `s` and `S` are different. The keys that do nothing on the selected row are gray also without a search. `↑` `↓` `PgUp` `PgDn` scroll, `Ctrl-u` clears the search, `Esc` or `?` closes the help |
@@ -102,28 +103,35 @@ rules. The keys of the tree do not work while the inbox is open.
 A row of a session that shows a dialog accepts no answer key. Only the
 operator answers a dialog, in the session. `Enter` selects the session.
 
-## The queue window
+## The queue panel
 
-Press `Q` to open the queue. [guide.md](guide.md#the-queue) gives the rules.
-The window shows the used [agent slots](guide.md#agent-slots) and their
-recommended number, if the queue is paused, and the beads in their order. Each
-bead has its title, its agent, who added it, its promotion stage and the
-reason why it waits. The selected bead shows these texts in full.
+Select `≡ Queue` in `⌂ Project root` to see the queue in the right panel, or
+press `Q` on any row. [guide.md](guide.md#the-queue) gives the rules. The panel
+shows the used [agent slots](guide.md#agent-slots) and their recommended number,
+if the queue is paused, and the beads in their order. Each bead has its title,
+the reason why it waits, its agent, who added it and its promotion stage. The
+selected bead shows these texts in full. The last line shows what `+` adds.
 
-Each key does the same as its command, with the same rules for the caller. The
-keys of the tree do not work while the window is open.
+The keys in the table work while the panel has the focus. Before that, the tree
+has the keys. Each key does the same as its command, with the same rules for the
+caller.
 
 | Key | Action | Command |
 | --- | --- | --- |
+| `Enter` on the tree row, or a click in the panel | Give the focus to the panel | |
+| `Q` on any row | Select `≡ Queue` and give the focus to the panel. When the selected bead is in the queue, select it in the panel | |
 | `j` `k` or `↓` `↑`, `g` `G` or `Home` `End` | Select a bead of the queue | |
-| `+` | Add the bead that is selected in the tree, or the picked beads. The form has the agent and the promotion stage | `bdm queue add` |
+| `PgUp` `PgDn` | Move the selection up or down 3 beads | |
+| `Ctrl-u` `Ctrl-d` | Move the selection up or down half a page | |
+| `+` | Add the picked beads. Without picked beads, add the bead that you selected in the tree before you went to the queue. The form has the agent and the promotion stage | `bdm queue add` |
 | `a` | Approve the entry of an agent. The form has the agent and the promotion stage | `bdm queue approve` |
 | `J` `K` or `Shift-↓` `Shift-↑` | Move the bead one place down or up | `bdm queue move` |
 | `x` | Remove the bead from the queue after a confirmation (`y` or `Enter`) | `bdm queue remove` |
 | `p` | Pause the queue, or continue it | `bdm queue pause`, `bdm queue resume` |
-| `Enter` | Close the window and select the bead in the tree | |
-| `R` | Count the agent slots again. The window also counts them each 5 seconds | |
-| `Esc`, `q` or `Q` | Close the window | |
+| `Enter` | Select the bead in the tree | |
+| `R` | Count the agent slots again. While the panel is on the screen, `bdm` also counts them each 5 seconds | |
+| `Esc`, `Q` or the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. After `Q`, go back to the row that you selected before `Q`. After `Enter` or a click, keep `≡ Queue` selected | |
+| `Alt-Tab` | Go back to the panel, or from the panel. See [The last pane](#the-last-pane) | |
 
 In the form, `Tab` and `↑` `↓` select a field, and `←` `→` or space change its
 value. `Enter` adds or approves the bead. `Esc` or `q` closes the form without
@@ -142,9 +150,9 @@ screen, it shows the active field, and `PgUp` `PgDn` show the other rows.
 - When you press a key while the last change still runs, `bdm` shows a message.
   Press the key again.
 
-A change by a command or by another `bdm` shows in the window after about one
-second. While the window is closed and beads wait for your approval, the right
-side of the status bar shows their number, for example `Q 2 to approve`. On a
+A change by a command or by another `bdm` shows in the panel after about one
+second. While beads wait for your approval, the right side of the status bar
+shows their number, for example `Q 2 to approve`. On a
 screen of less than 70 columns, it shows only `Q 2`.
 
 ## The Deployments panel
@@ -431,14 +439,14 @@ digit, for example `keybind = cmd+1=esc:1` in Ghostty or
 
 ## The last pane
 
-`Alt-Tab` goes to the agent, the terminal, the
-Activity panel or the Deployments panel that you used before the current
+`Alt-Tab` goes to the agent, the terminal, the Activity panel, the Queue
+panel or the Deployments panel that you used before the current
 one. `Alt-Tab` on a desktop goes to the last window in the same way. A
 second `Alt-Tab` goes back. Thus `Alt-Tab` changes between two of them, for
 example two agents, an agent and a terminal, or an agent and the
 Activity panel.
 
-- An agent, a terminal, the Activity panel or the Deployments
+- An agent, a terminal, the Activity panel, the Queue panel or the Deployments
   panel counts as used in two cases. You select its row with a key that
   does not move the selection by rows. Or you press such a key on its row.
   Examples are `Enter`, `Tab`, `n`, `g` and a click. The rows that `j` `k`,
@@ -446,9 +454,10 @@ Activity panel.
   nothing, for example a right click, does not count.
 - For an agent or a terminal, `Alt-Tab` selects the row and shows the
   Agent view. It expands the parents of a collapsed bead. For
-  the Activity panel or the Deployments panel, `Alt-Tab` selects its row
+  the Activity panel, the Queue panel or the Deployments panel, `Alt-Tab`
+  selects its row
   and shows it in the right panel.
-- When an agent, a terminal, the Activity panel or the
+- When an agent, a terminal, the Activity panel, the Queue panel or the
   Deployments panel has the focus, the focus goes with the selection. The
   agent does not get the key.
 - `Alt-Tab` skips an agent that exited, a terminal that ended, and a row
@@ -472,12 +481,12 @@ A second `Ctrl-z` shows the two panels again.
 
 - The right panel is the active panel while it has the keys: during the
   focus on an agent or a terminal, in the diff view, and during the focus
-  on the Activity panel or the Deployments panel. In
+  on the Activity panel, the Queue panel or the Deployments panel. In
   all other conditions, the tree panel is the active panel.
 - In the full-screen mode, the keys work as on a screen of less than 100
   columns. `Tab` shows the other panel on the full screen. In the right
   panel, `Tab` changes the view first, and `Esc` goes back to the tree
-  panel. In the Activity panel or in the
+  panel. In the Activity panel, in the Queue panel or in the
   Deployments panel, `Tab` ends the focus and shows the tree panel. `Enter`
   on an agent shows the right panel and gives the focus to the agent. The
   mode stays on until the next `Ctrl-z`.
@@ -503,12 +512,14 @@ mode, the panel stays in `bdm`, with its status bar and its keys.
 
 | Mouse | Action |
 | --- | --- |
-| Click on a row of the tree | Select the bead, the title row `⌂ Project root`, a project session, the start row, a terminal, `◷ Activity`, `▲ Deployments` or a pull request. A click never starts an agent |
+| Click on a row of the tree | Select the bead, the title row `⌂ Project root`, a project session, the start row, a terminal, `◷ Activity`, `≡ Queue`, `▲ Deployments` or a pull request. A click never starts an agent |
 | Click on `▸` `▾` | Collapse or expand the bead, or hide or show the rows of the section `Pull requests` |
 | Click on the tab `Agent` or `Details` in the right panel title | Change the right panel view, as `Tab` does |
 | Click in the Agent view of the right panel | Focus the agent or the terminal, as `Enter` does. The click does not resume an agent that exited |
 | Click in the Activity panel | Give the focus to the panel. A click on an item also highlights it |
 | Wheel over the Activity panel during the focus | Move the highlight 3 items for each wheel step |
+| Click in the Queue panel | Give the focus to the panel. A click on a bead also selects it |
+| Wheel over the Queue panel during the focus | Move the selection 3 beads for each wheel step |
 | Click in the Deployments panel | Give the focus to the panel. A click on a deployment also highlights it |
 | Wheel over the Deployments panel during the focus | Move the highlight 3 deployments for each wheel step |
 | Drag in a panel | Select text in the panel. A drag past the top or the bottom edge scrolls the Details view or the agent output. The release copies the text to the clipboard |
