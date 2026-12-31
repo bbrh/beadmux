@@ -8684,8 +8684,9 @@ so both use the same worktree, branch, sandbox and start point.
   the base (`check_blockers`). The runner takes the agent slot first. Then
   `claim_unassigned` claims the bead for the operator, `prepare_start_point` moves
   an old branch without work to the base, and the worker starts. A start that fails
-  releases the claim. A claim with an error stays, because `bd` can fail after its
-  write.
+  releases the claim. When the bead changed in the meantime, nothing releases it, and
+  the voyage asks the operator. A claim with an error stays, because `bd` can fail
+  after its write.
 - **The answers.** The answers of the operator to the questions of `read-bead` are
   only on the voyage. The first prompt of a worker has them, the newest first. The
   text of a reader does not go to the worker, because it is not checked.
@@ -8696,7 +8697,15 @@ so both use the same worktree, branch, sandbox and start point.
   worker closes it. The result needs: the worker is idle or ended, the bead is
   closed, the worktree is on the session branch and clean, and the branch has a new
   commit after the commit of the last result. The head of the branch is the commit.
-  An idle worker with an open bead only ended a turn, so the voyage waits.
+  An idle worker with an open bead only ended a turn, so the voyage waits. The
+  assignee of the closed bead must still be the operator.
+- **The fast worker.** A worker can commit, close the bead and exit before the first
+  check of `bdm`. The start check of a voyage thus uses the commit in the session
+  record, which `bdm` reads before the agent starts: it must be a valid start point,
+  and the worktree must still have it (`check_adopted_start`). An exit with the code
+  0 at once is not an error when the bead changed: the voyage then judges the result
+  as above. With an unchanged claim, or with another exit code, the start failed. A
+  delegated worker (8.21) keeps the strict check of its head and of its exit.
 - **The correction.** The same session gets one prompt with the failure, its
   evidence and the note of the operator, each quoted. Before it, the branch must be
   at the head that the voyage knows or the operator accepted, and

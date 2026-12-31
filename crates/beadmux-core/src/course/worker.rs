@@ -137,6 +137,8 @@ pub struct Placed {
     pub launched: Launched,
     pub base: Option<String>,
     pub expected_paths: Option<Vec<String>>,
+    /// The agent already exited with the code 0. The text tells it.
+    pub ended: Option<String>,
 }
 
 /// The choices for a new session of a voyage.
@@ -172,8 +174,9 @@ pub trait Machine: Send + Sync {
         &self,
         bead: &str,
     ) -> impl Future<Output = Result<StartPoint, StartPointError>> + Send;
-    /// Starts a sandboxed worker without a promotion stage. After an error, no
-    /// session lives.
+    /// Starts a sandboxed worker without a promotion stage. The worker can have
+    /// commits already, and it can have ended ([`Placed::ended`]). After an
+    /// error, no session lives.
     fn launch(
         &self,
         launch: Launch<'_>,
@@ -181,7 +184,7 @@ pub trait Machine: Send + Sync {
         slot: Option<StartSlot>,
     ) -> impl Future<Output = Result<Placed, String>> + Send;
     /// Starts a worker in the worktree and on the branch of `line`, and changes
-    /// nothing in them.
+    /// nothing in them. The worker can have ended with the exit code 0.
     fn replace(
         &self,
         launch: Launch<'_>,
@@ -635,11 +638,9 @@ impl<'a, M: Machine> Worker<'a, M> {
             Ok(point) => point,
             Err(error) => {
                 let is_hold = !matches!(error, StartPointError::Read(_) | StartPointError::Git(_));
-                let why = self.release(job, error.to_string()).await;
-                return Err(if is_hold {
-                    Stop::Hold(why)
-                } else {
-                    Stop::Trouble(why)
+                return Err(match self.release(job, error.to_string()).await {
+                    Stop::Trouble(why) if is_hold => Stop::Hold(why),
+                    stop => stop,
                 });
             }
         };
@@ -652,7 +653,14 @@ impl<'a, M: Machine> Worker<'a, M> {
             note: note.as_deref(),
         };
         match self.machine.launch(launch, &point, slot).await {
-            Ok(placed) => place(job, placed),
+            Ok(placed) => {
+                if let Some(why) = &placed.ended
+                    && self.is_untouched(job).await
+                {
+                    return Err(self.release(job, why.clone()).await);
+                }
+                place(job, placed)
+            }
             Err(why) => {
                 let sessions = self.machine.sessions().await;
                 let live = sessions
@@ -663,7 +671,7 @@ impl<'a, M: Machine> Worker<'a, M> {
                         "{why}. A session on the bead {bead} possibly lives"
                     )));
                 }
-                Err(Stop::Trouble(self.release(job, why).await))
+                Err(self.release(job, why).await)
             }
         }
     }
@@ -714,12 +722,25 @@ impl<'a, M: Machine> Worker<'a, M> {
         }
     }
 
-    /// `why`, after the release of the claim of this attempt.
-    async fn release(&self, job: &Job<'_>, why: String) -> String {
+    /// True when the bead still has the claim of this attempt: the worker ended
+    /// without a result. An error of `bd` tells nothing, so the result is false.
+    async fn is_untouched(&self, job: &Job<'_>) -> bool {
+        let detail = self.beads.show(&job.bead).await;
+        detail.is_ok_and(|bead| bead.status == BeadStatus::InProgress && job.is_ours(&bead))
+    }
+
+    /// Releases the claim of this attempt, which failed because of `why`. A bead
+    /// that changed is not free for a new attempt, so only the operator can
+    /// continue.
+    async fn release(&self, job: &Job<'_>, why: String) -> Stop {
         match self.beads.release_claim(&job.bead, job.claimant).await {
-            Ok(true) => why,
-            Ok(false) => format!("{why}. The bead changed in bd, so bdm released no claim"),
-            Err(error) => format!("{why}. The claim stays, because bd failed: {error}"),
+            Ok(true) => Stop::Trouble(why),
+            Ok(false) => Stop::Hold(format!(
+                "{why}. The bead changed in bd, so bdm released no claim"
+            )),
+            Err(error) => Stop::Trouble(format!(
+                "{why}. The claim stays, because bd failed: {error}"
+            )),
         }
     }
 
@@ -910,6 +931,13 @@ impl<'a, M: Machine> Worker<'a, M> {
                     idle()
                 }
             });
+        }
+        if !job.is_ours(&detail) {
+            return Err(Stop::Hold(format!(
+                "the bead {bead} is closed with the assignee {}, not {}",
+                detail.assignee.as_deref().unwrap_or("nobody"),
+                job.claimant
+            )));
         }
         self.finished(job).await
     }

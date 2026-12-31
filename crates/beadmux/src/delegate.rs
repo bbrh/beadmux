@@ -47,6 +47,7 @@ use beadmux_core::routing::{
     AgentTraits, Approval, Profile, ProfileCheck, RoutingConfig, Task, Unsupported,
 };
 use beadmux_core::runtime::{EarlierWork, Runtime, SessionView, StartOptions};
+use beadmux_core::session::model::AgentStatus;
 use beadmux_core::slots::Room;
 use beadmux_core::worktree::{base_branch, review_base};
 use beadmux_core::{
@@ -1872,12 +1873,17 @@ async fn start_coordinator(
 /// Waits a short time. Returns the status of the session `name` when its
 /// agent exited.
 pub(crate) async fn exited_at_once(runtime: &Runtime, name: &str) -> Option<String> {
+    let status = status_after_start(runtime, name).await?;
+    (!status.is_live()).then(|| status.to_string())
+}
+
+/// Waits a short time. Returns the status of the session `name`.
+pub(crate) async fn status_after_start(runtime: &Runtime, name: &str) -> Option<AgentStatus> {
     tokio::time::sleep(START_CHECK_DELAY).await;
     if let Err(error) = runtime.refresh().await {
         tracing::warn!(%error, "cannot refresh the sessions after a start");
     }
-    let view = runtime.find_session(name)?;
-    (!view.is_live()).then(|| view.status.to_string())
+    Some(runtime.find_session(name)?.status)
 }
 
 /// What the first prompt of a worker shows. The run claimed the bead before.
@@ -2096,6 +2102,17 @@ pub(crate) async fn seen_sessions(runtime: &Runtime) -> Vec<SeenSession> {
     seen.collect()
 }
 
+/// Which head the worktree of a new worker can have at the check after its
+/// start.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum StartHead {
+    /// Only the start point ([`check_worker_start`]).
+    Unmoved,
+    /// Also commits after the commit in the session record, which `bdm` reads
+    /// before the agent starts ([`check_adopted_start`]).
+    CanAdvance,
+}
+
 /// The machine behind the steps of a run: the agent runtime, git and the
 /// result files ([`WorkerHost`]).
 pub struct RuntimeHost<'a> {
@@ -2145,6 +2162,26 @@ impl RuntimeHost<'_> {
         options: StartOptions,
     ) -> Result<Launched, String> {
         let runtime = self.runtime.ok_or("the agent runtime is not available")?;
+        let begun = self.begin_worker(bead, brief, point, options, StartHead::Unmoved);
+        let launched = begun.await?;
+        let name = &launched.session.name;
+        if let Some(status) = exited_at_once(runtime, name).await {
+            return Err(format!("the agent in {name} exited at once: {status}"));
+        }
+        Ok(launched)
+    }
+
+    /// [`Self::start_worker`] without the check for an agent that exited at
+    /// once. After an error, the session does not run.
+    pub(crate) async fn begin_worker(
+        &self,
+        bead: &BeadId,
+        brief: &BeadBrief,
+        point: &StartPoint,
+        options: StartOptions,
+        start_head: StartHead,
+    ) -> Result<Launched, String> {
+        let runtime = self.runtime.ok_or("the agent runtime is not available")?;
         let options = StartOptions {
             no_earlier_work: true,
             ..options
@@ -2175,17 +2212,23 @@ impl RuntimeHost<'_> {
         }
         // The session branch can get commits between the check of the
         // start point and the start of the worktree.
-        let checked = check_worker_start(self.project_root, &tree.path, point, base.as_deref());
-        let base_commit = match checked.await {
+        let (root, base) = (self.project_root, base.as_deref());
+        let checked = match start_head {
+            StartHead::Unmoved => check_worker_start(root, &tree.path, point, base).await,
+            StartHead::CanAdvance => {
+                let start = session.start_commit.unwrap_or_default();
+                check_adopted_start(root, &tree.path, &start, point, base)
+                    .await
+                    .map(|()| start)
+            }
+        };
+        let base_commit = match checked {
             Ok(head) => head,
             Err(error) => {
                 stop(runtime, &name).await;
                 return Err(format!("the session {name} cannot do its work: {error}"));
             }
         };
-        if let Some(status) = exited_at_once(runtime, &name).await {
-            return Err(format!("the agent in {name} exited at once: {status}"));
-        }
         Ok(Launched {
             session: identity,
             worktree: Some(tree.path),
@@ -2203,6 +2246,30 @@ impl RuntimeHost<'_> {
         earlier: EarlierWork,
         options: StartOptions,
     ) -> Result<Launched, RestartError> {
+        let runtime = self.runtime.ok_or_else(|| RestartError {
+            reason: "the agent runtime is not available".to_owned(),
+            session: None,
+        })?;
+        let launched = self.begin_again(bead, brief, earlier, options).await?;
+        let name = &launched.session.name;
+        if let Some(status) = exited_at_once(runtime, name).await {
+            return Err(RestartError {
+                reason: format!("the agent in {name} exited at once: {status}"),
+                session: Some(launched.session),
+            });
+        }
+        Ok(launched)
+    }
+
+    /// [`Self::continue_worker`] without the check for an agent that exited at
+    /// once.
+    pub(crate) async fn begin_again(
+        &self,
+        bead: &BeadId,
+        brief: &BeadBrief,
+        earlier: EarlierWork,
+        options: StartOptions,
+    ) -> Result<Launched, RestartError> {
         let failed = |reason: String| RestartError {
             reason,
             session: None,
@@ -2214,16 +2281,8 @@ impl RuntimeHost<'_> {
             .continue_agent_with(bead.as_str(), brief, &earlier, options)
             .await
             .map_err(|error| failed(error.to_string()))?;
-        let identity = SessionIdentity::of(&started.view.session);
-        let name = identity.name.clone();
-        if let Some(status) = exited_at_once(runtime, &name).await {
-            return Err(RestartError {
-                reason: format!("the agent in {name} exited at once: {status}"),
-                session: Some(identity),
-            });
-        }
         Ok(Launched {
-            session: identity,
+            session: SessionIdentity::of(&started.view.session),
             worktree: Some(earlier.worktree.path),
             branch: Some(earlier.worktree.branch),
             base_commit: Some(earlier.start_commit),

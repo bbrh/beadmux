@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead, dependency};
-use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, BeadsError, DepKind};
+use beadmux_beads::{Bead, BeadEdit, BeadId, BeadStatus, BeadsClient, BeadsError, DepKind};
 use tokio::sync::Notify;
 
 use super::*;
@@ -68,6 +68,12 @@ struct Deck {
     texts: Vec<String>,
     launches: Vec<TaskKind>,
     fail_launch: usize,
+    /// Each new session ends with the code 0 before the launch returns.
+    fast: bool,
+    /// Bob gets the bead during the launch.
+    taken: bool,
+    /// The first read of the bead after the launch fails.
+    unreadable: bool,
     blocked: bool,
     /// Another process claims the bead just before the claim of the voyage.
     race: bool,
@@ -145,6 +151,13 @@ impl Crew {
             Turn::Work => status = AgentStatus::Running,
         }
         self.status(status);
+    }
+
+    fn end_fast(&self) -> Option<String> {
+        self.set(|s| s.fast).then(|| {
+            self.status(AgentStatus::Exited { code: Some(0) });
+            "exited at once: Exited (0)".to_owned()
+        })
     }
 
     fn add(&self, tree: Worktree, kind: TaskKind) -> SessionIdentity {
@@ -242,10 +255,22 @@ impl Host for Crew {
         let launched = self.placed(session).await;
         self.crash_at(Crash::AfterLaunch).await;
         self.play().await;
+        let ended = self.end_fast();
+        if self.set(|s| s.taken) {
+            let edit = BeadEdit {
+                assignee: Some("Bob".to_owned()),
+                ..BeadEdit::default()
+            };
+            self.beads.edit(&launch.bead.id, &edit).await.unwrap();
+        }
+        if self.set(|s| s.unreadable) {
+            self.beads.fail_next(FakeOp::Show, BeadsError::Closed);
+        }
         Ok(Placed {
             launched,
             base: Some("main".to_owned()),
             expected_paths: Some(vec!["src".to_owned()]),
+            ended,
         })
     }
 
@@ -266,6 +291,7 @@ impl Host for Crew {
         let session = self.add(tree, TaskKind::Replacement);
         self.set(|s| s.texts.push(launch.note.unwrap_or_default().to_owned()));
         self.play().await;
+        self.end_fast();
         Ok(self.placed(session).await)
     }
 
@@ -279,6 +305,7 @@ impl Host for Crew {
             launched: self.placed(session.clone()).await,
             base: Some("main".to_owned()),
             expected_paths: None,
+            ended: None,
         })
     }
 
@@ -607,6 +634,77 @@ async fn a_failed_start_releases_the_claim_and_uses_the_budget() {
     harbor.crew.set(|s| s.fail_launch = 1);
     assert_eq!(harbor.drive().await.state, State::Failed);
     assert!(harbor.bead().await == (BeadStatus::Open, None));
+}
+
+async fn fast(course: Course, turns: &[Turn]) -> Harbor {
+    let harbor = Harbor::new(course, turns).await;
+    harbor.crew.set(|s| s.fast = true);
+    harbor
+}
+
+#[tokio::test]
+async fn a_worker_that_completes_its_work_and_exits_at_once_gives_its_commit() {
+    // The read of the bead can fail one time. It is not a second start.
+    for unreadable in [false, true] {
+        let harbor = fast(examples::local(), &[Turn::Finish("one.txt")]).await;
+        harbor.crew.set(|s| s.unreadable = unreadable);
+        let done = harbor.drive().await;
+        assert_eq!(done.state, State::Completed);
+        let head = harbor.head();
+        assert!(done.facts[&Fact::Commit] == head);
+        let checks = harbor.checks.lock().unwrap().clone();
+        for check in ["verify-completeness", "run-tests"] {
+            assert!(checks.contains(&(check.to_owned(), head.clone())));
+        }
+        assert_eq!(harbor.launches(), [TaskKind::Start]);
+        assert_eq!(harbor.record().tasks.len(), 1);
+        assert_eq!(harbor.crew.beads.calls(FakeOp::ReleaseClaim), 0);
+        assert!(harbor.bead().await == (BeadStatus::Closed, Some("Alice".into())));
+    }
+}
+
+#[tokio::test]
+async fn an_exit_at_once_without_a_valid_result_gives_no_commit() {
+    // The claim is unchanged, so a retry can have the bead.
+    let harbor = fast(implement(), &[Turn::Idle]).await;
+    let failed = harbor.drive().await;
+    assert_eq!(failed.state, State::Failed);
+    assert!(failed.reason.unwrap().contains("exited at once"));
+    assert!(harbor.bead().await == (BeadStatus::Open, None));
+
+    for (turn, state, text) in [
+        (Turn::CloseOnly, State::Failed, "no new commit"),
+        (Turn::Dirty("one.txt"), State::Failed, "1 files"),
+        (
+            Turn::Stray("one.txt"),
+            State::Decision,
+            "does not have the branch",
+        ),
+    ] {
+        let harbor = fast(implement(), &[turn]).await;
+        let done = harbor.drive().await;
+        assert_eq!(done.state, state, "{turn:?}");
+        let question = done.question.map(|question| question.text);
+        let why = question.or(done.reason).unwrap();
+        assert!(why.contains(text), "{turn:?}: {why}");
+        assert!(!done.facts.contains_key(&Fact::Commit));
+        assert_eq!(harbor.launches(), [TaskKind::Start]);
+        assert_eq!(harbor.crew.beads.calls(FakeOp::ReleaseClaim), 0);
+        assert!(harbor.bead().await == (BeadStatus::Closed, Some("Alice".into())));
+    }
+
+    // The bead of another person stays, closed or not.
+    for (turn, status) in [
+        (Turn::Finish("one.txt"), BeadStatus::Closed),
+        (Turn::Idle, BeadStatus::InProgress),
+    ] {
+        let harbor = fast(examples::local(), &[turn]).await;
+        harbor.crew.set(|s| s.taken = true);
+        held(&harbor.drive().await);
+        assert_eq!(harbor.launches(), [TaskKind::Start]);
+        assert_eq!(harbor.crew.beads.calls(FakeOp::ReleaseClaim), 0);
+        assert!(harbor.bead().await == (status, Some("Bob".into())));
+    }
 }
 
 #[tokio::test]

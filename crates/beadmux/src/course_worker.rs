@@ -22,7 +22,8 @@ use beadmux_core::worktree::default_branch;
 use beadmux_core::{BeadBrief, Config, Paths, Worktree};
 
 use crate::delegate::{
-    Delegation, RuntimeHost, check_worker_actor, seen_sessions, worker_brief, worker_options,
+    Delegation, RuntimeHost, StartHead, check_worker_actor, seen_sessions, status_after_start,
+    worker_brief, worker_options,
 };
 use crate::promotion::read_for_session;
 
@@ -144,6 +145,21 @@ impl<'a> VoyageHost<'a> {
     }
 }
 
+/// How a new worker ended when it exited at once. A fast worker can complete its
+/// work and exit with the code 0 before the first check, so the voyage judges
+/// its work. Each other exit is an error.
+async fn early_end(runtime: &Runtime, name: &str) -> Result<Option<String>, String> {
+    let status = status_after_start(runtime, name).await;
+    let Some(status) = status.filter(|status| !status.is_live()) else {
+        return Ok(None);
+    };
+    let text = format!("the agent in {name} exited at once: {status}");
+    match status {
+        AgentStatus::Exited { code: Some(0) } => Ok(Some(text)),
+        _ => Err(text),
+    }
+}
+
 fn brief(bead: &BeadDetail, note: Option<&str>, earlier_work: bool) -> BeadBrief {
     BeadBrief {
         note: note.map(str::to_owned),
@@ -178,7 +194,8 @@ impl Machine for VoyageHost<'_> {
         let (options, base, expected_paths) = self.options(&host, launch, slot).await?;
         let brief = brief(launch.bead, launch.note, false);
         let id = &launch.bead.id;
-        let launched = host.start_worker(id, &brief, point, options).await?;
+        let begun = host.begin_worker(id, &brief, point, options, StartHead::CanAdvance);
+        let launched = begun.await?;
         let expected = default_branch(id.as_str());
         if launched.branch.as_ref() != Some(&expected) {
             let name = &launched.session.name;
@@ -190,10 +207,12 @@ impl Machine for VoyageHost<'_> {
                  checked out"
             ));
         }
+        let ended = early_end(self.runtime, &launched.session.name).await?;
         Ok(Placed {
             launched,
             base,
             expected_paths,
+            ended,
         })
     }
 
@@ -221,7 +240,14 @@ impl Machine for VoyageHost<'_> {
         };
         let brief = brief(launch.bead, launch.note, true);
         let id = &launch.bead.id;
-        host.continue_worker(id, &brief, earlier, options).await
+        let launched = host.begin_again(id, &brief, earlier, options).await?;
+        match early_end(self.runtime, &launched.session.name).await {
+            Ok(_) => Ok(launched),
+            Err(reason) => Err(RestartError {
+                reason,
+                session: Some(launched.session),
+            }),
+        }
     }
 
     async fn adopt(
@@ -242,6 +268,7 @@ impl Machine for VoyageHost<'_> {
             launched,
             base: values.promotion.map(|promotion| promotion.base),
             expected_paths: values.paths.map(|paths| paths.expected),
+            ended: None,
         })
     }
 
@@ -264,8 +291,8 @@ mod tests {
 
     use beadmux_beads::BeadStatus;
     use beadmux_beads::fake::{FakeBeadsClient, bead};
-    use beadmux_core::course::runner::{Runner, State};
-    use beadmux_core::course::worker::Worker;
+    use beadmux_core::course::runner::{Progress, Runner, State};
+    use beadmux_core::course::worker::{Worker, WorkerRecord};
     use beadmux_core::course::{Course, CourseStore, Environment, Fact, NavpointDef};
     use beadmux_core::delegate::StepCaller;
     use beadmux_core::promote::{Stage, Via};
@@ -423,6 +450,192 @@ mod tests {
         // The end of the voyage gives the bead back.
         runtime.check_voyage("x-1", None).await.unwrap();
         assert!(runtime.check_voyage("x-1", Some(&id)).await.is_err());
+    }
+
+    /// What the agent does before the start of its session returns.
+    struct Fast {
+        /// A script in the worktree.
+        work: &'static str,
+        code: i32,
+        closes: bool,
+    }
+
+    const COMMIT: &str = "echo 1 > result.csv; git add result.csv; commit -m result";
+
+    impl Fast {
+        const VALID: Self = Self {
+            work: COMMIT,
+            code: 0,
+            closes: true,
+        };
+
+        /// Puts a script before the fake tmux of [`runtime`]. The start of a
+        /// session waits until the test closed the bead.
+        fn install(&self, base: &Path) {
+            std::fs::rename(base.join("tmux"), base.join("tmux-inner")).unwrap();
+            let script = r#"#!/bin/sh
+dir='@DIR@'
+commit() { git -c user.email=t@example.com -c user.name=t commit -q "$@"; }
+case "$*" in
+*new-session*)
+  "$dir/tmux-inner" "$@" || exit 1
+  (cd "$dir/project/.bdm/worktrees/bdm-x-1" && { @WORK@; }) >&2 || exit 1
+  touch "$dir/worked"
+  while [ ! -f "$dir/closed" ]; do sleep 0.02; done
+  touch "$dir/bdm-x-1.dead"
+  ;;
+*) "$dir/tmux-inner" "$@" | sed 's/|~|1|~||~||~|/|~|1|~|@CODE@|~||~|/' ;;
+esac
+"#;
+            let script = script
+                .replace("@DIR@", &base.display().to_string())
+                .replace("@WORK@", self.work)
+                .replace("@CODE@", &self.code.to_string());
+            beadmux_testutil::write_executable(base.join("tmux"), &script);
+        }
+
+        /// The end of the turn: the close of the bead.
+        async fn finish(&self, base: &Path, beads: &FakeBeadsClient) {
+            while !base.join("worked").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if self.closes {
+                beads.close(&BeadId::new("x-1"), "done").await.unwrap();
+            }
+            std::fs::write(base.join("closed"), "").unwrap();
+        }
+    }
+
+    /// The end of a voyage whose worker is `fast`.
+    struct Ended {
+        progress: Progress,
+        record: WorkerRecord,
+        bead: (BeadStatus, Option<String>),
+        starts: usize,
+        head: String,
+        main: String,
+    }
+
+    async fn voyage_with(fast: Fast) -> Ended {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let config = config(&base);
+        let runtime = runtime(&base, &config).await;
+        fast.install(&base);
+        let beads = FakeBeadsClient::with_beads(vec![bead("x-1", "One")]);
+        let store = CourseStore::for_workspace(runtime.paths(), &runtime.options().workspace);
+        let runner = Runner::new(&runtime);
+        let checked = start(&runtime, &config);
+        let voyage = runner.begin_real(&StepCaller::Operator, "Alice".into(), checked);
+        let id = voyage.await.unwrap().start.id;
+        let host = VoyageHost {
+            runtime: &runtime,
+            config: &config,
+            beads: &beads,
+        };
+        let mut worker = Worker::new(store.clone(), &beads, host);
+        let drive = runner.drive(&StepCaller::Operator, &id, &mut worker);
+        let (done, ()) = tokio::join!(drive, fast.finish(&base, &beads));
+        let bead = beads.show(&BeadId::new("x-1")).await.unwrap();
+        let project = &runtime.options().project_root;
+        Ended {
+            progress: done.unwrap().progress,
+            record: store.worker(&id).unwrap().unwrap(),
+            bead: (bead.status, bead.assignee),
+            starts: std::fs::read_to_string(base.join("starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            head: git(project, &["rev-parse", "bead/x-1"]),
+            main: git(project, &["rev-parse", "main"]),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_commit_a_close_and_an_exit_before_the_first_check_are_a_result() {
+        let ended = voyage_with(Fast::VALID).await;
+        let reason = &ended.progress.reason;
+        assert_eq!(ended.progress.state, State::Completed, "{reason:?}");
+        assert_eq!(ended.progress.facts[&Fact::Commit], ended.head);
+        assert_ne!(ended.head, ended.main);
+        // The start commit is the one before the agent, not its first commit.
+        assert_eq!(ended.record.start_commit, Some(ended.main));
+        assert_eq!(ended.record.tasks.len(), 1);
+        assert_eq!(ended.starts, 1);
+        assert_eq!(ended.bead, (BeadStatus::Closed, Some("Alice".into())));
+    }
+
+    #[tokio::test]
+    async fn a_fast_exit_without_a_valid_result_gives_no_commit() {
+        let closed = (BeadStatus::Closed, Some("Alice".to_owned()));
+        let free = (BeadStatus::Open, None);
+        let cases = [
+            (COMMIT, 1, true, &closed, "Exited (1)"),
+            (COMMIT, 0, false, &free, "Exited (0)"),
+            ("true", 0, true, &closed, "no new commit"),
+            (
+                "echo 1 > a; git add a; commit -m a; echo 2 > b",
+                0,
+                true,
+                &closed,
+                "1 files",
+            ),
+            (
+                "git checkout -q -b other; echo 1 > a; git add a; commit -m a",
+                0,
+                true,
+                &closed,
+                "does not have the branch",
+            ),
+            (
+                "commit --amend -m moved",
+                0,
+                true,
+                &closed,
+                "does not have the commit",
+            ),
+        ];
+        let runs = cases.map(async |(work, code, closes, bead, text)| {
+            let ended = voyage_with(Fast { work, code, closes }).await;
+            let progress = ended.progress;
+            let question = progress.question.map(|question| question.text);
+            let why = question.or(progress.reason).unwrap();
+            assert!(why.contains(text), "{work}: {why}");
+            assert_ne!(progress.state, State::Completed, "{work}");
+            assert!(!progress.facts.contains_key(&Fact::Commit), "{work}");
+            assert_eq!(ended.starts, 1, "{work}");
+            assert_eq!(&ended.bead, bead, "{work}");
+        });
+        futures::future::join_all(runs).await;
+    }
+
+    #[tokio::test]
+    async fn a_delegated_worker_still_needs_an_unmoved_head_and_a_live_agent() {
+        for (work, text) in [(COMMIT, "not at a commit of"), ("true", "exited at once")] {
+            let dir = tempfile::tempdir().unwrap();
+            let base = std::fs::canonicalize(dir.path()).unwrap();
+            let config = config(&base);
+            let runtime = runtime(&base, &config).await;
+            let fast = Fast {
+                work,
+                ..Fast::VALID
+            };
+            fast.install(&base);
+            let beads = FakeBeadsClient::with_beads(vec![bead("x-1", "One")]);
+            let host = VoyageHost {
+                runtime: &runtime,
+                config: &config,
+                beads: &beads,
+            };
+            let host = host.host();
+            let id = BeadId::new("x-1");
+            let brief = BeadBrief::title_only("One");
+            let options = worker_options(&RunAgent::default(), SIZE, None, Default::default());
+            let start = host.start_worker(&id, &brief, &StartPoint::Base, options);
+            let (started, ()) = tokio::join!(start, fast.finish(&base, &beads));
+            let error = started.unwrap_err();
+            assert!(error.contains(text), "{error}");
+        }
     }
 
     #[tokio::test]
