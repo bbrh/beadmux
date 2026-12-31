@@ -3,7 +3,7 @@
 #
 # - Read bead: the bead is clear when it asks for rows.
 # - Verify completeness: the second criterion is met when the diff adds rows.
-# - Run tests: it runs `bdm run-checks`.
+# - Run tests: it runs `fake_validator` of beadmux-testutil, not `bdm run-checks`.
 # - Each other prompt is work on the bead of the branch. The file `work` tells
 #   how: `complete` makes the header and the rows, `omit` forgets the rows until
 #   a correction, and `never` does not make them.
@@ -49,9 +49,7 @@ work() {
 
 case "$prompt" in
 *"run-checks"*)
-  # Without its plan file, this looks like a process in a sandbox.
-  rm "$own/plan.json"
-  '@BDM@' run-checks
+  '@BASE@/validator.sh' "$own/result"
   exit 0
   ;;
 *"Check if one change"*)

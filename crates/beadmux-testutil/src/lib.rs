@@ -1,10 +1,12 @@
 //! Helpers for the tests of the other crates. No crate uses this crate
 //! outside its tests.
 
+mod checks;
 pub mod history;
 mod linear;
 mod lock;
 
+pub use checks::{HEADER_CHECK, fake_validator};
 pub use linear::{FAKE_LINEAR_TEAM, fake_linear};
 pub use lock::{until_free, until_free_async};
 

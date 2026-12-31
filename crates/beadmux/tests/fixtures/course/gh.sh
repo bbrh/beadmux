@@ -82,7 +82,7 @@ case "$call" in
   lose ready
   ;;
 " api repos/acme/app/branches/"*)
-  echo '{"protection": {"required_status_checks": {"contexts": ["build"]}}}'
+  echo '{"protection": {"required_status_checks": {"contexts": ["build"], "checks": [{"context": "build", "app_id": 15368}]}}}'
   ;;
 " api repos/acme/app/rules/branches/"*) echo '[]' ;;
 " api graphql"*)
@@ -100,7 +100,7 @@ case "$call" in
     if [ -f "$dir/passed/$oid" ] || $git show "$oid:export.txt" | grep -q "$(cat "$dir/needs")"; then
       result=SUCCESS
     fi
-    run=$(printf '{"id": "s1", "workflowRun": {"event": "%s", "workflow": {"id": "w1", "name": "CI"}}}' "$(cat "$dir/event")")
+    run=$(printf '{"id": "s1", "app": {"databaseId": 15368}, "workflowRun": {"event": "%s", "workflow": {"id": "w1", "name": "CI"}}}' "$(cat "$dir/event")")
     node=$(printf '{"__typename": "CheckRun", "databaseId": 71, "name": "build", "status": "COMPLETED", "conclusion": "%s", "title": null, "detailsUrl": "https://github.test/acme/app/runs/71", "checkSuite": %s}' "$result" "$run")
   fi
   printf '{"data": {"repository": {"object": {"oid": "%s",' "$oid"

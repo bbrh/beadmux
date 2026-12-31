@@ -8970,11 +8970,20 @@ so it needs the draft first. A test compares this with `.github/workflows/ci.yml
    of the permission, else `origin`. The pull request of the voyage must be open, go to the
    target and have the commit as its head. While GitHub shows an older head, the look
    waits. Each other difference holds.
-2. The names that the target requires, from its protection and its rulesets.
+2. The checks that the target requires, from its protection and its rulesets. Each
+   `Requirement` has the complete name and, when the rule has one, the id of a GitHub App
+   (`app_id` or `integration_id`). `-1` or no id permits each source. A name in the old list
+   `contexts` does not remove the app of the same check.
 3. The checks of the commit by its id, never by the branch: check runs, commit statuses
    and the workflow runs. A newer run of the same workflow for the same event replaces the
    older one. More than 100 entries are unreadable.
 4. After a pass, the place again.
+
+**The required checks** (`Requirement::accepts`). A check counts only with exactly the
+required name and, for a rule with an app, only when this app made it. `bdm` compares the
+complete name and shortens it only in a text for a person. A green check of another app, or of
+an unknown app, does not count: the required check is then absent. A commit status has no app,
+so it cannot be the check of a rule with an app. A workflow run is never a required check.
 
 **The judgment** (`Checks::judge`). The required checks decide. Without a required name, all
 checks decide, and two looks in a row must give the same pass.
@@ -9010,6 +9019,7 @@ makes sure that `bd where` names this project before it writes a bead. The scrip
 | --- | --- |
 | `agent.sh` | Each agent. It knows its task from the prompt, and its worker makes a real commit and closes the bead. |
 | `gh.sh` | GitHub, with pull requests, checks and logs. The heads come from the bare remote. |
+| `fake_validator` (`beadmux-testutil`) | `bdm run-checks`, which refuses to run outside a sandbox. It does one fixed check and writes its report. The plan of the session stays as it is. The stories prove nothing about the real runner. |
 | `ssh.sh` | The connection to the remote. Its log counts the pushes. |
 | `tool.sh` | It runs the real `bd` or `git`. |
 | `tmux.sh` | tmux. With `BDM_STORY_TMUX=1`, a private tmux server runs the sessions. |
