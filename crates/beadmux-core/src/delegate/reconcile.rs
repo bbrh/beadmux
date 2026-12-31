@@ -1220,11 +1220,20 @@ fn bead_actions(
         entry.state == BeadState::Running || run.running() < usize::from(run.limits.max_workers);
     let has_attempt =
         run.state == RunState::Active && entry.attempts < run.limits.max_attempts && has_slot;
-    let bead_status = match input.bead {
-        BeadFact::Known(bead) => Some(bead.status),
-        BeadFact::Unreadable | BeadFact::Missing => None,
+    let (bead_status, is_claimed) = match input.bead {
+        BeadFact::Known(bead) => (
+            Some(bead.status),
+            bead.assignee.as_deref() == Some(&run.claimant),
+        ),
+        BeadFact::Unreadable | BeadFact::Missing => (None, false),
     };
     let again = |actions: &mut Vec<Action>| match bead_status {
+        // A retry and a restart refuse a bead that the claimant does not have.
+        _ if !is_claimed => {
+            if !actions.contains(&Action::Inspect) {
+                actions.push(Action::Inspect);
+            }
+        }
         _ if is_live => actions.extend(has_attempt.then_some(Action::Prompt)),
         Some(BeadStatus::InProgress) => actions.extend(has_attempt.then_some(Action::Restart)),
         // A restart does not open a closed bead. A failed check does.

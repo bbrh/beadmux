@@ -541,7 +541,9 @@ first with `bdm delegate recover`.
 `bdm delegate retry` sends a follow-up prompt to the idle worker of a bead
 and counts one attempt. The first start also counts one attempt. When the
 bead had `max_attempts` attempts, the worker gets no prompt and the bead
-gets the state `escalated`. A bead that another person has gets no prompt.
+gets the state `escalated`. A bead that another person has gets no prompt. A
+bead without an assignee, for example after a manual release, also gets no
+prompt: assign it to the claimant of the run first.
 
 The prompt must tell the worker to write its result file again when it is
 done. `verify --checks passed` refuses a result file that is older than the
@@ -1274,8 +1276,8 @@ A takeover is possible for each finding, but not for `manual`, `verified`,
 `verified_changed`, `missing_bead` and `in_step`, and not when `bdm` cannot read
 the bead in `bd`. The table names the takeover only where it is the usual action.
 When the worker lives, `bdm attach <session>` is also possible. A command that
-gives work to a worker shows only when the run is active, an attempt is left and
-a slot is free.
+gives work to a worker shows only when the run is active, an attempt is left, a
+slot is free and the claimant of the run has the bead.
 
 | Finding | Text | Meaning, and what you can do |
 | --- | --- | --- |
@@ -1611,5 +1613,3 @@ a sandbox. See [sandbox.md](sandbox.md).
 - With `beads.backend = "http"`, `bd serve` has no conditional write. Then
   `verify --checks failed` reads the bead directly before the write, and does
   not see a change between the two.
-- `retry` refuses a bead that another person has. It does not refuse a bead
-  without an assignee, so the worker then gets the prompt.

@@ -566,8 +566,8 @@ impl<H: WorkerHost> Steps<'_, H> {
     ///
     /// A bead that had all attempts gets no prompt: it becomes escalated
     /// ([`RetryReport::Escalated`]). A plan run, a paused run and an ended
-    /// run give an error. A bead that another person has gives
-    /// [`DelegateError::Refused`].
+    /// run give an error. A bead that the claimant of the run does not have
+    /// gives [`DelegateError::Refused`].
     pub async fn retry(
         &self,
         id: &str,
@@ -597,11 +597,17 @@ impl<H: WorkerHost> Steps<'_, H> {
         // A prompt has no condition in `bd`. Thus this is the last read
         // before the write and the prompt.
         let detail = self.beads.show(&BeadId::new(bead)).await?;
-        if let Some(other) = other_person(&run, &detail) {
+        if detail.assignee.as_deref() != Some(&run.claimant) {
             return Err(DelegateError::Refused {
                 bead: bead.to_owned(),
                 step: "retry",
-                reason: format!("{other} has the bead"),
+                reason: match other_person(&run, &detail) {
+                    Some(other) => format!("{other} has the bead"),
+                    None => format!(
+                        "it has no assignee in bd. Assign it to {} first",
+                        run.claimant
+                    ),
+                },
             });
         }
         if facts.status != Some(AgentStatus::Idle) {
@@ -1417,6 +1423,7 @@ mod tests {
     use super::*;
     use crate::delegate::fixture::{BEAD, Bd, Machine, Point, Stop, World as Recovered};
     use crate::delegate::outcome::ResultState;
+    use crate::delegate::reconcile::Action;
     use crate::delegate::run::{NewRun, RunAgent, RunLimits, RunScope};
     use crate::worktree::WorktreeCounts;
 
@@ -2811,5 +2818,27 @@ mod tests {
         );
         assert!(world.host.prompts().is_empty());
         assert_eq!(world.record(), before);
+    }
+
+    #[tokio::test]
+    async fn a_retry_refuses_a_bead_without_an_assignee() {
+        let world = Recovered::new();
+        world.idle();
+        world.assign("").await;
+        let before = world.record();
+        let steps = world.operator();
+        let refused = steps.retry(&world.id, BEAD, "More.", Utc::now()).await;
+        assert!(
+            matches!(&refused, Err(DelegateError::Refused { reason, .. })
+                if reason.contains("no assignee")),
+            "{refused:?}"
+        );
+        assert!(world.host.prompts().is_empty());
+        assert_eq!(world.record(), before);
+        // The summary does not offer what the steps refuse.
+        let found = steps.reconcile(&world.id).await.unwrap();
+        let actions = &found.beads[0].actions;
+        assert!(!actions.contains(&Action::Prompt), "{actions:?}");
+        assert!(actions.contains(&Action::Inspect), "{actions:?}");
     }
 }
