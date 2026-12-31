@@ -16,7 +16,7 @@ use beadmux_core::config::{
 };
 use beadmux_core::decisions::Inspection;
 use beadmux_core::delegate::Reconciliation;
-use beadmux_core::deployments::Deployment;
+use beadmux_core::deployments::{Deployment, Environment};
 use beadmux_core::diff::{DiffSource, FileDiff};
 use beadmux_core::merged::host_branch;
 use beadmux_core::pr_list::{self, MergedPullRequest, OpenPullRequest};
@@ -324,6 +324,15 @@ pub enum Msg {
     /// The deployments of the project of `Cmd::LoadDeployments`, or the
     /// error.
     Deployments(Result<Vec<Deployment>, DeploymentsError>),
+    /// The names of the custom environments of
+    /// `Cmd::LoadCustomEnvironments`, or the error text.
+    CustomEnvironments(Result<Vec<String>, String>),
+    /// The deployments of one environment of
+    /// `Cmd::LoadEnvironmentDeployments`, or the error.
+    EnvironmentDeployments {
+        environment: Environment,
+        result: Result<Vec<Deployment>, DeploymentsError>,
+    },
     /// The files of the diff of `target` at the head commit `head`
     /// (ARCHITECTURE 8.19), or the error text.
     DiffLoaded {
@@ -542,6 +551,11 @@ pub enum Cmd {
     },
     /// Lists the deployments of the project that the project root links.
     LoadDeployments,
+    /// Lists the names of the custom environments of this project.
+    LoadCustomEnvironments,
+    /// Lists the newest deployments of the production environment or of a
+    /// custom environment.
+    LoadEnvironmentDeployments(Environment),
     /// Reads the diff of `target` at the head commit `head` from `source`.
     LoadDiff {
         target: DiffTarget,
@@ -5374,6 +5388,16 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::Deployments(result) => {
             // The status bar shows an error one time.
             if let Some(text) = app.deployments.on_result(result, app.clock) {
+                app.notice(Level::Error, text);
+            }
+        }
+        Msg::CustomEnvironments(result) => app.deployments.on_custom_environments(result),
+        Msg::EnvironmentDeployments {
+            environment,
+            result,
+        } => {
+            let state = &mut app.deployments;
+            if let Some(text) = state.on_environment_result(&environment, result, app.clock) {
                 app.notice(Level::Error, text);
             }
         }

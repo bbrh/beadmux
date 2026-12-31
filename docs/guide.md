@@ -1089,14 +1089,13 @@ letters, digits, `.`, `_` and `-`, and 100 characters at most.
 
 ### The Vercel CLI
 
-`bdm` gets the deployments from the Vercel CLI. It runs
-`vercel list --json --limit 50` with your Vercel login. `bdm` does not
-read the token of the Vercel CLI, does not call the Vercel API, and does
-not call `gh` for this panel.
+`bdm` gets the deployments from the Vercel CLI. It runs these commands with
+your Vercel login, one at a time. `bdm` does not read the token of the
+Vercel CLI, does not call the Vercel API, and does not call `gh` for this
+panel.
 
-The Vercel source of `bdm` also has these two commands. The panel does not
-use them now:
-
+- `vercel list --json --limit 50` gives the newest deployments of all
+  environments.
 - `vercel environments list --json` gives the names of the custom
   environments of the project.
 - `vercel list --json --limit 10 --environment <name>` gives the last
@@ -1154,10 +1153,10 @@ The row shows one summary of the deployments at its right side:
 | `✕ failed` | The newest production deployment failed. |
 | `✓ 2h` | The current production deployment is 2 hours old. |
 | `loading…` | `bdm` has no list, and the load did not end. |
-| `error` | `bdm` has no list, and the last load failed. |
+| `error` | `bdm` has no list, and a load failed. |
 | `not available` | The Vercel CLI is missing or too old. |
 
-A row without a summary tells that the list has no current production
+A row without a summary tells that `bdm` found no current production
 deployment. A narrow tree panel can also hide the summary.
 
 Select the row to see the deployments in the right panel:
@@ -1181,7 +1180,7 @@ order:
 | Section | Deployments |
 | --- | --- |
 | `Production` | The newest deployments of the production environment. |
-| The name of a custom environment, for example `dev` | The newest deployments of this environment. Each custom environment with a deployment in the list has its own section. |
+| The name of a custom environment, for example `dev` | The newest deployments of this environment. Each custom environment with a deployment has its own section. |
 | `Preview` | The newest deployment of each branch in the preview environment. |
 
 `Production` and the section of a custom environment show at most 10
@@ -1225,14 +1224,28 @@ The row `▲ Deployments` shows the number of deployments in progress, for
 example `◌ 2 building`. Thus you see a build also when another row is
 selected.
 
-`bdm` loads the list at its start. While a deployment is in progress, or
-while the panel is on the screen, `bdm` loads the list again 10 seconds
-after each result. At other times, it loads the list again 60 seconds
-after each result. `R` loads the list at once.
+`bdm` loads the 50 newest deployments of the project at its start. While a
+deployment is in progress, or while the panel is on the screen, `bdm` loads
+them again 10 seconds after each result. At other times, it loads them again
+60 seconds after each result.
 
-When a load fails, the panel keeps the last list and shows the error above
-the sections. The title of the panel shows `stale`, and the status bar shows
-the error one time.
+Many preview deployments can push the last production deployment out of the
+50 newest deployments. Thus `bdm` also loads the 10 newest deployments of
+the production environment and of each custom environment:
+
+- at its start
+- when the 50 newest deployments show a new deployment or a change in this
+  environment
+- 5 minutes after the last result, because a promotion or a rollback on
+  Vercel makes no new deployment
+
+`R` loads all lists and the names of the custom environments again.
+
+When a load of a list fails, the panel keeps the last list and shows the
+error above the sections. The title of the panel shows `stale`, and the
+status bar shows the error one time. When the load of the names of the
+custom environments fails, `bdm` only writes a warning to its log. The panel
+then shows the custom environments that it knows from the deployments.
 
 ### The focus
 
@@ -1273,7 +1286,11 @@ characters of the commit and the build time.
 - The panel shows only the Vercel project that the project root links.
   `bdm` does not read a repository link (`.vercel/repo.json`), and it does
   not find a Vercel project in a subdirectory.
-- The panel uses the 50 newest deployments of the project.
+- The panel uses the 50 newest deployments of the project, and the 10
+  newest deployments of the production environment and of each custom
+  environment. `Preview` uses only the 50 newest deployments of the project.
+- After a promotion or a rollback on Vercel, the mark `current` can be out
+  of date for about 5 minutes. Press `R` to load the lists again.
 - The panel shows no build logs.
 - The panel has no action on a deployment, for example a redeploy or a
   cancel.

@@ -28,6 +28,10 @@ const TITLE: &str = "Deployments";
 const ACTIVE_INTERVAL: TimeDelta = TimeDelta::seconds(10);
 /// The time from a result to the next load at other times.
 const IDLE_INTERVAL: TimeDelta = TimeDelta::seconds(60);
+/// The time from a result of the list of an environment to the next load of
+/// this list. A promotion or a rollback changes the current deployment
+/// without a new deployment, so the main list does not always show it.
+const ENVIRONMENT_INTERVAL: TimeDelta = TimeDelta::minutes(5);
 
 /// The most rows of the section of the production environment or of a
 /// custom environment.
@@ -84,24 +88,96 @@ impl From<VercelError> for DeploymentsError {
     }
 }
 
+/// One list of the Vercel CLI and its loads: the main list or the list of
+/// an environment.
+#[derive(Debug)]
+struct Source {
+    /// The list loads at the next free time.
+    due: bool,
+    /// The clock when the last result came.
+    loaded_at: Option<DateTime<Utc>>,
+    /// The last list, the newest deployment first.
+    list: Option<Vec<Deployment>>,
+    /// The number of the result with `list`. A newer result has a higher
+    /// number.
+    number: u64,
+    /// The error of the last load. The last list stays.
+    error: Option<String>,
+}
+
+impl Source {
+    /// A list that did not load.
+    fn new() -> Self {
+        Self {
+            due: true,
+            loaded_at: None,
+            list: None,
+            number: 0,
+            error: None,
+        }
+    }
+
+    fn deployments(&self) -> &[Deployment] {
+        self.list.as_deref().unwrap_or_default()
+    }
+
+    /// True when the list must load at the clock `now`.
+    fn must_load(&self, now: DateTime<Utc>, interval: TimeDelta) -> bool {
+        self.due || self.loaded_at.is_some_and(|at| now - at >= interval)
+    }
+
+    /// True when the main list shows that this list of `environment` is out
+    /// of date: a deployment of the environment is newer than each
+    /// deployment of this list, or a deployment of this list has another
+    /// state or another value of `current`.
+    fn is_old(&self, environment: &Environment, main: &[Deployment]) -> bool {
+        let list = self.deployments();
+        let newest = list.first().map(|d| d.created_at);
+        main.iter()
+            .any(|d| match list.iter().find(|known| is_same(known, d)) {
+                Some(known) => known.state != d.state || known.current != d.current,
+                None => d.environment == *environment && newest.is_none_or(|at| d.created_at > at),
+            })
+    }
+}
+
+/// True when two lists have the same deployment. A deployment without an id
+/// has an empty id, so the id alone is not sufficient.
+fn is_same(a: &Deployment, b: &Deployment) -> bool {
+    a.id == b.id && a.url == b.url && a.created_at == b.created_at
+}
+
+/// The custom environments of the deployments of `list`.
+fn custom_environments(list: &[Deployment]) -> impl Iterator<Item = &Environment> {
+    list.iter()
+        .map(|d| &d.environment)
+        .filter(|environment| matches!(environment, Environment::Custom(_)))
+}
+
 /// The deployments of the project that the project root links.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct DeploymentsState {
     /// The project root has a link. Without a link, the project section has
     /// no Deployments row and no load starts.
     linked: bool,
     /// The project name of the link file.
     project: Option<String>,
+    /// A call of the Vercel CLI runs. Only one call runs at a time.
     loading: bool,
-    /// The clock when the last result came.
-    loaded_at: Option<DateTime<Utc>>,
-    /// `R` came while a load ran: the list loads again after the result.
-    again: bool,
-    /// The last list, the newest deployment first.
+    /// The newest deployments of all environments.
+    main: Source,
+    /// The names of the custom environments load at the next free time.
+    names_due: bool,
+    /// The list of the production environment, then the list of each custom
+    /// environment in the order of the names.
+    environments: Vec<(Environment, Source)>,
+    /// The number of the last result.
+    results: u64,
+    /// The deployments of all lists, the newest first. Each deployment is
+    /// in it one time, from the newest result. `None` before the first main
+    /// list, when the other lists have no deployment.
     list: Option<Vec<Deployment>>,
-    /// The error of the last load. The last list stays.
-    error: Option<String>,
-    /// The reason when the list is not available: no list, and no load
+    /// The reason when the main list is not available: no list, and no load
     /// until `R`.
     unavailable: Option<String>,
     /// The panel has the focus: the keys move the highlight.
@@ -121,54 +197,213 @@ impl DeploymentsState {
         Self {
             linked: link.is_some(),
             project: link.and_then(|link| link.project),
-            ..Self::default()
+            loading: false,
+            main: Source::new(),
+            names_due: true,
+            environments: vec![(Environment::Production, Source::new())],
+            results: 0,
+            list: None,
+            unavailable: None,
+            focus: false,
+            cursor: None,
+            changed: Vec::new(),
+            top: 0,
         }
     }
 
-    /// `R`: the list loads again at the next sync, also after a list that
-    /// is not available.
+    /// `R`: all lists and the names of the custom environments load again,
+    /// also after a main list that is not available. A load that runs now
+    /// starts again after its result.
     pub fn reload(&mut self) {
         self.unavailable = None;
-        self.loaded_at = None;
-        self.again = self.loading;
+        self.main.due = true;
+        self.names_due = true;
+        for (_, source) in &mut self.environments {
+            source.due = true;
+        }
     }
 
-    /// The result of a load at the clock `now`. An error keeps the last
-    /// list. Returns the message for the status bar when the error is not
-    /// the error of the load before.
+    /// The next call of the Vercel CLI at the clock `now`: the main list,
+    /// then the names of the custom environments, then the lists of the
+    /// environments. `interval` is the cycle of the main list.
+    fn next_load(&mut self, now: DateTime<Utc>, interval: TimeDelta) -> Option<Cmd> {
+        if !self.linked || self.loading || self.unavailable.is_some() {
+            return None;
+        }
+        let cmd = if self.main.must_load(now, interval) {
+            self.main.due = false;
+            Cmd::LoadDeployments
+        } else if std::mem::take(&mut self.names_due) {
+            Cmd::LoadCustomEnvironments
+        } else {
+            let (environment, source) = self
+                .environments
+                .iter_mut()
+                .find(|(_, source)| source.must_load(now, ENVIRONMENT_INTERVAL))?;
+            source.due = false;
+            Cmd::LoadEnvironmentDeployments(environment.clone())
+        };
+        self.loading = true;
+        Some(cmd)
+    }
+
+    /// The result of a load of the main list at the clock `now`. An error
+    /// keeps the last list. Returns the message for the status bar when the
+    /// error is a new one.
     pub fn on_result(
         &mut self,
         result: Result<Vec<Deployment>, DeploymentsError>,
         now: DateTime<Utc>,
     ) -> Option<String> {
         self.loading = false;
-        let again = std::mem::take(&mut self.again);
-        self.loaded_at = (!again).then_some(now);
-        match result {
-            Ok(mut list) => {
-                list.sort_by_key(|deployment| std::cmp::Reverse(deployment.created_at));
-                self.list = Some(list);
-                self.error = None;
-                self.settle();
-                None
+        if let Err(error) = &result
+            && error.unavailable
+        {
+            self.unavailable = Some(one_line(&error.text));
+            self.list = None;
+            let environments = self.environments.iter_mut().map(|(_, source)| source);
+            for source in std::iter::once(&mut self.main).chain(environments) {
+                source.list = None;
+                source.error = None;
             }
-            Err(error) if error.unavailable => {
-                self.list = None;
-                self.error = None;
-                self.unavailable = Some(one_line(&error.text));
-                None
-            }
-            Err(error) => {
-                let text = one_line(&error.text);
-                let new = self.error.as_deref() != Some(text.as_str());
-                let message = new.then(|| format!("Cannot list the deployments: {text}"));
-                self.error = Some(text);
-                message
+            return None;
+        }
+        let is_list = result.is_ok();
+        let message = self.store(None, result, now);
+        if is_list {
+            let custom: Vec<_> = custom_environments(self.main.deployments())
+                .cloned()
+                .collect();
+            self.add_environments(custom);
+            for (environment, source) in &mut self.environments {
+                source.due |= source.is_old(environment, self.main.deployments());
             }
         }
+        message
     }
 
-    /// The number of deployments in progress.
+    /// The result of a load of the list of `environment`, as
+    /// [`Self::on_result`]. Each error keeps the last list: only the main
+    /// list tells that the deployments are not available.
+    pub fn on_environment_result(
+        &mut self,
+        environment: &Environment,
+        mut result: Result<Vec<Deployment>, DeploymentsError>,
+        now: DateTime<Utc>,
+    ) -> Option<String> {
+        self.loading = false;
+        if let Ok(list) = &mut result {
+            list.retain(|d| d.environment == *environment);
+        }
+        self.store(Some(environment), result, now)
+    }
+
+    /// The names of the custom environments. An error keeps the last names:
+    /// a Vercel CLI can be without this command. An environment that is not
+    /// in the names and not in the main list goes away.
+    pub fn on_custom_environments(&mut self, result: Result<Vec<String>, String>) {
+        self.loading = false;
+        let Ok(names) = result else {
+            return;
+        };
+        let mut known: Vec<_> = names.into_iter().map(Environment::Custom).collect();
+        known.extend(custom_environments(self.main.deployments()).cloned());
+        self.environments.retain(|(environment, _)| {
+            *environment == Environment::Production || known.contains(environment)
+        });
+        self.add_environments(known);
+        self.merge();
+    }
+
+    /// Adds a list for each custom environment that has no list.
+    fn add_environments(&mut self, custom: Vec<Environment>) {
+        for environment in custom {
+            if !self
+                .environments
+                .iter()
+                .any(|(known, _)| *known == environment)
+            {
+                self.environments.push((environment, Source::new()));
+            }
+        }
+        // `None` is the first: the production environment.
+        self.environments
+            .sort_by_cached_key(|(environment, _)| match environment {
+                Environment::Custom(name) => Some(name.clone()),
+                Environment::Production | Environment::Preview => None,
+            });
+    }
+
+    /// Keeps the result of the main list (`None`) or of the list of an
+    /// environment. Returns the message for the status bar when no list had
+    /// this error before.
+    fn store(
+        &mut self,
+        environment: Option<&Environment>,
+        result: Result<Vec<Deployment>, DeploymentsError>,
+        now: DateTime<Utc>,
+    ) -> Option<String> {
+        let result = result.map_err(|error| one_line(&error.text));
+        let message = result
+            .as_ref()
+            .err()
+            .filter(|text| !self.errors().contains(&text.as_str()))
+            .map(|text| format!("Cannot list the deployments: {text}"));
+        let source = match environment {
+            None => &mut self.main,
+            Some(environment) => {
+                let mut lists = self.environments.iter_mut();
+                &mut lists.find(|(known, _)| known == environment)?.1
+            }
+        };
+        source.loaded_at = Some(now);
+        match result {
+            Ok(mut list) => {
+                list.sort_by_key(|d| std::cmp::Reverse(d.created_at));
+                self.results += 1;
+                source.number = self.results;
+                source.list = Some(list);
+                source.error = None;
+                self.merge();
+            }
+            Err(text) => source.error = Some(text),
+        }
+        message
+    }
+
+    /// The main list, then the lists of the environments.
+    fn sources(&self) -> impl Iterator<Item = &Source> {
+        std::iter::once(&self.main).chain(self.environments.iter().map(|(_, source)| source))
+    }
+
+    /// Makes `list` from all lists. The newer result gives a deployment
+    /// that two lists have.
+    fn merge(&mut self) {
+        let mut sources: Vec<&Source> = self.sources().collect();
+        sources.sort_by_key(|source| std::cmp::Reverse(source.number));
+        let mut list: Vec<Deployment> = Vec::new();
+        for d in sources.into_iter().flat_map(Source::deployments) {
+            if !list.iter().any(|known| is_same(known, d)) {
+                list.push(d.clone());
+            }
+        }
+        list.sort_by_key(|d| std::cmp::Reverse(d.created_at));
+        self.list = (self.main.list.is_some() || !list.is_empty()).then_some(list);
+        self.settle();
+    }
+
+    /// The errors of the last loads, each text one time.
+    fn errors(&self) -> Vec<&str> {
+        let mut errors = Vec::new();
+        for error in self.sources().filter_map(|source| source.error.as_deref()) {
+            if !errors.contains(&error) {
+                errors.push(error);
+            }
+        }
+        errors
+    }
+
+    /// The number of deployments in progress of all lists.
     fn in_progress(&self) -> usize {
         let list = self.list.as_deref().unwrap_or_default();
         list.iter().filter(|d| d.state.in_progress()).count()
@@ -210,11 +445,12 @@ impl App {
         self.deployments_selected() && self.right_visible() && layout::fits(self.screen)
     }
 
-    /// Asks for the list at the start, then [`ACTIVE_INTERVAL`] after the
-    /// last result while a deployment is in progress or while the panel is
-    /// on the screen, else [`IDLE_INTERVAL`] after the last result. One
-    /// load at a time. Without a link, and while the list is not available,
-    /// no load starts. Ends the focus when the panel is not on the screen.
+    /// Starts the next load ([`DeploymentsState::next_load`]). The main list
+    /// loads at the start, then [`ACTIVE_INTERVAL`] after its last result
+    /// while a deployment is in progress or while the panel is on the
+    /// screen, else [`IDLE_INTERVAL`] after its last result. One load at a
+    /// time. Without a link, and while the main list is not available, no
+    /// load starts. Ends the focus when the panel is not on the screen.
     pub(super) fn sync_deployments(&mut self, cmds: &mut Vec<Cmd>) {
         if !self.deployments_selected() || !self.right_visible() {
             self.deployments.focus = false;
@@ -222,18 +458,12 @@ impl App {
         }
         let visible = self.deployments_visible();
         let state = &mut self.deployments;
-        if !state.linked || state.loading || state.unavailable.is_some() {
-            return;
-        }
         let interval = if visible || state.in_progress() > 0 {
             ACTIVE_INTERVAL
         } else {
             IDLE_INTERVAL
         };
-        if state.loaded_at.is_none_or(|at| self.clock - at >= interval) {
-            state.loading = true;
-            cmds.push(Cmd::LoadDeployments);
-        }
+        cmds.extend(state.next_load(self.clock, interval));
     }
 
     /// The texts of the row and of the panel that change with the clock.
@@ -648,14 +878,15 @@ fn rows(app: &App, width: usize) -> Vec<Row<'_>> {
         );
         return rows;
     }
-    if let Some(error) = &state.error {
+    let errors = state.errors();
+    for error in &errors {
         wrapped(
             format!("Cannot list the deployments: {error}"),
             theme::error(),
         );
     }
     let Some(list) = &state.list else {
-        if state.error.is_none() {
+        if errors.is_empty() {
             let line = Line::styled("Loading the deployments…", theme::dim());
             rows.push(Row::Text(line));
         }
@@ -698,13 +929,14 @@ fn title(app: &App, width: usize) -> Line<'static> {
         if let Some(project) = project {
             spans.push(Span::raw(format!("· {project} ")));
         }
-        match (&state.list, &state.error) {
-            (Some(_), Some(_)) => spans.push(Span::styled("· stale ", theme::error())),
-            (None, Some(_)) => spans.push(Span::styled("· error ", theme::error())),
-            (_, None) if state.unavailable.is_some() => {
-                spans.push(Span::styled("· not available ", theme::dim()));
-            }
-            (_, None) => {}
+        if state.unavailable.is_some() {
+            spans.push(Span::styled("· not available ", theme::dim()));
+        } else if !state.errors().is_empty() {
+            let text = match state.list {
+                Some(_) => "· stale ",
+                None => "· error ",
+            };
+            spans.push(Span::styled(text, theme::error()));
         }
         let in_progress = state.in_progress();
         if in_progress > 0 {
@@ -728,9 +960,10 @@ fn summary(app: &App) -> Vec<Span<'static>> {
         return vec![Span::styled("not available", theme::dim())];
     }
     let Some(list) = &state.list else {
-        return vec![match state.error {
-            Some(_) => Span::styled("error", theme::error()),
-            None => Span::styled("loading…", theme::faint()),
+        return vec![if state.errors().is_empty() {
+            Span::styled("loading…", theme::faint())
+        } else {
+            Span::styled("error", theme::error())
         }];
     };
     let in_progress = state.in_progress();
@@ -738,18 +971,18 @@ fn summary(app: &App) -> Vec<Span<'static>> {
         let text = format!("◌ {in_progress} building");
         return vec![Span::styled(text, Style::new().fg(theme::AMBER))];
     }
-    let mut production = list
-        .iter()
-        .filter(|d| d.environment == Environment::Production);
-    // The list has the newest deployment first.
+    let Some(production) = Section::of(Environment::Production, list) else {
+        return Vec::new();
+    };
+    // The section has the newest deployment first.
     if production
-        .clone()
-        .next()
+        .rows
+        .first()
         .is_some_and(|d| d.state == DeploymentState::Error)
     {
         return vec![Span::styled("✕ failed", theme::error())];
     }
-    match production.find(|d| d.current) {
+    match production.current.map(|index| production.rows[index]) {
         Some(current) => vec![
             Span::styled("✓ ", Style::new().fg(theme::GREEN)),
             Span::styled(
@@ -1133,12 +1366,59 @@ mod tests {
         ]
     }
 
+    /// The result of the main list. The lists of the environments that load
+    /// then are empty, so the panel shows only the main list. Returns the
+    /// commands of all results.
     fn loaded(app: &mut App, list: Vec<Deployment>) -> Vec<Cmd> {
-        update(app, Msg::Deployments(Ok(list)))
+        let cmds = update(app, Msg::Deployments(Ok(list)));
+        finish_others(app, cmds)
     }
 
+    /// An error of the main list, as [`loaded`].
     fn failed(app: &mut App, error: VercelError) -> Vec<Cmd> {
-        update(app, Msg::Deployments(Err(error.into())))
+        let cmds = update(app, Msg::Deployments(Err(error.into())));
+        finish_others(app, cmds)
+    }
+
+    /// Gives an empty result to each load that is not a load of the main
+    /// list, until no such load starts.
+    fn finish_others(app: &mut App, mut cmds: Vec<Cmd>) -> Vec<Cmd> {
+        let mut all = Vec::new();
+        loop {
+            let next = calls(&cmds).into_iter().find_map(|call| match call {
+                Cmd::LoadCustomEnvironments => Some(Msg::CustomEnvironments(Ok(Vec::new()))),
+                Cmd::LoadEnvironmentDeployments(environment) => Some(of(environment, Vec::new())),
+                _ => None,
+            });
+            all.append(&mut cmds);
+            match next {
+                Some(msg) => cmds = update(app, msg),
+                None => return all,
+            }
+        }
+    }
+
+    /// The result of the list of an environment.
+    fn of(environment: Environment, list: Vec<Deployment>) -> Msg {
+        Msg::EnvironmentDeployments {
+            environment,
+            result: Ok(list),
+        }
+    }
+
+    /// The calls of the Vercel CLI in `cmds`.
+    fn calls(cmds: &[Cmd]) -> Vec<Cmd> {
+        cmds.iter()
+            .filter(|cmd| {
+                matches!(
+                    cmd,
+                    Cmd::LoadDeployments
+                        | Cmd::LoadCustomEnvironments
+                        | Cmd::LoadEnvironmentDeployments(_)
+                )
+            })
+            .cloned()
+            .collect()
     }
 
     fn loads(cmds: &[Cmd]) -> bool {
@@ -1859,7 +2139,7 @@ mod tests {
             )
         );
         assert!(message.chars().all(|c| !c.is_control()));
-        let text = state.error.as_deref().unwrap();
+        let text = state.errors()[0];
         assert_eq!(text::width(text), MAX_ERROR);
         assert!(text.ends_with('…'));
     }
@@ -1922,6 +2202,414 @@ mod tests {
         assert!(loads(&loaded(&mut app, vec![current()])));
         assert!(!loads(&loaded(&mut app, vec![current()])));
         assert!(loads(&press(&mut app, 'R')));
+    }
+
+    /// An app with a link after the first message, which starts the load of
+    /// the main list.
+    fn started() -> App {
+        let mut init = testutil::init(126, 28);
+        init.deployments = Some(webapp());
+        let mut app = App::new(init);
+        let cmds = update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+        assert_eq!(calls(&cmds), [Cmd::LoadDeployments]);
+        app
+    }
+
+    fn main_list(list: Vec<Deployment>) -> Msg {
+        Msg::Deployments(Ok(list))
+    }
+
+    fn names(names: &[&str]) -> Msg {
+        Msg::CustomEnvironments(Ok(names.iter().map(|name| (*name).to_owned()).collect()))
+    }
+
+    fn environment_error(environment: Environment, message: &str) -> Msg {
+        let error = VercelError::Failed {
+            command: "vercel list".to_owned(),
+            message: message.to_owned(),
+        };
+        Msg::EnvironmentDeployments {
+            environment,
+            result: Err(error.into()),
+        }
+    }
+
+    /// Sends `msg` and gives the calls of the Vercel CLI that it starts.
+    fn sent(app: &mut App, msg: Msg) -> Vec<Cmd> {
+        calls(&update(app, msg))
+    }
+
+    fn load_of(environment: Environment) -> Cmd {
+        Cmd::LoadEnvironmentDeployments(environment)
+    }
+
+    /// An app after the loads of the start: the main list, no names, and
+    /// the list of the production environment.
+    fn with_production(main: Vec<Deployment>, production: Vec<Deployment>) -> App {
+        let mut app = started();
+        sent(&mut app, main_list(main));
+        assert_eq!(
+            sent(&mut app, names(&[])),
+            [load_of(Environment::Production)]
+        );
+        assert_eq!(sent(&mut app, of(Environment::Production, production)), []);
+        app
+    }
+
+    /// The ids of the open sections of the panel.
+    fn open_rows(app: &App) -> Vec<(String, Vec<String>, usize)> {
+        shown(app.deployments.list.as_deref().unwrap(), true)
+    }
+
+    fn section(name: &str, ids: &[&str]) -> (String, Vec<String>, usize) {
+        let rows = ids.iter().map(|id| (*id).to_owned()).collect();
+        (name.to_owned(), rows, ids.len())
+    }
+
+    #[test]
+    fn the_loads_start_in_order_and_one_call_runs_at_a_time() {
+        let staging = || Environment::Custom("staging".to_owned());
+        let preview = || vec![ready("v1", "feat/x", Environment::Preview, 5)];
+        let mut app = started();
+        assert_eq!(sent(&mut app, tick(1)), []);
+        assert_eq!(
+            sent(&mut app, main_list(preview())),
+            [Cmd::LoadCustomEnvironments]
+        );
+        assert_eq!(sent(&mut app, tick(2)), []);
+        assert_eq!(
+            sent(&mut app, names(&["staging", "dev"])),
+            [load_of(Environment::Production)]
+        );
+        assert_eq!(sent(&mut app, tick(3)), []);
+        assert_eq!(
+            sent(&mut app, of(Environment::Production, vec![current()])),
+            [load_of(dev())]
+        );
+        // The main list is due during the call. It goes before `staging`.
+        assert_eq!(sent(&mut app, tick(62)), []);
+        assert_eq!(
+            sent(&mut app, of(dev(), Vec::new())),
+            [Cmd::LoadDeployments]
+        );
+        assert_eq!(sent(&mut app, main_list(preview())), [load_of(staging())]);
+        assert_eq!(sent(&mut app, of(staging(), Vec::new())), []);
+        assert_eq!(sent(&mut app, tick(63)), []);
+    }
+
+    #[test]
+    fn the_reload_key_loads_the_names_and_all_lists_again() {
+        let mut app = with_production(vec![current()], vec![current()]);
+        assert_eq!(calls(&press(&mut app, 'R')), [Cmd::LoadDeployments]);
+        assert_eq!(
+            sent(&mut app, main_list(vec![current()])),
+            [Cmd::LoadCustomEnvironments]
+        );
+        assert_eq!(
+            sent(&mut app, names(&["dev"])),
+            [load_of(Environment::Production)]
+        );
+        // `R` during a call: this list also loads again.
+        assert_eq!(calls(&press(&mut app, 'R')), []);
+        assert_eq!(
+            sent(&mut app, of(Environment::Production, vec![current()])),
+            [Cmd::LoadDeployments]
+        );
+        assert_eq!(
+            sent(&mut app, main_list(vec![current()])),
+            [Cmd::LoadCustomEnvironments]
+        );
+        assert_eq!(
+            sent(&mut app, names(&["dev"])),
+            [load_of(Environment::Production)]
+        );
+        assert_eq!(
+            sent(&mut app, of(Environment::Production, vec![current()])),
+            [load_of(dev())]
+        );
+        assert_eq!(sent(&mut app, of(dev(), Vec::new())), []);
+    }
+
+    #[test]
+    fn an_error_of_the_names_keeps_the_environments_and_shows_no_message() {
+        let error = || Msg::CustomEnvironments(Err("no such command".to_owned()));
+        let custom = || ready("d1", "dev", dev(), 5);
+        let mut app = started();
+        sent(&mut app, main_list(vec![custom()]));
+        assert_eq!(sent(&mut app, error()), [load_of(Environment::Production)]);
+        assert!(app.flash.is_none());
+        assert!(!draw(&app).contains("no such command"));
+        // The custom environment of the main list.
+        assert_eq!(
+            sent(&mut app, of(Environment::Production, Vec::new())),
+            [load_of(dev())]
+        );
+        assert_eq!(sent(&mut app, of(dev(), vec![custom()])), []);
+
+        // The main list has no deployment of `dev` now: its list stays, also
+        // after one more error of the names.
+        press(&mut app, 'R');
+        sent(&mut app, main_list(Vec::new()));
+        sent(&mut app, error());
+        assert_eq!(
+            sent(&mut app, of(Environment::Production, Vec::new())),
+            [load_of(dev())]
+        );
+        assert_eq!(open_rows(&app), [section("dev", &["d1"])]);
+        sent(&mut app, of(dev(), vec![custom()]));
+
+        // Names without `dev`: the environment is not in the project.
+        press(&mut app, 'R');
+        sent(&mut app, main_list(Vec::new()));
+        sent(&mut app, names(&[]));
+        assert_eq!(open_rows(&app), []);
+        assert_eq!(sent(&mut app, of(Environment::Production, Vec::new())), []);
+    }
+
+    #[test]
+    fn a_main_list_that_differs_loads_the_list_of_the_environment_again() {
+        let old = || ready("p2", "main", Environment::Production, 200);
+        let known = || vec![current(), old()];
+        let production = [load_of(Environment::Production)];
+        // The next main list after 60 seconds.
+        let next = |main: Vec<Deployment>| {
+            let mut app = with_production(known(), known());
+            assert_eq!(sent(&mut app, tick(60)), [Cmd::LoadDeployments]);
+            let calls = sent(&mut app, main_list(main));
+            (app, calls)
+        };
+        // The same deployments, or only a part of them.
+        assert_eq!(next(known()).1, []);
+        assert_eq!(next(vec![old()]).1, []);
+        // An older deployment, and a new deployment of another environment.
+        let older = ready("p3", "main", Environment::Production, 300);
+        let preview = ready("v1", "feat/x", Environment::Preview, 1);
+        assert_eq!(next(vec![preview, current(), old(), older]).1, []);
+
+        // A new deployment.
+        let new = || ready("p0", "main", Environment::Production, 1);
+        let (mut app, calls) = next(vec![new(), current()]);
+        assert_eq!(calls, production);
+        // The new list agrees with the main list: no second load.
+        sent(
+            &mut app,
+            of(Environment::Production, vec![new(), current()]),
+        );
+        assert_eq!(sent(&mut app, tick(120)), [Cmd::LoadDeployments]);
+        assert_eq!(sent(&mut app, main_list(vec![new(), current()])), []);
+
+        // Another state.
+        let mut failed = old();
+        failed.state = DeploymentState::Error;
+        assert_eq!(next(vec![current(), failed]).1, production);
+        // Another value of `current`.
+        let mut rolled_back = old();
+        rolled_back.current = true;
+        assert_eq!(next(vec![rolled_back]).1, production);
+        // The first deployment of a custom environment.
+        let custom = ready("d1", "dev", dev(), 5);
+        assert_eq!(next(vec![custom, current()]).1, [load_of(dev())]);
+    }
+
+    #[test]
+    fn the_list_of_an_environment_loads_again_after_5_minutes() {
+        let mut app = with_production(vec![current()], vec![current()]);
+        // The main list loads each 60 seconds and agrees.
+        for seconds in [60, 120, 180, 240] {
+            assert_eq!(sent(&mut app, tick(seconds)), [Cmd::LoadDeployments]);
+            assert_eq!(sent(&mut app, main_list(vec![current()])), []);
+        }
+        assert_eq!(sent(&mut app, tick(299)), []);
+        assert_eq!(sent(&mut app, tick(300)), [Cmd::LoadDeployments]);
+        assert_eq!(
+            sent(&mut app, main_list(vec![current()])),
+            [load_of(Environment::Production)]
+        );
+        // An error also starts the time again.
+        let error = environment_error(Environment::Production, "no network");
+        assert_eq!(sent(&mut app, error), []);
+        assert_eq!(sent(&mut app, tick(301)), []);
+    }
+
+    #[test]
+    fn the_rows_come_from_both_lists_and_the_newer_result_gives_a_deployment() {
+        let mut build = deployment(
+            "p0",
+            "main",
+            DeploymentState::Building,
+            Environment::Production,
+            1,
+        );
+        let old = ready("p2", "main", Environment::Production, 200);
+        let preview = ready("v1", "feat/x", Environment::Preview, 5);
+        let other = ready("v2", "feat/y", Environment::Preview, 6);
+        let custom = ready("d2", "dev", dev(), 7);
+        // The list of the environment has a deployment that the main list
+        // does not have. Deployments of another environment stay out.
+        let mut app = with_production(
+            vec![build.clone(), current(), preview.clone()],
+            vec![build.clone(), current(), old, other, custom],
+        );
+        let rows = [
+            section("Production", &["p0", "ex1", "p2"]),
+            section("Preview", &["v1"]),
+        ];
+        assert_eq!(open_rows(&app), rows);
+        assert!(row(&app).0.ends_with(" ◌ 1 building"));
+
+        // The main list is newer.
+        update(&mut app, tick(10));
+        build.state = DeploymentState::Error;
+        sent(
+            &mut app,
+            main_list(vec![build.clone(), current(), preview.clone()]),
+        );
+        assert_eq!(open_rows(&app), rows);
+        assert!(row(&app).0.ends_with(" ✕ failed"));
+
+        // The list of the environment is newer.
+        build.state = DeploymentState::Ready;
+        sent(
+            &mut app,
+            of(Environment::Production, vec![build, current()]),
+        );
+        assert_eq!(
+            open_rows(&app),
+            [
+                section("Production", &["p0", "ex1"]),
+                section("Preview", &["v1"]),
+            ]
+        );
+        assert!(row(&app).0.ends_with(" ✓ 2h"));
+    }
+
+    #[test]
+    fn deployments_without_an_id_all_show() {
+        let no_id = |id: &str, minutes| {
+            let mut d = ready(id, id, Environment::Preview, minutes);
+            d.id = String::new();
+            d
+        };
+        let app = with_production(vec![no_id("a", 1), no_id("b", 2)], Vec::new());
+        assert_eq!(open_rows(&app)[0].2, 2);
+    }
+
+    #[test]
+    fn production_shows_when_the_main_list_has_no_production_deployment() {
+        let preview = || ready("v1", "feat/x", Environment::Preview, 5);
+        let mut app = with_production(vec![preview()], vec![current()]);
+        assert!(row(&app).0.ends_with(" ✓ 2h"));
+        select_row(&mut app);
+        let lines = panel(&app);
+        assert_eq!(lines[0], "▸ Production · 1");
+        assert!(lines[1].starts_with("  ✓ Change ex1"), "{lines:?}");
+        assert!(lines[2].starts_with("▾ Preview · 1"), "{lines:?}");
+        // The focus and the keys use the same rows.
+        focus(&mut app, "j");
+        assert_eq!(app.highlighted_deployment(), Some(&current()));
+
+        let failed = deployment(
+            "p0",
+            "main",
+            DeploymentState::Error,
+            Environment::Production,
+            60,
+        );
+        let app = with_production(vec![preview()], vec![current(), failed]);
+        assert!(row(&app).0.ends_with(" ✕ failed"));
+    }
+
+    #[test]
+    fn a_build_of_the_list_of_an_environment_counts_and_gives_the_10_second_cycle() {
+        let mut build = building();
+        build.id = "dpl_p0".to_owned();
+        build.environment = Environment::Production;
+        // One build in both lists, and one build in each list alone.
+        let mut only_production = build.clone();
+        only_production.id = "dpl_p1".to_owned();
+        let app = with_production(
+            vec![build.clone(), building()],
+            vec![build.clone(), only_production],
+        );
+        assert!(row(&app).0.ends_with(" ◌ 3 building"));
+
+        let mut app = with_production(vec![current()], vec![current(), build]);
+        assert!(row(&app).0.ends_with(" ◌ 1 building"));
+        assert_eq!(sent(&mut app, tick(9)), []);
+        assert_eq!(sent(&mut app, tick(10)), [Cmd::LoadDeployments]);
+        // Without the build, the cycle has 60 seconds.
+        let mut app = with_production(vec![current()], vec![current()]);
+        assert_eq!(sent(&mut app, tick(59)), []);
+        assert_eq!(sent(&mut app, tick(60)), [Cmd::LoadDeployments]);
+    }
+
+    #[test]
+    fn an_error_of_the_list_of_an_environment_keeps_the_list_and_shows_one_time() {
+        let preview = || vec![ready("v1", "feat/x", Environment::Preview, 5)];
+        let message = "Cannot list the deployments: `vercel list` failed: no network";
+        let error = |environment| environment_error(environment, "no network");
+        let mut app = with_production(preview(), vec![current()]);
+        select_row(&mut app);
+        press(&mut app, 'R');
+        sent(&mut app, main_list(preview()));
+        sent(&mut app, names(&["dev"]));
+        app.flash = None;
+        assert_eq!(
+            sent(&mut app, error(Environment::Production)),
+            [load_of(dev())]
+        );
+        assert_eq!(flash_text(&app), message);
+        assert_eq!(app.flash.as_ref().unwrap().level, Level::Error);
+        let title = |app: &App| draw(app).lines().next().unwrap().to_owned();
+        assert!(title(&app).contains(" Deployments · webapp · stale ─"));
+        let lines = panel(&app);
+        assert_eq!(lines[..2], [message, "▸ Production · 1"]);
+        assert!(row(&app).0.ends_with(" ✓ 2h"));
+
+        // The same error of another list gives no second text.
+        app.flash = None;
+        sent(&mut app, error(dev()));
+        assert!(app.flash.is_none());
+        assert_eq!(panel(&app).join("\n").matches(message).count(), 1);
+
+        // A result of the main list does not clear the error.
+        assert_eq!(sent(&mut app, tick(10)), [Cmd::LoadDeployments]);
+        assert_eq!(sent(&mut app, main_list(preview())), []);
+        assert!(title(&app).contains("· stale ─"));
+        press(&mut app, 'R');
+        sent(&mut app, main_list(preview()));
+        sent(&mut app, names(&["dev"]));
+        sent(&mut app, of(Environment::Production, vec![current()]));
+        assert!(title(&app).contains("· stale ─"));
+        sent(&mut app, of(dev(), Vec::new()));
+        assert!(!title(&app).contains("stale"));
+        assert_eq!(panel(&app)[0], "▸ Production · 1");
+    }
+
+    #[test]
+    fn no_other_call_starts_while_the_main_list_is_not_available() {
+        let not_available = || Msg::Deployments(Err(VercelError::NotInstalled.into()));
+        // At the start.
+        let mut app = started();
+        assert_eq!(sent(&mut app, not_available()), []);
+        assert_eq!(sent(&mut app, tick(600)), []);
+
+        // After the lists: they go away.
+        let mut app = with_production(vec![current()], vec![current(), building()]);
+        assert_eq!(sent(&mut app, tick(300)), [Cmd::LoadDeployments]);
+        assert_eq!(sent(&mut app, not_available()), []);
+        assert!(row(&app).0.ends_with(" not available"));
+        assert_eq!(sent(&mut app, tick(900)), []);
+        assert_eq!(calls(&press(&mut app, 'R')), [Cmd::LoadDeployments]);
+        assert!(row(&app).0.ends_with(" loading…"));
+        assert_eq!(
+            sent(&mut app, main_list(vec![current()])),
+            [Cmd::LoadCustomEnvironments]
+        );
+        assert_eq!(
+            sent(&mut app, names(&[])),
+            [load_of(Environment::Production)]
+        );
     }
 
     #[test]
