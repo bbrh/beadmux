@@ -30,7 +30,9 @@ use super::reconcile::{
     BD_CLOCK, BeadReport, CoordinatorFinding, Finding, InterruptedWorker, SeenSession,
     check_recoverable, start_commit, unrecorded,
 };
-use super::run::{Attempt, AttemptKind, AttemptPhase, BeadEntry, BeadState, RunRecord, StepLock};
+use super::run::{
+    Attempt, AttemptKind, AttemptPhase, BeadEntry, BeadState, RunRecord, SessionIdentity, StepLock,
+};
 use super::select::{HoldReason, overlap};
 use super::start_point::StartPoint;
 use super::{DelegateError, Result};
@@ -424,9 +426,34 @@ impl<H: WorkerHost> Steps<'_, H> {
             return Err(refuse(seen.to_string()));
         };
         let detail = self.beads.show(&BeadId::new(bead)).await?;
+        let worker = self.adoptable(run, entry, attempt, session, &detail).await;
+        let worker = worker.map_err(|reason| {
+            refuse(format!(
+                "{reason}. To end the step without this worker, stop the session with `bdm stop \
+                 {}`, then settle the bead",
+                session.name
+            ))
+        })?;
+        self.record_worker(id, bead, &worker, self.host.now())
+            .await?;
+        Ok(worker)
+    }
+
+    /// Does the checks of [`Steps::adopt`] for the session `session` of the
+    /// interrupted launch `attempt`. `Err` gives the reason why it cannot be
+    /// the worker. The checks change nothing.
+    async fn adoptable(
+        &self,
+        run: &RunRecord,
+        entry: &BeadEntry,
+        attempt: &Attempt,
+        session: &SessionIdentity,
+        detail: &BeadDetail,
+    ) -> std::result::Result<Launched, String> {
+        let bead = detail.id.as_str();
         // The worker possibly closed the bead after the crash.
         if detail.status != BeadStatus::Closed {
-            check_claim(run, &detail).map_err(refuse)?;
+            check_claim(run, detail)?;
         }
         let is_restart = entry.session.is_some();
         let point = match &attempt.base_commit {
@@ -441,18 +468,16 @@ impl<H: WorkerHost> Steps<'_, H> {
             session,
             start_point: (!is_restart).then_some(&point),
         };
-        let mut worker = self.host.check_adoption(request).await.map_err(refuse)?;
+        let mut worker = self.host.check_adoption(request).await?;
         if is_restart {
             if worker.worktree != attempt.worktree || worker.branch != attempt.branch {
-                return Err(refuse(format!(
+                return Err(format!(
                     "the session {} is not in the worktree and on the branch of the bead",
                     session.name
-                )));
+                ));
             }
             worker.base_commit = attempt.base_commit.clone();
         }
-        self.record_worker(id, bead, &worker, self.host.now())
-            .await?;
         Ok(worker)
     }
 
@@ -470,6 +495,8 @@ impl<H: WorkerHost> Steps<'_, H> {
     /// - An escalated bead stays escalated with its note and its claim.
     ///
     /// A session that is possibly the worker gives [`DelegateError::Refused`].
+    /// A certain worker counts as no worker only when it does not live and
+    /// the checks of [`Steps::adopt`] refuse it.
     pub async fn settle(&self, id: &str, bead: &str, seen: &Finding) -> Result<Settled> {
         const STEP: &str = "settle";
         let checked = self
@@ -478,6 +505,8 @@ impl<H: WorkerHost> Steps<'_, H> {
         let Checked { run, entry, .. } = &checked;
         let refuse = |reason: String| refused(bead, STEP, reason);
         let bead_id = BeadId::new(bead);
+        // The stopped session of a restart, which has the worktree now.
+        let mut stopped = None;
         let outcome = match seen {
             Finding::Interrupted {
                 worker: InterruptedWorker::Uncertain(_),
@@ -493,9 +522,29 @@ impl<H: WorkerHost> Steps<'_, H> {
                 note: None,
             },
             Finding::Interrupted {
-                worker: InterruptedWorker::Certain(_),
-                ..
-            } => return Err(refuse(format!("{seen}. Adopt the worker"))),
+                phase,
+                worker: InterruptedWorker::Certain(session),
+            } => {
+                let worker = checked.report.worker.as_ref();
+                if worker.is_none_or(SeenSession::is_live) {
+                    return Err(refuse(format!(
+                        "{seen}. Adopt the worker, or stop its session first"
+                    )));
+                }
+                let detail = self.beads.show(&bead_id).await?;
+                if let Some(attempt) = entry.open_attempt()
+                    && let Ok(_) = self.adoptable(run, entry, attempt, session, &detail).await
+                {
+                    return Err(refuse(format!("{seen}. Adopt the worker")));
+                }
+                let tree = worker.and_then(|worker| worker.worktree.as_ref());
+                let has_tree = tree.is_some_and(|tree| {
+                    entry.worktree.as_ref() == Some(&tree.path)
+                        && entry.branch.as_ref() == Some(&tree.branch)
+                });
+                stopped = (entry.session.is_some() && has_tree).then(|| session.clone());
+                settle_start(run, entry, *phase, &detail)
+            }
             Finding::Interrupted { phase, .. } => {
                 let detail = self.beads.show(&bead_id).await?;
                 settle_start(run, entry, *phase, &detail)
@@ -549,6 +598,11 @@ impl<H: WorkerHost> Steps<'_, H> {
                     // A result counts only when it is newer than the prompt.
                     AttemptPhase::Prompted => attempt.phase = AttemptPhase::Prompted,
                     phase => attempt.enter(phase, at),
+                }
+                if let Some(session) = stopped {
+                    entry.session = Some(session.name.clone());
+                    entry.sessions.push(session.name.clone());
+                    attempt.session = Some(session);
                 }
             }
         })
@@ -675,6 +729,7 @@ mod tests {
     use crate::delegate::fixture::{
         BEAD, CLAIMANT, COORDINATOR, WORKER, World, claimed, git, session,
     };
+    use crate::delegate::reconcile::Action;
     use crate::delegate::route::Tasks;
     use crate::delegate::run::{AttemptCheck, CheckOutcome, RunMode, SessionIdentity};
     use crate::session::model::AgentStatus;
@@ -1245,6 +1300,72 @@ mod tests {
         assert_eq!(entry.sessions, [WORKER]);
         assert_eq!(entry.identity(), Some(worker.session));
         assert_eq!(entry.worktree.as_ref(), Some(&world.tree.path));
+        assert_eq!(world.finding().await, Finding::Working);
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_adopt_refuses_is_settled_after_its_stop() {
+        let world = World::new();
+        world.interrupt(AttemptPhase::Launching);
+        world.host.add(WORKER, BEAD, Some(world.tree.clone()));
+        *world.host.adoption.lock().unwrap() = Err("other commits".to_owned());
+        let (before, work) = (world.record(), world.work());
+        let error = world.adopt().await.unwrap_err().to_string();
+        assert!(error.contains("other commits"), "{error}");
+        // The session lives, so it can still change the work.
+        let error = world.settle().await.unwrap_err().to_string();
+        assert!(error.contains("stop its session"), "{error}");
+        assert_eq!(world.record(), before);
+
+        world.host.exit(WORKER);
+        let found = world.operator().reconcile(&world.id).await.unwrap();
+        let actions = &found.beads[0].actions;
+        assert!(actions.contains(&Action::Settle), "{actions:?}");
+        let settled = world.settle().await.unwrap();
+        assert_eq!((settled.state, settled.released), (BeadState::Failed, true));
+        assert_eq!(world.bead().await.status, BeadStatus::Open);
+        assert_eq!(world.bead().await.assignee, None);
+        assert_eq!(world.finding().await, Finding::LaunchFailed);
+        assert_eq!(world.work(), work);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_worker_that_adopt_accepts_is_not_settled() {
+        let world = World::new();
+        world.interrupt(AttemptPhase::Launching);
+        world.host.add(WORKER, BEAD, Some(world.tree.clone()));
+        world.host.exit(WORKER);
+        let before = (world.record(), world.bead().await);
+        let error = world.settle().await.unwrap_err().to_string();
+        assert!(error.contains("Adopt the worker"), "{error}");
+        assert_eq!((world.record(), world.bead().await), before);
+        world.adopt().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_restart_that_adopt_refuses_keeps_its_claim_after_a_settle() {
+        let world = World::new();
+        let seen = world.finding().await;
+        let steps = world.operator();
+        world.crash(steps.restart(&world.id, BEAD, &seen)).await;
+        *world.host.adoption.lock().unwrap() = Err("no worktree".to_owned());
+        assert!(world.adopt().await.is_err());
+        world.host.exit(WORKER);
+        let settled = world.settle().await.unwrap();
+        assert_eq!(
+            (settled.state, settled.released),
+            (BeadState::Failed, false)
+        );
+        assert_eq!(world.bead().await.assignee.as_deref(), Some(CLAIMANT));
+        // The stopped session has the name and the worktree of the worker, so
+        // the next restart goes on after it.
+        assert_eq!(
+            world.finding().await,
+            Finding::WorkerGone { has_work: true }
+        );
+        world.update(|run| run.limits.max_attempts = 3);
+        *world.host.adoption.lock().unwrap() = Ok(());
+        world.restart().await.unwrap();
         assert_eq!(world.finding().await, Finding::Working);
     }
 

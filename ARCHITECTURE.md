@@ -5595,7 +5595,7 @@ each action give `DelegateError::DeliverRecovery` for it before a change. Only
 | `replace_coordinator` | The coordinator is `gone`, `exited`, `not_started` or `reused_name`, or its start is `interrupted` without a possible session. | Starts a new coordinator, and the old identity goes to `replaced`. The state of the run stays. |
 | `restart` | The run is active. The worker does not live, and the finding is `worker_gone`, `incomplete`, `stale_result`, `check_failed` or `manual_edit`. The claimant has the bead in progress. An attempt, a slot and the areas are free. The coordinator has a session record, because it is the owner of the worker. | Starts a worker in the worktree and on the branch of the old one, and counts one attempt. |
 | `adopt` | `interrupted` in the phase `launching` with a certain worker. | Records the session as the worker, after the checks of a launch. |
-| `settle` | `interrupted` without a possible worker or with the certain worker of a prompt, `abandoned_claim`, or `claimed_by_other` with an open attempt. | Gives a clear state. Starts and sends nothing. |
+| `settle` | `interrupted` without a possible worker, with the certain worker of a prompt, or with a certain worker that does not live and that the checks of `adopt` refuse, `abandoned_claim`, or `claimed_by_other` with an open attempt. | Gives a clear state. Starts and sends nothing. |
 
 - Two replacements at the same time give one coordinator: the second one waits
   for the lock and then sees another finding.
@@ -5614,7 +5614,11 @@ each action give `DelegateError::DeliverRecovery` for it before a change. Only
   claim, the worktree and the branch stay.
 - `check_adopted_start` compares the start commit in the session record with
   the start point, because the worker possibly made commits after the start.
-  When a check of `adopt` fails, nothing changes and no session stops.
+  When a check of `adopt` fails, nothing changes and no session stops. The
+  operator stops the session, and `settle` then does the same checks again
+  (`Steps::adoptable`). When they still fail, the step ends as a start without a
+  worker. When they pass, `settle` refuses. The stopped session of a restart
+  goes into the entry, as after a failed restart, so `restart` is possible again.
 - `settle` releases a claim only when the record has the phase `claimed`,
   `launching` or `failed`, no worker exists, and the bead has no change in `bd`
   after that phase. The bead is then `failed`. The claimant is also the actor of
