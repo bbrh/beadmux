@@ -764,7 +764,7 @@ async fn a_new_driver_takes_the_result_and_starts_no_second_session() {
             sitting.result = Some(Ok(text));
         });
         let step = ACTIONS.iter().find(|own| own.id == action).unwrap();
-        assert_eq!(step.adapter(), Some(Adapter::Verifier));
+        assert_eq!(step.adapter(), Adapter::Verifier);
         let observed = port.adapters().observe(&voyage, step).await;
         assert!(matches!(
             observed.result.unwrap().outcome,

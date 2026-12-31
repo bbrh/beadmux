@@ -3051,15 +3051,7 @@ fn course_reads_and_rejected_starts_do_not_launch_or_write() {
     );
     for args in [
         vec!["status", "voyage-123456789abc"],
-        vec![
-            "start",
-            "--bead",
-            "t-1",
-            "--navpoint",
-            "check-ci",
-            "--input",
-            "pushed-commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        ],
+        vec!["start", "--bead", "t-1", "--navpoint", "check-ci"],
         vec![
             "start",
             "--simulate",
@@ -3523,19 +3515,6 @@ fn a_real_course_start_waits_for_a_slot_before_the_claim() {
     let agent = fx.command(&args).env("BDM_SESSION", "bdm-unknown").output();
     refused(agent.unwrap(), "only the operator");
     refused(fx.bdm(&[&["--no-sandbox"], &args[..]].concat()), "sandbox");
-    refused(
-        fx.bdm(&[
-            "course",
-            "start",
-            "--navpoint",
-            "check-ci",
-            "--bead",
-            "t-1",
-            "--input",
-            &format!("pushed-commit={}", "a".repeat(40)),
-        ]),
-        "is not available",
-    );
     // A check of a commit runs code of an agent, so it needs the sandbox.
     for action in ["verify-completeness", "run-tests"] {
         let commit = format!("commit={}", "a".repeat(40));
@@ -3543,26 +3522,30 @@ fn a_real_course_start_waits_for_a_slot_before_the_claim() {
         let start = [&["--no-sandbox"], &start[..], &["--input", &commit]].concat();
         refused(fx.bdm(&start), "only in the sandbox");
     }
-    // A step that is not available stops the whole course.
     let mut known = Course::new("Read then implement", [Fact::Bead]);
     for (at, action) in ["read-bead", "implement"].iter().enumerate() {
         known.insert(at, NavpointDef::plain(action), FailureRules::default());
     }
-    let mut course = Course {
-        name: "Read and implement".to_owned(),
-        starts_with: [Fact::Bead, Fact::PushedCommit].into(),
-        ..known.clone()
-    };
-    course.insert(1, NavpointDef::plain("check-ci"), FailureRules::default());
-    for course in [&course, &known] {
-        store
-            .save_course(&StepCaller::Operator, course, None)
-            .unwrap();
+    store
+        .save_course(&StepCaller::Operator, &known, None)
+        .unwrap();
+    // The preview shows the two orders of the CI and the pull request.
+    let orders = [
+        (
+            "Branch CI before PR",
+            "push the branch → wait for the CI of the branch → open the PR",
+        ),
+        (
+            "Draft PR before CI",
+            "push the branch → open the draft PR → wait for the CI of the PR → mark the same PR \
+             ready",
+        ),
+    ];
+    for (name, order) in orders {
+        let preview = ["course", "preview", "--course", name, "--bead", "t-1"];
+        let preview = fx.bdm_ok(&[&preview[..], &["--target", "main"]].concat());
+        assert!(preview.contains(order), "{preview}");
     }
-    let pushed = format!("pushed-commit={}", "a".repeat(40));
-    let start = ["course", "start", "--course", &course.name, "--bead", "t-1"];
-    let start = [&start[..], &["--input", &pushed]].concat();
-    refused(fx.bdm(&start), "is not available");
     let preview = fx.bdm(&[
         "course",
         "preview",
@@ -3584,7 +3567,7 @@ fn a_real_course_start_waits_for_a_slot_before_the_claim() {
         "--bead",
         "t-1",
     ]);
-    assert!(!preview.contains("Simulation only"));
+    assert!(!preview.contains("CI order"));
     let started = fx.bdm_ok(&[&args[..], &["--json"]].concat());
     let started: serde_json::Value = serde_json::from_str(&started).unwrap();
     let id = started["start"]["id"].as_str().unwrap();
@@ -3601,6 +3584,87 @@ fn a_real_course_start_waits_for_a_slot_before_the_claim() {
 }
 
 /// `bdm-bridge` reads this output each 15 seconds.
+/// The fake `gh` of [`a_real_ci_check_needs_no_slot_and_no_permission`]. It
+/// accepts only reads.
+const CI_GH: &str = r#"#!/bin/sh
+echo "$*" >> "$(dirname "$0")/gh-calls.log"
+case "$*" in
+  "pr list"*) echo "[]" ;;
+  "api graphql"*) cat "$(dirname "$0")/checks.json" ;;
+  *) exit 1 ;;
+esac
+"#;
+
+#[test]
+fn a_real_ci_check_needs_no_slot_and_no_permission() {
+    use beadmux_core::course::runner::State;
+    let fx = course_fixture();
+    git(&fx.project, &["init", "-q", "-b", "main"]);
+    let commit = ["commit", "-q", "--allow-empty", "-m", "start"];
+    git(&fx.project, &commit);
+    git(&fx.project, &["branch", "bead/t-1"]);
+    let url = "git@github.test:acme/app.git";
+    git(&fx.project, &["remote", "add", "origin", url]);
+    let head = git(&fx.project, &["rev-parse", "bead/t-1"]);
+    let head = head.trim();
+    // The fake `ssh` serves the project itself as the remote.
+    let ssh = fx.base.join("bin/ssh");
+    let serve = format!(
+        "#!/bin/sh\nexec git upload-pack '{}'\n",
+        fx.project.display()
+    );
+    write_script(&ssh, &serve);
+    git(
+        &fx.project,
+        &["config", "core.sshCommand", ssh.to_str().unwrap()],
+    );
+    git(&fx.project, &["config", "ssh.variant", "ssh"]);
+    write_script(&fx.base.join("bin/gh"), CI_GH);
+    let answer = serde_json::json!({"data": {"repository": {"object": {
+        "oid": head, "checkSuites": {"totalCount": 0, "nodes": []},
+        "statusCheckRollup": {"contexts": {"totalCount": 1, "nodes": [{
+            "__typename": "StatusContext", "context": "build", "state": "FAILURE",
+            "targetUrl": "https://ci.test/7", "description": "2 tests failed",
+        }]}},
+    }}}});
+    std::fs::write(fx.base.join("bin/checks.json"), answer.to_string()).unwrap();
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let store =
+        beadmux_core::course::CourseStore::for_workspace(&paths, &fx.project.join(".beads"));
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(fx.base.join("config/config.toml"))
+        .unwrap();
+    writeln!(config, "\n[queue]\nmax_agents = 1\nneed_mib = 0").unwrap();
+    std::fs::create_dir_all(paths.slots_dir()).unwrap();
+    let slot = std::fs::File::create(paths.slots_dir().join("another-project-0")).unwrap();
+    slot.lock().unwrap();
+
+    let pushed = format!("pushed-commit={head}");
+    let start = ["course", "start", "--navpoint", "check-ci", "--bead", "t-1"];
+    let started = fx.bdm_ok(&[&start[..], &["--input", &pushed, "--json"]].concat());
+    let started: serde_json::Value = serde_json::from_str(&started).unwrap();
+    let id = started["start"]["id"].as_str().unwrap();
+    let failed = wait_for_course(&store, id, State::Failed);
+    let reason = failed.reason.unwrap();
+    assert!(reason.contains("build: failure"), "{reason}");
+    let status = fx.bdm_ok(&["course", "status", id]);
+    for text in ["2 tests failed", "https://ci.test/7", head] {
+        assert!(status.contains(text), "{text}: {status}");
+    }
+    let status = fx.bdm_ok(&["course", "status", id, "--json"]);
+    let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(status["ci"][0]["found"]["checks"][0]["state"], "failed");
+    assert!(status["permission"].is_null());
+    let calls = std::fs::read_to_string(fx.base.join("bin/gh-calls.log")).unwrap();
+    assert!(
+        calls
+            .lines()
+            .all(|c| c.starts_with("pr list") || c.starts_with("api graphql"))
+    );
+    assert!(!fx.base.join("bd-updates.log").exists());
+}
+
 #[test]
 fn the_summary_of_the_voyages_needs_no_tmux_and_writes_nothing() {
     let fx = course_fixture();

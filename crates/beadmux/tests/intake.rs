@@ -298,7 +298,7 @@ fn one_linear_issue_becomes_one_clear_bead() {
 }
 
 #[test]
-fn a_bead_that_bd_cannot_read_stops_before_an_agent_and_a_ci_check_cannot_start() {
+fn a_bead_that_bd_cannot_read_stops_before_an_agent_and_before_a_ci_check() {
     if !enabled() {
         return;
     }
@@ -310,10 +310,10 @@ fn a_bead_that_bd_cannot_read_stops_before_an_agent_and_a_ci_check_cannot_start(
 
     let commit = format!("pushed-commit={}", "a".repeat(40));
     let step = ["--navpoint", "check-ci", "--input", &commit];
-    let refused = project.start(&[&["--bead", "none-2"], &step[..]].concat());
-    assert!(!refused.status.success());
-    let text = String::from_utf8_lossy(&refused.stdout);
-    assert!(text.contains("check-ci is not available"));
+    let stopped = project.play(&[&["--bead", "none-2"], &step[..]].concat());
+    assert_eq!(stopped.state, State::Interrupted);
+    assert!(reason(&stopped).contains("none-2"));
+    assert!(stopped.attempts.is_empty());
 }
 
 #[test]

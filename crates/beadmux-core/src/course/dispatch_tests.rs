@@ -8,10 +8,10 @@ use uuid::Uuid;
 
 use super::*;
 use crate::course::catalog::ACTIONS;
+use crate::course::ci::Watcher;
 use crate::course::dispatch::Adapters;
 use crate::course::intake::{Intake, IssueSource, Reader, ReaderStatus, Readers, Secrets};
 use crate::course::publish::{HostRules, Publisher, Rules};
-use crate::course::runner::Found;
 use crate::course::verify::Verifier;
 use crate::decisions::Backend;
 use crate::delegate::deliver::publish::fake::Fake;
@@ -204,15 +204,23 @@ impl Port {
         Intake<Office, Office>,
         Worker<'_, Crew>,
         Verifier<'_, verify_tests::Panel>,
+        Watcher<'_, Fake>,
         impl Actions + Send,
     > {
         let (office, harbor) = (&self.office, &self.harbor);
         let beads = harbor.crew.beads.as_ref();
         let worker = Worker::new(harbor.store.clone(), beads, harbor.crew.clone());
+        let watcher = Watcher::new(
+            harbor.store.clone(),
+            harbor.crew.repo.clone(),
+            &self.programs,
+            Secrets::default(),
+        );
         Adapters {
             intake: Intake::new(office.clone(), office.clone(), Secrets::default()),
             worker: worker.without_waits(),
             verifier: self.verifier(),
+            watcher: watcher.without_waits(),
             publisher: self.publisher(),
         }
     }
@@ -387,64 +395,24 @@ async fn a_new_driver_finds_the_work_of_the_right_adapter() {
 }
 
 #[tokio::test]
-async fn an_action_without_an_adapter_stops_the_course_before_its_first_step() {
+async fn an_unknown_action_stops_the_voyage_before_its_first_step() {
     let mut port = Port::new(&[]).await;
-    let unknown = Course {
-        starts_with: [Fact::Bead, Fact::PushedCommit].into(),
-        ..course(Fact::Bead, &["read-bead", "check-ci", "implement"])
-    };
-    let refused = port.begin(&OPERATOR, &unknown).await;
-    assert!(matches!(refused, Err(CourseError::Unavailable(action)) if action == "check-ci"));
-    assert!(
-        port.begin(&OPERATOR, &examples::ci_before_pr())
-            .await
-            .is_err()
-    );
     let agent = StepCaller::Unknown("agent".into());
     let known = course(Fact::Bead, &["read-bead", "implement"]);
     assert!(port.begin(&agent, &known).await.is_err());
     assert_eq!(port.harbor.store.snapshots().unwrap().len(), 1);
     assert!(port.is_untouched().await);
 
-    // A record that another version wrote does not run either.
-    let checked = Machine::new().start_with(&unknown, inputs(&unknown));
-    let runner = Runner::for_tests(port.harbor.store.clone());
-    let begun = runner.begin(&OPERATOR, "Alice".into(), checked.unwrap());
-    port.harbor.id = begun.await.unwrap().start.id;
-    let mut progress = port.harbor.progress();
-    progress.simulation = false;
-    port.harbor.store.save(&progress).unwrap();
+    // Another version of bdm wrote the record.
+    port.begin(&OPERATOR, &known).await.unwrap();
+    let file = port.harbor.store.voyage_dir(&port.harbor.id).unwrap();
+    let file = file.join("start.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let changed = text.replace("\"action\": \"implement\"", "\"action\": \"merge\"");
+    assert_ne!(changed, text);
+    std::fs::write(&file, changed).unwrap();
     let refused = port.try_drive().await;
-    assert!(matches!(refused, Err(CourseError::Unavailable(_))));
-    assert!(port.is_untouched().await);
-
-    // The dispatcher itself also has no way for these actions.
-    let voyage = port.harbor.store.status(&port.harbor.id).unwrap();
-    let mut adapters = port.adapters();
-    let real: Vec<&str> = ACTIONS
-        .iter()
-        .filter(|action| action.is_available())
-        .map(|action| action.id)
-        .collect();
-    let expected = [
-        "import-linear",
-        "read-bead",
-        "implement",
-        "verify-completeness",
-        "run-tests",
-        "push-branch",
-        "open-pr",
-        "open-draft-pr",
-    ];
-    assert_eq!(real, expected);
-    for action in ACTIONS.iter().filter(|action| !action.is_available()) {
-        let launched = adapters.launch(&voyage, action, None).await;
-        assert!(matches!(launched.outcome, Outcome::Held(_)));
-        let polled = adapters.poll(&voyage, action).await;
-        assert!(matches!(polled.outcome, Outcome::Held(_)));
-        let observed = adapters.observe(&voyage, action).await;
-        assert!(matches!(observed.effect, Found::Unknown(_)));
-    }
+    assert!(matches!(refused, Err(CourseError::Unavailable(action)) if action == "merge"));
     assert!(port.is_untouched().await);
 }
 

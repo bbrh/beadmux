@@ -1,6 +1,7 @@
 //! A fake `gh`, and git with a local remote behind a fake `ssh` program. Nothing
 //! here uses the network.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -41,8 +42,101 @@ pub struct FakePull {
     pub draft: bool,
 }
 
+/// The event that starts the workflow of the fake GitHub.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Trigger {
+    /// A push of any branch.
+    #[default]
+    Push,
+    PullRequest,
+    Never,
+}
+
+/// The names and the states of the jobs at one look: `QUEUED`, `IN_PROGRESS`
+/// or a conclusion.
+pub type Look = Vec<(&'static str, &'static str)>;
+
+/// The workflow `CI`. Each commit that starts it takes the next script.
+#[derive(Default)]
+pub struct Workflow {
+    pub trigger: Trigger,
+    /// The looks for each commit. The last look stays. Without a script, the
+    /// two jobs pass.
+    pub scripts: VecDeque<Vec<Look>>,
+    /// The commits with a run, and their other looks.
+    pub runs: Vec<(String, VecDeque<Look>)>,
+    /// The commits of the looks, in their order.
+    pub looks: Vec<String>,
+    pub required: Vec<&'static str>,
+}
+
+impl Workflow {
+    fn look(&mut self, commit: &str) -> Look {
+        self.looks.push(commit.to_owned());
+        if !self.runs.iter().any(|(own, _)| own == commit) {
+            let passed = vec![vec![
+                ("ubuntu-latest", "SUCCESS"),
+                ("macos-latest", "SUCCESS"),
+            ]];
+            let script = self.scripts.pop_front().unwrap_or(passed);
+            self.runs.push((commit.to_owned(), script.into()));
+        }
+        let run = self.runs.iter_mut().find(|(own, _)| own == commit);
+        let looks = &mut run.unwrap().1;
+        match looks.len() {
+            0 | 1 => looks.front().cloned().unwrap_or_default(),
+            _ => looks.pop_front().unwrap(),
+        }
+    }
+}
+
+/// The answer of GitHub for the checks of `commit`. Without a job there is no
+/// workflow run.
+fn answer(commit: &str, look: &Look) -> serde_json::Value {
+    let is_open = |state: &str| matches!(state, "QUEUED" | "IN_PROGRESS");
+    let words = |state: &'static str| match is_open(state) {
+        true => (state, None),
+        false => ("COMPLETED", Some(state)),
+    };
+    let run = serde_json::json!({
+        "url": "https://github.test/acme/app/actions/runs/7", "event": "push",
+        "workflow": {"id": "W1", "name": "CI"},
+    });
+    let jobs = look.iter().enumerate().map(|(at, (name, state))| {
+        let (status, conclusion) = words(state);
+        serde_json::json!({
+            "__typename": "CheckRun", "databaseId": at + 1, "name": name, "status": status,
+            "conclusion": conclusion, "title": null,
+            "detailsUrl": format!("https://github.test/acme/app/actions/runs/7/job/{}", at + 1),
+            "checkSuite": {"id": "S1", "workflowRun": run},
+        })
+    });
+    let jobs: Vec<_> = jobs.collect();
+    let is_running = look.iter().any(|(_, state)| is_open(state));
+    let suites = match look.is_empty() {
+        true => Vec::new(),
+        false => vec![serde_json::json!({
+            "id": "S1", "createdAt": "2026-12-31T10:00:00Z", "workflowRun": run,
+            "status": if is_running { "IN_PROGRESS" } else { "COMPLETED" },
+            "conclusion": if is_running { None } else { Some("SUCCESS") },
+            "checkRuns": {"totalCount": jobs.len()},
+        })],
+    };
+    let rollup = (!jobs.is_empty())
+        .then(|| serde_json::json!({"contexts": {"totalCount": jobs.len(), "nodes": jobs}}));
+    serde_json::json!({"data": {"repository": {"object": {
+        "oid": commit, "statusCheckRollup": rollup,
+        "checkSuites": {"totalCount": suites.len(), "nodes": suites},
+    }}}})
+}
+
 #[derive(Default)]
 pub struct GitHub {
+    pub workflow: Workflow,
+    /// So many next calls find no network.
+    pub outage: usize,
+    /// Runs one time, at the next look at the checks.
+    pub at_checks: Option<Box<dyn FnOnce() + Send>>,
     pub pulls: Vec<FakePull>,
     pub calls: Vec<String>,
     /// The next call with this word fails and does nothing.
@@ -96,6 +190,14 @@ impl Fake {
                 stderr: String::new(),
             })
         };
+        if github.outage > 0 {
+            github.outage -= 1;
+            return Ok(Finished {
+                code: Some(1),
+                stderr: "error connecting to api.github.test".to_owned(),
+                ..Finished::default()
+            });
+        }
         if github.fail.is_some_and(|word| line.contains(word)) {
             github.fail = None;
             return Ok(Finished {
@@ -157,6 +259,66 @@ impl Fake {
                 let pull = pull.unwrap();
                 pull.title = new["title"].as_str().unwrap().to_owned();
                 pull.body = new["body"].as_str().unwrap().to_owned();
+                ok(String::new())
+            }
+            ("api", "graphql") => {
+                assert_eq!(value("--hostname="), "github.test");
+                assert_eq!((value("owner="), value("name=")), ("acme", "app"));
+                if let Some(run) = github.at_checks.take() {
+                    run();
+                }
+                let commit = value("oid=");
+                let is_head = |branch: &str| self.head(branch) == commit;
+                let has_run = match github.workflow.trigger {
+                    Trigger::Never => false,
+                    Trigger::Push => true,
+                    Trigger::PullRequest => {
+                        let known = github.workflow.runs.iter().any(|(own, _)| own == commit);
+                        let mut open = github.pulls.iter().filter(|pull| pull.state == "OPEN");
+                        known || open.any(|pull| is_head(&pull.head))
+                    }
+                };
+                let look = match has_run {
+                    true => github.workflow.look(commit),
+                    false => Look::new(),
+                };
+                ok(answer(commit, &look).to_string())
+            }
+            ("api", _) => {
+                assert_eq!(value("--hostname="), "github.test");
+                let path = value("repos/acme/app/");
+                let names = &github.workflow.required;
+                let answer = if path.starts_with("branches/") {
+                    // One part of the names is in the protection, the other in a ruleset.
+                    let contexts = &names[..names.len().min(1)];
+                    serde_json::json!({"protection": {
+                        "required_status_checks": {"contexts": contexts},
+                    }})
+                } else {
+                    assert!(path.starts_with("rules/branches/"), "{path}");
+                    let rest = names.iter().skip(1);
+                    let checks: Vec<_> = rest.map(|n| serde_json::json!({"context": n})).collect();
+                    serde_json::json!([
+                        {"type": "deletion"},
+                        {"type": "required_status_checks",
+                         "parameters": {"required_status_checks": checks}},
+                    ])
+                };
+                ok(answer.to_string())
+            }
+            ("run", "view") => {
+                assert_eq!(value("--repo="), "github.test/acme/app");
+                let job = value("--job=");
+                ok(format!(
+                    "job\tcargo test\t2026-12-31T10:00:00.1234567Z \u{1b}[31mtest rows_{job} ... \
+                     FAILED\u{1b}[0m\n"
+                ))
+            }
+            ("pr", "ready") => {
+                assert_eq!(value("--repo="), "github.test/acme/app");
+                let number: u64 = args[2].parse().unwrap();
+                let pull = github.pulls.iter_mut().find(|p| p.number == number);
+                pull.unwrap().draft = false;
                 ok(String::new())
             }
             _ => panic!("unexpected call: {line}"),

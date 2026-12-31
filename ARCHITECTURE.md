@@ -225,7 +225,7 @@ beadmux/
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons, the begin and the end of a start (8.30)
 │   │       ├── flock.rs        # the guard of an `flock` lock: its drop unlocks the file
 │   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
-│   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs), the driver (runner.rs), the commands of the operator (control.rs), the questions (question.rs), the way to the real adapters (dispatch.rs), the import and the read (intake.rs, 8.40), the worker (worker.rs, 8.41), the review and the tests of a commit (verify.rs, 8.43), the permission and the publishing (publish.rs, 8.44), the change of the remaining steps (plan.rs) and the status for the operator (status.rs, 8.42)
+│   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs), the driver (runner.rs), the commands of the operator (control.rs), the questions (question.rs), the way to the real adapters (dispatch.rs), the import and the read (intake.rs, 8.40), the worker (worker.rs, 8.41), the review and the tests of a commit (verify.rs, 8.43), the permission and the publishing (publish.rs, 8.44), the CI (ci.rs, 8.45), the change of the remaining steps (plan.rs) and the status for the operator (status.rs, 8.42)
 │   │       ├── routing.rs      # the named profiles: the names of a project, the check, the choices of a start (8.36); the recommendation for a task in routing/recommend.rs (8.37)
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
@@ -8431,7 +8431,7 @@ limit. A **fact** is a thing such as a bead, a commit or a test result.
 | `check-ci` | `bdm` | pushed commit | CI |
 | `open-pr` | `bdm`, publishes | bead, target, completeness, tests, pushed commit, CI | pull request |
 | `open-draft-pr` | `bdm`, publishes | as `open-pr`, without CI | draft pull request |
-| `mark-ready` | `bdm`, publishes | completeness, tests, pushed commit, CI, draft pull request | pull request |
+| `mark-ready` | `bdm`, publishes | as `open-pr`, and draft pull request | pull request |
 
 **The progress.** A success continues at the next navpoint in the list. The last success
 completes the course. A failure has one of two kinds:
@@ -8514,8 +8514,8 @@ operator starts one detached driver on the guest runtime's tmux server.
 The driver has no agent options and exits with its program. It needs no
 TUI or bridge process. A simulation has fake actions. In a real voyage,
 `Action::adapter` tells which module does the work of an action: `intake` (8.40),
-`worker` (8.41), `verify` (8.43) or `publish` (8.44). `check_available` refuses a course with another action before
-`bdm` writes something, at the start and in each new driver. `dispatch::Adapters`
+`worker` (8.41), `verify` (8.43), `publish` (8.44) or `ci` (8.45). `check_available` refuses a course with an action
+that this `bdm` does not know before `bdm` writes something, at the start and in each new driver. `dispatch::Adapters`
 gives each launch, poll and observation to the adapter of the action. The revision
 comes from the worker from the step `implement` on, because the worker closes the
 bead and moves the branch. Without a worker, it comes from the publisher or the
@@ -8579,7 +8579,7 @@ An adapter must compare these things before it gives `No`:
 | `run-tests` | The check process. | none |
 | `push-branch` | none | The commit of the remote branch. The launch itself compares it before each write (8.44). |
 | `check-ci` | none | none: it only reads. |
-| `open-pr`, `open-draft-pr`, `mark-ready` | none | The pull request of the branch and its state. The launch of the first two compares it (8.44). |
+| `open-pr`, `open-draft-pr`, `mark-ready` | none | The pull request of the branch and its state. The launch compares it (8.44). |
 
 **The revision.** `Actions::revision` gives the fingerprint of the bead
 (`decisions::scope_of`) and the commit of the branch. The runner compares it
@@ -8842,12 +8842,11 @@ the new head gets a new reviewer and new tests. An action alone has no correctio
 **Limits.** The reviewer is an agent and can be wrong. The results of the checks are a
 report of a sandboxed session, not a proof. The worktrees stay until `bdm remove`.
 
-### 8.44 Push branch and Open PR
+### 8.44 Push branch, Open PR and Mark PR ready
 
-`course/publish.rs` has the real adapter of `push-branch`, `open-pr` and
-`open-draft-pr`: `Publisher`. It uses the authorization, the remote checks and the
+`course/publish.rs` has the real adapter of `push-branch`, `open-pr`,
+`open-draft-pr` and `mark-ready`: `Publisher`. It uses the authorization, the remote checks and the
 `gh` calls of the deliver runs (8.21) and the git calls of the promotion (8.27).
-`mark-ready` and `check-ci` have no adapter yet.
 
 **The permission.** A voyage is local. `permit` makes a `Permission` for a checked
 start, and `Runner::begin_permitted` writes it one time to
@@ -8899,8 +8898,9 @@ that rejects a result also stops the publication. `Missing` holds. `Unreadable` 
   the target. The publisher compares it with the merge base of the commit and the head
   of the target on the remote. They must be equal. Otherwise the pull request would
   show a change that nobody examined.
-- `check-ci` has no adapter yet, so nothing can prove a CI result. `open-pr` needs one
-  and thus always holds.
+- The CI result comes from the record of 8.45. An action that needs it also reads the
+  checks again on GitHub after its intent and before its write, because a job can run a
+  second time. A pending check waits, and each other result than a pass holds.
 
 **The holds of the promotion.** `HostRules::rules` reads the settings, the bead and
 the sessions again at each local check. A failed read holds. These rules can only
@@ -8912,7 +8912,7 @@ stop an action, so a changed bead or setting never permits more:
 | Stage | The target must be a stage or the base of the bead now. When the bead has a stage, its route must also have the target. |
 | The agent works | Each session of the bead must be idle or have ended, except a review. |
 | Unknown commits, beads that refuse | With a worker of the voyage, only the first-parent commits after its start count. Each other commit holds, also one from a merge. Without a worker, the operator accepts one exact commit with its history at the start (`Permission::accepted`). |
-| Checks on GitHub | `open-pr` needs the CI evidence. A draft does not, and needs its own permission. |
+| Checks on GitHub | `open-pr` and `mark-ready` need the CI evidence. A draft does not, and needs its own permission. |
 | Bead, worktree, files, workflows, hooks, conflict | As in the list above. The operator cannot release them in a voyage. |
 | Target checked out | It does not apply: a voyage never changes a local branch. |
 
@@ -8923,6 +8923,13 @@ voyage only when its text is exactly one that an intent has, and its number and 
 those of the record, when the record has them. Only line ends and the space at the end
 can differ. `bdm` neither uses nor changes another pull request, also with the
 permission for updates. A push holds too, because it would change that pull request.
+
+**Mark PR ready.** The pull request must be the one of the draft fact, with a text for
+the commit of the voyage and with this commit as its head. `gh pr ready` changes only the
+draft state. Then `bdm` reads the pull request again: a head that moved gives no result.
+A pull request that is ready already is a pass. For `mark-ready` alone, the key and the
+intents come from the record of the voyage of this project that opened the pull request.
+No action merges.
 
 **The recovery.** An action looks at the remote before it writes, so a new try is
 safe. `observe` gives a stored result, else the runner launches the operation again.
@@ -8945,6 +8952,51 @@ the last look and the write of `bdm` can be lost. The bead gets the comment `PR:
 
 The ledger of the promotion gets no entry, so a later `bdm promote` of this work can
 hold for unknown commits.
+
+### 8.45 Check CI
+
+`course/ci.rs` has the adapter of `check-ci`: `Watcher`. It only reads, so it needs no
+permission and no slot.
+
+**The two orders.** `examples.rs` has one course for each: "Branch CI before PR" and
+"Draft PR before CI". `Course::ci_order` gives the order from the real steps, and the
+previews show it with the trigger that the workflows need. `bdm` does not guess it from the
+workflow files. The CI of this repository runs for a pull request and for a push of `main`,
+so it needs the draft first. A test compares this with `.github/workflows/ci.yml`.
+
+**One look.**
+
+1. The place: the branch on the remote must be at the pushed commit. The remote is the one
+   of the permission, else `origin`. The pull request of the voyage must be open, go to the
+   target and have the commit as its head. While GitHub shows an older head, the look
+   waits. Each other difference holds.
+2. The names that the target requires, from its protection and its rulesets.
+3. The checks of the commit by its id, never by the branch: check runs, commit statuses
+   and the workflow runs. A newer run of the same workflow for the same event replaces the
+   older one. More than 100 entries are unreadable.
+4. After a pass, the place again.
+
+**The judgment** (`Checks::judge`). The required checks decide. Without a required name, all
+checks decide, and two looks in a row must give the same pass.
+
+| The checks | Outcome |
+| --- | --- |
+| One runs or waits, or a workflow did not end | Wait. |
+| One has the conclusion `failure` | `defect`, with names, links and the ends of at most 3 logs, without the secrets. |
+| `cancelled`, `timed_out`, `action_required`, `stale`, `startup_failure`, an unknown word | Hold: the operator decides. |
+| None at all, a required one is absent, or all were skipped | Wait 3 minutes, then hold. The text tells that no workflow was triggered. |
+| All passed | Pass. |
+
+A look comes each 30 seconds, to the time limit of the action. After 5 looks in a row without
+an answer, the attempt is `trouble`, and the course repeats only this navpoint. A course can
+send a `defect` back to `implement`: the correction of the worker (8.41) quotes the text. For
+`check-ci` alone, a hold is a failure, because one action asks nothing.
+
+**The record.** `voyages/<id>/ci.json` has one `CiEntry` for each attempt: the operation, the
+bead, the commit, the repository, the target, the pull request, the checks of the last look and
+the outcome. The fact is `<voyage>/<operation>`. `ci::recorded` accepts it only when its last
+attempt passed, the checks still judge as a pass, and the bead and the commit are the same.
+`observe` gives a stored outcome. Without one, the runner launches the same operation again.
 
 ## 9. TUI
 
@@ -10728,7 +10780,7 @@ sends no `Cmd::Voyage`. Only the controls do, after a question or an input.
 | `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, the proposal record `deliver.json` and the summary `summary.md` of a deliver run, and the lock files `run.lock`, `step.lock` and `deliver.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
 | `<data>/projects/<hash>/queue.json` | The queue of the beads to start next (8.30). `queue.lock` is its lock file. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm queue`. |
 | `<data>/projects/<hash>/courses/library.json` | The saved courses, the recent definitions and the navpoint library (8.39). `library.lock` is its lock file. With the default settings, the sandbox does not let an agent write them (8.13). | `CourseStore` in `beadmux-core`. |
-| `<data>/projects/<hash>/voyages/<voyage id>/progress.json` | Operator, branch, limits, state, facts, operation, attempts and questions (8.39). `worker.json` next to it has the line of work of `implement` (8.41). `permission.json` has the permission to publish, and `publication.json` the intents, the pushed commit and the pull request (8.44). `driver.lock` protects the run. `control.json` has the hold of the operator, and `control.lock` is its lock file. | `course::runner` in `beadmux-core`. |
+| `<data>/projects/<hash>/voyages/<voyage id>/progress.json` | Operator, branch, limits, state, facts, operation, attempts and questions (8.39). `worker.json` next to it has the line of work of `implement` (8.41). `ci.json` has the checks of each `check-ci` (8.45). `permission.json` has the permission to publish, and `publication.json` the intents, the pushed commit and the pull request (8.44). `driver.lock` protects the run. `control.json` has the hold of the operator, and `control.lock` is its lock file. | `course::runner` in `beadmux-core`. |
 | `<data>/projects/<hash>/voyages/<voyage id>/start.json` | The start snapshot of one voyage (8.39). `bdm` writes it one time. | `CourseStore` in `beadmux-core`. |
 | `<data>/projects/<hash>/queue-starter.lock` | The lock of the TUI that starts the entries of the queue (8.30). | `bdm`. |
 | `<data>/slots/` | The agent slots of all projects (8.33): `count.lock`, and one lock file for each start at the same time. The files are empty. | `bdm`, and each command that starts an agent. |
@@ -11111,11 +11163,13 @@ escape applies to the system prompt of a project session.
 | Unit | The course model (8.39): the examples, a repeated navpoint with a custom reviewer, each problem of a definition and of a start, one action alone, an edit after a start, a copy from the history, two projects, writers at the same time, an old view, the callers and a newer version. | Temporary directories. No agent, no tmux and no `bd`. |
 | Unit | The controls of a voyage (8.39, `control_tests.rs`): a driver that stops before a launch, after an action and before the record, a live and an idle session, uncertain effects, a pause, a takeover, a dialog, an inbox question, a question without a bead, old answers and old results, a retry and the callers. | A world of actions that stays when a driver stops, and `MemoryBackend`. |
 | Unit | Import from Linear and Read bead (8.40, `intake_tests.rs`): a new and an existing issue, a duplicate start, an interrupted import, an ambiguous match, missing credentials, an unreadable bead, a question and its answer, the prompt, results that are not valid, a dialog, an idle reader and a new driver. | A fake Linear, fake beads and fake readers that stay when a driver stops. |
-| Unit | Implement (8.41, `worker_tests.rs`): a correction for the same worker, a racing claim, a failed start, an idle turn, a lost worker, a changed branch, a dirty worktree, an old branch and a new driver. `dispatch_tests.rs`: the import, the read and the worker in one voyage, and a course with an action that is not available. | A real git repository, `FakeBeadsClient`, fake readers and a fake worker. |
+| Unit | Implement (8.41, `worker_tests.rs`): a correction for the same worker, a racing claim, a failed start, an idle turn, a lost worker, a changed branch, a dirty worktree, an old branch and a new driver. `dispatch_tests.rs`: the import, the read and the worker in one voyage, and a record with an unknown action. | A real git repository, `FakeBeadsClient`, fake readers and a fake worker. |
 | Unit | Verify completeness and Run tests (8.43, `verify_tests.rs`): passing tests with a missing criterion, a failed and an unavailable check, a pass, the author as the reviewer, a change of the head, the base, the bead or the checks during and after the work, the correction loop with its budget, each action alone, a change of the steps, and a new driver. | A real git repository and diff, `FakeBeadsClient`, and fake examining sessions. |
 | Integration | Both actions alone (8.43, `crates/beadmux/tests/intake.rs`): passing tests with a missing criterion, a failed check, an old commit and a pass, without a change of the bead or the branch. | The binary with the real `bd` (`BDM_CONTRACT_TESTS=1`) and `bdm run-checks`, a fake `tmux` and a fake agent. |
 | Unit | Push branch and Open PR (8.44, `publish_tests.rs`): a local voyage, each scope, a changed target, missing and old evidence, a change during the checks, a moved head, the holds, a hook, a crash after the push and after the pull request, a target with another base, a remote with other work, a correction, the pull request of another person after a failed create, a changed or ambiguous pull request, an edit during the checks, each rule of the promotion and commits without a known bead. | A real git repository with a local bare remote behind a fake `ssh`, a fake `gh`, `MemoryBackend` and fake evidence. |
-| Unit | The evidence of a publication (8.43, 8.44, `evidence_tests.rs`): one voyage from the work to a draft, an action alone with the evidence of another voyage, the missing CI, each change after the evidence before the action and between its checks, a value without its evidence, and a change of the steps of a paused voyage. | The real `Verifier` and `Publisher` on a real git repository with a local bare remote. Fake sessions, a fake `ssh` and a fake `gh`. |
+| Unit | The evidence of a publication (8.43, 8.44, `evidence_tests.rs`): one voyage from the work to a draft, an action alone with the evidence of another voyage, the missing CI, a failed job with a correction of the same draft, the end of the budget, each change after the evidence before the action and between its checks, a value without its evidence, and a change of the steps of a paused voyage. | The real `Verifier` and `Publisher` on a real git repository with a local bare remote. Fake sessions, a fake `ssh` and a fake `gh`. |
+| Unit | Check CI and Mark PR ready (8.45, `ci_tests.rs` and `ci.rs`): a green branch before the pull request, a draft before the CI, delayed, pending, absent, canceled, skipped and required checks, an outage, a late result of an old commit, a push during the look, an interruption, a check alone, each change before the draft gets ready, and the workflow of this repository. | The fakes of `publish_tests.rs`, with scripts of looks for each commit. |
+| Integration | `check-ci` alone (8.45, `crates/beadmux/tests/cli.rs`): no slot, no permission and only reads. | The binary with a fake `gh`, `ssh`, `tmux` and `bd`. |
 | Contract | `bd linear pull` in `beadmux-beads`, and both actions with the binary (`beadmux/tests/intake.rs`). | The real `bd` in a temporary workspace, a fake Linear server, a fake agent and a fake `tmux`. |
 | Unit | The voyages (8.42, 9.18): a return, a pause, a question, a dialog, a finished pull request, a change of the steps with and without more scope, a stale change, and a read that changes no file. | The fake actions of the runner tests, and `update` with records of the test. |
 | Unit | The window Chart a course (9.17): a course from the empty one, a repeated check, a save, a changed copy, another issue, one action alone, a Linear key, a bead that goes away, a wrong order, a changed return, a cancel, a late answer, a long name and a small terminal. | `update` with a `CourseStore` in a temporary directory. No driver, no agent and no `bd`. |

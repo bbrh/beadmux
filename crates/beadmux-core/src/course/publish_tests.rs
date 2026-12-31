@@ -8,7 +8,9 @@ use beadmux_beads::{BeadId, BeadStatus};
 use tokio::sync::Notify;
 
 use super::*;
+use crate::course::ci::Watcher;
 use crate::course::dispatch::Adapters;
+use crate::course::intake::Secrets;
 use crate::course::publish::{
     Claim, Evidence, Files, Grant, HostRules, Permission, Proof, Proven, Publisher, Rules, permit,
 };
@@ -300,12 +302,24 @@ impl Quay {
         .without_waits()
     }
 
+    fn watcher(&self) -> Watcher<'_, Programs> {
+        let secrets = [("LINEAR_API_KEY".to_owned(), "rows_2 ... ".to_owned())];
+        let secrets = Secrets::new(secrets.into_iter());
+        Watcher::new(
+            self.store.clone(),
+            self.root.clone(),
+            &self.programs,
+            secrets,
+        )
+    }
+
     async fn drive(&self, id: &str) -> Progress {
         let runner = Runner::for_tests(self.store.clone());
         let mut adapters = Adapters {
             intake: Nobody,
             worker: Nobody,
             verifier: Nobody,
+            watcher: self.watcher().without_waits(),
             publisher: self.publisher(),
         };
         let driven = runner.drive(&OPERATOR, id, &mut adapters).await;
@@ -1179,3 +1193,6 @@ async fn an_action_that_the_permission_does_not_have_holds() {
     }
     assert!(quay.pulls().is_empty());
 }
+
+#[path = "ci_tests.rs"]
+mod ci_tests;

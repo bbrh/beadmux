@@ -87,7 +87,7 @@ impl Repository {
     }
 
     /// The value of `gh --repo`.
-    fn full(&self) -> String {
+    pub fn full(&self) -> String {
         format!("{}/{}/{}", self.host, self.owner, self.name)
     }
 }
@@ -260,8 +260,29 @@ pub(crate) async fn edit<R: Runner>(
     }
 }
 
+/// Marks the draft pull request `number` as ready.
+pub(crate) async fn mark_ready<R: Runner>(
+    runner: &R,
+    dir: &Path,
+    repository: &Repository,
+    number: u64,
+) -> Result<()> {
+    let repo = format!("--repo={}", repository.full());
+    let call = Call::new(
+        Program::Gh,
+        dir,
+        &["pr", "ready", &number.to_string(), &repo],
+    );
+    let finished = runner.run(&call).await?;
+    if finished.success {
+        Ok(())
+    } else {
+        Err(call.failed(&finished))
+    }
+}
+
 /// The web address `text` when it is one.
-fn web_address(text: &str) -> Option<String> {
+pub(crate) fn web_address(text: &str) -> Option<String> {
     let url = clean_line(text);
     let valid =
         url.starts_with("https://") && !url.contains(|c: char| c.is_whitespace() || c.is_control());

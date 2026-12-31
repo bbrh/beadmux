@@ -148,6 +148,8 @@ pub enum Adapter {
     Worker,
     /// [`super::verify`].
     Verifier,
+    /// [`super::ci`].
+    Watcher,
     /// [`super::publish`].
     Publisher,
 }
@@ -178,22 +180,18 @@ pub struct Action {
 }
 
 impl Action {
-    /// The adapter of the real action. `None`: it runs only in a simulation.
-    pub fn adapter(&self) -> Option<Adapter> {
+    /// The adapter of the real action.
+    pub fn adapter(&self) -> Adapter {
         match self.kind {
-            ActionKind::ImportLinear | ActionKind::ReadBead => Some(Adapter::Intake),
-            ActionKind::Implement => Some(Adapter::Worker),
-            ActionKind::VerifyCompleteness | ActionKind::RunTests => Some(Adapter::Verifier),
+            ActionKind::ImportLinear | ActionKind::ReadBead => Adapter::Intake,
+            ActionKind::Implement => Adapter::Worker,
+            ActionKind::VerifyCompleteness | ActionKind::RunTests => Adapter::Verifier,
+            ActionKind::CheckCi => Adapter::Watcher,
             ActionKind::PushBranch
             | ActionKind::OpenPullRequest
-            | ActionKind::OpenDraftPullRequest => Some(Adapter::Publisher),
-            _ => None,
+            | ActionKind::OpenDraftPullRequest
+            | ActionKind::MarkReady => Adapter::Publisher,
         }
-    }
-
-    /// True when `bdm` can run the action outside a simulation.
-    pub fn is_available(&self) -> bool {
-        self.adapter().is_some()
     }
 
     /// The facts after a success: the new ones, without the facts that are
@@ -303,7 +301,7 @@ pub static ACTIONS: &[Action] = &[
         executor: Executor::Bdm,
         effect: Effect::ReadsRemote,
         needs: &[Fact::PushedCommit],
-        uses: &[Fact::DraftPullRequest, Fact::PullRequest],
+        uses: &[Fact::Target, Fact::DraftPullRequest, Fact::PullRequest],
         gives: &[Fact::Ci],
         timeout_minutes: 120,
     },
@@ -352,6 +350,8 @@ pub static ACTIONS: &[Action] = &[
         executor: Executor::Bdm,
         effect: Effect::Publishes,
         needs: &[
+            Fact::Bead,
+            Fact::Target,
             Fact::Completeness,
             Fact::Tests,
             Fact::PushedCommit,

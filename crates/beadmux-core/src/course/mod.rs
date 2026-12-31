@@ -19,11 +19,13 @@
 //!   evidence for one commit.
 //! - [`publish`]: the permission of a voyage, and the adapter of the push and the
 //!   pull request.
+//! - [`ci`]: the adapter of Check CI, and the evidence of the CI.
 //! - [`dispatch`]: the way from an action to its real adapter.
 //! - [`store`]: the library and the snapshots of a project.
 
 pub mod catalog;
 pub mod check;
+pub mod ci;
 pub mod control;
 pub mod dispatch;
 pub mod examples;
@@ -41,7 +43,8 @@ pub mod worker;
 pub use catalog::{Action, ActionKind, Effect, Executor, Fact, Role};
 pub use check::{CheckedStart, Environment, FailureKind, Problem, StartInputs};
 pub use model::{
-    AgentChoice, Course, Exhausted, FailureRules, Navpoint, NavpointDef, Response, Route, Settings,
+    AgentChoice, CiOrder, Course, Exhausted, FailureRules, Navpoint, NavpointDef, Response, Route,
+    Settings,
 };
 pub use store::{CourseStore, Library, RecentCourse, StartSnapshot};
 
@@ -70,8 +73,8 @@ pub enum CourseError {
     /// The text is not the id of a voyage.
     #[error("invalid voyage id {0:?}")]
     InvalidVoyageId(String),
-    /// Only a simulation can run the action.
-    #[error("the action {0} is not available yet. Use --simulate for fake actions")]
+    /// For example, a newer `bdm` wrote the record.
+    #[error("this bdm does not know the action {0}")]
     Unavailable(String),
     /// A simulation has no permission to publish.
     #[error("a simulation cannot publish")]

@@ -473,6 +473,8 @@ fn one_action_runs_alone_after_its_prerequisites() {
     tui.keys("main");
     tui.enter();
     assert!(tui.words().contains("writes to a remote service"));
+    let order = "push the branch → wait for the CI of the branch → open the PR";
+    assert!(tui.words().contains(order));
     tui.press('r');
     assert!(tui.message().contains("cannot start such a course"));
     assert_eq!(tui.starts.len(), 1);

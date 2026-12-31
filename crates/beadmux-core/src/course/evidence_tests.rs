@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::course::publish::{Grant, Permission, permit};
-use crate::delegate::deliver::publish::fake::{FakePull, script};
+use crate::delegate::deliver::publish::fake::{FakePull, Trigger, script};
 use crate::promote::{PromoteConfig, StartValues};
 
 const URL: &str = "git@github.test:acme/app.git";
@@ -72,6 +72,7 @@ impl Port {
             remote: "origin".into(),
             any_path: true,
             draft: course.navpoints.iter().any(|n| n.id == "open-draft-pr"),
+            update: true,
             accept_commits: course.starts_with.contains(&Fact::Commit)
                 || course.starts_with.contains(&Fact::PushedCommit),
             ..Grant::default()
@@ -365,11 +366,11 @@ async fn an_action_alone_uses_the_evidence_of_a_local_voyage_and_needs_the_ci() 
     assert_eq!(pushed.state, State::Completed, "{:?}", pushed.reason);
     assert_eq!(port.remote_head(), port.harbor.head());
 
-    // Nothing can verify the CI result yet, so its value opens nothing.
+    // The value alone proves no CI result, so it opens nothing.
     let (open, mut inputs) = alone("open-pr", Fact::PushedCommit);
     inputs.insert(Fact::Ci, "run/1".into());
     port.begin_permitted(&open, inputs).await;
-    assert!(held(&port.drive().await).contains("cannot verify the CI"));
+    assert!(held(&port.drive().await).contains("not a reference"));
     assert!(port.pulls().is_empty());
 }
 
@@ -440,4 +441,81 @@ async fn a_plan_or_a_history_with_a_publication_gives_no_permission() {
     let resumed = port.resume().await;
     assert!(matches!(resumed, Err(CourseError::Permission(_))));
     assert!(port.harbor.launches().is_empty() && port.is_local());
+}
+
+/// The complete course of a project whose CI runs only for pull requests. The
+/// CI fails, the same worker corrects the work, and the same draft gets ready.
+#[tokio::test]
+async fn a_failed_job_goes_back_to_the_worker_and_the_same_draft_gets_ready() {
+    let mut port = quay(&[Turn::Finish("one.txt"), Turn::Finish("two.txt")]).await;
+    {
+        let workflow = &mut port.programs.github.lock().unwrap().workflow;
+        workflow.trigger = Trigger::PullRequest;
+        workflow.scripts = [
+            vec![vec![
+                ("ubuntu-latest", "FAILURE"),
+                ("macos-latest", "SUCCESS"),
+            ]],
+            vec![
+                vec![("ubuntu-latest", "QUEUED")],
+                vec![("ubuntu-latest", "SUCCESS"), ("macos-latest", "SUCCESS")],
+            ],
+        ]
+        .into();
+    }
+    port.begin_permitted(&examples::draft_pr_before_ci(), bead_and_target())
+        .await;
+    let done = port.drive().await;
+    assert_eq!(done.state, State::Completed, "{:?}", done.reason);
+    let local = ["implement", "verify-completeness", "run-tests"];
+    let remote = ["push-branch", "open-draft-pr", "check-ci"];
+    let round = [&local[..], &remote[..]].concat();
+    let expected = [&["read-bead"], &round[..], &round[..], &["mark-ready"]].concat();
+    assert_eq!(steps(&done), expected);
+
+    // The same worker got the evidence of the CI.
+    let texts = port.harbor.texts();
+    let correction = texts.last().unwrap();
+    for part in ["check-ci (attempt 1)", "ubuntu-latest", "rows_1 ... FAILED"] {
+        assert!(correction.contains(part), "{part}: {correction}");
+    }
+    // One branch, one pull request, and evidence for the last commit.
+    let pulls = port.pulls();
+    assert!(pulls.len() == 1 && !pulls[0].draft);
+    assert_eq!(port.remote_head(), port.harbor.head());
+    let entries = port.harbor.store.ci(&done.id).unwrap().entries;
+    let commits: Vec<&str> = entries.iter().map(|entry| entry.commit.as_str()).collect();
+    let pushed = done
+        .attempts
+        .iter()
+        .filter_map(|attempt| match &attempt.outcome {
+            Some(Outcome::Passed(values)) => values.get(&Fact::PushedCommit),
+            _ => None,
+        });
+    assert_eq!(commits, pushed.collect::<Vec<_>>());
+    assert_eq!(commits[1], port.harbor.head());
+}
+
+/// The CI fails each time, so the budget of the course ends the corrections.
+#[tokio::test]
+async fn an_empty_budget_of_corrections_asks() {
+    let turns = ["one.txt", "two.txt", "three.txt"].map(Turn::Finish);
+    let mut port = quay(&turns).await;
+    let failed = vec![vec![("ubuntu-latest", "FAILURE")]];
+    port.programs.github.lock().unwrap().workflow.scripts = vec![failed; 3].into();
+    let mut course = examples::ci_before_pr();
+    let ci = course.navpoints.iter_mut().find(|n| n.id == "check-ci");
+    ci.unwrap().on_failure.defect = Response::ReturnTo {
+        navpoint: "implement".into(),
+        times: Some(2),
+    };
+    port.begin_permitted(&course, bead_and_target()).await;
+    let stopped = port.drive().await;
+    assert_eq!(stopped.state, State::Decision, "{:?}", stopped.reason);
+    let question = stopped.question.as_ref().unwrap();
+    assert_eq!(question.cause, Cause::Exhausted);
+    assert!(question.text.contains("budget exhausted: the CI failed"));
+    let count = |id: &str| steps(&stopped).iter().filter(|step| **step == id).count();
+    assert_eq!((count("implement"), count("check-ci")), (3, 3));
+    assert!(port.pulls().is_empty());
 }

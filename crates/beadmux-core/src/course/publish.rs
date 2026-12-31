@@ -1,5 +1,5 @@
-//! The adapter of the navpoints Push branch, Open PR and Open draft PR
-//! (ARCHITECTURE 8.44).
+//! The adapter of the navpoints Push branch, Open PR, Open draft PR and Mark PR
+//! ready (ARCHITECTURE 8.44).
 //!
 //! A voyage is local. Only the operator permits it to publish, at its start
 //! ([`permit`]). The [`Permission`] is in its own file of the voyage, so a
@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::catalog::Effect;
+use super::ci::{self, Judgment};
 use super::question::Revision;
 use super::runner::{Actions, Found, Observed, Outcome, Report, Voyage};
 use super::verify::{Bench, Unverified, Verifier};
@@ -379,9 +380,6 @@ pub trait Evidence: Send + Sync {
 
 impl<B: Bench> Evidence for Verifier<'_, B> {
     async fn check(&self, claim: Claim<'_>) -> Proof {
-        if claim.facts.contains(&Fact::Ci) {
-            return Proof::Missing("this version of bdm cannot verify the CI result yet".into());
-        }
         let verified = match self.current(claim.voyage).await {
             Ok(verified) => verified,
             Err(Unverified::Rejected(why)) => return Proof::Missing(why),
@@ -396,11 +394,18 @@ impl<B: Bench> Evidence for Verifier<'_, B> {
         if !is_same {
             return Proof::Missing("it is for another bead, branch, commit or base".into());
         }
+        let mut summaries = vec![
+            (Fact::Completeness, verified.completeness.summary()),
+            (Fact::Tests, verified.tests.summary()),
+        ];
+        if claim.facts.contains(&Fact::Ci) {
+            match ci::recorded(self.store(), &claim).await {
+                Ok(summary) => summaries.push((Fact::Ci, summary)),
+                Err(why) => return Proof::Missing(why),
+            }
+        }
         Proof::Valid(Proven {
-            summaries: vec![
-                (Fact::Completeness, verified.completeness.summary()),
-                (Fact::Tests, verified.tests.summary()),
-            ],
+            summaries,
             base: verified.base,
         })
     }
@@ -408,14 +413,14 @@ impl<B: Bench> Evidence for Verifier<'_, B> {
 
 /// Why an action does not publish now.
 #[derive(Debug)]
-enum Stop {
+pub(super) enum Stop {
     Wait(String),
     /// Only the operator can continue.
     Hold(String),
     Trouble(String),
 }
 
-type Step<T> = std::result::Result<T, Stop>;
+pub(super) type Step<T> = std::result::Result<T, Stop>;
 
 impl From<Stop> for Outcome {
     fn from(stop: Stop) -> Self {
@@ -860,6 +865,23 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         }))
     }
 
+    /// Reads the CI of the commit again. A job can run a second time after the
+    /// recorded pass.
+    async fn check_ci(&self, ready: &Ready) -> Step<()> {
+        let commit = &ready.commit;
+        let target = Some(ready.permission.authority.target.as_str());
+        let found = ci::read(self.runner, &self.root, &ready.repository, commit, target);
+        let found = found.await?;
+        match found.judge() {
+            Judgment::Passed => Ok(()),
+            Judgment::Pending(why) => Err(Stop::Wait(format!("the CI of {commit}: {why}"))),
+            Judgment::Quiet(why) | Judgment::Unclear(why) => {
+                hold(format!("the CI of {commit} passed before, but now: {why}"))
+            }
+            Judgment::Defect => hold(format!("the CI of {commit} passed before, but failed now")),
+        }
+    }
+
     /// Writes the intent, then checks the local facts and the pull request `seen`
     /// one more time. After this, only the write to the remote follows.
     async fn intend(
@@ -880,6 +902,9 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         });
         self.save(voyage, record).await?;
         let checked = async {
+            if action.needs.contains(&Fact::Ci) {
+                self.check_ci(ready).await?;
+            }
             let fresh = self.ready(voyage, action).await?;
             if fresh.permission != ready.permission
                 || fresh.commit != ready.commit
@@ -1031,6 +1056,79 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         Ok(gives.collect())
     }
 
+    /// Marks the draft of the voyage as ready. The text of the pull request does
+    /// not change.
+    async fn mark_ready(
+        &self,
+        voyage: &Voyage,
+        action: &Action,
+        record: &mut Publication,
+    ) -> Step<StartInputs> {
+        let ready = self.ready(voyage, action).await?;
+        let commit = &ready.commit;
+        self.content(&ready).await?;
+        let known = voyage.progress.facts.get(&Fact::DraftPullRequest);
+        let known = known.map_or("", String::as_str);
+        if record.key.is_none() {
+            self.take_record(voyage, known, record).await?;
+        }
+        let find = async |record: &Publication| {
+            let Some(ours) = self.pull(&ready, record).await? else {
+                return hold(format!("GitHub does not have {known}"));
+            };
+            let url = &ours.pull.pull.url;
+            if url != known {
+                return hold(format!("the pull request is {url}, not {known}"));
+            }
+            if ours.described != *commit {
+                return hold(format!("the text of {url} is not for the commit {commit}"));
+            }
+            if ours.pull.head.as_ref() != Some(commit) {
+                return Err(Stop::Wait(format!(
+                    "the pull request {url} to show the commit {commit}"
+                )));
+            }
+            Ok(ours)
+        };
+        let ours = find(record).await?;
+        let pull = ours.pull.pull.clone();
+        if ours.pull.is_draft != Some(false) {
+            self.intend(voyage, action, &ready, Some(&ours), None, record)
+                .await?;
+            host::mark_ready(self.runner, &self.root, &ready.repository, pull.number).await?;
+            // The head can move until the write.
+            if find(record).await?.pull.is_draft != Some(false) {
+                return Err(Stop::Wait(format!("GitHub to show {} as ready", pull.url)));
+            }
+        }
+        record.pull_request = Some(pull.clone());
+        self.save(voyage, record).await?;
+        Ok([(Fact::PullRequest, pull.url)].into())
+    }
+
+    /// Mark PR ready alone: another voyage of the project opened the pull
+    /// request `url`, and its record proves the text.
+    async fn take_record(&self, voyage: &Voyage, url: &str, record: &mut Publication) -> Step<()> {
+        let url = url.to_owned();
+        let found = self.load(voyage, move |store, own| {
+            for id in store.voyage_ids()? {
+                let other = store.publication(&id)?.filter(|_| id != own);
+                let pull = other.as_ref().and_then(|other| other.pull_request.as_ref());
+                if pull.is_some_and(|pull| pull.url == url) {
+                    return Ok(other);
+                }
+            }
+            Ok(None)
+        });
+        if let Some(other) = found.await? {
+            *record = Publication {
+                last: None,
+                ..other
+            };
+        }
+        Ok(())
+    }
+
     /// The text of the pull request. The bead and the commits are untrusted.
     async fn describe(&self, ready: &Ready, commits: &[String], key: Uuid) -> Step<Summary> {
         let private = [self.root.clone()].into_iter().chain(home_dir());
@@ -1062,7 +1160,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         }
         let summaries = &ready.proven.summaries;
         if summaries.iter().all(|(fact, _)| *fact != Fact::Ci) {
-            body.push_str("- CI: no result yet\n");
+            body.push_str("- CI: no result yet when bdm wrote this text\n");
         }
         body.push_str(&format!("\nbdm voyage id: `{key}`\n"));
         Ok(Summary { title, body })
@@ -1097,7 +1195,11 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
             ActionKind::OpenPullRequest | ActionKind::OpenDraftPullRequest => {
                 self.open(voyage, action, &mut record).await
             }
-            _ => hold(format!("the action {} has no adapter", action.id)),
+            ActionKind::MarkReady => self.mark_ready(voyage, action, &mut record).await,
+            _ => hold(format!(
+                "the publisher does not have the action {}",
+                action.id
+            )),
         };
         let outcome = done.map_or_else(Outcome::from, Outcome::Passed);
         if !outcome.is_wait() {

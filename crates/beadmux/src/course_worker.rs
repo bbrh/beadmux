@@ -80,17 +80,15 @@ pub fn check_worker(config: &Config, agent: &AgentChoice) -> Result<(), String> 
 /// sessions that check a commit need the sandbox too.
 pub fn check_start(config: &Config, start: &CheckedStart) -> Result<(), String> {
     let navpoints = start.course().navpoints.iter();
-    let is_check = |navpoint: &Navpoint| {
-        navpoint.def.action().and_then(Action::adapter) == Some(Adapter::Verifier)
-    };
+    let is_check =
+        |navpoint: &Navpoint| navpoint.def.action().map(Action::adapter) == Some(Adapter::Verifier);
     if !config.agent.sandbox && navpoints.clone().any(is_check) {
         return Err(
             "a voyage checks a commit only in the sandbox. Set agent.sandbox = true".to_owned(),
         );
     }
-    let has_worker = |navpoint: &&Navpoint| {
-        navpoint.def.action().and_then(Action::adapter) == Some(Adapter::Worker)
-    };
+    let has_worker =
+        |navpoint: &&Navpoint| navpoint.def.action().map(Action::adapter) == Some(Adapter::Worker);
     navpoints.filter(has_worker).try_for_each(|navpoint| {
         let agent = navpoint.def.settings.agent.clone().unwrap_or_default();
         check_worker(config, &agent)
