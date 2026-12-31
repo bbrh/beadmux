@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 
-use beadmux_beads::{BeadDetail, BeadEdit, BeadId, BeadStatus, BeadsClient};
+use beadmux_beads::fake::dependency;
+use beadmux_beads::{BeadDetail, BeadEdit, BeadId, BeadStatus, BeadsClient, DepKind};
 use chrono::TimeDelta;
 
 use super::dispatch::{Checks, DispatchReport, RetryReport, WorkerHost, handoff, pause, resume};
@@ -1463,4 +1464,122 @@ async fn only_the_operator_releases_and_only_a_manual_bead() {
     let refused = test.steps(&coordinator).release(&id, BEAD, now).await;
     assert!(matches!(refused, Err(DelegateError::OperatorOnly { .. })));
     assert_eq!(test.entry().released, None);
+}
+
+// Two blockers of one bead. These tests show the behavior of today (bdd-65hk).
+
+impl Test {
+    /// The run with workers on `x-1` and `x-2`. The bead `x-3` depends on both.
+    async fn with_two_blockers() -> Test {
+        let test = Test::new(2, 2).await;
+        test.second_blocks_dependent().await;
+        assert_eq!(started(&test.dispatch().await), [BEAD, SECOND]);
+        test
+    }
+
+    /// `x-3` depends on `x-2`, and not only on `x-1`.
+    async fn second_blocks_dependent(&self) {
+        let mut beads = self.beads.list_all().await.unwrap();
+        let dependent = beads.iter_mut().find(|bead| bead.id.as_str() == DEPENDENT);
+        let on_second = dependency(DEPENDENT, SECOND, DepKind::Blocks);
+        let dependencies = &mut dependent.unwrap().dependencies;
+        dependencies.as_mut().unwrap().push(on_second);
+        self.beads.set_beads(beads);
+    }
+
+    /// The worker of `bead` makes the file `<bead>.txt`, and the check passes.
+    async fn verified(&mut self, bead: &str) {
+        self.complete(bead, &format!("{bead}.txt")).await;
+        self.pass(bead).await;
+    }
+
+    /// The operator merges the branch of `bead` into the base.
+    fn merge(&self, bead: &str) {
+        let branch = format!("bead/{bead}");
+        let args = ["merge", "-q", "--no-ff", "-m", "merge", &branch];
+        git(&self.host.repo, &args);
+    }
+
+    /// `x-3` starts at the verified commit of `open`, without the file of
+    /// `merged` that the base has. No later step finds this.
+    async fn starts_without(&mut self, merged: &str, open: &str) {
+        let (merged, own) = (format!("{merged}.txt"), format!("{open}.txt"));
+        assert!(self.host.repo.join(&merged).exists());
+        let report = self.dispatch().await;
+        assert_eq!(started(&report), [DEPENDENT]);
+        assert_eq!(self.head(DEPENDENT), self.head(open));
+        let tree = self.tree_of(DEPENDENT);
+        assert!(tree.join(own).exists());
+        assert!(!tree.join(&merged).exists());
+
+        self.verified(DEPENDENT).await;
+        assert!(!tree.join(&merged).exists());
+        assert_eq!(self.entry_of(DEPENDENT).note, None);
+    }
+}
+
+#[tokio::test]
+async fn a_merged_manual_and_a_verified_blocker_start_without_the_merge() {
+    let mut test = Test::with_two_blockers().await;
+    test.verified(SECOND).await;
+    test.commit(BEAD, "x-1.txt");
+    test.take_over(BEAD).await;
+    test.close(BEAD).await;
+    // Before the merge, the hold of the manual blocker is there.
+    assert_eq!(unmerged(&test.dispatch().await), not_merged(1));
+    test.merge(BEAD);
+    test.starts_without(BEAD, SECOND).await;
+}
+
+#[tokio::test]
+async fn a_merged_and_an_unmerged_verified_blocker_start_without_the_merge() {
+    for (merged, open) in [(BEAD, SECOND), (SECOND, BEAD)] {
+        let mut test = Test::with_two_blockers().await;
+        test.verified(BEAD).await;
+        test.verified(SECOND).await;
+        test.merge(merged);
+        test.starts_without(merged, open).await;
+    }
+}
+
+#[tokio::test]
+async fn a_verified_blocker_that_has_the_merge_gives_both_changes() {
+    let mut test = Test::with_worker(2).await;
+    test.verified(BEAD).await;
+    test.merge(BEAD);
+    test.second_blocks_dependent().await;
+    // The worker of x-2 starts after the merge.
+    assert_eq!(started(&test.dispatch().await), [SECOND]);
+    test.verified(SECOND).await;
+    assert_eq!(started(&test.dispatch().await), [DEPENDENT]);
+    assert_eq!(test.head(DEPENDENT), test.head(SECOND));
+    for file in ["x-1.txt", "x-2.txt"] {
+        assert!(test.tree_of(DEPENDENT).join(file).exists());
+    }
+}
+
+#[tokio::test]
+async fn two_unmerged_verified_blockers_escalate_and_a_later_merge_does_not_help() {
+    for squash in [false, true] {
+        let mut test = Test::with_two_blockers().await;
+        test.verified(BEAD).await;
+        test.verified(SECOND).await;
+        if squash {
+            // git does not see that the base has the change of x-1.
+            let repo = &test.host.repo;
+            git(repo, &["merge", "-q", "--squash", "bead/x-1"]);
+            git(repo, &["commit", "-q", "-m", "squash"]);
+        }
+        assert!(test.dispatch().await.started.is_empty());
+        let entry = test.entry_of(DEPENDENT);
+        assert_eq!(entry.state, BeadState::Escalated);
+        assert!(entry.note.unwrap().contains("are on separate branches"));
+
+        test.merge(BEAD);
+        test.merge(SECOND);
+        let report = test.dispatch().await;
+        assert!(report.started.is_empty());
+        let held = report.held.iter().find(|held| held.bead == DEPENDENT);
+        assert_eq!(held.unwrap().reason, HoldReason::Escalated);
+    }
 }
