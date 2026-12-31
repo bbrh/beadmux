@@ -279,6 +279,7 @@ beadmux/
 │               ├── queue.rs    # the Queue row and panel: the state, the changes and the text (8.30); the keys are in app/queue.rs, the drawing in view/queue.rs
 │               ├── history/    # the browser of the conversation history (8.23): mod.rs (state and keys), view.rs, jobs.rs. The hooks of App are in app/history.rs
 │               ├── deployments.rs # the Deployments row, the panel and its loads (9.16). The keys are in app/deployments.rs
+│               ├── course.rs   # the window Chart a course (9.17): the state and the keys, with the form of a navpoint in course/step.rs. The hooks of App are in app/course.rs, the drawing in view/course.rs, the requests in exec/course.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
 │               ├── hidden.rs   # the filter of the screen for hidden characters (9.2)
@@ -8481,6 +8482,12 @@ point, and nothing continues after the action.
 `Draft PR before CI`. `Course::from_linear` puts `import-linear` before the first navpoint. The
 names are reserved: the operator saves a copy with a different name.
 
+**The help for an editor.** `Course::changed_routes` compares the returns of two versions of a
+course. The meaning of a return is the set of navpoints that it repeats. `Course::for_bead` and
+`Course::for_linear` give the course for one issue. `Course::fit_inputs` makes `starts_with`
+agree with the navpoints. `Course::from_runs` makes a course from actions that ran alone: it
+copies the definitions, and no retry and no value.
+
 **The storage.** `CourseStore` has the library `courses/library.json` and one directory for each
 voyage, `voyages/<voyage id>/`, in the directory of the project (10.1). It uses the version
 check, the lock and the atomic write of the run record (8.21). Each change needs the operator
@@ -10294,6 +10301,37 @@ group `Deployments` after the group `Activity`.
 build logs and has no action on a deployment. The filter of the tree does
 not change the panel.
 
+### 9.17 The window Chart a course
+
+`V` opens the window (8.39). `tui/course.rs` has its state and its keys, and
+`tui/course/step.rs` has the form of a navpoint. `tui/app/course.rs` connects
+it to `App`, `tui/view/course.rs` draws it, and `tui/exec/course.rs` runs its
+requests. The window uses the catalog, the checks and the store of
+`beadmux-core`, and the start function of `bdm course`. It has no recovery
+logic: the runner selects each next navpoint.
+
+**The issue.** The window keeps the issue of its open, and not the selection
+of the tree. `Window::sync` reads the bead again after each message. When the
+bead changes, closes or goes away, or when an agent starts on it, an open
+start question closes.
+
+**The start.** The question holds a `CheckedStart` and draws its text from
+this value. `y` sends the same value to the executor. No other key starts
+work. The runner checks the issue again under its lock.
+
+**The edit.** The editor has a copy of the definition. A save sends the
+entry that the operator saw, so an old view cannot replace a newer entry. An
+error keeps the edit. An answer for another window or another course does not
+change the open editor. When a move or a remove changes the meaning of a
+return, the window asks first.
+
+**One action.** The editor of one action has no recovery fields and cannot
+add a navpoint. The start list shows the prerequisite that is missing.
+
+**Not in this version.** The window cannot remove a saved course, save a
+navpoint in the library or show the progress of a voyage. Only simulations
+start, and a course that publishes cannot start.
+
 ## 10. Persistence and start-up
 
 ### 10.1 Files
@@ -10696,6 +10734,7 @@ escape applies to the system prompt of a project session.
 | Unit | The recommendation of a profile (8.37): the two complexities, the reserve, the resets, agents that work, shared limits, data that is not fresh, pins, a project restriction, the JSON form, and the same text in the command and in the start window. | Reports with a fixed clock. |
 | Unit | The course model (8.39): the examples, a repeated navpoint with a custom reviewer, each problem of a definition and of a start, one action alone, an edit after a start, a copy from the history, two projects, writers at the same time, an old view, the callers and a newer version. | Temporary directories. No agent, no tmux and no `bd`. |
 | Unit | The controls of a voyage (8.39, `control_tests.rs`): a driver that stops before a launch, after an action and before the record, a live and an idle session, uncertain effects, a pause, a takeover, a dialog, an inbox question, a question without a bead, old answers and old results, a retry and the callers. | A world of actions that stays when a driver stops, and `MemoryBackend`. |
+| Unit | The window Chart a course (9.17): a course from the empty one, a repeated check, a save, a changed copy, another issue, one action alone, a Linear key, a bead that goes away, a wrong order, a changed return, a cancel, a late answer, a long name and a small terminal. | `update` with a `CourseStore` in a temporary directory. No driver, no agent and no `bd`. |
 | Unit | A profile for each bead of a run (8.38): two profiles, a fallback, a hold and its end, the shared limit, a changed configuration, a retry, a restart, an interrupted launch, the callers, old records, and a run without the opt-in. | The fixture of the delegated runs with reports of a fixed clock, and snapshots from the code before the change. |
 | Integration | `bdm status-line` (8.35, `crates/beadmux/tests/status_line.rs`): the input, the output and the exit code of the command of the user, also when the record fails. | The binary with small shell commands. |
 | Integration | The start of a session with and without the recorder of the usage limits (8.35, `crates/beadmux-core/tests/capacity.rs`). | A fake `tmux` that keeps its sessions in files. |

@@ -29,6 +29,7 @@ Press `?` in `bdm` to see and search these keys.
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
+| `V` | Chart a course: build, save and reuse a course for the selected bead or a Linear issue, or run one action. This version only simulates. The key itself starts nothing. See [The window Chart a course](#the-window-chart-a-course) |
 | `O` | Open the Delegate window: start a delegated run on the selected epic or bead, or on the picked beads, or show the run of the project. This is an opt-in start: the other start keys do not change. See [The Delegate window](#the-delegate-window) |
 | `T` | Start a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` starts the terminal and gives it the keyboard, `w` opens the directory in a window outside `bdm`, `Esc` closes the menu |
 | `[` `]` | Select the previous or next agent session of the bead |
@@ -300,6 +301,61 @@ sort mode that is not `default`, for example `· by priority`.
 `bdm` keeps the sort mode for the next start of the workspace. Without a
 kept sort mode, the setting `beads.sort` gives the sort mode at the start.
 A change of the setting replaces the kept sort mode.
+
+## The window Chart a course
+
+`V` opens the window on the selected bead. The window keeps this issue, also
+when another process changes the beads. `i` selects another issue: type a
+bead id, a Linear key such as `ENG-123`, or the address of a Linear issue.
+See [Course simulations](guide.md#course-simulations) for the limits of this
+version. The keys `t` and `w` start an agent directly, as before.
+
+The first list shows the courses of `bdm`, the saved courses, the recent
+courses, the navpoint library and the actions that ran alone on this issue.
+The selected row shows why it cannot start.
+
+| Key | Action |
+| --- | --- |
+| `j` `k`, `g` `G` | Move the selection |
+| `Tab` | Go to the next section |
+| `Enter` | Open the course or the action in the editor |
+| `r` | Show the start question of the row. If a value is missing, the editor opens and the status bar shows the reason |
+| `i` | Select another issue |
+| Space | Mark an action that ran alone |
+| `s` | Propose a new course from two or more marked actions, in the order of their runs. You can edit it before you save it. It gets no retry, value, permission or result |
+| `Esc` | Close the window |
+
+The editor shows the sequence, the recovery of each navpoint, the start
+values, what may leave the machine, and each problem:
+
+| Key | Action |
+| --- | --- |
+| `Enter` or `e` | Edit the selected navpoint or start value |
+| `a` | Add a navpoint from the library after the selected one |
+| `c` | Repeat the selected navpoint. The copy has its own id and settings |
+| `x` | Remove the selected navpoint |
+| `J` `K` or `Shift-↓` `Shift-↑` | Move the navpoint down or up |
+| `n` | Change the name |
+| `s` | Save the course |
+| `S` | Save a copy with another name |
+| `i` | Select another issue |
+| `r` | Show the start question |
+| `PgUp` `PgDn` | Scroll |
+| `Esc` | Go back. The window asks before it drops a change |
+
+One action alone has only `Enter`, `r`, `i` and the scroll keys.
+
+A return goes to a navpoint, not to a position. When a move or a remove
+changes what a return runs again, the window shows the route before and
+after the change. Only `y` makes the change.
+
+In the form of a navpoint, `Tab` and `↑` `↓` select a field, and `←` `→`
+change a choice. Space marks a check. `Ctrl-j` or `Shift-Enter` adds a line
+to the instructions. `Enter` keeps the values, and `Esc` drops them.
+
+The start question shows the issue, the branch and the complete plan. Only
+`y` starts it. `Enter` does not. When the bead changes, closes or goes away,
+or when an agent starts on it, the question closes and nothing starts.
 
 ## The Delegate window
 

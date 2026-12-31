@@ -25,7 +25,7 @@ pub mod store;
 pub use catalog::{Action, ActionKind, Effect, Executor, Fact, Role};
 pub use check::{CheckedStart, Environment, FailureKind, Problem, StartInputs};
 pub use model::{
-    AgentChoice, Course, Exhausted, FailureRules, Navpoint, NavpointDef, Response, Settings,
+    AgentChoice, Course, Exhausted, FailureRules, Navpoint, NavpointDef, Response, Route, Settings,
 };
 pub use store::{CourseStore, Library, RecentCourse, StartSnapshot};
 

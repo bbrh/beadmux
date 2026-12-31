@@ -121,7 +121,6 @@ enum Control {
 impl Plan {
     fn check(self, store: &CourseStore, env: &Environment<'_>) -> anyhow::Result<CheckedStart> {
         let library = store.load()?;
-        let standalone = self.navpoint.is_some();
         let mut course = if let Some(name) = self.navpoint {
             let def = if catalog::find(&name).is_some() {
                 NavpointDef::plain(&name)
@@ -145,15 +144,10 @@ impl Plan {
         };
         let mut inputs = StartInputs::new();
         if let Some(bead) = self.bead {
-            // Some standalone actions need only a revision. The voyage also
-            // needs the identity of the issue that owns that revision.
-            course.starts_with.insert(Fact::Bead);
+            course = course.for_bead();
             inputs.insert(Fact::Bead, bead);
         } else if let Some(key) = self.linear {
-            let single = matches!(course.navpoints.as_slice(), [step] if step.on_failure == beadmux_core::course::FailureRules::stop());
-            if !standalone && !single {
-                course = course.from_linear();
-            }
+            course = course.for_linear();
             inputs.insert(Fact::LinearIssue, key.to_ascii_uppercase());
         } else {
             bail!("give one --bead or --linear");
@@ -296,19 +290,11 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
         lock_program: None,
     };
     let runtime = Runtime::open(paths, config, agents, settings).await?;
-    let caller = super::find_caller(&runtime)
-        .await?
-        .map_or(StepCaller::Operator, StepCaller::Unknown);
-    let runner = Runner::new(&runtime);
     match job {
-        Job::Start(start) => {
-            caller.check_operator("start a course")?;
-            let operator = bd_actor(&runtime.options().project_root).await;
-            let voyage = runner.begin(&caller, operator, start).await?;
-            launch_driver(&runtime, &voyage).await?;
-            show(&voyage, json, false);
-        }
+        Job::Start(start) => show(&start_simulation(&runtime, start).await?, json, false),
         Job::Drive(id) => {
+            let caller = caller(&runtime).await?;
+            let runner = Runner::new(&runtime);
             if store.status(&id)?.progress.simulation {
                 runner.drive(&caller, &id, &mut Simulation).await?;
             } else {
@@ -317,6 +303,8 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             }
         }
         Job::Control(id, command) => {
+            let caller = caller(&runtime).await?;
+            let runner = Runner::new(&runtime);
             caller.check_operator("control a course")?;
             let operator = bd_actor(&runtime.options().project_root).await;
             // A simulation writes no bead, so its questions stay on the
@@ -388,6 +376,25 @@ async fn launch_driver(runtime: &Runtime, voyage: &Voyage) -> anyhow::Result<()>
                 "could not start the driver of {id}. After 30 seconds, run: bdm course resume {id}"
             )
         })
+}
+
+pub(crate) async fn caller(runtime: &Runtime) -> anyhow::Result<StepCaller> {
+    let caller = super::find_caller(runtime).await?;
+    Ok(caller.map_or(StepCaller::Operator, StepCaller::Unknown))
+}
+
+/// Records the start and runs its detached driver, for `bdm course start` and
+/// for the TUI.
+pub(crate) async fn start_simulation(
+    runtime: &Runtime,
+    start: CheckedStart,
+) -> anyhow::Result<Voyage> {
+    let caller = caller(runtime).await?;
+    caller.check_operator("start a course")?;
+    let operator = bd_actor(&runtime.options().project_root).await;
+    let voyage = Runner::new(runtime).begin(&caller, operator, start).await?;
+    launch_driver(runtime, &voyage).await?;
+    Ok(voyage)
 }
 
 fn list(store: &CourseStore, json: bool) -> anyhow::Result<()> {
@@ -464,7 +471,7 @@ fn driver(runtime: &Runtime, voyage: &Voyage) -> anyhow::Result<NewSession> {
     })
 }
 
-fn response(rule: &Response) -> String {
+pub(crate) fn response(rule: &Response) -> String {
     match rule {
         Response::Ask => "ask".into(),
         Response::Stop => "stop".into(),

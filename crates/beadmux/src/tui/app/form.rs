@@ -529,7 +529,7 @@ impl BeadForm {
 /// The keys that start a new line in a multi-line field: `Ctrl-j`,
 /// `Shift-Enter` and `Alt-Enter`. Some terminals send `Alt-Enter` for
 /// `Shift-Enter`.
-fn is_newline(key: KeyEvent) -> bool {
+pub fn is_newline(key: KeyEvent) -> bool {
     match key.code {
         KeyCode::Char('j') => key.modifiers == KeyModifiers::CONTROL,
         KeyCode::Enter => key

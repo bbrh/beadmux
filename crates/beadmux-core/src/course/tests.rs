@@ -670,3 +670,106 @@ fn a_newer_library_is_refused_and_stays() {
 mod control_tests;
 #[path = "runner_tests.rs"]
 mod runner_tests;
+
+#[test]
+fn a_move_that_changes_a_return_is_found() {
+    let ids = |route: &Route| route.repeats.join(" ");
+    let local = examples::local();
+    let routes: Vec<String> = local.routes().iter().map(ids).collect();
+    assert_eq!(
+        routes,
+        [
+            "implement verify-completeness",
+            "implement verify-completeness run-tests"
+        ]
+    );
+    assert_eq!(local.changed_routes(&local), []);
+
+    // The tests move into the loop of the completeness check, and this check
+    // moves out of the loop of the tests.
+    let mut moved = local.clone();
+    moved.navpoints.swap(2, 3);
+    let changed = local.changed_routes(&moved);
+    assert_eq!(changed.len(), 2);
+    assert_eq!(
+        ids(&changed[0].1),
+        "implement run-tests verify-completeness"
+    );
+    assert_eq!(ids(&changed[1].1), "implement run-tests");
+
+    // The target is not earlier now.
+    let mut broken = local.clone();
+    broken.navpoints.swap(1, 2);
+    let changed = local.changed_routes(&broken);
+    assert_eq!(changed.len(), 2);
+    assert_eq!(changed[0].1.repeats, Vec::<String>::new());
+
+    // A move outside the loops and a new navpoint in a loop.
+    let mut other = local.clone();
+    let rules = FailureRules::default;
+    other.insert(0, NavpointDef::plain("read-bead"), rules());
+    let mut swapped = other.clone();
+    swapped.navpoints.swap(0, 1);
+    assert_eq!(other.changed_routes(&swapped), []);
+    other.insert(3, reviewer(), rules());
+    assert_eq!(local.changed_routes(&other), []);
+}
+
+#[test]
+fn the_start_facts_follow_the_navpoints() {
+    let starts = |course: &Course| -> Vec<Fact> { course.starts_with.iter().copied().collect() };
+    let mut course = Course::new("New", []);
+    course.fit_inputs();
+    assert_eq!(starts(&course), [Fact::Bead]);
+    let mut add = |at, action: &str| {
+        course.insert(at, NavpointDef::plain(action), FailureRules::default());
+        course.fit_inputs();
+        course.clone()
+    };
+    let check = add(0, "verify-completeness");
+    assert_eq!(starts(&check), [Fact::Bead, Fact::Commit]);
+    // An old start value stays while a navpoint needs it.
+    assert_eq!(starts(&add(1, "implement")), [Fact::Bead, Fact::Commit]);
+    let mut first = add(0, "implement");
+    assert_eq!(starts(&first), [Fact::Bead]);
+    // A wrong order asks for no start value.
+    first.navpoints.remove(2);
+    first.navpoints.swap(0, 1);
+    first.fit_inputs();
+    assert_eq!(starts(&first), [Fact::Bead]);
+    assert_eq!(
+        problems(&first),
+        ["verify-completeness needs a commit: only the later navpoint implement-2 gives it"]
+    );
+    let linear = add(0, "import-linear");
+    assert_eq!(starts(&linear), [Fact::LinearIssue]);
+}
+
+#[test]
+fn a_course_from_runs_has_no_retry_and_no_value() {
+    let plain = NavpointDef::plain;
+    let runs = [
+        (plain("implement"), false),
+        (plain("implement"), true),
+        (plain("verify-completeness"), true),
+        // Another reviewer checks the same commit.
+        (reviewer(), true),
+        (reviewer(), true),
+        (plain("implement"), true),
+    ];
+    let course = Course::from_runs("Proposed", &runs);
+    let ids: Vec<&str> = course.navpoints.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "implement",
+            "verify-completeness",
+            "verify-completeness-2",
+            "implement-2"
+        ]
+    );
+    assert_eq!(course.problems(), []);
+    assert_eq!(course.starts_with, [Fact::Bead].into());
+    assert!(!course.is_standalone());
+    assert!(Course::standalone(reviewer()).is_standalone());
+}

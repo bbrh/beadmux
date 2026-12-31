@@ -90,6 +90,7 @@ const ROOT_PULL_INTERVAL: Duration = Duration::from_secs(1);
 /// The time between two reads of the queue record.
 const QUEUE_INTERVAL: Duration = Duration::from_secs(1);
 
+mod course;
 mod delegate;
 
 pub type MsgSender = mpsc::UnboundedSender<Msg>;
@@ -756,6 +757,13 @@ impl Executor {
                 });
             }
             Cmd::Queue(request) => self.run_queue(request),
+            Cmd::Course(request) => {
+                let (env, tx) = (self.delegate.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let event = course::run(&env, request).await;
+                    let _ = tx.send(Msg::Course(Box::new(event)));
+                });
+            }
             Cmd::ReadCapacity => {
                 let (paths, runtime) = (self.delegate.paths.clone(), self.runtime.clone());
                 let tx = self.tx.clone();

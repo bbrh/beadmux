@@ -307,6 +307,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 When::Tmux,
             ),
             (
+                "V",
+                "Chart a course for the bead or a Linear issue, or run one action",
+                When::Always,
+            ),
+            (
                 "O",
                 "Delegate the beads to an agent, or show the run",
                 When::Tmux,
@@ -478,6 +483,7 @@ pub const HELP_HINT: (&str, &str) = ("?", "help");
 /// The hints for a bead without an agent session.
 pub const BEAD_HINTS: &[(&str, &str)] = &[
     ("t", "start"),
+    ("V", "course"),
     ("w", "no worktree"),
     ("S", "next ready"),
     ("c", "claim"),
@@ -602,6 +608,7 @@ pub const SESSIONS_HINT: (&str, &str) = ("[ ]", "agent");
 pub const EXITED_HINTS: &[(&str, &str)] = &[
     ("r", "resume"),
     ("t", "start"),
+    ("V", "course"),
     ("tab", "view"),
     ("c", "claim"),
     ("C", "close"),
@@ -694,6 +701,85 @@ pub const QUEUE_APPROVE_HINTS: &[(&str, &str)] = &[
 
 /// The hints of the question before the removal of an entry of the queue.
 pub const QUEUE_REMOVE_HINTS: &[(&str, &str)] = &[("y", "remove"), ("n", "cancel")];
+
+/// The hints of the start list of the window Chart a course (`V`). The last
+/// one of each set of the window stays on a narrow screen.
+pub const COURSE_LIST_HINTS: &[(&str, &str)] = &[
+    ("⏎", "open"),
+    ("r", "run"),
+    ("i", "issue"),
+    ("tab", "section"),
+    ("space", "mark"),
+    ("s", "course from marks"),
+    ("esc", "close"),
+];
+
+/// The hints of the editor of a course.
+pub const COURSE_EDIT_HINTS: &[(&str, &str)] = &[
+    ("⏎", "edit"),
+    ("a", "add"),
+    ("c", "repeat"),
+    ("x", "remove"),
+    ("J K", "move"),
+    ("r", "run"),
+    ("s", "save"),
+    ("S", "save as"),
+    ("n", "name"),
+    ("i", "issue"),
+    ("esc", "back"),
+];
+
+/// The hints of the editor of one action alone.
+pub const COURSE_ACTION_HINTS: &[(&str, &str)] =
+    &[("⏎", "edit"), ("r", "run"), ("i", "issue"), ("esc", "back")];
+
+/// The hints of an input of the window.
+pub const COURSE_INPUT_HINTS: &[(&str, &str)] = &[("⏎", "done"), ("esc", "cancel")];
+
+/// The hints of the list of the navpoints to add.
+pub const COURSE_ADD_HINTS: &[(&str, &str)] = &[("j k", "move"), ("⏎", "add"), ("esc", "cancel")];
+
+/// The hints of the question before a return gets another meaning.
+pub const COURSE_CHANGE_HINTS: &[(&str, &str)] = &[("y", "make the change"), ("n", "cancel")];
+
+/// The hints of the question before the changes of a course go away.
+pub const COURSE_DISCARD_HINTS: &[(&str, &str)] = &[("y", "drop the changes"), ("n", "back")];
+
+/// The hints of the start question.
+pub const COURSE_CONFIRM_HINTS: &[(&str, &str)] = &[
+    ("y", "start this plan"),
+    ("PgUp PgDn", "scroll"),
+    ("n", "cancel"),
+];
+
+/// The hints of a choice in the form of a navpoint.
+pub const COURSE_CHOICE_HINTS: &[(&str, &str)] = &[
+    ("←→", "change"),
+    ("tab ↑↓", "field"),
+    ("⏎", "done"),
+    ("esc", "cancel"),
+];
+
+/// The hints of the checks in the form of a navpoint.
+pub const COURSE_CHECKS_HINTS: &[(&str, &str)] = &[
+    ("←→", "select"),
+    ("space", "mark"),
+    ("tab ↑↓", "field"),
+    ("⏎", "done"),
+    ("esc", "cancel"),
+];
+
+/// The hints of a one-line field in the form of a navpoint.
+pub const COURSE_LINE_HINTS: &[(&str, &str)] =
+    &[("tab ↑↓", "field"), ("⏎", "done"), ("esc", "cancel")];
+
+/// The hints of the instructions in the form of a navpoint.
+pub const COURSE_TEXT_HINTS: &[(&str, &str)] = &[
+    ("^j ⇧⏎", "new line"),
+    ("tab", "field"),
+    ("⏎", "done"),
+    ("esc", "cancel"),
+];
 
 /// The hints of the Capacity window (`%`).
 pub const CAPACITY_HINTS: &[(&str, &str)] =

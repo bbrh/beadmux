@@ -2,6 +2,7 @@
 
 mod agent;
 pub mod capacity;
+pub(super) mod course;
 mod decisions;
 mod delegate;
 mod diff;

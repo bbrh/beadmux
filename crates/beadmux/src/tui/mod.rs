@@ -5,6 +5,7 @@
 mod activity;
 mod app;
 mod clipboard;
+mod course;
 mod decisions;
 mod deployments;
 mod details;
@@ -43,7 +44,7 @@ use anyhow::Context as _;
 use beadmux_core::runtime::Runtime;
 use beadmux_core::terminal::WindowMode;
 use beadmux_core::usage::Feature;
-use beadmux_core::{notify, project_dir_name};
+use beadmux_core::{AgentRegistry, notify, project_dir_name};
 use chrono::Utc;
 use crossterm::event::{Event, EventStream, MouseEventKind};
 use futures::StreamExt;
@@ -125,9 +126,21 @@ pub async fn run(ctx: AppContext) -> anyhow::Result<()> {
         window: WindowMode::detect(&config.ui),
         deployments,
     });
+    // Without tmux there is no runtime, and the editor of a course still works.
+    let registry = match &runtime {
+        Some(runtime) => Some(runtime.agents().clone()),
+        None => AgentRegistry::load(&paths).ok().map(|(agents, _)| agents),
+    };
     // The conversation history: off unless the global file turns it on.
     let history = history::jobs::Jobs::new(&paths, &config, &app.project.root, &workspace.path);
     app.set_history(history.setting());
+    if let Some(agents) = registry {
+        app.set_machine(course::Machine {
+            agents,
+            config: config.clone(),
+            project_root: app.project.root.clone(),
+        });
+    }
     let (tx, mut rx) = mpsc::unbounded_channel();
     let monitor = runtime.as_ref().map(Runtime::spawn_monitor);
     let editor = Editor::new(paths.edit_dir(), config.ui.editor.clone());
@@ -224,7 +237,9 @@ async fn main_loop(
         }
         // Shift-Enter needs the keyboard enhancement: the live focus sends it
         // to the agent, and the bead form starts a new line.
-        let mode = if app.focus.is_some() || matches!(app.overlay, Some(Overlay::BeadForm(_))) {
+        let mode = if app.focus.is_some()
+            || matches!(app.overlay, Some(Overlay::BeadForm(_) | Overlay::Course(_)))
+        {
             KeyMode::Disambiguate
         } else if app.wants_all_keys() {
             KeyMode::AllKeys

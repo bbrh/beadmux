@@ -669,6 +669,15 @@ bdm course status voyage-0123456789ab --json
 bdm course preview --reuse voyage-0123456789ab --bead demo-3
 ```
 
+In the TUI, press `V` on a bead to chart a course. Build a course from the
+navpoint library, or change a copy of a saved or recent one. You can also
+run one action. A change of a recent course applies to one run until you save
+it. The start question shows the exact plan, and only `y` starts the
+simulation. See [The window Chart a course](keys.md#the-window-chart-a-course).
+The window cannot remove a saved course, save a changed navpoint in the
+library, or show the progress of a voyage. Use `bdm course status` for the
+progress.
+
 - Each command accepts `--json`. A preview checks the definition and the
   inputs. It does not reserve the issue or change the library. A status
   read does not run or resume an action.

@@ -25,7 +25,7 @@ expression: "format!(\"{running}\\n{exited}\\n{clean}\\n{unknown}\")"
 "│     ■ P2 bdtest-hkd.2  Session sto… ± <1m │                                                                │"
 "│     ○ P2 bdtest-hkd.1  Login form  ✕±  4m │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ r resume  D remove worktree  t start  tab view  c claim  C close  Ctrl-z full screen  ? help  bd ✓  tmux ✓ │"
+"│ r resume  D remove worktree  t start  V course  tab view  c claim  C close  ? help            bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 
 "╭ beads · demo · 7 open · 3 agents ─────────┬ bdtest-hkd.3 · Logout button ───────────────── Agent │ Details ╮"

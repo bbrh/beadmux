@@ -163,6 +163,13 @@ fn value_rule(fact: Fact) -> &'static str {
     }
 }
 
+impl Fact {
+    /// True when `value` has the form of a value for this fact.
+    pub fn accepts(self, value: &str) -> bool {
+        is_value(self, value)
+    }
+}
+
 pub(super) fn is_value(fact: Fact, value: &str) -> bool {
     let is_reference = || {
         let safe = |b: u8| b.is_ascii_alphanumeric() || b"-_.:/#".contains(&b);
@@ -478,7 +485,7 @@ pub(super) fn accept(what: impl FnOnce() -> String, problems: Vec<Problem>) -> R
     })
 }
 
-fn responses(navpoint: &Navpoint) -> [(FailureKind, &Response); 2] {
+pub(super) fn responses(navpoint: &Navpoint) -> [(FailureKind, &Response); 2] {
     let rules = &navpoint.on_failure;
     [
         (FailureKind::Defect, &rules.defect),
@@ -486,7 +493,7 @@ fn responses(navpoint: &Navpoint) -> [(FailureKind, &Response); 2] {
     ]
 }
 
-fn target((_, response): (FailureKind, &Response)) -> Option<&str> {
+pub(super) fn target((_, response): (FailureKind, &Response)) -> Option<&str> {
     match response {
         Response::ReturnTo { navpoint, .. } => Some(navpoint),
         Response::Retry { .. } | Response::Ask | Response::Stop => None,
