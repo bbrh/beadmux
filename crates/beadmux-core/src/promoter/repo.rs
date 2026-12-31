@@ -232,6 +232,13 @@ impl<R: Runner> Repo<'_, R> {
         Ok(self.answer(&args).await?.is_some())
     }
 
+    /// The commit where the change of `head` against `base` starts. `None`: they
+    /// have no common commit.
+    pub async fn merge_base(&self, base: &str, head: &str) -> Result<Option<String>> {
+        let found = self.answer(&["merge-base", base, head]).await?;
+        Ok(found.map(|text| text.trim().to_owned()))
+    }
+
     pub async fn newest(&self, heads: &Heads) -> Result<Newest> {
         let (local, remote) = match (&heads.local, &heads.remote) {
             (Some(local), Some(remote)) => (local, remote),

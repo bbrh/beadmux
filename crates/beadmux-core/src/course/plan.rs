@@ -135,19 +135,24 @@ impl Voyage {
         course.starts_with.clone_from(&self.course().starts_with);
         self.check_steps(&course)?;
         let start = course.start(self.start.inputs.clone(), env)?;
-        if course.publishes() {
-            return Err(CourseError::Publication);
-        }
         if !self.progress.simulation {
             check_available(&course)?;
         }
         let default = &env.config.agent.default;
         let old = scope(self.course(), default);
         let new = scope(&course, default);
+        let scope: Vec<ScopeChange> = new.difference(&old).cloned().collect();
+        // Only the start of a voyage has the permission to publish.
+        if scope.iter().any(|c| matches!(c, ScopeChange::Publishes(_))) {
+            return Err(match self.progress.simulation {
+                true => CourseError::Publication,
+                false => CourseError::NotPermitted,
+            });
+        }
         Ok(CheckedPlan {
             seen: self.course().clone(),
             start,
-            scope: new.difference(&old).cloned().collect(),
+            scope,
         })
     }
 
@@ -252,6 +257,11 @@ impl<B: Backend> Runner<'_, B> {
                 }
                 let course = plan.start.course;
                 voyage.check_steps(&course)?;
+                if course.publishes() {
+                    let permission = store.permission(&id)?;
+                    let permission = permission.ok_or(CourseError::NotPermitted)?;
+                    permission.covers(&course, &voyage.start.inputs)?;
+                }
                 let at = voyage.fixed_steps();
                 let p = &mut voyage.progress;
                 p.limits_minutes = course

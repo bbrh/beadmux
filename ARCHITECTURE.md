@@ -8761,8 +8761,10 @@ and only `Runner::revise` stores one (`course/plan.rs`).
 - The name, the start values and `start.json` do not change. The record keeps each
   new course in `plans`. `Voyage::course` gives the present one, and `Voyage::step`
   also finds a step that a change removed. The attempts thus keep their names.
-- The checks are those of a start. A course with a publication is refused.
-- **More external scope.** `ScopeChange` names each new action that reads or writes a
+- The checks are those of a start. A step that publishes can stay, move or go away. A new
+  one is refused (`CourseError::NotPermitted`), because only the start of a voyage gives the
+  permission to publish. `revise` also compares the new steps with this permission (8.44).
+- **More external scope.** `ScopeChange` names each new action that reads a
   remote service, and each new agent, with the provider in its model. Without a
   permission that names each of them, `revise` fails with `CourseError::Scope`. The
   record keeps the permission.
@@ -8856,6 +8858,12 @@ The definition, the library and the start snapshot have no field for it, so a sa
 course and a reuse are local. `begin_real` and each driver refuse a course that
 publishes without this file. Only the operator can start and drive a voyage.
 
+The steps can change after the start (8.42). `Permission::covers` thus compares the
+present course (`Voyage::course`) with the permission: at the change, in each new driver
+and in each local check. The start snapshot, an old course of the record and a copied
+record give no permission. When the stored steps are not those that the driver has, the
+action holds.
+
 - With `promote.stages`, the target must be the branch of a stage or the base of the
   bead. Without stages, it can be each branch of the remote. It is never below
   `bead/`.
@@ -8868,11 +8876,13 @@ publishes without this file. Only the operator can start and drive a voyage.
 1. Local checks (`ready`), without a remote call: the permission has the action, the
    target and the source; the branch is at the commit of the voyage; the bead is
    closed; the worktree is clean; git pushes to the permitted URL; the rules of the
-   promotion permit it (see below); and `Evidence` confirms each result that the
-   action needs.
+   promotion permit it (see below); the present course has the action, and the
+   permission covers this course; and `Evidence` confirms all results that the action
+   needs.
 2. The content against the head of the target on the remote: only commits of this
    voyage, no work of another session branch, only permitted files, no change below
-   `.github` that the permission does not name, and no conflict.
+   `.github` that the permission does not name, no conflict, and the same base as the
+   evidence.
 3. The remote branch and the pull requests of the branch.
 4. For a push: a hook on the host holds it, as for a promotion.
 5. The intent goes to `publication.json`, with the exact text for a pull request.
@@ -8880,10 +8890,17 @@ publishes without this file. Only the operator can start and drive a voyage.
 6. One write: the push of the exact commit to the URL without force, or `gh`.
 
 **The evidence.** A fact on the voyage is only a reference. `Evidence::check` gets a
-`Claim` with the fact, the reference, the bead, the commit and the target. It gives
-`Valid`, `Missing` or `Unreadable`. The program uses `NoEvidence` until the review
-and the checks have real adapters. It refuses each claim, so this version publishes
-nothing.
+`Claim` with the facts, the bead, the branch and the commit. It gives `Valid`, `Missing`
+or `Unreadable`. `Verifier` (8.43) implements it with `Verifier::current`, so each change
+that rejects a result also stops the publication. `Missing` holds. `Unreadable` is
+`trouble`. Both write nothing.
+
+- The base of the evidence is the merge base with the base branch of the bead, not with
+  the target. The publisher compares it with the merge base of the commit and the head
+  of the target on the remote. They must be equal. Otherwise the pull request would
+  show a change that nobody examined.
+- `check-ci` has no adapter yet, so nothing can prove a CI result. `open-pr` needs one
+  and thus always holds.
 
 **The holds of the promotion.** `HostRules::rules` reads the settings, the bead and
 the sessions again at each local check. A failed read holds. These rules can only
@@ -11097,7 +11114,8 @@ escape applies to the system prompt of a project session.
 | Unit | Implement (8.41, `worker_tests.rs`): a correction for the same worker, a racing claim, a failed start, an idle turn, a lost worker, a changed branch, a dirty worktree, an old branch and a new driver. `dispatch_tests.rs`: the import, the read and the worker in one voyage, and a course with an action that is not available. | A real git repository, `FakeBeadsClient`, fake readers and a fake worker. |
 | Unit | Verify completeness and Run tests (8.43, `verify_tests.rs`): passing tests with a missing criterion, a failed and an unavailable check, a pass, the author as the reviewer, a change of the head, the base, the bead or the checks during and after the work, the correction loop with its budget, each action alone, a change of the steps, and a new driver. | A real git repository and diff, `FakeBeadsClient`, and fake examining sessions. |
 | Integration | Both actions alone (8.43, `crates/beadmux/tests/intake.rs`): passing tests with a missing criterion, a failed check, an old commit and a pass, without a change of the bead or the branch. | The binary with the real `bd` (`BDM_CONTRACT_TESTS=1`) and `bdm run-checks`, a fake `tmux` and a fake agent. |
-| Unit | Push branch and Open PR (8.44, `publish_tests.rs`): a local voyage, each scope, a changed target, missing and old evidence, a change during the checks, a moved head, the holds, a hook, a crash after the push and after the pull request, a remote with other work, a correction, the pull request of another person after a failed create, a changed or ambiguous pull request, an edit during the checks, each rule of the promotion and commits without a known bead. | A real git repository with a local bare remote behind a fake `ssh`, a fake `gh`, `MemoryBackend` and fake evidence. |
+| Unit | Push branch and Open PR (8.44, `publish_tests.rs`): a local voyage, each scope, a changed target, missing and old evidence, a change during the checks, a moved head, the holds, a hook, a crash after the push and after the pull request, a target with another base, a remote with other work, a correction, the pull request of another person after a failed create, a changed or ambiguous pull request, an edit during the checks, each rule of the promotion and commits without a known bead. | A real git repository with a local bare remote behind a fake `ssh`, a fake `gh`, `MemoryBackend` and fake evidence. |
+| Unit | The evidence of a publication (8.43, 8.44, `evidence_tests.rs`): one voyage from the work to a draft, an action alone with the evidence of another voyage, the missing CI, each change after the evidence before the action and between its checks, a value without its evidence, and a change of the steps of a paused voyage. | The real `Verifier` and `Publisher` on a real git repository with a local bare remote. Fake sessions, a fake `ssh` and a fake `gh`. |
 | Contract | `bd linear pull` in `beadmux-beads`, and both actions with the binary (`beadmux/tests/intake.rs`). | The real `bd` in a temporary workspace, a fake Linear server, a fake agent and a fake `tmux`. |
 | Unit | The voyages (8.42, 9.18): a return, a pause, a question, a dialog, a finished pull request, a change of the steps with and without more scope, a stale change, and a read that changes no file. | The fake actions of the runner tests, and `update` with records of the test. |
 | Unit | The window Chart a course (9.17): a course from the empty one, a repeated check, a save, a changed copy, another issue, one action alone, a Linear key, a bead that goes away, a wrong order, a changed return, a cancel, a late answer, a long name and a small terminal. | `update` with a `CourseStore` in a temporary directory. No driver, no agent and no `bd`. |

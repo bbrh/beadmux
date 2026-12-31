@@ -180,6 +180,23 @@ impl Entry {
         }
     }
 
+    /// One line for a pull request, without a text of a session.
+    pub(super) fn summary(&self) -> String {
+        match &self.subject {
+            Subject::Completeness { criteria, .. } => {
+                format!("{} acceptance criteria met", criteria.len())
+            }
+            Subject::Tests { results, .. } => {
+                let results = results.iter().map(|result| match result.result {
+                    CheckResult::Passed => format!("{} passed", result.name),
+                    CheckResult::Failed { .. } => format!("{} failed", result.name),
+                    CheckResult::CouldNotRun { .. } => format!("{} did not run", result.name),
+                });
+                results.collect::<Vec<_>>().join(", ")
+            }
+        }
+    }
+
     /// The name of the validation in `bdm run-checks`.
     fn run(&self, voyage: &str) -> String {
         let operation = self.operation.simple().to_string();

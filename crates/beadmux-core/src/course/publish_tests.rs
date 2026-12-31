@@ -10,8 +10,7 @@ use tokio::sync::Notify;
 use super::*;
 use crate::course::dispatch::Adapters;
 use crate::course::publish::{
-    Claim, Evidence, Files, Grant, HostRules, NoEvidence, Permission, Proof, Publisher, Rules,
-    permit,
+    Claim, Evidence, Files, Grant, HostRules, Permission, Proof, Proven, Publisher, Rules, permit,
 };
 use crate::course::question::{Cause, Revision};
 use crate::course::runner::{Actions, Observed, Outcome, Progress, Report, Runner, State, Voyage};
@@ -62,13 +61,13 @@ impl pull_request::Runner for Programs {
 
 type Late = Box<dyn FnOnce() + Send>;
 
-/// Evidence for one commit and one target.
+/// Evidence for one commit and its base.
 #[derive(Clone, Default)]
 struct Proofs {
     valid: Arc<Mutex<Option<(String, String)>>>,
     without: Arc<Mutex<Option<Fact>>>,
-    asked: Arc<Mutex<Vec<Fact>>>,
-    /// Runs one time, at the second look at the completeness.
+    asked: Arc<Mutex<Vec<Vec<Fact>>>>,
+    /// Runs one time, at the second question.
     late: Arc<Mutex<Option<Late>>>,
     /// Runs one time, at the first question.
     first: Arc<Mutex<Option<Late>>>,
@@ -76,25 +75,30 @@ struct Proofs {
 
 impl Evidence for Proofs {
     async fn check(&self, claim: Claim<'_>) -> Proof {
-        assert_eq!(claim.bead, BEAD);
+        assert_eq!((claim.bead, claim.branch), (BEAD, BRANCH));
         if let Some(run) = self.first.lock().unwrap().take() {
             run();
         }
         let mut asked = self.asked.lock().unwrap();
-        asked.push(claim.fact);
-        if asked.iter().filter(|fact| **fact == claim.fact).count() == 2
+        asked.push(claim.facts.to_vec());
+        if asked.len() == 2
             && let Some(run) = self.late.lock().unwrap().take()
         {
             run();
         }
-        let now = Some((claim.commit.to_owned(), claim.target.to_owned()));
-        if *self.valid.lock().unwrap() != now {
-            Proof::Missing("it is for another commit".into())
-        } else if *self.without.lock().unwrap() == Some(claim.fact) {
-            Proof::Missing("a required check did not run".into())
-        } else {
-            Proof::Valid("passed for @octocat".into())
+        let valid = self.valid.lock().unwrap().clone();
+        let Some((_, base)) = valid.filter(|(commit, _)| commit == claim.commit) else {
+            return Proof::Missing("it is for another commit".into());
+        };
+        let without = *self.without.lock().unwrap();
+        if without.is_some_and(|fact| claim.facts.contains(&fact)) {
+            return Proof::Missing("a required check did not run".into());
         }
+        let passed = |fact: &Fact| (*fact, "passed for @octocat".to_owned());
+        Proof::Valid(Proven {
+            base,
+            summaries: claim.facts.iter().map(passed).collect(),
+        })
     }
 }
 
@@ -205,7 +209,7 @@ impl Quay {
         quay
     }
 
-    /// Commits on the branch. The evidence is then for this commit and `main`.
+    /// Commits on the branch. The evidence is then for this commit.
     fn commit(&self, file: &str) -> String {
         let path = self.tree.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -215,12 +219,13 @@ impl Quay {
             &self.tree,
             &["commit", "-q", "-m", &format!("Add {file}, fixes #1")],
         );
-        self.prove("main");
+        self.prove();
         self.head()
     }
 
-    fn prove(&self, target: &str) {
-        *self.proofs.valid.lock().unwrap() = Some((self.head(), target.to_owned()));
+    fn prove(&self) {
+        let base = git(&self.root, &["merge-base", "main", BRANCH]);
+        *self.proofs.valid.lock().unwrap() = Some((self.head(), base));
     }
 
     fn head(&self) -> String {
@@ -429,7 +434,6 @@ async fn a_push_and_a_pull_request_are_separate_actions() {
 async fn development_and_main_are_targets_when_the_project_has_them() {
     for target in ["main", "development"] {
         let quay = Quay::new();
-        quay.prove(target);
         let course = push_then_draft();
         let voyage = quay.begin(&course, target, grant(&course)).await;
         let done = quay.drive(&voyage.start.id).await;
@@ -604,23 +608,26 @@ async fn missing_or_old_evidence_holds_each_action() {
         assert!(held(&quay.go(&course).await).contains("another commit"));
         assert!(quay.is_local());
     }
-    // A bdm without a reader of evidence publishes nothing.
-    let quay = Quay::new();
-    let course = alone("push-branch");
-    let voyage = quay.begin(&course, "main", grant(&course)).await;
-    let runner = Runner::for_tests(quay.store.clone());
-    let (store, root) = (quay.store.clone(), quay.root.clone());
-    let mut publisher = Publisher::new(
-        store,
-        root,
-        &quay.programs,
-        &quay.beads,
-        NoEvidence,
-        quay.rules.clone(),
-    );
-    let driven = runner.drive(&OPERATOR, &voyage.start.id, &mut publisher);
-    assert!(held(&driven.await.unwrap().progress).contains("cannot verify"));
-    assert!(quay.is_local());
+}
+
+/// The evidence is for the change against `main`. The target has a part of it.
+#[tokio::test]
+async fn a_target_with_another_base_than_the_evidence_holds() {
+    for action in ["push-branch", "open-draft-pr"] {
+        let quay = Quay::new();
+        let path = quay.remote.to_str().unwrap();
+        let refspec = format!("{BRANCH}:development");
+        git(&quay.root, &["push", "-q", path, &refspec]);
+        quay.commit("src/two.txt");
+        let course = alone(action);
+        let voyage = quay.begin(&course, "development", grant(&course)).await;
+        let why = held(&quay.drive(&voyage.start.id).await);
+        assert!(
+            why.contains("the change for development starts at"),
+            "{why}"
+        );
+        assert!(quay.is_local());
+    }
 }
 
 #[tokio::test]
@@ -1153,7 +1160,7 @@ async fn commits_without_a_known_bead_need_an_acceptance() {
         &["commit-tree", &tree, "-p", &main, "-m", "other"],
     );
     git(&quay.tree, &["merge", "-q", "--no-edit", &other]);
-    quay.prove("main");
+    quay.prove();
     assert!(why(again(&quay, &id, "push-branch").await).contains("for sure"));
     assert_ne!(quay.remote_head(BRANCH), quay.head());
 }

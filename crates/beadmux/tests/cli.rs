@@ -3184,7 +3184,7 @@ fn course_driver_continues_after_start_returns_and_status_never_relaunches_it() 
     assert!(!fx.base.join("data/argv").exists());
 }
 
-/// The remote is a name without a server: this version holds before each call to it.
+/// The remote is a name without a server: the driver holds before each call to it.
 #[test]
 fn course_start_needs_a_permission_to_publish_and_holds_without_evidence() {
     let fx = course_fixture();
@@ -3265,7 +3265,10 @@ fn course_start_needs_a_permission_to_publish_and_holds_without_evidence() {
         beadmux_core::course::CourseStore::for_workspace(&paths, &fx.project.join(".beads"));
     let held = wait_for_course(&store, id, beadmux_core::course::runner::State::Decision);
     let question = held.question.unwrap().text;
-    assert!(question.contains("cannot verify"), "{question}");
+    assert!(
+        question.contains("not a reference to evidence"),
+        "{question}"
+    );
     let status = fx.bdm_ok(&["course", "status", id, "--json"]);
     let status: serde_json::Value = serde_json::from_str(&status).unwrap();
     assert_eq!(status["permission"]["authority"]["target"], "development");

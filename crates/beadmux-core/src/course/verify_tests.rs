@@ -913,3 +913,6 @@ async fn the_worker_of_a_step_that_a_change_added_cannot_be_the_reviewer() {
     let refused = port.verifier().current(&voyage).await.unwrap_err();
     assert!(refused.to_string().contains("worked on the bead"));
 }
+
+#[path = "evidence_tests.rs"]
+mod evidence_tests;
