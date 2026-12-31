@@ -32,8 +32,8 @@ const FIND_BDM: &str = r#"command -v bdm >/dev/null 2>&1 || PATH=$PATH:$HOME/.lo
 const REPORT: &str =
     r#"c=$?; [ $c -eq 0 ] && exit 0; [ $c -le 20 ] && exit $((100 + c)); exit 100"#;
 
-/// Between the agents and the bead counts in the output of a status request:
-/// `RS`, which no JSON text contains. It tells that the agents are complete.
+/// Between the outputs of the two commands of a check: `RS`, which no JSON text
+/// contains. It tells that the first output is complete.
 pub(crate) const SEPARATOR: u8 = 0x1e;
 
 const NO_DIRECTORY: i32 = 97;
@@ -46,33 +46,46 @@ const BDM_FAILED_MAX: i32 = 120;
 pub(crate) enum Operation {
     /// The agents of the project in the directory, then its bead counts.
     Status,
-    /// The resources of the machine, once for each directory.
-    Resources,
+    /// The resources of the machine, once for each directory, then the usage
+    /// limits of its logins.
+    Machine,
     Bdm,
     Shell,
 }
 
 impl Operation {
-    /// The command in the guest, for a message.
+    /// The command in the guest, for a message. The first one of a check.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Status => "bdm ls --json",
-            Self::Resources => "bdm resources --json",
+            Self::Machine => "bdm resources --json",
             Self::Bdm => "bdm",
             Self::Shell => "the shell",
+        }
+    }
+
+    /// The second command of a check, after [`SEPARATOR`].
+    pub(crate) fn second_name(self) -> Option<&'static str> {
+        match self {
+            Self::Status => Some("bdm beads --json"),
+            Self::Machine => Some("bdm capacity --json"),
+            Self::Bdm | Self::Shell => None,
         }
     }
 }
 
 /// The arguments that run `operation` with `directories`:
-/// `sh -c <script> ...`. All operations but `Resources` use one directory.
+/// `sh -c <script> ...`. All operations but `Machine` use one directory.
 pub(crate) fn command(operation: Operation, directories: &[GuestDirectory]) -> [String; 5] {
     // The trap keeps `sh` until the program ends. The program gets the
     // default action of the signals again.
     //
     // The startup files can print text. For a status request it goes to
-    // stderr, and descriptor 3 is the true stdout. The same applies to the
-    // resources.
+    // stderr, and descriptor 3 is the true stdout. The same applies to a
+    // machine.
+    //
+    // `--cached` keeps the check short and asks no provider. The count of the
+    // agents needs a project, so the first directory that exists gives it.
     let enter = format!("d=$1; {EXPAND}{ENTER}");
     let (redirect, script) = match operation {
         Operation::Status => (
@@ -81,10 +94,10 @@ pub(crate) fn command(operation: Operation, directories: &[GuestDirectory]) -> [
                 r#"{enter}{FIND_BDM}bdm ls --json 1>&3 3>&- || {{ {REPORT}; }}; printf '\036' >&3; bdm beads --json 1>&3 3>&-; {REPORT}"#
             ),
         ),
-        Operation::Resources => (
+        Operation::Machine => (
             " 3>&1 1>&2",
             format!(
-                r#"cd /; {FIND_BDM}for d in "$@"; do {EXPAND}bdm resources --json -C "$d" 1>&3 3>&- || {{ {REPORT}; }}; done; exit 0"#
+                r#"cd /; {FIND_BDM}for d in "$@"; do {EXPAND}bdm resources --json -C "$d" 1>&3 3>&- || {{ {REPORT}; }}; done; printf '\036' >&3; for d in "$@"; do {EXPAND}[ -d "$d" ] && break; done; bdm capacity --json --cached -C "$d" 1>&3 3>&-; {REPORT}"#
             ),
         ),
         Operation::Bdm => (

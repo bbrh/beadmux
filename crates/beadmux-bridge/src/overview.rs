@@ -13,11 +13,12 @@ use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use tokio::time::{Instant, sleep_until};
 
+use crate::capacity::{self, Account, Capacity, Shared};
 use crate::clock::{Clock, Moment};
-use crate::config::{GuestDirectory, Machine, Target};
+use crate::config::{Accounts, GuestDirectory, Machine, Provider, Target};
 use crate::resources::{Disk, NewKills, OomWatch, Resources};
 use crate::summary::{Agents, BeadCounts, InvalidReply};
-use crate::transport::{StatusError, StatusLimits, StatusReply, Transport};
+use crate::transport::{MachineReply, StatusError, StatusLimits, StatusReply, Transport};
 
 /// The time from the end of a check to the next check of the same target or
 /// machine.
@@ -51,6 +52,8 @@ pub enum CheckError {
     NoResources,
     #[error("update bdm in the guest")]
     NoBeadCounts,
+    #[error("update bdm in the guest")]
+    NoCapacity,
 }
 
 impl CheckError {
@@ -330,6 +333,9 @@ pub struct MachineRow {
     directories: Vec<GuestDirectory>,
     resources: Source<Resources>,
     oom: OomWatch,
+    /// From the same checks as the resources.
+    capacity: Record<Capacity>,
+    accounts: Accounts,
 }
 
 impl MachineRow {
@@ -350,21 +356,37 @@ impl MachineRow {
         self.oom.new_kills()
     }
 
-    fn finish(&mut self, result: Result<Resources, CheckError>, now: Moment) {
-        if let Ok(sample) = &result {
+    pub fn capacity(&self) -> &CheckState<Capacity> {
+        &self.capacity.state
+    }
+
+    pub fn capacity_reading(&self) -> Reading<'_, Capacity> {
+        self.capacity.reading()
+    }
+
+    fn finish(&mut self, result: Result<Sampled, CheckError>, now: Moment) {
+        let (resources, capacity) = match result {
+            Ok((resources, capacity)) => (resources, capacity),
+            Err(error) => (Err(error.clone()), Err(error)),
+        };
+        if let Ok(sample) = &resources {
             self.oom.observe(sample.past.as_ref(), now);
         }
-        self.resources.finish(result, now);
+        self.resources.finish(resources, now);
+        self.capacity.finish(capacity, now);
     }
 }
 
 /// The values of a good check of a target. The bead counts can be absent.
 type Counted = (Agents, Result<BeadCounts, CheckError>);
 
+/// The values of a good check of a machine. Each of them can be absent.
+type Sampled = (Result<Resources, CheckError>, Result<Capacity, CheckError>);
+
 /// The end of a check, with the index of its row or machine.
 enum Ended {
     Target(usize, Result<Counted, CheckError>),
-    Resources(usize, Box<Result<Resources, CheckError>>),
+    Machine(usize, Box<Result<Sampled, CheckError>>),
 }
 
 /// The targets and the machines with their states.
@@ -397,6 +419,8 @@ impl Overview {
                     directories: Vec::new(),
                     resources: Source::new(now),
                     oom: OomWatch::default(),
+                    capacity: Record::new(now),
+                    accounts: target.accounts.clone(),
                 },
             );
             let directory = index_or_push(
@@ -435,6 +459,36 @@ impl Overview {
         &self.machines
     }
 
+    /// The accounts of `provider`, with the indexes of their machines.
+    pub fn accounts(&self, provider: Provider) -> Vec<Account<'_>> {
+        let names = self.machines.iter().map(|row| row.accounts.get(provider));
+        capacity::accounts(provider, names)
+    }
+
+    /// The limits of `account` now, from the last good reply of each of its
+    /// machines. Also a machine that stopped can have the latest value.
+    pub fn limits(&self, account: &Account<'_>) -> Shared<'_> {
+        let sources: Vec<_> = account
+            .machines
+            .iter()
+            .filter_map(|index| {
+                let row = &self.machines[*index];
+                let good = row.capacity.state.last_good()?;
+                Some(capacity::Source {
+                    machine: &row.machine,
+                    capacity: &good.value,
+                    since: good.at.elapsed(),
+                })
+            })
+            .collect();
+        capacity::merge(account.provider, &sources)
+    }
+
+    /// The clock of the host.
+    pub fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
     /// Runs the checks until the state of a row or of a machine changes.
     ///
     /// Use it as a branch of `tokio::select!` in the event loop: a cancelled
@@ -448,7 +502,7 @@ impl Overview {
                     let now = Moment::now(&self.clock);
                     match ended {
                         Ended::Target(index, result) => self.rows[index].finish(result, now),
-                        Ended::Resources(index, result) => self.machines[index].finish(*result, now),
+                        Ended::Machine(index, result) => self.machines[index].finish(*result, now),
                     }
                     return;
                 }
@@ -489,6 +543,7 @@ impl Overview {
         }
         for machine in &mut self.machines {
             machine.resources.suspend(now);
+            machine.capacity.suspend();
         }
     }
 
@@ -504,6 +559,7 @@ impl Overview {
         }
         for machine in &mut self.machines {
             machine.resources.resume(now);
+            machine.capacity.since = now;
         }
     }
 
@@ -522,7 +578,7 @@ impl Overview {
         };
         let resources = loop {
             match next_due(self.machines.iter().map(|row| &row.resources)) {
-                Some((at, index)) if at <= now => self.start_resources(index),
+                Some((at, index)) if at <= now => self.start_machine(index),
                 next => break next,
             }
         };
@@ -543,7 +599,7 @@ impl Overview {
         }));
     }
 
-    fn start_resources(&mut self, index: usize) {
+    fn start_machine(&mut self, index: usize) {
         let row = &mut self.machines[index];
         row.resources.check = Check::Running;
         let machine = row.machine.clone();
@@ -551,15 +607,15 @@ impl Overview {
         let transport = Arc::clone(&self.transport);
         self.probes.push(Box::pin(async move {
             let limits = StatusLimits::default();
-            let result = match transport.resources(&machine, &directories, limits).await {
-                Ok(reply) => Resources::parse(&reply, directories.len()).map_err(CheckError::from),
+            let result = match transport.machine(&machine, &directories, limits).await {
+                Ok(reply) => Ok(sampled(reply, directories.len())),
                 Err(StatusError::CommandFailed {
                     code: Some(UNKNOWN_COMMAND),
                     ..
                 }) => Err(CheckError::NoResources),
                 Err(err) => Err(err.into()),
             };
-            Ended::Resources(index, Box::new(result))
+            Ended::Machine(index, Box::new(result))
         }));
     }
 }
@@ -575,6 +631,19 @@ fn counted(reply: StatusReply) -> Result<Counted, CheckError> {
         Err(err) => Err(err.into()),
     };
     Ok((agents, beads))
+}
+
+fn sampled(reply: MachineReply, directories: usize) -> Sampled {
+    let resources = Resources::parse(&reply.resources, directories).map_err(CheckError::from);
+    let capacity = match reply.capacity {
+        Ok(capacity) => Capacity::parse(&capacity).map_err(CheckError::from),
+        Err(StatusError::CommandFailed {
+            code: Some(UNKNOWN_COMMAND),
+            ..
+        }) => Err(CheckError::NoCapacity),
+        Err(err) => Err(err.into()),
+    };
+    (resources, capacity)
 }
 
 /// The index of the first item that `is_it` accepts, else of a new item.
