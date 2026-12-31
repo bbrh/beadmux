@@ -57,7 +57,7 @@ const QUERY: &str = "query($owner:String!,$name:String!,$oid:GitObjectID!){\
     repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{oid \
     statusCheckRollup{contexts(first:100){totalCount nodes{__typename \
     ... on CheckRun{databaseId name status conclusion title detailsUrl \
-    checkSuite{id workflowRun{event workflow{id name}}}} \
+    checkSuite{id app{databaseId} workflowRun{event workflow{id name}}}} \
     ... on StatusContext{context state targetUrl description}}}} \
     checkSuites(first:100){totalCount nodes{id status conclusion createdAt \
     workflowRun{url event workflow{id name}} checkRuns(first:1){totalCount}}}}}}}";
@@ -77,12 +77,17 @@ pub enum CheckState {
 /// One check of the commit, or a workflow run without a job of its own.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CiCheck {
+    /// The complete name of GitHub. Only a text for a person shortens it.
     pub name: String,
+    /// The GitHub App that made the check. A commit status has none.
+    pub app: Option<i64>,
     pub workflow: Option<String>,
     pub state: CheckState,
     /// The word of GitHub, for example `timed_out`.
     pub status: String,
     pub required: bool,
+    /// It is a workflow run, not a check, so it is never a required check.
+    pub is_run: bool,
     pub link: Option<String>,
     pub detail: Option<String>,
     /// The id of the job, for its log.
@@ -91,7 +96,7 @@ pub struct CiCheck {
 
 impl fmt::Display for CiCheck {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.name)?;
+        write!(f, "{}", short(&self.name))?;
         if let Some(workflow) = &self.workflow {
             write!(f, " ({workflow})")?;
         }
@@ -106,11 +111,43 @@ impl fmt::Display for CiCheck {
     }
 }
 
+/// A check that the target branch requires.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub struct Requirement {
+    pub context: String,
+    /// Only a check of this GitHub App counts. `None`: each source counts.
+    pub app: Option<i64>,
+}
+
+impl Requirement {
+    /// GitHub writes `-1` or no id for a check without an app.
+    fn new(context: String, app: Option<i64>) -> Self {
+        let app = app.filter(|app| *app != -1);
+        Self { context, app }
+    }
+
+    /// A check without a known app never counts for a requirement with one.
+    fn accepts(&self, check: &CiCheck) -> bool {
+        let is_app = self.app.is_none() || self.app == check.app;
+        !check.is_run && is_app && self.context == check.name
+    }
+}
+
+impl fmt::Display for Requirement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&short(&self.context))?;
+        match self.app {
+            Some(app) => write!(f, " (app {app})"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// The checks of one commit at one moment.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Checks {
-    /// The names that the target branch requires. Empty: each check counts.
-    pub required: Vec<String>,
+    /// What the target branch requires. Empty: each check counts.
+    pub required: Vec<Requirement>,
     pub checks: Vec<CiCheck>,
 }
 
@@ -130,7 +167,7 @@ pub(super) enum Judgment {
 fn listed<'a>(checks: impl IntoIterator<Item = &'a CiCheck>) -> String {
     let names: Vec<String> = checks
         .into_iter()
-        .map(|check| format!("{} ({})", check.name, check.status))
+        .map(|check| format!("{} ({})", short(&check.name), check.status))
         .collect();
     let more = names.len().saturating_sub(NAME_LIMIT);
     let mut text = names[..names.len() - more].join(", ");
@@ -159,13 +196,9 @@ impl Checks {
         let has = |state| of(state).next().is_some();
         let running = self.checks.iter();
         let mut running = running.filter(|check| check.state == CheckState::Pending);
-        let is_absent = |name: &&String| self.checks.iter().all(|check| check.name != **name);
-        let absent: Vec<&str> = self
-            .required
-            .iter()
-            .filter(is_absent)
-            .map(String::as_str)
-            .collect();
+        let is_absent = |own: &&Requirement| !self.checks.iter().any(|check| own.accepts(check));
+        let absent = self.required.iter().filter(is_absent);
+        let absent: Vec<String> = absent.map(ToString::to_string).collect();
         // The other checks can fail too, and one correction gets all of them.
         if has(CheckState::Pending) {
             let mut text = listed(of(CheckState::Pending));
@@ -262,7 +295,14 @@ enum RawContext {
 #[serde(rename_all = "camelCase")]
 struct SuiteRef {
     id: String,
+    app: Option<App>,
     workflow_run: Option<RawRun>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct App {
+    database_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -379,13 +419,18 @@ fn checks_of(commit: RawCommit) -> std::result::Result<Vec<CiCheck>, &'static st
                 if is_old {
                     continue;
                 }
-                let run = check_suite.and_then(|suite| suite.workflow_run);
+                let (app, run) = match check_suite {
+                    Some(suite) => (suite.app, suite.workflow_run),
+                    None => (None, None),
+                };
                 let (state, status) = state_of(&status, conclusion.as_deref());
                 CiCheck {
-                    name: short(&name),
+                    name,
+                    app: app.and_then(|app| app.database_id),
                     state,
                     status,
                     required: false,
+                    is_run: false,
                     link: details_url.as_deref().and_then(host::web_address),
                     detail: some(title),
                     job: database_id.filter(|_| run.is_some()),
@@ -398,7 +443,8 @@ fn checks_of(commit: RawCommit) -> std::result::Result<Vec<CiCheck>, &'static st
                 target_url,
                 description,
             } => CiCheck {
-                name: short(&context),
+                name: context,
+                app: None,
                 workflow: None,
                 state: match state.as_str() {
                     "SUCCESS" => CheckState::Passed,
@@ -408,6 +454,7 @@ fn checks_of(commit: RawCommit) -> std::result::Result<Vec<CiCheck>, &'static st
                 },
                 status: short(&state.to_ascii_lowercase()),
                 required: false,
+                is_run: false,
                 link: target_url.as_deref().and_then(host::web_address),
                 detail: some(description),
                 job: None,
@@ -430,10 +477,12 @@ fn checks_of(commit: RawCommit) -> std::result::Result<Vec<CiCheck>, &'static st
         let name = short(&run.workflow.name);
         checks.push(CiCheck {
             name: format!("workflow {name}"),
+            app: None,
             workflow: None,
             state,
             status,
             required: false,
+            is_run: true,
             link: run.url.as_deref().and_then(host::web_address),
             detail: Some(format!("event {}", short(&run.event))),
             job: None,
@@ -455,14 +504,13 @@ fn encoded(branch: &str) -> String {
     text
 }
 
-/// The names of the checks that `target` requires, from its protection and from
-/// the rulesets.
+/// The checks that `target` requires, from its protection and from the rulesets.
 async fn required<R: Runner>(
     runner: &R,
     dir: &Path,
     repository: &Repository,
     target: &str,
-) -> std::result::Result<BTreeSet<String>, PullRequestError> {
+) -> std::result::Result<BTreeSet<Requirement>, PullRequestError> {
     #[derive(Deserialize)]
     struct Branch {
         #[serde(default)]
@@ -475,8 +523,11 @@ async fn required<R: Runner>(
     }
     #[derive(Deserialize)]
     struct Contexts {
+        /// The names of all required checks, without their apps.
         #[serde(default)]
         contexts: Vec<String>,
+        #[serde(default)]
+        checks: Vec<Required>,
     }
     #[derive(Deserialize)]
     struct Rule {
@@ -493,7 +544,11 @@ async fn required<R: Runner>(
     #[derive(Deserialize)]
     struct Required {
         context: String,
+        /// The protection has `app_id`, and a ruleset has `integration_id`.
+        #[serde(default, alias = "integration_id")]
+        app_id: Option<i64>,
     }
+    let requirement = |check: Required| Requirement::new(check.context, check.app_id);
     let hostname = format!("--hostname={}", repository.host);
     let base = format!("repos/{}/{}", repository.owner, repository.name);
     let name = encoded(target);
@@ -508,10 +563,14 @@ async fn required<R: Runner>(
     let branch: Branch =
         serde_json::from_str(finished.stdout.trim()).map_err(|err| invalid(&call, err))?;
     let protection = branch.protection.and_then(|p| p.required_status_checks);
-    let mut names: BTreeSet<String> = protection
-        .into_iter()
-        .flat_map(|checks| checks.contexts)
-        .collect();
+    let mut all = BTreeSet::new();
+    if let Some(Contexts { contexts, checks }) = protection {
+        all.extend(checks.into_iter().map(requirement));
+        // A name here must not remove the app of the same check.
+        let is_known = |name: &String| all.iter().any(|own| own.context == *name);
+        let rest: Vec<String> = contexts.into_iter().filter(|n| !is_known(n)).collect();
+        all.extend(rest.into_iter().map(|name| Requirement::new(name, None)));
+    }
 
     let path = format!("{base}/rules/branches/{name}?per_page={LIST_LIMIT}");
     let call = Call::new(Program::Gh, dir, &["api", &hostname, &path]);
@@ -520,7 +579,7 @@ async fn required<R: Runner>(
         // The branch exists, so this server or this plan has no rulesets.
         let has_none = ["HTTP 404", "Upgrade to GitHub"];
         if has_none.iter().any(|text| finished.stderr.contains(text)) {
-            return Ok(names.iter().map(|name| short(name)).collect());
+            return Ok(all);
         }
         return Err(call.failed(&finished));
     }
@@ -533,15 +592,12 @@ async fn required<R: Runner>(
         .into_iter()
         .filter(|rule| rule.kind == "required_status_checks");
     let checks = rules.filter_map(|rule| rule.parameters);
-    names.extend(
-        checks
-            .flat_map(|parameters| parameters.required_status_checks)
-            .map(|check| check.context),
-    );
-    Ok(names.iter().map(|name| short(name)).collect())
+    let checks = checks.flat_map(|parameters| parameters.required_status_checks);
+    all.extend(checks.map(requirement));
+    Ok(all)
 }
 
-/// Reads the checks of `commit`, and the names that `target` requires.
+/// Reads the checks of `commit`, and those that `target` requires.
 pub(super) async fn read<R: Runner>(
     runner: &R,
     dir: &Path,
@@ -579,7 +635,7 @@ pub(super) async fn read<R: Runner>(
         .ok_or_else(|| call.unexpected("GitHub does not have the commit"))?;
     let mut checks = checks_of(found).map_err(|why| call.unexpected(why))?;
     for check in &mut checks {
-        check.required = required.contains(&check.name);
+        check.required = required.iter().any(|own| own.accepts(check));
     }
     Ok(Checks {
         required: required.into_iter().collect(),
@@ -692,7 +748,7 @@ pub struct Watcher<'a, R> {
     /// Since when nothing runs, although a check is absent.
     quiet: Option<Instant>,
     /// The checks of the last look, when all of them passed.
-    green: Option<BTreeSet<String>>,
+    green: Option<BTreeSet<(String, Option<i64>)>>,
 }
 
 impl<'a, R: Runner> Watcher<'a, R> {
@@ -803,7 +859,8 @@ impl<'a, R: Runner> Watcher<'a, R> {
         match judgment {
             Judgment::Passed => {
                 let checks = entry.found.checks.iter();
-                let names: BTreeSet<String> = checks.map(|check| check.name.clone()).collect();
+                let names = checks.map(|check| (check.name.clone(), check.app));
+                let names: BTreeSet<_> = names.collect();
                 // Without required names, nothing tells that a check is absent.
                 if entry.found.required.is_empty() && green.as_ref() != Some(&names) {
                     let text = format!(
@@ -851,7 +908,7 @@ impl<'a, R: Runner> Watcher<'a, R> {
             text.push_str(&format!("\n- {check}"));
         }
         let jobs = entry.found.failed();
-        let jobs = jobs.filter_map(|check| Some((&check.name, check.job?)));
+        let jobs = jobs.filter_map(|check| Some((short(&check.name), check.job?)));
         for (name, job) in jobs.take(LOGS_MAX) {
             let log = match self.log(entry, job).await {
                 Ok(log) => format!("The end of its log:\n{log}"),
@@ -1146,6 +1203,19 @@ mod tests {
         let part = json!({"oid": "a1", "checkSuites": null,
             "statusCheckRollup": {"contexts": {"totalCount": 101, "nodes": [status("SUCCESS")]}}});
         assert!(checks_of(serde_json::from_value(part).unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_workflow_run_is_not_a_required_check() {
+        let skipped = [suite("one", 1, "COMPLETED", Some("SKIPPED"), 0)];
+        let mut found = read_all(&[status("SUCCESS")], &skipped).unwrap();
+        found.required = ["lint", "workflow CI"]
+            .map(|name| Requirement::new(name.to_owned(), None))
+            .into();
+        for check in &mut found.checks {
+            check.required = found.required.iter().any(|own| own.accepts(check));
+        }
+        assert!(matches!(found.judge(), Judgment::Quiet(why) if why.contains("workflow CI")));
     }
 
     #[test]

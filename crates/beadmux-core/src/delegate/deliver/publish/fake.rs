@@ -68,6 +68,12 @@ pub struct Workflow {
     /// The commits of the looks, in their order.
     pub looks: Vec<String>,
     pub required: Vec<&'static str>,
+    /// The `required_status_checks` of the protection, in place of `required`.
+    pub protection: Option<serde_json::Value>,
+    /// The required checks of the ruleset, in place of `required`.
+    pub ruleset: Option<serde_json::Value>,
+    /// The `checkSuite.app` of each job. The others are of GitHub Actions.
+    pub apps: Vec<serde_json::Value>,
 }
 
 impl Workflow {
@@ -92,7 +98,7 @@ impl Workflow {
 
 /// The answer of GitHub for the checks of `commit`. Without a job there is no
 /// workflow run.
-fn answer(commit: &str, look: &Look) -> serde_json::Value {
+fn answer(commit: &str, look: &Look, apps: &[serde_json::Value]) -> serde_json::Value {
     let is_open = |state: &str| matches!(state, "QUEUED" | "IN_PROGRESS");
     let words = |state: &'static str| match is_open(state) {
         true => (state, None),
@@ -104,11 +110,13 @@ fn answer(commit: &str, look: &Look) -> serde_json::Value {
     });
     let jobs = look.iter().enumerate().map(|(at, (name, state))| {
         let (status, conclusion) = words(state);
+        let actions = serde_json::json!({"databaseId": 15368});
+        let app = apps.get(at).unwrap_or(&actions);
         serde_json::json!({
             "__typename": "CheckRun", "databaseId": at + 1, "name": name, "status": status,
             "conclusion": conclusion, "title": null,
             "detailsUrl": format!("https://github.test/acme/app/actions/runs/7/job/{}", at + 1),
-            "checkSuite": {"id": "S1", "workflowRun": run},
+            "checkSuite": {"id": "S1", "app": app, "workflowRun": run},
         })
     });
     let jobs: Vec<_> = jobs.collect();
@@ -282,7 +290,8 @@ impl Fake {
                     true => github.workflow.look(commit),
                     false => Look::new(),
                 };
-                ok(answer(commit, &look).to_string())
+                assert!(value("query=").contains("checkSuite{id app{databaseId}"));
+                ok(answer(commit, &look, &github.workflow.apps).to_string())
             }
             ("api", _) => {
                 assert_eq!(value("--hostname="), "github.test");
@@ -291,13 +300,16 @@ impl Fake {
                 let answer = if path.starts_with("branches/") {
                     // One part of the names is in the protection, the other in a ruleset.
                     let contexts = &names[..names.len().min(1)];
+                    let protected = serde_json::json!({"contexts": contexts});
+                    let protected = github.workflow.protection.clone().unwrap_or(protected);
                     serde_json::json!({"protection": {
-                        "required_status_checks": {"contexts": contexts},
+                        "required_status_checks": protected,
                     }})
                 } else {
                     assert!(path.starts_with("rules/branches/"), "{path}");
                     let rest = names.iter().skip(1);
                     let checks: Vec<_> = rest.map(|n| serde_json::json!({"context": n})).collect();
+                    let checks = github.workflow.ruleset.clone().unwrap_or(checks.into());
                     serde_json::json!([
                         {"type": "deletion"},
                         {"type": "required_status_checks",
