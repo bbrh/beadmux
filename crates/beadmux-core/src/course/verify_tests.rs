@@ -785,6 +785,9 @@ fn claude(model: &str) -> AgentChoice {
     }
 }
 
+/// A change of the steps by the operator.
+type PlanEdit = fn(&mut Course);
+
 /// `voyage` after a change of its steps, without the checks of the runner.
 fn replanned(voyage: &Voyage, change: impl FnOnce(&mut Course)) -> Voyage {
     let mut voyage = voyage.clone();
@@ -852,7 +855,7 @@ async fn a_check_uses_the_changed_steps_and_older_evidence_does_not_match_them()
         course.navpoints[3].timeout_minutes = Some(9);
     });
     assert!(verifier.current(&same).await.is_ok());
-    let changes: [(fn(&mut Course), &str); 5] = [
+    let changes: [(PlanEdit, &str); 5] = [
         (
             |c| c.navpoints[2].def.settings.agent = Some(claude("other")),
             "settings of the navpoint verify-completeness",
