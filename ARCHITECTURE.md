@@ -6812,6 +6812,16 @@ for each folder, and `--no-paths` removes the key. The bead form has a folder
 picker (9.6). Both sort the list and remove a path below another path of the
 list.
 
+**A path that does not exist.** After `bdm set` saves the list, it prints a
+warning on stderr for each path that the last commit in the project root does
+not have as a folder or a file (`worktree::missing_paths`). The value stays
+and the exit code is 0, because a bead can be about a new folder. The paths
+are relative to the top directory of the repository, also when the caller or
+the workspace is in a subdirectory. A failure of the check is also only a
+warning. The bead form has no such warning: the operator cannot type a path
+there, and the picker gives only the folders of the same commit and the paths
+that the bead has already.
+
 **The record.** `PromoteConfig::for_start` gives the values of a start
 (`StartValues`). `AgentSession::paths` keeps them as `SessionPaths`:
 
@@ -10253,6 +10263,7 @@ escape applies to the system prompt of a project session.
 | Unit | The start of the queue entries (8.30, `queue_starter/tests.rs`): an agent that ends, an idle moment, starts of other processes, little memory, a pause, two TUIs, a failed start, a claim of another person, and a crash before and after the start. | A fake `tmux` script that keeps its sessions in files. No agent and no tmux server. |
 | Unit | The Queue row and panel (8.30, `tui/app/queue_tests.rs`): snapshots of each state, the row, the focus, the mouse, `Alt-Tab`, the way back after `Q`, the one-panel layout, the bead of `+`, the form, the approvals in the status bar, a change of another process, each key against the record, and the refused changes. | `TestBackend`, and the fake `tmux` script of the starter. No tmux server. |
 | Integration | The caller checks (8.20, `crates/beadmux/tests/caller.rs`): a helper session and a bead agent that remove or change `BDM_SESSION`, an agent of a different project, a tmux that does not work, `BDM_SOCKET` and `BDM_BD`, and the operator in a shell and in a terminal of `bdm`. | The binary with a fake `bd` script and a fake `tmux` script, as for `bdm queue`. No tmux server. |
+| Integration | `bdm set --path` (8.26, `crates/beadmux/tests/set.rs`): the warning for a path that the last commit does not have, a caller and a workspace in a subdirectory, a project without a repository, and the saved value. | The binary with a temporary git repository, a fake `bd` and a fake `tmux`. No tmux server. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 | Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |
 | Integration | `bdm heavy` (8.31, `crates/beadmux/tests/heavy.rs`): two projects, a busy slot, too little memory, a killed owner, signals, exit codes, a nested command and a project file with limits. | The binary with commands that only sleep. The need is larger than the memory of each machine. |

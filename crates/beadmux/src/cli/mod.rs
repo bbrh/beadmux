@@ -390,7 +390,8 @@ enum Command {
         no_feature_branch: bool,
         /// A folder that the work of the bead changes, relative to the top
         /// directory of the repository. Use the option again for each
-        /// folder: the new list replaces the old list.
+        /// folder: the new list replaces the old list. A path that the last
+        /// commit does not have gives a warning.
         #[arg(long = "path", value_name = "FOLDER")]
         paths: Vec<String>,
         /// Remove the expected folders of the bead. A value of an ancestor
