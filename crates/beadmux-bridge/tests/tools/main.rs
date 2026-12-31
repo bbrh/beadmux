@@ -88,22 +88,53 @@ async fn finds_bdm_in_the_directories_of_the_machine_readme() {
 
 #[test]
 fn the_guest_can_replace_bdm_while_it_runs() {
+    use std::io::{self, Read, Write};
+
+    // The test harness writes to stdout. Use stderr for the ready signal.
+    const HELPER: &str = "BRIDGE_TEST_RUNNING_BDM";
+    if std::env::var_os(HELPER).is_some() {
+        io::stderr().write_all(b"ready").unwrap();
+        let mut command = [0];
+        io::stdin().read_exact(&mut command).unwrap();
+        assert_eq!(&command, b"q");
+        return;
+    }
+
     let world = World::new();
     let bdm = world.path("guest/bin/bdm");
-    // Linux keeps a native executable busy for the whole run. The pipe
-    // keeps cat running until wait closes it.
+    // Linux keeps a native executable busy for the whole run.
     let copy = Command::new("/bin/cp")
-        .arg("/bin/cat")
+        .arg(std::env::current_exe().unwrap())
         .arg(&bdm)
         .status()
         .unwrap();
     assert!(copy.success());
-    let mut running = Command::new(&bdm).stdin(Stdio::piped()).spawn().unwrap();
+    let mut running = Command::new(&bdm)
+        .args([
+            "--exact",
+            "the_guest_can_replace_bdm_while_it_runs",
+            "--nocapture",
+        ])
+        .env(HELPER, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = [0; 5];
+    running
+        .stderr
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut ready)
+        .unwrap();
+    assert_eq!(&ready, b"ready");
 
     world.bdm("exit 2");
     let replacement = Command::new(&bdm).arg("resources").output().unwrap();
     assert_eq!(replacement.status.code(), Some(2));
     assert!(running.try_wait().unwrap().is_none());
+    running.stdin.as_mut().unwrap().write_all(b"q").unwrap();
     assert!(running.wait().unwrap().success());
 }
 
