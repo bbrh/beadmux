@@ -530,7 +530,9 @@ the field `head` of its bead.
 
 `--checks failed` gives the state `failed`. When the worker closed the
 bead, `bdm` sets the status `in_progress` again, so `bd` does not show a
-success. `bdm` does not change a bead that another person has. When the start
+success. `bdm` does not change a bead that another person has. The write has a
+condition: when the bead gets another assignee or another status during the check,
+`verify` exits with the status 1, and nothing changes. When the start
 of the worker stopped before its end, `verify` refuses the bead: recover it
 first with `bdm delegate recover`.
 
@@ -1603,7 +1605,11 @@ a sandbox. See [sandbox.md](sandbox.md).
   prompt. Thus it can show `ready_for_check` for an old result.
   `bdm delegate verify` refuses this result, and `bdm delegate recover` shows
   `stale_result`.
-- `verify --checks failed` and `retry` read the bead before they write. `bdm`
-  does not see a change that another person makes between the read and the write.
+- `bd` has no condition for a prompt. `retry` reads the bead as its last step
+  before it records and sends the prompt. When another person takes the bead after
+  this read, the worker still gets the prompt.
+- With `beads.backend = "http"`, `bd serve` has no conditional write. Then
+  `verify --checks failed` reads the bead directly before the write, and does
+  not see a change between the two.
 - `retry` refuses a bead that another person has. It does not refuse a bead
   without an assignee, so the worker then gets the prompt.

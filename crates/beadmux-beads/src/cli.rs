@@ -414,6 +414,22 @@ impl BeadsClient for BdCli {
         )
     }
 
+    async fn reopen_in_progress(
+        &self,
+        id: &BeadId,
+        assignee: Option<&str>,
+    ) -> Result<bool, BeadsError> {
+        let assignee = assignee.unwrap_or_default();
+        let args = vec![
+            "update".to_owned(),
+            format!("--if-assignee={assignee}"),
+            "--if-status=closed".to_owned(),
+            "--status=in_progress".to_owned(),
+        ];
+        let done = Done::InProgressFor(assignee.to_owned());
+        condition_result(self.write(std::slice::from_ref(id), args, done).await)
+    }
+
     async fn add_dependency(&self, bead: &BeadId, blocker: &BeadId) -> Result<(), BeadsError> {
         // `bd dep add` 1.3.4 stores a dependency on an id that it does not know.
         self.show(blocker).await?;

@@ -5019,8 +5019,8 @@ The binary has these parts:
   (`Executor::run_delegate`). The window uses `Delegation` through
   `DelegateEnv`, so the TUI and the CLI have the same checks.
 
-`BeadsClient` has three methods for a run: `claim_unassigned`,
-`release_claim` and `add_dependency`.
+`BeadsClient` has four methods for a run: `claim_unassigned`,
+`release_claim`, `reopen_in_progress` and `add_dependency`.
 
 **The run record.** Each run has the directory
 `<data>/projects/<hash>/runs/<run id>/` (`Paths::runs_dir`). The run id is
@@ -5474,7 +5474,11 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
   branch.
 - `Checks::Failed` gives the state `failed`. A bead that the worker closed
   gets the status `in_progress` again. The bead of another person does not
-  change in `bd`.
+  change in `bd`. The write is `BeadsClient::reopen_in_progress` (`bd update
+  --if-assignee=<the assignee that bdm read> --if-status=closed
+  --status=in_progress`). When the bead changed after the read, the result is
+  `DelegateError::Refused`, and nothing changes. A deliver run has the same
+  condition.
 - A start or a restart that stopped before its end has no result, and its
   worker possibly lives. `verify` refuses the bead, also with
   `Checks::Failed`, until the operator adopts the worker or settles the step.
@@ -5485,8 +5489,9 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
   (`RetryReport::Escalated`). A paused run and an ended run give an error. A
   bead that another person has gives `DelegateError::Refused`. A bead without an
   assignee passes.
-- `verify` and `retry` read the bead before they write, and the write or the prompt
-  has no condition. Thus they do not see a change of another person between the two.
+- `bd` has no condition for a prompt. Thus `retry` reads the facts of the worker
+  first and the bead last, directly before the intent and the prompt. It does not
+  see a change of another person after this read.
 - `Steps::escalate` gives a bead to the operator with a note. A verified bead
   and a manual bead give `DelegateError::WrongState`. The
   escalation uses the foreground: the coordinator tells the operator in

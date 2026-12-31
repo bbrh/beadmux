@@ -322,8 +322,8 @@ impl<H: DeliverHost> Steps<'_, H> {
             None => self.new_entry(&run, target, now).await?,
         };
         let bead_id = BeadId::new(bead);
-        let status = self.beads.show(&bead_id).await?.status;
-        let outcome = self.fixed_outcome(target, status).await;
+        let detail = self.beads.show(&bead_id).await?;
+        let outcome = self.fixed_outcome(target, detail.status).await;
         let commit = match &checks {
             Checks::Passed { commit } => {
                 let commit = self
@@ -334,7 +334,7 @@ impl<H: DeliverHost> Steps<'_, H> {
                 Some(commit)
             }
             Checks::Failed => {
-                self.reopen(&bead_id, status).await?;
+                self.reopen(&detail).await?;
                 entry.state = BeadState::Failed;
                 None
             }
