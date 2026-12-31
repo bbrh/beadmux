@@ -70,9 +70,8 @@ impl<'a> QueueOps<'a> {
             _ => None,
         };
         let added_by = Adder::of(&caller, record.as_ref().map(|view| &view.session))?;
-        if agent.is_some() {
-            self.runtime
-                .check_bead_start(agent.as_deref(), None, None)?;
+        if let Some(agent) = &agent {
+            self.check_agent(agent)?;
         }
         let bead_id = BeadId::from(id);
         let beads = self.env.beads;
@@ -88,6 +87,11 @@ impl<'a> QueueOps<'a> {
             bead: id.to_owned(),
             agent,
         })
+    }
+
+    /// Refuses an agent that `bdm` does not know or that cannot start.
+    pub fn check_agent(&self, agent: &str) -> anyhow::Result<()> {
+        Ok(self.runtime.check_bead_start(Some(agent), None, None)?)
     }
 
     /// Adds the bead at the end and gives its position, from 1.
@@ -118,16 +122,19 @@ impl<'a> QueueOps<'a> {
         Ok(entry)
     }
 
-    /// Approves the entry `seen`, as the operator saw it.
+    /// Approves the entry `seen`, as the operator saw it. `agent` is the agent
+    /// of the approved entry, also when it does not change. `None` is the
+    /// default agent.
     pub async fn approve(
         &self,
         caller: StepCaller,
         seen: QueueEntry,
+        agent: Option<String>,
         confirmed: Option<ConfirmedStage>,
     ) -> anyhow::Result<()> {
         let approved = self
             .store
-            .run(move |s| s.approve(&caller, &seen, confirmed, Utc::now()));
+            .run(move |s| s.approve(&caller, &seen, agent, confirmed, Utc::now()));
         Ok(approved.await?)
     }
 

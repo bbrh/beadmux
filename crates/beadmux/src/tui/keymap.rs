@@ -395,7 +395,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             (
                 "a",
-                "Approve the entry of an agent, with its promotion stage",
+                "Approve the entry of an agent, with its agent and stage",
                 When::Always,
             ),
             (
@@ -641,8 +641,12 @@ pub const QUEUE_ADD_HINTS: &[(&str, &str)] = &[
 ];
 
 /// The hints of the form that approves an entry of the queue.
-pub const QUEUE_APPROVE_HINTS: &[(&str, &str)] =
-    &[("⏎", "approve"), ("←→", "change"), ("esc", "cancel")];
+pub const QUEUE_APPROVE_HINTS: &[(&str, &str)] = &[
+    ("⏎", "approve"),
+    ("←→", "change"),
+    ("tab ↑↓", "field"),
+    ("esc", "cancel"),
+];
 
 /// The hints of the question before the removal of an entry of the queue.
 pub const QUEUE_REMOVE_HINTS: &[(&str, &str)] = &[("y", "remove"), ("n", "cancel")];

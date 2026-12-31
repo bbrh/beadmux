@@ -7413,11 +7413,17 @@ to a command without a terminal, to the answer no, and to a promotion that `bdm`
 cannot read or whose base branch does not exist. `confirmed` keeps all values of
 the question, because an agent can change the bead later.
 
-`approve` gets the entry that the operator saw. When an agent replaced the entry
-during the question, the result is `QueueError::Changed` and nothing changes. An
-approved entry gets no second approval: to change its stage, remove it and add
-it again. `bdm queue approve` takes several beads, with one question for each.
-An entry that it cannot approve does not stop the others.
+`approve` gets the entry that the operator saw, the agent and the stage. It
+writes the agent, `confirmed` and `approved_at` in one change of the record. The
+entry keeps its position, `added_by` and `added_at`. The agent is always the
+final value, because `null` is the default agent: without `--agent`,
+`bdm queue approve` gives the agent of the entry. `QueueOps::check_agent` refuses an agent
+that is not known or that cannot start, for `--agent` and for another agent in
+the form. When an agent replaced the entry during the question, the result is
+`QueueError::Changed` and nothing changes. An approved entry gets no second
+approval: to change its stage or its agent, remove it and add it again.
+`bdm queue approve` takes several beads, with one question for each. An entry that it
+cannot approve does not stop the others.
 
 **The window.** `Q` opens `Overlay::Queue` with a `QueueWindow`. `App::queue` is
 the `QueueState`, also while the window is closed.
@@ -7439,6 +7445,13 @@ the `QueueState`, also while the window is closed.
   values of `App::start_values` and starts at the stage `none`, as the start
   window (9.5). `QueueOps::check_stage` checks a stage that the operator chose. A
   stage that a session cannot use gives a warning and the stage `none`.
+- The form of an approval has the same fields `Agent` and `Promote` as the form
+  of an add. It starts at the agent of the entry. An agent without a definition
+  is one more choice, so the form does not change it.
+- `FormRows` wraps each text of the form. When the form is higher than the
+  screen, `FormRows::top` keeps the active field and its selected choice on the
+  screen. `PgUp` and `PgDn` set `QueueForm::scroll`, and the bottom border shows
+  the number of hidden rows.
 - The picked beads give one `Change::Add` after the last form. A bead that `bdm`
   cannot add does not stop the others.
 - The right side of the status bar shows the entries that wait for the approval

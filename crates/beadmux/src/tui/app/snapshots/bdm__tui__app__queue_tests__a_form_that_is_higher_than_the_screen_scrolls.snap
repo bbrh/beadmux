@@ -1,0 +1,16 @@
+---
+source: crates/beadmux/src/tui/app/queue_tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ────────╮"
+"│ ╭ Approve bdtest-k2m.1 ────────────────╮ │"
+"│ │ › Promote  ● none  ○ main            │ │"
+"│ │            main (merge)              │ │"
+"│ │            base branch main          │ │"
+"│ │            paths crates/part-1/src,  │ │"
+"│ │            crates/part-2/src,        │ │"
+"│ │            crates/part-3/src,        │ │"
+"│ │            crates/part-4/src,        │ │"
+"├─│            crates/part-5/src         │─┤"
+"│ ╰────────────────────────── ↑ 10 more ─╯ │"
+"╰──────────────────────────────────────────╯"

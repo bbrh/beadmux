@@ -9,7 +9,7 @@ mod form;
 mod overlay;
 mod paths;
 mod prs;
-mod queue;
+pub(super) mod queue;
 mod start;
 mod status;
 mod tree;

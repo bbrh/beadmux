@@ -697,11 +697,15 @@ POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
   open blockers.
 - The entry of a project session waits for your approval:
   `bdm queue approve <bead>...`. Your own entry is approved at once.
+- You can change the agent of an entry at the approval: in the form of the queue
+  window, or with `--agent <id>`. Without this option, the entry keeps its agent.
+  The entry also keeps its position.
 - You confirm the [promotion](#the-promotion-of-a-bead) stage at the add or at
   the approval: `bdm` asks on a terminal, and the queue window has a field. An
   agent cannot confirm a stage.
   Without your confirmation, the entry has the stage `none`, and `bdm` gives a
-  warning. To change the stage of an approved entry, remove it and add it again.
+  warning. To change the stage or the agent of an approved entry, remove it and
+  add it again.
 - Press `Q` in the TUI to see and change the queue: the used agent slots, the
   beads in their order and why each one waits. The keys do the same as the
   commands below. The status bar shows how many beads wait for your approval,
@@ -1511,7 +1515,7 @@ bdm queue list                  # List the beads to start next, and why each one
 bdm queue add <bead-id>         # Add a bead at the end of the queue (--agent <id>)
 bdm queue move <bead-id> 1      # Move a bead to a position, 1 is the next one (only the operator)
 bdm queue remove <bead-id>      # Remove a bead from the queue (alias rm; an agent: only a bead that it added)
-bdm queue approve <bead-id>...  # Approve the entries of agents (only the operator)
+bdm queue approve <bead-id>...  # Approve the entries of agents (--agent <id>; only the operator)
 bdm queue pause                 # Pause the queue (bdm queue resume continues it; only the operator)
 bdm slots                       # Show if the machine has room for one more agent (--json)
 bdm capacity                    # Show the usage limits of Claude Code and Codex, and the agents that work (--json, --cached)

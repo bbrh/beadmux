@@ -1,0 +1,28 @@
+---
+source: crates/beadmux/src/tui/app/queue_tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ─────┬ bdtest-hkd · Epic: auth ──────────────── Agent │ Details ╮"
+"│ ╭ Queue · 2 beads · 1 waits for approval ──────────────────────────────────────────────────────╮ │"
+"│ │ Agent slots: 1 of 3 in use                                                                   │ │"
+"│ │ ──────────────────────────────────────────────────────────────────────────────────────────── │ │"
+"│ │   1 bdtest-hkd.3  Logout button                                                              │ │"
+"│ │     agent default · added by the operator · stage none · waits: blocked by bdtest-hkd.1      │ │"
+"│ │ › 2 bdtest-k2m.1  Invoice export with a long title that does not fit                         │ │"
+"│ │     agent codex · added by bdm-root-demo · stage none · waits: approval of the operator      │ │"
+"│ │         ╭ Approve bdtest-k2m.1 ────────────────────────────────────────────────────╮         │ │"
+"│ │         │ Invoice export with a long title that does not fit                       │         │ │"
+"│ │         │   Added by bdm-root-demo                                                 │         │ │"
+"│ │         │ › Agent    ○ Default  ○ Claude Code  ○ Codex  ● OpenCode                 │         │ │"
+"│ │         │   Promote  ● none                                                        │         │ │"
+"│ │         │            paths not set                                                 │         │ │"
+"│ │         ╰──────────────────────────────────────────────────────────────────────────╯         │ │"
+"│ │                                                                                              │ │"
+"│ │                                                                                              │ │"
+"│ │                                                                                              │ │"
+"│ │ ──────────────────────────────────────────────────────────────────────────────────────────── │ │"
+"│ │ + adds bdtest-hkd  Epic: auth                                                                │ │"
+"│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │"
+"├───────────────────────────────────────┴──────────────────────────────────────────────────────────┤"
+"│ ⏎ approve  ←→ change  tab ↑↓ field  esc cancel                                      bd ✓  tmux ✓ │"
+"╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"

@@ -1,7 +1,8 @@
 //! The keys of the queue window (`Q`, ARCHITECTURE 8.30).
 
 use beadmux_beads::BeadId;
-use beadmux_core::queue::check_bead;
+use beadmux_core::decisions::clean_line;
+use beadmux_core::queue::{QueueEntry, check_bead};
 use beadmux_core::usage::Feature;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -9,6 +10,7 @@ use super::{App, Cmd, Level, Overlay};
 use crate::tui::queue::{
     Add, Change, Event, FormKind, QueueField, QueueForm, QueueWindow, Request, live_session,
 };
+use crate::tui::view;
 
 impl App {
     /// `Q`: opens the queue window. When the selected bead is in the queue,
@@ -122,8 +124,7 @@ impl App {
                     }
                     _ => {
                         let id = BeadId::from(entry.bead.as_str());
-                        let kind = FormKind::Approve(Box::new(entry));
-                        window.form = Some(self.queue_form(kind, &id, 0));
+                        window.form = Some(self.approve_form(entry, &id));
                     }
                 }
             }
@@ -197,6 +198,22 @@ impl App {
         Some(self.queue_form(kind, &first, 0))
     }
 
+    /// The form of an approval. It starts at the agent of the entry, also when
+    /// no definition has this id.
+    fn approve_form(&self, entry: QueueEntry, id: &BeadId) -> QueueForm {
+        let agent = entry.agent.clone();
+        let mut form = self.queue_form(FormKind::Approve(Box::new(entry)), id, 0);
+        if let Some(agent) = agent {
+            let found = form.agents.iter().position(|(id, _)| *id == agent);
+            form.agent = 1 + found.unwrap_or_else(|| {
+                let name = format!("{} (not known)", clean_line(&agent));
+                form.agents.push((agent, name));
+                form.agents.len() - 1
+            });
+        }
+        form
+    }
+
     fn queue_form(&self, kind: FormKind, id: &BeadId, agent: usize) -> QueueForm {
         let bead = self.tree.as_ref().and_then(|tree| tree.bead(id));
         let values = match bead {
@@ -216,6 +233,7 @@ impl App {
             agent,
             values,
             promote: false,
+            scroll: None,
         }
     }
 
@@ -232,6 +250,10 @@ impl App {
             KeyCode::Tab | KeyCode::BackTab | KeyCode::Down | KeyCode::Up => form.next_field(),
             KeyCode::Right | KeyCode::Char('l' | 'j' | ' ') => form.change(true),
             KeyCode::Left | KeyCode::Char('h' | 'k') => form.change(false),
+            KeyCode::PageUp | KeyCode::PageDown => {
+                let down = key == KeyCode::PageDown;
+                form.scroll = Some(view::queue::scrolled(&form, self.screen, down));
+            }
             KeyCode::Enter if self.queue.changing => {
                 let text = "The last change of the queue still runs. Press the key again.";
                 self.flash(Level::Info, text);
@@ -246,7 +268,12 @@ impl App {
         let (confirmed, agent) = (form.confirmed(), form.agent_id());
         match form.kind {
             FormKind::Approve(seen) => {
-                self.change_queue(Change::Approve { seen, confirmed }, cmds);
+                let change = Change::Approve {
+                    seen,
+                    agent,
+                    confirmed,
+                };
+                self.change_queue(change, cmds);
                 None
             }
             FormKind::Add {

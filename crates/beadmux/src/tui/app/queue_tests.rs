@@ -327,8 +327,15 @@ fn the_approval_has_the_stage_of_the_bead_and_chooses_none() {
     press(&mut app, 'a');
     assert_snapshot!(draw(&app));
     let approve = |cmds: &[Cmd]| match &changes(cmds)[..] {
-        [Change::Approve { seen, confirmed }] => {
+        [
+            Change::Approve {
+                seen,
+                agent,
+                confirmed,
+            },
+        ] => {
             assert_eq!(**seen, asked(INVOICE));
+            assert_eq!(agent.as_deref(), Some("codex"));
             confirmed.as_ref().map(|stage| stage.promotion.to.clone())
         }
         other => panic!("no approval: {other:?}"),
@@ -344,6 +351,142 @@ fn the_approval_has_the_stage_of_the_bead_and_chooses_none() {
     press(&mut app, 'j');
     assert!(changes(&press(&mut app, 'a')).is_empty());
     assert!(flash_text(&app).ends_with("is approved."));
+}
+
+#[test]
+fn the_approval_changes_the_agent() {
+    let mut app = open((100, 24), vec![entry(BLOCKED), asked(INVOICE)]);
+    press(&mut app, 'j');
+    let approved = |app: &mut App| match &changes(&update(app, key(KeyCode::Enter)))[..] {
+        [Change::Approve { seen, agent, .. }] => {
+            assert_eq!(**seen, asked(INVOICE));
+            app.queue.changing = false;
+            agent.clone()
+        }
+        other => panic!("no approval: {other:?}"),
+    };
+    // The form starts at the agent of the entry.
+    press(&mut app, 'a');
+    assert_eq!(form(&app).agent_id().as_deref(), Some("codex"));
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'l');
+    assert_snapshot!(draw(&app));
+    assert!(changes(&update(&mut app, key(KeyCode::Esc))).is_empty());
+    assert_eq!(app.queue.record.entries[1], asked(INVOICE));
+
+    press(&mut app, 'a');
+    assert_eq!(approved(&mut app).as_deref(), Some("codex"));
+    press(&mut app, 'a');
+    update(&mut app, key(KeyCode::Up));
+    press(&mut app, 'l');
+    assert_eq!(approved(&mut app).as_deref(), Some("opencode"));
+    // The default agent is a choice, not the agent of the entry.
+    press(&mut app, 'a');
+    update(&mut app, key(KeyCode::Down));
+    press(&mut app, 'h');
+    press(&mut app, 'h');
+    assert_eq!(approved(&mut app), None);
+}
+
+/// The form does not change an agent that has no definition.
+#[test]
+fn the_approval_shows_an_agent_that_is_not_known() {
+    let gone = QueueEntry {
+        agent: Some("gone".to_owned()),
+        ..asked(INVOICE)
+    };
+    let mut app = open((100, 24), vec![gone]);
+    press(&mut app, 'a');
+    assert!(draw(&app).contains("● gone (not known)"));
+    assert_eq!(form(&app).agent_id().as_deref(), Some("gone"));
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'l');
+    assert_eq!(form(&app).agent_id(), None);
+}
+
+const SESSION: &str =
+    "bdm-root-a-project-with-a-long-name-and-a-session-with-a-long-name-that-ends";
+
+/// An app with a bead that has a long title, long paths and a long feature
+/// branch, and its entry from a session with a long name.
+fn long_form(size: (u16, u16)) -> App {
+    let mut app = loaded(size.0, size.1);
+    with_stage(&mut app, &[INVOICE]);
+    let mut all = beads();
+    let bead = all.iter_mut().find(|b| b.id.as_str() == INVOICE).unwrap();
+    bead.title = format!(
+        "{}the end of the title",
+        "a title with many words ".repeat(5)
+    );
+    let paths: Vec<String> = (1..6).map(|n| format!("crates/part-{n}/src")).collect();
+    for (name, value) in [
+        ("bdm_promote", "main".to_owned()),
+        ("bdm_paths", serde_json::json!(paths).to_string()),
+    ] {
+        bead.metadata.insert(name.to_owned(), value);
+    }
+    update(&mut app, Msg::BeadsLoaded(Ok(all)));
+    let long = QueueEntry {
+        added_by: Adder::Session(SessionIdentity::unknown(SESSION)),
+        ..asked(INVOICE)
+    };
+    set_record(&mut app, vec![long], false);
+    select(&mut app, INVOICE);
+    press(&mut app, 'Q');
+    app
+}
+
+#[test]
+fn the_forms_show_long_text_in_full() {
+    let mut app = long_form((80, 24));
+    press(&mut app, 'a');
+    let screen = draw(&app);
+    assert!(!screen.contains(" more "), "{screen}");
+    assert_snapshot!(screen);
+    update(&mut app, key(KeyCode::Esc));
+    set_record(&mut app, Vec::new(), false);
+    press(&mut app, '+');
+    assert_snapshot!(draw(&app));
+}
+
+/// The active field is visible, and `PgUp` and `PgDn` show each row.
+#[test]
+fn a_form_that_is_higher_than_the_screen_scrolls() {
+    let mut app = long_form((44, 12));
+    press(&mut app, 'a');
+    assert_snapshot!(draw(&app));
+    for size in [(24, 8), (44, 12), (80, 12)] {
+        update(&mut app, Msg::Resize(size.0, size.1));
+        for _ in 0..2 {
+            update(&mut app, key(KeyCode::Tab));
+            // Each choice of the field is visible while it is selected.
+            for _ in 0..5 {
+                let screen = draw(&app);
+                assert!(screen.contains('●'), "{size:?}: {screen}");
+                press(&mut app, 'l');
+            }
+        }
+        for _ in 0..60 {
+            update(&mut app, key(KeyCode::PageUp));
+        }
+        let first = draw(&app);
+        assert!(first.contains("a title"), "{size:?}: {first}");
+        let mut seen = first;
+        for _ in 0..60 {
+            update(&mut app, key(KeyCode::PageDown));
+            seen.push_str(&draw(&app));
+        }
+        // The smallest screen divides the paths into parts of a word.
+        let paths = ["part-1", "part-5"].into_iter().filter(|_| size.0 > 24);
+        for text in ["Added by", "Agent", "Promote"].into_iter().chain(paths) {
+            assert!(seen.contains(text), "{size:?}: no {text} in {seen}");
+        }
+        assert!(draw(&app).contains(" ↑ "), "{size:?}");
+        // The next key goes back to the active field.
+        update(&mut app, key(KeyCode::Tab));
+        assert!(draw(&app).contains('●'));
+        update(&mut app, key(KeyCode::Tab));
+    }
 }
 
 #[test]
@@ -522,10 +665,16 @@ async fn each_key_does_the_same_as_its_command() {
     press(&mut app, 'G');
     press(&mut app, 'a');
     press(&mut app, 'l');
+    update(&mut app, key(KeyCode::Tab));
+    for _ in 0..2 {
+        press(&mut app, 'l');
+    }
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert_eq!(run(&mut app, &fx, &cmds).await, Level::Info);
     assert!(fx.entry("x-3").approved_at.is_some());
     assert_eq!(fx.entry("x-3").stage(), "main");
+    assert_eq!(fx.entry("x-3").agent.as_deref(), Some("codex"));
+    assert_eq!(fx.queue(), ["x-1", "x-2", "x-3"]);
     assert_eq!(app.take_uses(), [Feature::QueueList, Feature::QueueApprove]);
 
     // bdm queue move
@@ -568,6 +717,35 @@ async fn each_key_does_the_same_as_its_command() {
     assert_eq!(app.take_uses(), [Feature::QueueAdd]);
 }
 
+/// The agent replaces its entry while the operator reads the form.
+#[tokio::test]
+async fn an_entry_that_was_replaced_during_the_form_is_not_approved() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let session = Adder::Session(SessionIdentity::unknown("bdm-root-project"));
+    let add = |agent: &str, seconds| {
+        let now = clock() + TimeDelta::seconds(seconds);
+        let agent = Some(agent.to_owned());
+        store.add(session.clone(), "x-1", agent, None, now).unwrap();
+    };
+    add("claude", 0);
+    let mut app = open((100, 24), store.load().unwrap().entries);
+    press(&mut app, 'a');
+    update(&mut app, key(KeyCode::Tab));
+    press(&mut app, 'l');
+    let operator = beadmux_core::delegate::StepCaller::Operator;
+    store.remove(&operator, "x-1").unwrap();
+    add("opencode", 1);
+    let replaced = store.load().unwrap();
+    // The new record does not change the entry of the open form.
+    send(&mut app, Event::Record(Ok(replaced.clone())));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert_eq!(run(&mut app, &fx, &cmds).await, Level::Error);
+    let text = flash_text(&app);
+    assert!(text.contains("changed during the approval"), "{text}");
+    assert_eq!(store.load().unwrap(), replaced);
+}
+
 #[tokio::test]
 async fn a_change_that_the_command_refuses_changes_nothing() {
     let fx = Fixture::new();
@@ -600,8 +778,18 @@ async fn a_change_that_the_command_refuses_changes_nothing() {
     with_stage(&mut app, &[INVOICE]);
     let bead = app.tree.as_ref().unwrap().bead(&BeadId::from(INVOICE));
     let values = app.start_values(bead.unwrap(), None).unwrap();
+    let unknown = Change::Approve {
+        seen: Box::new(fx.entry("x-3")),
+        agent: Some("nope".to_owned()),
+        confirmed: None,
+    };
+    let Outcome { level, text, used } = run_change(&ops, unknown).await;
+    assert_eq!((level, used), (Level::Error, None));
+    assert!(text.contains("nope"), "{text}");
+    assert_eq!(fx.entry("x-3").approved_at, None);
     let approve = Change::Approve {
         seen: Box::new(fx.entry("x-3")),
+        agent: None,
         confirmed: Some(beadmux_core::queue::ConfirmedStage {
             promotion: values.promotion.unwrap(),
             paths: values.paths,

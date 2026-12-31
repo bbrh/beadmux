@@ -68,6 +68,10 @@ pub enum QueueCommand {
         /// The bead ids.
         #[arg(required = true, value_name = "BEAD")]
         beads: Vec<String>,
+        /// The agent id for all these entries, for example codex. Without it,
+        /// each entry keeps its agent.
+        #[arg(long, value_name = "ID")]
+        agent: Option<String>,
     },
     /// Pause the queue. Only the operator can do this.
     Pause,
@@ -90,7 +94,9 @@ pub async fn run(ctx: &AppContext, command: QueueCommand) -> anyhow::Result<Exit
             ops(ctx)?.remove(&bead).await?;
             println!("Removed {bead} from the queue.");
         }
-        QueueCommand::Approve { beads } => return approve_all(ctx, &beads).await,
+        QueueCommand::Approve { beads, agent } => {
+            return approve_all(ctx, &beads, agent.as_deref()).await;
+        }
         QueueCommand::Pause => {
             let changed = ops(ctx)?.set_paused(true).await?;
             if changed {
@@ -139,16 +145,20 @@ async fn add(ctx: &AppContext, id: String, agent: Option<String>) -> anyhow::Res
 
 /// Approves each entry with its own question. An entry that bdm cannot approve
 /// does not stop the others.
-async fn approve_all(ctx: &AppContext, beads: &[String]) -> anyhow::Result<ExitCode> {
+async fn approve_all(
+    ctx: &AppContext,
+    beads: &[String],
+    agent: Option<&str>,
+) -> anyhow::Result<ExitCode> {
     if let [bead] = beads {
-        approve(ctx, bead).await?;
+        approve(ctx, bead, agent).await?;
         ctx.usage.record(Feature::QueueApprove);
         return Ok(ExitCode::SUCCESS);
     }
     let mut code = ExitCode::SUCCESS;
     let mut approved = false;
     for bead in beads {
-        match approve(ctx, bead).await {
+        match approve(ctx, bead, agent).await {
             Ok(()) => approved = true,
             Err(error) => {
                 report!("bdm: {error:#}");
@@ -163,9 +173,14 @@ async fn approve_all(ctx: &AppContext, beads: &[String]) -> anyhow::Result<ExitC
     Ok(code)
 }
 
-async fn approve(ctx: &AppContext, id: &str) -> anyhow::Result<()> {
+/// Approves the entry of `id`. `agent` replaces its agent. `None`: the entry
+/// keeps its agent.
+async fn approve(ctx: &AppContext, id: &str, agent: Option<&str>) -> anyhow::Result<()> {
     let ops = ops(ctx)?;
     let caller = ops.check_approve().await?;
+    if let Some(agent) = agent {
+        ops.check_agent(agent)?;
+    }
     let seen = ops.entry_to_approve(id).await?;
     // The operator sees the choices of the agent before the question.
     println!(
@@ -173,8 +188,15 @@ async fn approve(ctx: &AppContext, id: &str) -> anyhow::Result<()> {
         adder_text(&seen.added_by),
         agent_text(&seen)
     );
+    let agent = match agent {
+        Some(agent) => {
+            println!("{id}: starts with the agent {agent}.");
+            Some(agent.to_owned())
+        }
+        None => seen.agent.clone(),
+    };
     let confirmed = confirm_stage(ctx, ops.runtime(), &BeadId::from(id), &caller).await;
-    ops.approve(caller, seen, confirmed).await?;
+    ops.approve(caller, seen, agent, confirmed).await?;
     println!("Approved {id}.");
     Ok(())
 }

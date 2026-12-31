@@ -516,12 +516,16 @@ impl QueueStore {
         })
     }
 
-    /// Approves the entry `seen` with the stage `confirmed`. An entry that is
-    /// not equal to `seen` stays as it is: the operator did not see it.
+    /// Approves the entry `seen` with the agent `agent` and the stage
+    /// `confirmed`. The entry keeps its position. `agent` replaces the agent of
+    /// the entry, and `None` is the setting `agent.default` at the start. An
+    /// entry that is not equal to `seen` stays as it is: the operator did not
+    /// see it.
     pub fn approve(
         &self,
         caller: &StepCaller,
         seen: &QueueEntry,
+        agent: Option<String>,
         confirmed: Option<ConfirmedStage>,
         now: DateTime<Utc>,
     ) -> Result<()> {
@@ -536,6 +540,7 @@ impl QueueStore {
                 return Err(QueueError::Changed(seen.bead.clone()));
             }
             entry.approved_at = Some(now);
+            entry.agent = agent;
             entry.confirmed = confirmed;
             Ok(())
         })
@@ -947,21 +952,50 @@ mod tests {
         let seen = store.load().unwrap().entry("x-1").unwrap().clone();
         let agent = StepCaller::Session(session.clone());
         for caller in [&agent, &StepCaller::Unknown("bdm-nope".into())] {
-            let error = store.approve(caller, &seen, Some(stage()), at(3));
+            let error = store.approve(caller, &seen, None, Some(stage()), at(3));
             assert!(error.unwrap_err().to_string().contains(APPROVE));
         }
         // The agent replaces the entry while the operator reads it.
         store.remove(&agent, "x-1").unwrap();
         add(4, "codex").unwrap();
-        let approve = |seen| store.approve(&StepCaller::Operator, seen, Some(stage()), at(5));
+        let operator = StepCaller::Operator;
+        let approve = |seen| {
+            let agent = Some("opencode".to_owned());
+            store.approve(&operator, seen, agent, Some(stage()), at(5))
+        };
         assert!(matches!(approve(&seen), Err(QueueError::Changed(_))));
 
         let seen = store.load().unwrap().entry("x-1").unwrap().clone();
-        assert_eq!(seen.approved_at, None);
+        assert_eq!(
+            (seen.approved_at, seen.agent.as_deref()),
+            (None, Some("codex"))
+        );
+        store
+            .add(Adder::Operator, "x-2", None, None, at(4))
+            .unwrap();
         approve(&seen).unwrap();
-        let entry = store.load().unwrap().entry("x-1").unwrap().clone();
-        assert_eq!((entry.approved_at, entry.stage()), (Some(at(5)), "main"));
+        // The approval changes only these values, at the same position.
+        let expected = QueueEntry {
+            agent: Some("opencode".to_owned()),
+            approved_at: Some(at(5)),
+            confirmed: Some(stage()),
+            ..seen.clone()
+        };
+        assert_eq!(store.load().unwrap().entries[0], expected);
         assert!(matches!(approve(&seen), Err(QueueError::Approved(_))));
+    }
+
+    #[test]
+    fn an_approval_can_choose_the_default_agent() {
+        let (_dir, store) = store();
+        let adder = Adder::Session(identity("bdm-root", 1));
+        let codex = Some("codex".to_owned());
+        store.add(adder, "x-1", codex, None, at(2)).unwrap();
+        let seen = store.load().unwrap().entries[0].clone();
+        let operator = StepCaller::Operator;
+        store.approve(&operator, &seen, None, None, at(3)).unwrap();
+        let entry = store.load().unwrap().entries[0].clone();
+        assert_eq!((entry.agent, entry.approved_at), (None, Some(at(3))));
     }
 
     #[test]
