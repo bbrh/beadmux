@@ -389,6 +389,9 @@ impl fmt::Display for HoldReason {
                 f.write_str(&texts.join("; "))
             }
             Self::NotReady => write!(f, "bd does not list the bead as ready"),
+            Self::AttemptsSpent { attempts: 1 } => {
+                write!(f, "the bead had the only attempt of the run")
+            }
             Self::AttemptsSpent { attempts } => {
                 write!(f, "the bead had all {attempts} attempts of the run")
             }
@@ -399,6 +402,7 @@ impl fmt::Display for HoldReason {
             Self::Overlap { with, area } => {
                 write!(f, "the bead {with} works in the same area ({area})")
             }
+            Self::NoSlot { max_workers: 1 } => write!(f, "the only worker slot is in use"),
             Self::NoSlot { max_workers } => {
                 write!(f, "all {max_workers} worker slots are in use")
             }

@@ -11,7 +11,7 @@ use super::dispatch::{RunStatus, WorkerStatus};
 use super::route::policy_lines;
 use super::run::{AttemptKind, BeadState, RunAgent, RunMode, RunRecord, RunState};
 use super::select::HoldReason;
-use super::text::printable;
+use super::text::{counted, limits_text, printable};
 
 /// The longest note that the report shows, in characters.
 const NOTE_CHARS: usize = 300;
@@ -32,11 +32,7 @@ pub fn report(status: &RunStatus) -> String {
     let _ = writeln!(text, "Goal: {}", one_line(&run.goal, NOTE_CHARS));
     let _ = writeln!(text, "Scope: {}", scope_text(run));
     if run.mode == RunMode::Implement {
-        let _ = writeln!(
-            text,
-            "Limits: {} workers at the same time, {} attempts for each bead",
-            run.limits.max_workers, run.limits.max_attempts
-        );
+        let _ = writeln!(text, "Limits: {}", limits_text(run.limits));
     }
     let session = match (&run.coordinator_session, status.coordinator) {
         (Some(session), Some(agent)) => format!("session {session} ({agent})"),
@@ -51,8 +47,8 @@ pub fn report(status: &RunStatus) -> String {
     if run.mode == RunMode::Deliver {
         let _ = writeln!(
             text,
-            "Limit: {} fixes for each bead",
-            run.limits.max_attempts
+            "Limit: {} for each bead",
+            counted(run.limits.max_attempts, "fix", "fixes")
         );
         let _ = writeln!(text, "Reviews and checks: {}", agent_text(&run.worker));
     }

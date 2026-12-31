@@ -324,6 +324,7 @@ impl<H: DeliverHost> Steps<'_, H> {
         let bead_id = BeadId::new(bead);
         let detail = self.beads.show(&bead_id).await?;
         let outcome = self.fixed_outcome(target, detail.status).await;
+        let mut bead_status = detail.status;
         let commit = match &checks {
             Checks::Passed { commit } => {
                 let commit = self
@@ -334,7 +335,7 @@ impl<H: DeliverHost> Steps<'_, H> {
                 Some(commit)
             }
             Checks::Failed => {
-                self.reopen(&detail).await?;
+                bead_status = self.reopen(&detail).await?;
                 entry.state = BeadState::Failed;
                 None
             }
@@ -348,6 +349,8 @@ impl<H: DeliverHost> Steps<'_, H> {
             state,
             outcome,
             commit,
+            bead_status,
+            assignee: detail.assignee,
         })
     }
 
@@ -382,10 +385,11 @@ impl<H: DeliverHost> Steps<'_, H> {
             Some(session) => self.host.facts(session).await.worktree,
             None => None,
         };
+        let detail = self.beads.show(&BeadId::new(bead)).await?;
         let outcome = classify(&WorkerFacts {
             status: Some(AgentStatus::Idle),
             result: ResultState::Present,
-            bead_status: self.beads.show(&BeadId::new(bead)).await?.status,
+            bead_status: detail.status,
             worktree,
         });
         let commit = self
@@ -404,6 +408,8 @@ impl<H: DeliverHost> Steps<'_, H> {
             state: BeadState::Verified,
             outcome,
             commit: Some(commit),
+            bead_status: detail.status,
+            assignee: detail.assignee,
         })
     }
 

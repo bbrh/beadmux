@@ -32,7 +32,7 @@ use crate::config::CheckConfig;
 use crate::delegate::dispatch::Steps;
 use crate::delegate::outcome::SessionFacts;
 use crate::delegate::run::{RunAgent, RunRecord, read_record, write_record};
-use crate::delegate::text::{clean_block, clean_line, printable};
+use crate::delegate::text::{clean_block, clean_line, counted, printable};
 use crate::delegate::{DelegateError, Result};
 use crate::paths::{CHECK_REPORT_FILE_NAME, CHECK_REQUEST_FILE_NAME};
 use crate::session::model::AgentStatus;
@@ -561,8 +561,8 @@ fn evaluate(
             Some("the worktree of the session is not at the commit any more".to_owned())
         }
         Ok(tree) if tree.changed > 0 => Some(format!(
-            "{} tracked files in the worktree of the session have a change",
-            tree.changed
+            "the worktree of the session has {} with a change",
+            counted(tree.changed, "tracked file", "tracked files")
         )),
         Ok(_) => None,
         Err(reason) => Some(format!(

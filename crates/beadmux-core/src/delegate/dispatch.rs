@@ -296,6 +296,10 @@ pub struct VerifyReport {
     pub outcome: WorkerOutcome,
     /// The commit of a verified bead.
     pub commit: Option<String>,
+    /// The status of the bead in `bd` after the verify.
+    pub bead_status: BeadStatus,
+    /// The assignee of the bead in `bd`. It is untrusted.
+    pub assignee: Option<String>,
 }
 
 /// The result of a retry.
@@ -538,12 +542,15 @@ impl<H: WorkerHost> Steps<'_, H> {
                     state: BeadState::Verified,
                     outcome,
                     commit: Some(commit),
+                    bead_status: detail.status,
+                    assignee: detail.assignee,
                 })
             }
             Checks::Failed => {
-                if other_person(&run, &detail).is_none() {
-                    self.reopen(&detail).await?;
-                }
+                let bead_status = match other_person(&run, &detail) {
+                    Some(_) => detail.status,
+                    None => self.reopen(&detail).await?,
+                };
                 self.change_entry(id, bead, now, move |entry| {
                     entry.state = BeadState::Failed;
                     check(entry, CheckOutcome::Failed, head);
@@ -555,6 +562,8 @@ impl<H: WorkerHost> Steps<'_, H> {
                     state: BeadState::Failed,
                     outcome,
                     commit: None,
+                    bead_status,
+                    assignee: detail.assignee,
                 })
             }
         }
@@ -752,8 +761,19 @@ impl<H: WorkerHost> Steps<'_, H> {
             let facts = self.worker_facts(entry).await;
             let status = facts.as_ref().and_then(|facts| facts.status);
             let outcome = match (bead, &facts) {
-                (Some(bead), Some(_)) => {
-                    Some(classify(&WorkerFacts::of(facts.clone(), bead.status)))
+                (Some(bead), Some(facts)) => {
+                    let outcome = classify(&WorkerFacts::of(Some(facts.clone()), bead.status));
+                    // `verify` refuses these results. A deliver run has its
+                    // own time of the fix.
+                    match old_result(entry, facts.result_at) {
+                        Some(problem) if outcome.is_ready() && run.mode == RunMode::Implement => {
+                            Some(match problem {
+                                Finding::StaleResult => WorkerOutcome::OldResult,
+                                _ => WorkerOutcome::UndatedResult,
+                            })
+                        }
+                        _ => Some(outcome),
+                    }
                 }
                 _ => None,
             };
@@ -850,14 +870,15 @@ impl<H: WorkerHost> Steps<'_, H> {
     /// Gives a bead that the worker closed the status `in_progress` again,
     /// so `bd` does not show success. `bead` is the bead that the step read.
     /// When its status or its assignee changed after the read, `bd` changes
-    /// nothing, and the result is [`DelegateError::Refused`].
-    pub(super) async fn reopen(&self, bead: &BeadDetail) -> Result<()> {
+    /// nothing, and the result is [`DelegateError::Refused`]. Returns the
+    /// status after the step.
+    pub(super) async fn reopen(&self, bead: &BeadDetail) -> Result<BeadStatus> {
         if bead.status != BeadStatus::Closed {
-            return Ok(());
+            return Ok(bead.status);
         }
         let assignee = bead.assignee.as_deref();
         if self.beads.reopen_in_progress(&bead.id, assignee).await? {
-            return Ok(());
+            return Ok(BeadStatus::InProgress);
         }
         Err(DelegateError::Refused {
             bead: bead.id.0.clone(),
@@ -2840,5 +2861,31 @@ mod tests {
         let actions = &found.beads[0].actions;
         assert!(!actions.contains(&Action::Prompt), "{actions:?}");
         assert!(actions.contains(&Action::Inspect), "{actions:?}");
+    }
+
+    #[tokio::test]
+    async fn the_status_does_not_show_an_old_result_as_ready() {
+        let world = World::new(2, 2);
+        world.dispatch().await;
+        world.worker_completes("x.1", "0123abc").await;
+        let written = |result_at| {
+            world.host.change(|state| {
+                let facts = state.facts.get_mut(&session_of("x.1")).unwrap();
+                facts.result_at = result_at;
+            });
+        };
+        let started_at = world.entry("x.1").identity().unwrap().started_at.unwrap();
+        for (result_at, name) in [
+            (Some(started_at - TimeDelta::minutes(1)), "old_result"),
+            (None, "undated_result"),
+            (Some(started_at + TimeDelta::minutes(1)), "ready_for_check"),
+        ] {
+            written(result_at);
+            let status = world.steps().status(&world.run).await.unwrap();
+            let outcome = status.workers[0].outcome.as_ref().unwrap();
+            assert_eq!(outcome.name(), name);
+            let verified = world.verify("x.1", passed("0123abc")).await;
+            assert_eq!(verified.is_ok(), outcome.is_ready());
+        }
     }
 }

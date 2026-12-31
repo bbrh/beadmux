@@ -18,7 +18,7 @@ use beadmux_core::delegate::{
     Action, AttemptPhase, BeadReport, BeadState, BranchChange, BranchFact, Change, ChangeKind,
     CheckOutcome, CoordinatorFinding, DelegateError, Finding, HoldReason, InterruptedWorker,
     PendingQuestion, QuestionState, Reconciliation, Relation, RunMode, RunRecord, RunState,
-    SeenSession, StepCaller, TreeFact, VerifiedChange, one_line, scope_text,
+    SeenSession, StepCaller, TreeFact, VerifiedChange, counted, one_line, scope_text,
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -488,7 +488,8 @@ fn facts(run: &RunRecord, report: &BeadReport) -> Vec<String> {
         let state = match git.map(|git| git.worktree) {
             Some(TreeFact::Missing) => " (missing)".to_owned(),
             Some(TreeFact::Present { uncommitted, .. }) => {
-                format!(" ({uncommitted} files with changes that are not committed)")
+                let files = counted(uncommitted, "file", "files");
+                format!(" ({files} with changes that are not committed)")
             }
             Some(TreeFact::NotAsked | TreeFact::Unreadable) | None => String::new(),
         };

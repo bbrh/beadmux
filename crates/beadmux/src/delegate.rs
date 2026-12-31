@@ -35,9 +35,10 @@ use beadmux_core::delegate::{
     RunLimits, RunMode, RunRecord, RunScope, RunState, RunStatus, RunStore, SeenSession,
     SessionFacts, SessionIdentity, StartPoint, StartPointError, StepCaller, Steps, UnmergedBranch,
     VerifyReport, WorkerHost, WorkerOutcome, WorkerRequest, all_unknown, apply,
-    check_adopted_start, check_goal, check_plan_mode, check_worker_start, default_goal,
-    first_prompt, handoff, one_line, pause, policy_lines, prepare_start_point, preview,
-    read_git_facts, read_proposal, resume, scope_beads, scope_text, unmerged_branches, write_brief,
+    check_adopted_start, check_goal, check_plan_mode, check_worker_start, counted, default_goal,
+    first_prompt, handoff, limits_text, one_line, pause, policy_lines, prepare_start_point,
+    preview, read_git_facts, read_proposal, resume, scope_beads, scope_text, unmerged_branches,
+    write_brief,
 };
 use beadmux_core::paths::{CHECK_REPORT_FILE_NAME, RESULT_FILE_NAME};
 use beadmux_core::promote::StartValues;
@@ -786,8 +787,8 @@ fn summary(
             );
             let _ = writeln!(
                 text,
-                "  Limit:       {} fixes for each bead",
-                new.limits.max_attempts
+                "  Limit:       {} for each bead",
+                counted(new.limits.max_attempts, "fix", "fixes")
             );
             if let Some(deliver) = deliver {
                 deliver_summary(&mut text, deliver, beads);
@@ -820,11 +821,7 @@ fn summary(
                 }
                 Some(policy) => routing_summary(&mut text, policy, left_out),
             }
-            let _ = writeln!(
-                text,
-                "  Limits:      {} workers at the same time, {} attempts for each bead",
-                new.limits.max_workers, new.limits.max_attempts
-            );
+            let _ = writeln!(text, "  Limits:      {}", limits_text(new.limits));
             let _ = writeln!(
                 text,
                 "  Claimant:    {} (the bd actor that claims the beads)",
@@ -3424,7 +3421,7 @@ Delegated run (implement)
   Coordinator: agent claude, model opus, effort of the settings. A project session in the project root.
   Beads:       4 in the scope, 3 not closed
   Workers:     agent codex, model of the settings, effort high. Each worker in a new git worktree.
-  Limits:      1 workers at the same time, 2 attempts for each bead
+  Limits:      1 worker at the same time, 2 attempts for each bead
   Claimant:    Operator (the bd actor that claims the beads)
 bdm makes no push, no pull request and no merge.
 You can pause the run, take a bead over, or end the run at each moment.
@@ -3511,6 +3508,11 @@ You can pause the run, take a bead over, or end the run at each moment.
         let names: Vec<&String> = policy.profiles.keys().collect();
         assert_eq!(names, ["deep", "quick"]);
         insta::assert_snapshot!("routed_start", plan.summary);
+        let mut one = routed.clone();
+        (one.max_workers, one.max_attempts) = (Some(1), Some(1));
+        let text = facts.check(&one).unwrap().summary;
+        let limits = "Limits:      1 worker at the same time, 1 attempt for each bead\n";
+        assert!(text.contains(limits), "{text}");
 
         // One choice for all workers, another mode, no list, and an agent
         // session.

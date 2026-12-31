@@ -1038,7 +1038,7 @@ mod tests {
                         run.beads.get_mut(BEAD).unwrap().state = BeadState::Failed;
                     });
                 },
-                "all 1 worker slots are in use",
+                "the only worker slot is in use",
             ),
             (
                 "manual",

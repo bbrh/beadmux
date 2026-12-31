@@ -5450,7 +5450,8 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
 | `Unknown` | `status_unknown` |
 | Exited with a code that is not 0 | `exited_with_error` |
 | No result file, an empty file, or an entry that is not a regular file | `missing_result`, `empty_result`, `unsafe_result` |
-| Deliver run: the result file is older than the fix | `old_result` |
+| The result file is older than the last start or prompt, or than the fix of a deliver run | `old_result` |
+| Implement run: the time of the result file is not known | `undated_result` |
 | The bead is not closed | `bead_not_closed` |
 | The git state is not known | `unknown_worktree` |
 | Changes that are not committed | `uncommitted` |
@@ -5462,8 +5463,8 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
   result is `DelegateError::NotReady`, and nothing changes. Thus the
   coordinator cannot report a success that the facts do not show. The result
   file must also be newer than the last start or prompt. An older result, or
-  a result without a time, gives `NotReady`. `Steps::status` does not compare
-  the times, so it can show `ready_for_check` for an old result.
+  a result without a time, gives `NotReady`. `Steps::status` compares the times
+  too: it then gives `old_result` or `undated_result`, not `ready_for_check`.
 - `Checks::Passed` has the commit that the coordinator examined
   (`bdm delegate verify --commit`). The head commit of the session branch
   must be this commit. Else the result is `DelegateError::CommitChanged`,
@@ -5478,7 +5479,8 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
   --if-assignee=<the assignee that bdm read> --if-status=closed
   --status=in_progress`). When the bead changed after the read, the result is
   `DelegateError::Refused`, and nothing changes. A deliver run has the same
-  condition.
+  condition. `VerifyReport` has the status and the assignee of the bead after the
+  step, so the text of `bdm delegate verify` says what `bd` shows.
 - A start or a restart that stopped before its end has no result, and its
   worker possibly lives. `verify` refuses the bead, also with
   `Checks::Failed`, until the operator adopts the worker or settles the step.
@@ -6719,7 +6721,7 @@ to a session in the project root, a review, a project session or a terminal.
 confirmation of the operator puts a stage into the record
 (`StartOptions::stage_confirmed`). `bdm start` asks on the terminal. The
 start window has the field `Promote` with the default `none` (9.5). A start
-from an agent session (8.20), a worker of a delegated run (8.24), `S`, the
+from an agent session (8.20), a worker of a delegated run (8.21), `S`, the
 start of picked beads, `bdm start --json` and a start without a terminal ask
 nothing. Then the record gets the base and the stage `none`, and the start
 gives `StartWarning::StageNotConfirmed`.

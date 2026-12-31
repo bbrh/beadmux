@@ -2,7 +2,7 @@
 //! uses the operations of [`crate::delegate`], as `bdm delegate` does, so
 //! the TUI and the CLI have the same checks.
 
-use beadmux_core::delegate::{Reconciliation, RunMode};
+use beadmux_core::delegate::{Reconciliation, RunMode, counted};
 
 use super::Executor;
 use crate::delegate::recovery::{needs_attention, shown_error};
@@ -153,9 +153,9 @@ async fn step(env: &DelegateEnv, cmd: DelegateCmd) -> anyhow::Result<DelegateMsg
         DelegateCmd::Apply(text) => {
             let report = delegation.accept(&text).await?;
             format!(
-                "The accept made {} beads and {} dependencies. It started no session.",
-                report.created.len(),
-                report.dependencies.len()
+                "The accept made {} and {}. It started no session.",
+                counted(report.created.len(), "bead", "beads"),
+                counted(report.dependencies.len(), "dependency", "dependencies")
             )
         }
     };
