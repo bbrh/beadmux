@@ -1383,7 +1383,8 @@ pub(super) mod tests {
     #[tokio::test]
     async fn status_reports_each_provider_with_the_history_on() {
         let mut w = world();
-        std::fs::create_dir_all(w.base.join("opencode/storage")).unwrap();
+        let database = w.base.join("opencode/opencode.db");
+        drop(fx::opencode_db(&database));
         let output = execute(&w.env, HistoryCommand::Status { json: false })
             .await
             .unwrap();
@@ -1394,13 +1395,32 @@ pub(super) mod tests {
              Providers:\n  \
              Claude Code  {base}/claude/projects  found\n  \
              Codex        {base}/codex/sessions  found\n  \
-             OpenCode     {base}/opencode  found, but bdm does not read this provider\n\
+             OpenCode     {base}/opencode  found\n\
              \n\
              Storage: bdm keeps no index and no copy of a conversation. Each command reads the files of the providers again, and writes nothing.\n",
             root = w.env.project_root.display(),
             base = w.base.display(),
         );
         assert_eq!(output.out, expected);
+
+        // A storage format that bdm cannot read.
+        std::fs::write(&database, "not a database, but a file with a text").unwrap();
+        let output = execute(&w.env, HistoryCommand::Status { json: false })
+            .await
+            .unwrap();
+        let line = "opencode  found, but bdm cannot read the SQLite database opencode.db \
+                    (file is not a database)\n";
+        assert!(output.out.contains(line), "{}", output.out);
+        let output = execute(&w.env, HistoryCommand::Status { json: true })
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&output.out).unwrap();
+        assert_eq!(value["providers"][2]["state"], "not_supported");
+        assert_eq!(
+            value["providers"][2]["reason"],
+            "the SQLite database opencode.db (file is not a database)"
+        );
+
         w.env.config.history.providers = vec!["claude".to_owned()];
         let output = execute(&w.env, HistoryCommand::Status { json: true })
             .await

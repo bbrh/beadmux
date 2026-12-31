@@ -27,6 +27,8 @@ mod codex;
 pub mod excerpt;
 mod json;
 mod model;
+mod opencode;
+mod opencode_db;
 mod provider;
 mod scope;
 mod search;

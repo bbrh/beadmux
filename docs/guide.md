@@ -1500,8 +1500,8 @@ See ARCHITECTURE 8.24 and 9.16.
 
 ## The conversation history
 
-`bdm` can show the past prompts and the visible replies of Claude Code and
-Codex in this project: `B` in the TUI, and `bdm history` in a shell. You
+`bdm` can show the past prompts and the visible replies of Claude Code,
+Codex and OpenCode in this project: `B` in the TUI, and `bdm history` in a shell. You
 can search them, open the exchange of a match, and send an excerpt to an
 idle agent as quoted context, after a preview and a confirmation.
 

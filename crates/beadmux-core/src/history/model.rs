@@ -174,9 +174,16 @@ impl Conversation {
         format!("{}:{}", self.provider.id(), self.id)
     }
 
-    /// The key with the first 8 characters of the session id.
+    /// The key with the first characters of the session id: 16 for
+    /// OpenCode, 8 for the other providers. An OpenCode id is `ses_` and 12
+    /// digits of the time, so all sessions of some minutes have the same
+    /// first 8 characters.
     pub fn short_key(&self) -> String {
-        let short: String = self.id.chars().take(8).collect();
+        let length = match self.provider {
+            Provider::Opencode => 16,
+            Provider::Claude | Provider::Codex => 8,
+        };
+        let short: String = self.id.chars().take(length).collect();
         format!("{}:{short}", self.provider.id())
     }
 

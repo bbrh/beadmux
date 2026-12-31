@@ -114,6 +114,26 @@ impl Str {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Flag(pub bool);
 
+/// A time field in milliseconds after the Unix epoch. A value of another
+/// type gives `None`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Millis(pub Option<i64>);
+
+impl Millis {
+    pub(crate) fn time(self) -> Option<DateTime<Utc>> {
+        DateTime::from_timestamp_millis(self.0?)
+    }
+}
+
+impl<'de> Deserialize<'de> for Millis {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        // A time can have a fraction of a millisecond.
+        let millis = value.as_i64().or(value.as_f64().map(|f| f as i64));
+        Ok(Millis(millis))
+    }
+}
+
 /// The text blocks of a content field: a string, or a list of blocks. A
 /// block is a text block when its `type` is in the list of the reader.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -383,5 +403,12 @@ mod tests {
         assert_eq!(offset.to_rfc3339(), "2026-11-02T10:14:03+00:00");
         assert_eq!(parse_time(Some("yesterday")), None);
         assert_eq!(parse_time(None), None);
+        let millis = |json: &str| serde_json::from_str::<Millis>(json).unwrap().time();
+        let time = millis("1795165201500").unwrap();
+        assert_eq!(time.to_rfc3339(), "2026-11-20T09:00:01.500+00:00");
+        assert_eq!(millis("1795165201500.7"), Some(time));
+        for other in ["null", "\"x\"", "{}", "[1]", "1e300"] {
+            assert_eq!(millis(other), None, "{other}");
+        }
     }
 }

@@ -1,5 +1,5 @@
 //! Tests of `bdm history` with the `bdm` binary, a fake `bd` and synthetic
-//! conversations of Claude Code and Codex. The commands need no tmux
+//! conversations of Claude Code, Codex and OpenCode. The commands need no tmux
 //! server and no agent. The directories of the providers come from the
 //! environment of each run, so no test reads a conversation of the user.
 
@@ -350,4 +350,64 @@ fn a_dry_run_of_a_share_shows_the_quoted_text_and_sends_nothing() {
     assert_eq!(output.status.code(), Some(2));
     let output = fx.history(&["share", "claude:1111", "--to", "bdm-x-2"]);
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn the_opencode_sessions_of_the_project_show_from_the_two_formats() {
+    let fx = Fixture::new(HISTORY_ON);
+    let dir = fx.base.join("xdg/opencode");
+    let zebra = [("user", "The parser of the ZEBRA project")];
+    let other = fx.base.join("src/other");
+    let old = [("user", "An old parser question"), ("assistant", "Yes")];
+    let epic = fx::OpencodeSession::epic(&fx.project, "ses_4a7f00112233Epic", 1_795_165_300);
+    fx::write_opencode_files(
+        &dir,
+        &fx::OpencodeSession::new(&fx.project, "ses_4a7e00112233Old", 1_795_165_200, &old),
+    );
+    let db = fx::opencode_db(&dir.join("opencode.db"));
+    fx::insert_opencode(&db, &epic);
+    fx::insert_opencode(
+        &db,
+        &fx::OpencodeSession::new(&other, "ses_other", 1_795_165_300, &zebra),
+    );
+    drop(db);
+    let before = files_below(&dir);
+
+    let list = fx.ok(&["list", "--provider", "opencode"]);
+    assert_eq!(list.lines().count(), 3, "{list}");
+    assert!(list.contains("opencode:ses_4a7f00112233 "), "{list}");
+    assert!(list.contains("opencode:ses_4a7e00112233 "), "{list}");
+    let search = fx.ok(&["search", "parser", "--provider", "opencode"]);
+    assert!(
+        search.contains("  bdm history show opencode:ses_4a7f00112233 --at 1\n"),
+        "{search}"
+    );
+    assert!(search.contains("An old parser question"), "{search}");
+    let show = fx.ok(&["show", "opencode:ses_4a7f00112233"]);
+    assert!(show.contains("The other agent waits."), "{show}");
+    let status = fx.ok(&["status"]);
+    assert!(status.contains("xdg/opencode  found\n"), "{status}");
+    let all = [list, search, show, status].concat();
+    for hidden in [
+        "ZEBRA",
+        "HIDDEN-REASONING",
+        "TOOL-PAYLOAD",
+        "PRIVATE",
+        "TITLE-OF",
+    ] {
+        assert!(!all.contains(hidden), "{hidden}: {all}");
+    }
+    assert_eq!(files_below(&dir), before);
+
+    // The setting and the access check apply to OpenCode too.
+    let agent = fx
+        .command(&["list", "--provider", "opencode"])
+        .env("BDM_SESSION", "bdm-x-1")
+        .output()
+        .expect("run bdm");
+    assert_eq!(agent.status.code(), Some(1));
+    assert_eq!(text(&agent.stdout), "");
+    let only = "[history]\nenabled = true\nproviders = [\"claude\"]\n";
+    std::fs::write(fx.base.join("config/config.toml"), only).expect("config file");
+    assert!(!fx.ok(&["list"]).contains("opencode:"));
 }

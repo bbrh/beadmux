@@ -6,8 +6,8 @@
 //! | Codex | `~/.codex/sessions/<year>/<month>/<day>/rollout-*.jsonl` and `~/.codex/archived_sessions/` | `CODEX_HOME` |
 //! | OpenCode | `~/.local/share/opencode/` | `XDG_DATA_HOME` |
 //!
-//! `bdm` reads the conversations of Claude Code and Codex. For OpenCode it
-//! only reports the directory.
+//! OpenCode has two storage formats in its directory: the SQLite database
+//! `opencode.db` and JSON files in `storage/`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::model::Provider;
+use super::opencode;
 
 /// The environment variable of the configuration directory of Claude Code.
 pub const CLAUDE_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
@@ -103,8 +104,10 @@ impl Sources {
             .collect()
     }
 
-    /// The state of the directory of each provider. The function reads only
-    /// the type of each directory, and no conversation file.
+    /// The state of the directory of each provider. For Claude Code and
+    /// Codex, the function reads only the type of the directory. For
+    /// OpenCode, it also checks the storage format: it opens the database,
+    /// but reads no text of a conversation.
     pub fn inventory(&self) -> Vec<SourceReport> {
         Provider::ALL
             .into_iter()
@@ -131,7 +134,8 @@ impl Sources {
             Provider::Opencode => match &self.opencode {
                 Some(dir) => {
                     let state = match dir_state(dir) {
-                        SourceState::Found => SourceState::NotSupported,
+                        SourceState::Found => opencode::unsupported(dir)
+                            .map_or(SourceState::Found, SourceState::NotSupported),
                         other => other,
                     };
                     (Some(dir.clone()), state)
@@ -158,9 +162,9 @@ pub enum SourceState {
     Missing,
     /// `bdm` cannot read the directory.
     NotReadable(String),
-    /// The directory exists, but `bdm` does not read the conversations of
-    /// this provider.
-    NotSupported,
+    /// The directory exists, but `bdm` cannot read a storage format in it.
+    /// The value names the format and the reason.
+    NotSupported(String),
     /// The setting `history.providers` does not have the provider, or `bdm`
     /// does not know the home directory.
     Off,
@@ -173,7 +177,7 @@ impl SourceState {
             Self::Found => "found".to_owned(),
             Self::Missing => "no directory".to_owned(),
             Self::NotReadable(reason) => format!("not readable: {reason}"),
-            Self::NotSupported => "found, but bdm does not read this provider".to_owned(),
+            Self::NotSupported(reason) => format!("found, but bdm cannot read {reason}"),
             Self::Off => "off".to_owned(),
         }
     }
@@ -281,7 +285,7 @@ mod tests {
             [
                 SourceState::Found,
                 SourceState::NotReadable("not a directory".to_owned()),
-                SourceState::NotSupported
+                SourceState::Found
             ]
         );
         let none = Sources::default().inventory();
