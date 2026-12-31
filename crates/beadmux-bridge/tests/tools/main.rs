@@ -10,9 +10,10 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use beadmux_bridge::config::GuestDirectory;
 use beadmux_bridge::tools::HostTools;
 use beadmux_bridge::transport::{
-    GuestProgram, MachineReply, OpenError, StatusError, StatusLimits, Transport,
+    GuestProgram, LimitsFrom, OpenError, StatusError, StatusLimits, Transport,
 };
 
 use self::world::{Pty, RUNNING, World, assert_no_child, machine, target, wait_for};
@@ -309,30 +310,45 @@ async fn a_failure_of_the_agents_does_not_run_the_bead_counts() {
     assert!(!ran.exists());
 }
 
-/// Asks for the values of the machine with `directories`.
-async fn machine_reply(
+/// Asks for the resources of the machine with `directories`.
+async fn resources(world: &World, kind: &str, directories: &[&str]) -> Result<String, StatusError> {
+    let limits = StatusLimits {
+        timeout: LIMIT,
+        max_output: 4096,
+    };
+    let (tools, machine) = (world.tools(), machine(kind));
+    let directories = guest_paths(directories);
+    let reply = tools.resources(&machine, &directories, limits);
+    reply
+        .await
+        .map(|out| String::from_utf8(out).expect("UTF-8"))
+}
+
+/// Asks for the usage limits of the machine with `directories`.
+async fn capacity(
     world: &World,
     kind: &str,
     directories: &[&str],
+    from: LimitsFrom,
     timeout: Duration,
-) -> Result<MachineReply, StatusError> {
-    let directories: Vec<_> = directories
-        .iter()
-        .map(|directory| target(kind, directory).directory)
-        .collect();
+) -> Result<String, StatusError> {
     let limits = StatusLimits {
         timeout,
         max_output: 4096,
     };
-    let machine = machine(kind);
-    world.tools().machine(&machine, &directories, limits).await
+    let (tools, machine) = (world.tools(), machine(kind));
+    let directories = guest_paths(directories);
+    let reply = tools.capacity(&machine, &directories, from, limits);
+    reply
+        .await
+        .map(|out| String::from_utf8(out).expect("UTF-8"))
 }
 
-/// The output of `bdm resources --json`.
-async fn resources(world: &World, kind: &str, directories: &[&str]) -> Result<String, StatusError> {
-    machine_reply(world, kind, directories, LIMIT)
-        .await
-        .map(|reply| String::from_utf8(reply.resources).expect("UTF-8"))
+fn guest_paths(directories: &[&str]) -> Vec<GuestDirectory> {
+    let paths = directories.iter().map(|directory| (*directory).to_owned());
+    paths
+        .map(|path| path.try_into().expect("a good directory"))
+        .collect()
 }
 
 #[tokio::test]
@@ -361,63 +377,63 @@ async fn one_connection_gives_the_resources_for_each_directory() {
 }
 
 #[tokio::test]
-async fn the_same_connection_gives_the_limits_one_time() {
+async fn one_command_gives_the_limits_and_only_a_question_asks_codex() {
     let world = World::new();
     world.bdm(r#"echo noise >&2; printf '%s|' "$PWD" "$@"; echo"#);
     let project = world.mkdir("it's").display().to_string();
-    let home = world.path("guest/home").display().to_string();
+    let absent = world.path("guest/home/b").display().to_string();
     for kind in KINDS {
         for (directories, used) in [
             // The first directory that exists.
             (["~/absent", "~/it's", "~/it's"], &project),
-            (["/absent", "~/a", "~/b"], &format!("{home}/b")),
+            (["/absent", "~/a", "~/b"], &absent),
         ] {
-            let before = world.calls().len();
-            let reply = machine_reply(&world, kind, &directories, LIMIT).await;
-            let reply = reply.unwrap();
-            assert_eq!(reply.resources.split(|byte| *byte == b'\n').count(), 4);
-            assert_eq!(
-                String::from_utf8(reply.capacity.unwrap()).unwrap(),
-                format!("/|capacity|--json|--cached|-C|{used}|\n")
-            );
-            let calls = world.calls().split_off(before);
-            let connections = calls
-                .iter()
-                .filter(|call| call[0] == "ssh" || call[1] == "run");
-            assert_eq!(connections.count(), 1, "{calls:?}");
+            for (from, option) in [
+                (LimitsFrom::Store, "--cached|"),
+                (LimitsFrom::Providers, ""),
+            ] {
+                assert_eq!(
+                    capacity(&world, kind, &directories, from, LIMIT).await,
+                    Ok(format!("/|capacity|--json|{option}-C|{used}|\n"))
+                );
+            }
         }
     }
 }
 
 #[tokio::test]
-async fn a_failure_of_the_limits_keeps_the_resources() {
+async fn a_failure_of_the_limits_has_its_code_and_starts_no_machine() {
     let world = World::new();
-    let first = "if [ \"$1\" = resources ]; then echo '{}'; exit; fi";
+    let ask = LimitsFrom::Providers;
     for (body, code) in [
         ("exit 2", Some(2)),
         ("exit 1", Some(1)),
         ("kill -9 $$", None),
     ] {
-        world.bdm(&format!("{first}\necho secret; echo secret >&2; {body}"));
+        world.bdm(&format!("echo secret; echo secret >&2; {body}"));
         for kind in KINDS {
-            let reply = machine_reply(&world, kind, &["~/p"], LIMIT).await.unwrap();
-            assert_eq!(reply.resources, b"{}\n");
-            let Err(StatusError::CommandFailed { code: got, reason }) = reply.capacity else {
-                panic!("{kind} {body}: {:?}", reply.capacity);
+            let reply = capacity(&world, kind, &["~/p"], ask, LIMIT).await;
+            let Err(StatusError::CommandFailed { code: got, reason }) = reply else {
+                panic!("{kind} {body}: {reply:?}");
             };
             assert_eq!(got, code, "{kind} {body}");
             assert!(reason.starts_with("`bdm capacity --json`"), "{reason}");
         }
     }
     let pids = world.path("host/pids").display().to_string();
-    world.bdm(&format!("{first}\necho $$ >> '{pids}'; exec sleep 300"));
+    world.bdm(&format!("echo $$ >> '{pids}'; exec sleep 300"));
     for kind in KINDS {
-        let limit = Duration::from_secs(3);
-        let reply = machine_reply(&world, kind, &["~/p"], limit).await.unwrap();
-        assert_eq!(reply.resources, b"{}\n");
-        assert_eq!(reply.capacity, Err(StatusError::TimedOut));
+        let reply = capacity(&world, kind, &["~/p"], ask, Duration::from_secs(3)).await;
+        assert_eq!(reply, Err(StatusError::TimedOut));
     }
     assert_no_child(&world).await;
+
+    let runs = |world: &World| world.calls().iter().filter(|call| call[1] == "run").count();
+    let before = runs(&world);
+    world.orb_state("echo Running", r#"[{"name":"vm","state":"stopped"}]"#);
+    let reply = capacity(&world, "orb", &["~/p"], ask, LIMIT).await;
+    assert_eq!(reply, Err(StatusError::Stopped));
+    assert_eq!(runs(&world), before);
 }
 
 #[tokio::test]

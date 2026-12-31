@@ -362,17 +362,26 @@ Claude Code
     7-day window: STALE, seen Dec 31 11:02, 63% used, 37% left, resets Jan 3 09:12
 ```
 
-**The source.** The check of a machine runs `bdm capacity --json --cached` after
-`bdm resources`, in the same connection and with the same limits. It runs one time
-for a machine, also with two projects or more. [capacity.md](capacity.md) explains the
-values. The logins and the providers stay in the guests: the host has no login, starts
-no agent program, and gets only percentages, times, names of limits, codes and counts.
+**The source.** `bdm-bridge` runs `bdm capacity --json` one time for each machine, also
+with two projects or more. [capacity.md](capacity.md) explains the values. The logins and
+the agent programs stay in the guests: the host has no login, starts no agent program,
+and gets only percentages, times, names of limits, codes and counts.
 
-**New values.** The command only reads what `bdm` stored in the guest. It asks no
-provider. The sessions of Claude Code store new values while they work. Codex
-gives new values only when something in the guest asks it: open `bdm` in one machine of
-the account and press `%`, or run `bdm capacity` there. Without this, the values of
-Codex get `STALE`.
+| Screen | Read of the stored limits | Question to Codex |
+| --- | --- | --- |
+| The list | Every 5 minutes, after a return from a guest and with `r` | Never |
+| The limits (`%`) | At once, then every minute, and with `r` | One machine of each account, at most every minute |
+
+- **Claude Code.** Nothing asks it. Its sessions in `bdm` store new values while they
+  work. Without such a session, the values get `STALE`.
+- **Codex.** While the limits show, `bdm` in one machine of each account asks Codex. This
+  starts `codex app-server` in the guest for some seconds and uses the login there. It
+  sends no prompt. The machines of an account take turns, and one with a login that works
+  is first. A machine that is stopped or does not answer gets no question. The stored
+  values stay on the screen, and `asking Codex for new values…` shows when they are not
+  current. A question has a limit of 50 seconds and delays no other check.
+- A machine without an account in the configuration counts as an account. Thus
+  `[accounts.codex]` also prevents needless questions.
 
 **One value for one account.** For each window, `bdm-bridge` shows the latest value
 with a known time, from one machine of the account. It never makes a sum or an average.
@@ -440,7 +449,8 @@ first directory of the targets that exists.
   their own.
 - The same VM with two transports or two SSH aliases is two machines, with two
   queries. Put both in the same `[accounts]`.
-- The usage limits are absent when `bdm resources` fails, because it runs before them.
+- A question to Codex that started continues in the guest for at most some seconds after
+  you open a target or quit.
 - The dates of the resets use the clock of the guest.
 - An SSH alias that connects to a different computer each time gives samples of
   different machines. New OOM kills are then not found.
@@ -488,7 +498,9 @@ for `ssh` runs the command in a temporary directory with a substitute for
 - The usage limits: two machines with one account, two accounts of one provider, two
   projects on one machine, a different clock, old, undated, reset and conflicting
   values, an older guest, a stopped machine and a failed connection. The other values
-  stay after a failure. No key opens a target from the view.
+  stay after a failure. No key opens a target from the view. The times of the reads,
+  and the questions to Codex: only in the view, one machine for each account, no
+  machine that is stopped, and no delay of the other checks.
 - The bead counts: one connection for both commands, an older guest, a bad reply, a
   failure, a time limit and a size limit next to good agents, a project without
   beads, old counts and narrow screens.
@@ -594,8 +606,8 @@ The connection and the terminal:
 | 28 | Open `orb` for more than one minute, then quit `bdm`. | The rows show `last:` for a moment, and no healthy target shows `slow` or `unresponsive`. | not run |
 | 29 | On `orb`, press `t` and run `bdm beads`. Compare it with the row. Create a bead with `bd create`, leave the shell and wait for the next check. Then use a guest with an older `bdm`. | `BEADS` has the values of the command, and then one more `○`. For the older guest, `BEADS` is empty, the agents show, and the details tell `update bdm in the guest`. | not run |
 | 30 | Log in to `claude` with one subscription in both guests. Add `[accounts.claude.test]` with `targets = ["orb", "ssh"]` to the file, and start `bdm-bridge` again. Work in a Claude Code session on `orb`, then press `%`. | One account `test` with both machines, and each window one time. The values are those of `bdm capacity --cached` on `orb`. | not run |
-| 31 | Then work in a session on `ssh`, and wait for the next check. | The values are now those of `ssh`. The percentages are not added. | not run |
-| 32 | Log in to `codex` in one guest and run `bdm capacity` there. Leave the other guest without a login. | The values of the first guest, and `the agent is not logged in` or `no agent gave its limits yet` for the other. The Mac has no `~/.claude` and no `~/.codex` from this. | not run |
+| 31 | Then work in a session on `ssh`, and wait one minute with the limits open. | The values are now those of `ssh`. The percentages are not added. | not run |
+| 32 | Log in to `codex` in one guest. Leave the other guest without a login. Press `%` and wait one minute. | New values of the first guest without a command there, and `the agent is not logged in` or `no agent gave its limits yet` for the other. The Mac has no `~/.claude` and no `~/.codex` from this. | not run |
 | 33 | Log in to a different Claude subscription on `ssh`, and work in a session there. | `SAMPLES DIFFER` with both values. After two different accounts in the file and a new start, each machine has its own values. | not run |
 | 34 | Run `orb stop bridgetest`, wait one minute and press `%`. Run `orb list`. | `no new values: the machine is stopped`, and the old values get `STALE` after 15 minutes. The machine stays stopped. | not run |
 

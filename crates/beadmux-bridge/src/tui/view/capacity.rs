@@ -10,10 +10,11 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Line;
 
-use super::{ACCENT, AMBER, RED, SLOW, UNRESPONSIVE, dim, height, wrap};
+use super::{ACCENT, AMBER, RED, UNRESPONSIVE, dim, height, wrap};
 use crate::capacity::{Account, Said, Shared, SharedLimit, SharedWindow, Value, WindowState};
 use crate::config::Provider;
-use crate::overview::{Condition, MachineRow, Overview};
+use crate::overview::{CheckError, CheckState, Condition, MachineRow, Overview};
+use crate::transport::StatusError;
 
 const REACHED: &str = "LIMIT REACHED";
 
@@ -105,8 +106,8 @@ fn texts(overview: &Overview) -> Vec<Text> {
     add(
         0,
         "Each limit is for the full account of a login. bdm-bridge shows the latest value of \
-         one machine, and never a sum. It asks no provider. For new values of Codex, open bdm in \
-         the machine and press %."
+         one machine, and never a sum. While this view is open, one machine of each account asks Codex \
+         for new values. Claude Code gives new values while its sessions work."
             .to_owned(),
         dim(),
     );
@@ -137,6 +138,18 @@ fn account_texts(
         }
     }
     limit_texts(overview, &limits, add);
+    // Without this, old values look as if nothing occurs. For current values, the
+    // text would only move the screen each minute.
+    let is_old = |window: &SharedWindow<'_>| window.value.state != WindowState::Current;
+    let mut windows = limits.limits.iter().flat_map(|limit| &limit.windows);
+    let wants_new = !limits.has_sample || windows.any(is_old);
+    let asks = machines.iter().any(|machine| {
+        let good = machine.capacity().last_good();
+        machine.is_asking() && good.is_some_and(|good| good.value.can_ask(account.provider))
+    });
+    if account.provider == Provider::Codex && asks && wants_new {
+        add(4, "asking Codex for new values…".to_owned(), dim());
+    }
     for machine in machines {
         for (text, style) in notes(machine, account.provider) {
             add(4, format!("{}: {text}", machine.machine()), style);
@@ -268,24 +281,26 @@ fn percents(used: f64) -> String {
 
 /// Why a machine gives no new values.
 fn notes(machine: &MachineRow, provider: Provider) -> Vec<(String, Style)> {
-    let reading = machine.capacity_reading();
+    let state = machine.capacity();
+    let good = state.last_good();
     let mut notes = Vec::new();
-    let none = match reading.last_good {
+    let none = match good {
         Some(good) if good.value.has_sample(provider) => "no new values",
         _ => "no values",
     };
-    match reading.condition {
-        Condition::Failed(error) => notes.push((format!("{none}: {error}"), warn())),
-        Condition::Unresponsive => notes.push((format!("{none}: {UNRESPONSIVE}"), warn())),
-        Condition::Slow if reading.last_good.is_none() => {
-            notes.push((format!("{none}: {SLOW}"), warn()));
+    // The resources have more checks than the limits, so they tell first that
+    // a machine does not answer.
+    match (state, machine.reading().condition) {
+        (CheckState::Failed { error, .. }, _) => {
+            notes.push((format!("{none}: {error}"), warn()));
         }
-        Condition::Fresh if reading.last_good.is_none() => {
-            notes.push(("not checked yet".to_owned(), dim()));
+        (_, Condition::Failed(error @ CheckError::Status(StatusError::Stopped))) => {
+            notes.push((format!("{none}: {error}"), warn()));
         }
-        Condition::Fresh | Condition::Slow => {}
+        (_, Condition::Unresponsive) => notes.push((format!("{none}: {UNRESPONSIVE}"), warn())),
+        (CheckState::NotChecked, _) => notes.push(("not checked yet".to_owned(), dim())),
+        _ => {}
     }
-    let good = reading.last_good;
     if let Some(reason) = good.and_then(|good| good.value.problem(provider)) {
         notes.push((format!("{none}: {reason}"), warn()));
     }
@@ -294,8 +309,7 @@ fn notes(machine: &MachineRow, provider: Provider) -> Vec<(String, Style)> {
 
 /// The agents that work on a machine: `3 (2 claude, 1 starting)`.
 fn workers(machine: &MachineRow) -> (String, Style) {
-    let reading = machine.capacity_reading();
-    let Some(good) = reading.last_good else {
+    let Some(good) = machine.capacity().last_good() else {
         return ("not known".to_owned(), dim());
     };
     let count = match good.value.workers() {
@@ -313,7 +327,7 @@ fn workers(machine: &MachineRow) -> (String, Style) {
     if !parts.is_empty() {
         text.push_str(&format!(" ({})", parts.join(", ")));
     }
-    if reading.is_current {
+    if machine.is_count_current() {
         (text, Style::new())
     } else {
         (format!("last: {text}"), dim())

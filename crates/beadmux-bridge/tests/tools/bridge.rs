@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use beadmux_bridge::config::{GuestDirectory, Machine, Target};
 use beadmux_bridge::transport::{
-    GuestProgram, MachineReply, OpenError, StatusError, StatusLimits, StatusReply, Transport,
+    GuestProgram, LimitsFrom, OpenError, StatusError, StatusLimits, StatusReply, Transport,
 };
 use beadmux_bridge::tui;
 use beadmux_testutil::write_executable;
@@ -652,6 +652,19 @@ async fn the_limits_of_a_shared_account_show_one_time() {
                 && text.matches("60% used, 40% left").count() == 2
         })
         .await;
+    // Codex gets a question only in this view: one for each account.
+    let guest = |name: &str| world.path("guest/home").join(name).display().to_string();
+    let asked = |name| format!("/|capacity --json -C {}", guest(name));
+    let start = Instant::now();
+    loop {
+        let log = fs::read_to_string(world.path("guest/log")).unwrap();
+        let count = |line: &str| log.lines().filter(|found| *found == line).count();
+        if count(&asked("alpha")) == 1 && count(&asked("it's")) == 1 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{log}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     // No key opens a target from here, and q goes back to the same row.
     bridge.pty.send("\rtq");
     bridge.overview("beta").await;
@@ -674,12 +687,22 @@ impl Transport for Defect {
         panic!("a defect in a check");
     }
 
-    async fn machine(
+    async fn resources(
         &self,
         _: &Machine,
         _: &[GuestDirectory],
         _: StatusLimits,
-    ) -> Result<MachineReply, StatusError> {
+    ) -> Result<Vec<u8>, StatusError> {
+        std::future::pending().await
+    }
+
+    async fn capacity(
+        &self,
+        _: &Machine,
+        _: &[GuestDirectory],
+        _: LimitsFrom,
+        _: StatusLimits,
+    ) -> Result<Vec<u8>, StatusError> {
         std::future::pending().await
     }
 

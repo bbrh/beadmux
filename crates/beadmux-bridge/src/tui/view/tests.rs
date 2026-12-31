@@ -15,9 +15,7 @@ use tokio::time::{Instant, advance, sleep, timeout};
 use super::*;
 use crate::clock::Clock;
 use crate::config::{Accounts, GuestDirectory, Machine, Target, TransportKind};
-use crate::transport::{
-    GuestProgram, MachineReply, OpenError, StatusLimits, StatusReply, Transport,
-};
+use crate::transport::{GuestProgram, LimitsFrom, OpenError, StatusLimits, StatusReply, Transport};
 
 const RESOURCES: &str = include_str!("../../../tests/fixtures/resources.json");
 
@@ -71,13 +69,12 @@ impl Transport for Fake {
         Ok(StatusReply { agents, beads })
     }
 
-    async fn machine(
+    async fn resources(
         &self,
         machine: &Machine,
         directories: &[GuestDirectory],
         limits: StatusLimits,
-    ) -> Result<MachineReply, StatusError> {
-        let capacity = self.capacity(machine);
+    ) -> Result<Vec<u8>, StatusError> {
         let sample = match machine.name.as_str() {
             "bdd" => RESOURCES.to_owned(),
             name if name.starts_with("cap-") => RESOURCES.to_owned(),
@@ -102,10 +99,24 @@ impl Transport for Fake {
             }
             _ => std::future::pending().await,
         };
-        Ok(MachineReply {
-            resources: sample.repeat(directories.len()).into_bytes(),
-            capacity,
-        })
+        Ok(sample.repeat(directories.len()).into_bytes())
+    }
+
+    /// A question to Codex gets no answer on a machine with a login.
+    async fn capacity(
+        &self,
+        machine: &Machine,
+        _: &[GuestDirectory],
+        from: LimitsFrom,
+        _: StatusLimits,
+    ) -> Result<Vec<u8>, StatusError> {
+        match (machine.name.as_str(), from) {
+            ("old-machine", _) => Err(StatusError::Stopped),
+            ("hung", _) | ("cap-a" | "cap-new", LimitsFrom::Providers) => {
+                std::future::pending().await
+            }
+            _ => self.limits(machine),
+        }
     }
 
     async fn open(&self, _: &Target, _: GuestProgram) -> Result<(), OpenError> {
@@ -133,7 +144,7 @@ fn sampled_at() -> DateTime<Utc> {
 
 impl Fake {
     /// The usage limits of a machine. A name without a rule is an older guest.
-    fn capacity(&self, machine: &Machine) -> Result<Vec<u8>, StatusError> {
+    fn limits(&self, machine: &Machine) -> Result<Vec<u8>, StatusError> {
         let claude = |age: i64, windows: &[serde_json::Value]| {
             serde_json::json!({
                 "provider": "claude", "problem": null, "unavailable": [],
@@ -200,7 +211,14 @@ impl Fake {
             // Two machines that the operator put into one account by mistake.
             "cap-x" => (claude(2, &[five("current", 20.0, 2, 200)]), no_codex),
             "cap-y" => (claude(4, &[five("current", 70.0, 4, 45)]), no_codex),
-            "cap-new" => (claude(0, &[five("undated", 5.0, 0, 200)]), no_codex),
+            "cap-new" => {
+                let windows = [five("undated", 5.0, 0, 200)];
+                let no_data = serde_json::json!({
+                    "provider": "codex", "problem": null, "sample": null,
+                    "unavailable": [{"metric": "sample", "code": "no_data"}],
+                });
+                (claude(0, &windows), no_data)
+            }
             _ => {
                 return Err(StatusError::CommandFailed {
                     code: Some(2),
@@ -789,6 +807,12 @@ async fn the_limits_show_one_time_for_each_account() {
     advance(Duration::from_secs(20)).await;
     assert_eq!(text(&overview, &limits_view(), size), first);
 
+    // Only an account without current values tells that it asks Codex.
+    overview.watch_limits(true);
+    settle(&mut overview).await;
+    let asks = text(&overview, &limits_view(), size);
+    assert_eq!(asks.matches("asking Codex for").count(), 1, "{asks}");
+
     // Without a reply, the values get old and then reset.
     overview.suspend();
     advance(Duration::from_secs(16 * 60)).await;
@@ -812,7 +836,7 @@ async fn the_limits_fit_each_size_and_scroll_to_the_end() {
         assert!(first.contains("%/q back"), "{first}");
         selector.capacity.as_ref().unwrap().set(usize::MAX);
         let last = text(&overview, &selector, (width, height));
-        assert!(last.contains("press %."), "{last}");
+        assert!(last.contains("sessions work."), "{last}");
         // The draw corrected the number, so the next key moves the text.
         assert!(selector.capacity.as_ref().unwrap().get() < 300);
     }

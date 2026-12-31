@@ -167,7 +167,8 @@ pub async fn run(targets: Vec<Target>, transport: Arc<dyn Transport>) -> io::Res
             return Ok(End::Quit);
         };
         match selector.press(key, overview.rows().len()) {
-            None | Some(Action::Select | Action::Capacity) => {}
+            None | Some(Action::Select) => {}
+            Some(Action::Capacity) => overview.watch_limits(selector.capacity.is_some()),
             Some(Action::Refresh) => overview.refresh(),
             Some(Action::Quit) => return Ok(End::Quit),
             Some(Action::Open(program)) => {

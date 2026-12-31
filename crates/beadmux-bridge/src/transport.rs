@@ -1,8 +1,8 @@
 //! The interface between the overview and the guests.
 //!
-//! The only operations are a status request, a request for the values of a
-//! machine, the interactive `bdm` and an interactive shell. All of them run in
-//! the guest, and all but the request for a machine in the directory of the target.
+//! The only operations are a status request, requests for the resources and
+//! for the usage limits of a machine, the interactive `bdm` and an interactive shell. All of them run in
+//! the guest, and all but the requests for a machine in the directory of the target.
 //! An implementation never runs a project command on the host.
 
 use std::time::Duration;
@@ -64,14 +64,13 @@ pub struct StatusReply {
     pub beads: Result<Vec<u8>, StatusError>,
 }
 
-/// The reply to a request for a machine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MachineReply {
-    /// The output of `bdm resources --json` for each directory.
-    pub resources: Vec<u8>,
-    /// The output of `bdm capacity --json`, or the reason why it is absent. An
-    /// older `bdm` has no such command: the exit code is then 2.
-    pub capacity: Result<Vec<u8>, StatusError>,
+/// The source of the usage limits in the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitsFrom {
+    /// The values that `bdm` stored. No provider gets a question.
+    Store,
+    /// `bdm` in the guest first asks Codex, which can take 20 seconds.
+    Providers,
 }
 
 /// An interactive program in the guest.
@@ -111,20 +110,26 @@ pub trait Transport: Send + Sync {
         limits: StatusLimits,
     ) -> Result<StatusReply, StatusError>;
 
-    /// Runs `bdm resources --json` for each of `directories`, one after the
-    /// other, and then one `bdm capacity --json --cached`, in one connection.
-    /// An absent directory is no failure: its sample has no disk. The rules
-    /// are those of [`Transport::status`]. After good first commands, each
-    /// failure is only in [`MachineReply::capacity`].
-    ///
-    /// The request asks no provider: it reads the limits that the guest
-    /// stored.
-    async fn machine(
+    /// Returns the output of `bdm resources --json` for each of
+    /// `directories`, one after the other. An absent directory is no failure:
+    /// its sample has no disk. The rules are those of [`Transport::status`].
+    async fn resources(
         &self,
         machine: &Machine,
         directories: &[GuestDirectory],
         limits: StatusLimits,
-    ) -> Result<MachineReply, StatusError>;
+    ) -> Result<Vec<u8>, StatusError>;
+
+    /// Returns the output of `bdm capacity --json`, with the agents that work
+    /// from the first of `directories` that exists. The rules are those of
+    /// [`Transport::status`].
+    async fn capacity(
+        &self,
+        machine: &Machine,
+        directories: &[GuestDirectory],
+        from: LimitsFrom,
+        limits: StatusLimits,
+    ) -> Result<Vec<u8>, StatusError>;
 
     /// Runs `program` in the directory of `target`. The program owns the
     /// terminal of the host until the future is ready.
