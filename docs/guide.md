@@ -1094,6 +1094,18 @@ letters, digits, `.`, `_` and `-`, and 100 characters at most.
 read the token of the Vercel CLI, does not call the Vercel API, and does
 not call `gh` for this panel.
 
+The Vercel source of `bdm` also has these two commands. The panel does not
+use them now:
+
+- `vercel environments list --json` gives the names of the custom
+  environments of the project.
+- `vercel list --json --limit 10 --environment <name>` gives the last
+  deployments of the production environment or of one custom environment.
+
+`bdm` uses the name of a custom environment only when it has only ASCII
+letters, digits, `_` and `-`, starts with a letter or a digit, and has 64
+characters at most.
+
 `bdm` does not run the Vercel CLI in the project root, because a
 repository controls the files of the project root. For each call, `bdm`
 makes a private directory in the directory `vercel` of its data

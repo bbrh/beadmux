@@ -1,0 +1,16 @@
+{
+ "targets": [
+  { "id": "production", "slug": "production", "type": "production", "description": "", "createdAt": 0, "updatedAt": 0 },
+  { "id": "preview", "slug": "preview", "type": "preview", "description": "", "createdAt": 0, "updatedAt": 0 },
+  { "id": "development", "slug": "development", "type": "development", "description": "", "createdAt": 0, "updatedAt": 0 },
+  {
+   "id": "env_Example",
+   "slug": "dev",
+   "type": "preview",
+   "description": "",
+   "branchMatcher": { "type": "equals", "pattern": "development" },
+   "createdAt": 1797700000000,
+   "updatedAt": 1797700000000
+  }
+ ]
+}

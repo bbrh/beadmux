@@ -905,6 +905,7 @@ mod tests {
             building_at: Some(created_at + TimeDelta::seconds(1)),
             ready_at: Some(created_at + TimeDelta::seconds(53)),
             branch: Some(branch.to_owned()),
+            branch_url: None,
             commit: Some(format!("{id}{}", "0".repeat(37))),
             commit_subject: Some(format!("Change {id}")),
             pull_request: None,
