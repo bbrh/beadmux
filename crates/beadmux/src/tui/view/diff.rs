@@ -48,6 +48,13 @@ pub fn render(app: &App, status: &DiffStatus<'_>, area: Rect, buf: &mut Buffer) 
                 title.push(Span::raw(file.path.clone()));
                 title.push(Span::raw("  "));
                 title.extend(counts(file.added, file.removed, file.binary));
+                if file.hidden > 0 {
+                    title.push(sep());
+                    title.push(Span::styled(
+                        format!("hidden characters: {}", file.hidden),
+                        theme::error(),
+                    ));
+                }
             }
             let height = usize::from(body.height);
             hidden = doc.total().saturating_sub(scroll + height);

@@ -55,7 +55,7 @@ use super::mark::AgentMark;
 use super::select::{self, Edge, Selection, Source};
 use super::text;
 use super::textarea;
-use super::{details, help, theme, view};
+use super::{details, help, hidden, theme, view};
 use crate::context::ToolReport;
 use crate::pull_request::{self, CommentOutcome};
 
@@ -2972,6 +2972,7 @@ impl App {
         let draw = |line: Option<&Line<'_>>, row: &mut Buffer| {
             if let Some(line) = line {
                 row.set_line(area.x, 0, line, area.width);
+                hidden::filter_cells(row);
             }
         };
         let text = match selection.source() {
@@ -5347,6 +5348,8 @@ mod deployments_tests;
 mod diff_tests;
 #[cfg(test)]
 mod full_screen_tests;
+#[cfg(test)]
+mod hidden_tests;
 #[cfg(test)]
 mod mouse_tests;
 #[cfg(test)]

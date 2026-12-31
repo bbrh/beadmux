@@ -168,7 +168,7 @@ async fn report(
 ) -> anyhow::Result<ExitCode> {
     let view = started.view;
     for warning in started.warnings {
-        eprintln!("warning: {warning}");
+        report!("warning: {warning}");
     }
     let name = view.session.name.clone();
     if let Some(code) = agent::check_started(runtime, &name).await? {
@@ -234,7 +234,7 @@ async fn bead_of(
     let known = match beads.list_some(&ids).await {
         Ok(known) => known,
         Err(err) => {
-            eprintln!(
+            report!(
                 "warning: cannot read the bead of the branch {branch}, so the review has no \
                  bead: {err}"
             );

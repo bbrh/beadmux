@@ -28,7 +28,7 @@ use super::app::{App, PrItem};
 use super::layout::{self, Areas};
 use super::pr_details::{NOT_LISTED, open_count};
 use super::text;
-use super::{activity, deployments, details, hit, theme};
+use super::{activity, deployments, details, hidden, hit, theme};
 
 /// The cursor of the terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,9 +57,15 @@ pub fn render(app: &App, frame: &mut Frame<'_>) -> CursorStyle {
     cursor.style
 }
 
-/// Draws the screen into `buf`. Returns the cursor, if any.
-/// `update` also uses it to read the selected text (9.9).
+/// Draws the screen into `buf`, without hidden characters. Returns the
+/// cursor, if any. `update` also uses it to read the selected text (9.9).
 pub fn draw(app: &App, area: Rect, buf: &mut Buffer) -> Option<Cursor> {
+    let cursor = draw_parts(app, area, buf);
+    hidden::filter_cells(buf);
+    cursor
+}
+
+fn draw_parts(app: &App, area: Rect, buf: &mut Buffer) -> Option<Cursor> {
     if !layout::fits(area) {
         let message = text::DocLine::new(vec![Span::styled(
             "The terminal is too small.",

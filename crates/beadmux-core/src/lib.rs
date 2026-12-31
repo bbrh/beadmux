@@ -72,7 +72,9 @@ pub use config::{
 };
 pub use error::{CoreError, Result};
 pub use flock::Flock;
-pub use hidden::{show_hidden, strip_hidden};
+#[cfg(feature = "fake")]
+pub use hidden::{NORMAL, SAMPLES};
+pub use hidden::{mask_hidden, reveal_hidden, show_hidden, strip_hidden};
 pub use journal_mark::JournalMarkFile;
 pub use paths::Paths;
 pub use project_git::ProjectGit;

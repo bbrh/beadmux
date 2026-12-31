@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::error::{CoreError, Result};
+use crate::hidden::plain_line;
 
 /// The longest title or body, in characters.
 const MAX_CHARS: usize = 200;
@@ -117,13 +118,11 @@ fn notification_argv(
     }
 }
 
-/// Removes control characters and limits the length.
+/// Removes the control characters and the hidden characters
+/// ([`plain_line`]), and limits the length.
 fn clean(text: &str) -> String {
-    let mut out: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(MAX_CHARS)
-        .collect();
+    let text = plain_line(text);
+    let mut out: String = text.chars().take(MAX_CHARS).collect();
     if text.chars().count() > MAX_CHARS {
         out.pop();
         out.push('…');
@@ -193,6 +192,32 @@ mod tests {
         assert_eq!(cleaned.chars().count(), MAX_CHARS);
         assert!(cleaned.ends_with('…'));
         assert_eq!(clean(&"y".repeat(MAX_CHARS)), "y".repeat(MAX_CHARS));
+    }
+
+    #[test]
+    fn a_notification_has_no_hidden_character() {
+        use crate::hidden::{NORMAL, SAMPLES};
+        let program = Path::new("/usr/bin/notify-send");
+        let texts = |raw: &str| {
+            let send = notification_argv(System::Other, Some(program), raw, raw).unwrap();
+            let mac = notification_argv(System::MacOs, None, raw, raw).unwrap();
+            let mut texts = strings(&send)[3..].to_vec();
+            texts.extend_from_slice(&strings(&mac)[8..]);
+            (texts, osc9(raw, raw, false))
+        };
+        for c in SAMPLES {
+            let clean = if matches!(c, '\u{2028}' | '\u{2029}') {
+                "a  b"
+            } else {
+                "a b"
+            };
+            let (args, sequence) = texts(&format!("a {c}b"));
+            assert_eq!(args, [clean; 4], "{c:?}");
+            assert_eq!(sequence, format!("\x1b]9;{clean}: {clean}\x07"), "{c:?}");
+        }
+        let (args, sequence) = texts(NORMAL);
+        assert_eq!(args, [NORMAL; 4]);
+        assert_eq!(sequence, format!("\x1b]9;{NORMAL}: {NORMAL}\x07"));
     }
 
     #[test]

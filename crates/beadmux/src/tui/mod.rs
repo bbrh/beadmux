@@ -12,6 +12,7 @@ mod diff;
 mod editor;
 mod exec;
 mod help;
+mod hidden;
 mod history;
 mod hit;
 mod input;
