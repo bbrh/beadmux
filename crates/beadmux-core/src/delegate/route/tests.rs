@@ -4,8 +4,8 @@ use chrono::TimeDelta;
 use super::*;
 use crate::capacity::ProviderCapacity;
 use crate::delegate::caller::StepCaller;
-use crate::delegate::dispatch::{DispatchReport, pause, resume};
-use crate::delegate::fixture::{BEAD, COORDINATOR, Point, Stop, WORKER, World, session};
+use crate::delegate::dispatch::{Checks, DispatchReport, pause, resume};
+use crate::delegate::fixture::{BEAD, CLAIMANT, COORDINATOR, Point, Stop, WORKER, World, session};
 use crate::delegate::reconcile::{Finding, InterruptedWorker};
 use crate::delegate::run::{AttemptKind, AttemptPhase, BeadState, ROUTED_RUN_VERSION};
 use crate::delegate::{DelegateError, Result, brief, report as run_report};
@@ -426,4 +426,84 @@ async fn an_old_run_goes_on_with_its_fixed_worker() {
         assert!(text.contains("\"version\": 2,"));
         assert!(!text.contains("\"rout"), "{text}");
     }
+}
+
+#[tokio::test]
+async fn a_routed_bead_of_another_person_gets_no_failed_check_and_no_prompt() {
+    let world = routed(1, 2).await;
+    dispatch(&world, &[(BEAD, "fix", "complex")]).await;
+    world.idle();
+    let steps = world.operator();
+    let now = world.host.machine.now();
+
+    world.assign("").await;
+    let before = world.record();
+    let refused = steps.retry(&world.id, BEAD, "More.", now).await;
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("no assignee"), "{refused}");
+
+    world.assign(CLAIMANT).await;
+    let id = BeadId::new(BEAD);
+    world.beads.close(&id, "done").await.unwrap();
+    let step = steps.verify(&world.id, BEAD, Checks::Failed, None, now);
+    let stop = Stop::Before(Point::SetStatus);
+    let taken = world.assign("alice");
+    let refused = world.host.machine.during(stop, step, taken).await;
+    assert!(
+        matches!(refused, Err(DelegateError::Refused { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(world.bead().await.status, BeadStatus::Closed);
+    assert!(world.host.prompts().is_empty());
+    assert_eq!(world.record(), before);
+}
+
+#[tokio::test]
+async fn a_settle_after_a_refused_adopt_lets_the_next_dispatch_select_again() {
+    let world = routed(1, 3).await;
+    let given = tasks(&[(BEAD, "fix", "complex")]);
+    let steps = world.operator();
+    let now = world.host.machine.now();
+    world
+        .crash(steps.dispatch(&world.id, &[], &given, now))
+        .await;
+    *world.host.adoption.lock().unwrap() = Err("other commits".to_owned());
+    assert!(world.adopt().await.is_err());
+    world.host.exit(WORKER);
+    let settled = world.settle().await.unwrap();
+    assert_eq!((settled.state, settled.released), (BeadState::Failed, true));
+    // The settled session is not the worker, so its choice does not count.
+    assert_eq!(world.entry().route(), None);
+
+    world.host.remove(WORKER);
+    limits(&world, claude(99.0, 99.0), codex(1.0));
+    let report = dispatch(&world, &[(BEAD, "fix", "complex")]).await;
+    assert_eq!(started(&report), [(BEAD, "quick", "codex")]);
+}
+
+#[tokio::test]
+async fn a_settled_restart_keeps_the_recorded_choice_for_the_next_restart() {
+    let world = routed(1, 3).await;
+    dispatch(&world, &[(BEAD, "fix", "complex")]).await;
+    let first = world.entry().route().cloned();
+    assert!(first.is_some());
+    world.host.reboot();
+    let seen = world.finding().await;
+    let steps = world.operator();
+    world.crash(steps.restart(&world.id, BEAD, &seen)).await;
+    *world.host.adoption.lock().unwrap() = Err("no worktree".to_owned());
+    assert!(world.adopt().await.is_err());
+    world.host.exit(WORKER);
+    let settled = world.settle().await.unwrap();
+    assert_eq!(
+        (settled.state, settled.released),
+        (BeadState::Failed, false)
+    );
+    assert_eq!(world.entry().route().cloned(), first);
+
+    limits(&world, claude(99.0, 99.0), codex(1.0));
+    let done = world.restart().await.unwrap();
+    assert_eq!(done.route, first);
+    let large = Some(profile("claude", "large"));
+    assert_eq!(choices(&world).last().unwrap().1, large);
 }
