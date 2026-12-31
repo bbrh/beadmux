@@ -2,12 +2,15 @@
 //! a bead (ARCHITECTURE 8.25, 8.26).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::Context as _;
 use beadmux_beads::{Bead, BeadEdit, BeadId, BeadsClient, BeadsError};
+use beadmux_core::decisions::clean_line;
 use beadmux_core::expected::{self, PATHS_KEY};
 use beadmux_core::promote::{FEATURE_BRANCH_KEY, INHERIT, PROMOTE_KEY, PromoteConfig};
+use beadmux_core::worktree;
 
 use super::agent::{NO_CALLER, find_caller};
 use crate::context::{AppContext, workspace_bd};
@@ -36,6 +39,7 @@ pub async fn run(ctx: &AppContext, bead: &str, changes: &Changes) -> anyhow::Res
     if !metadata.is_empty() {
         let runtime = ctx.require_runtime().context(NO_CALLER)?;
         runtime.check_caller(find_caller(runtime).await?.as_deref())?;
+        let paths = metadata.get(PATHS_KEY).cloned().flatten();
         let edit = BeadEdit {
             metadata,
             ..BeadEdit::default()
@@ -43,6 +47,11 @@ pub async fn run(ctx: &AppContext, bead: &str, changes: &Changes) -> anyhow::Res
         workspace_bd(&ctx.config, &ctx.workspace.path)
             .edit(&id, &edit)
             .await?;
+        if let Some(paths) = paths {
+            for warning in path_warnings(&ctx.project_root, &paths).await {
+                report!("warning: {warning}");
+            }
+        }
     }
     let beads = ctx.beads.list_all().await?;
     let chain = chain(&beads, &id);
@@ -60,6 +69,33 @@ pub async fn run(ctx: &AppContext, bead: &str, changes: &Changes) -> anyhow::Res
         println!("{:<8} {}{}", row.label, row.text, from.unwrap_or_default());
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// A warning for each path of the saved `value` that the repository does not
+/// have. This is not an error: a bead can be about a new folder.
+async fn path_warnings(project_root: &Path, value: &str) -> Vec<String> {
+    let missing = match expected::parse(value) {
+        Ok(paths) => worktree::missing_paths(project_root, &paths)
+            .await
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error),
+    };
+    match missing {
+        Ok(missing) => missing
+            .iter()
+            .map(|path| {
+                format!(
+                    "the last commit of the repository does not have the path {}. \
+                     The bead keeps it. A path is relative to the top directory of the repository",
+                    expected::shown(path)
+                )
+            })
+            .collect(),
+        Err(error) => vec![format!(
+            "the bead keeps the paths, but bdm cannot check that the repository has them: {}",
+            clean_line(&error)
+        )],
+    }
 }
 
 /// The metadata changes, after the check of the values.

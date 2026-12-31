@@ -1450,6 +1450,34 @@ pub async fn folders(project_root: &Path) -> Result<Vec<String>> {
     Ok(paths.map(str::to_owned).collect())
 }
 
+/// The paths of `paths` that the last commit in `project_root` does not have
+/// as a folder or a file. Each path is relative to the top directory of the
+/// repository, also when `project_root` is below it.
+pub async fn missing_paths(project_root: &Path, paths: &[String]) -> Result<Vec<String>> {
+    // Without `--literal-pathspecs`, git reads a `:` at the start as an option.
+    // Without `-t`, `src/a` in the list hides `src`.
+    let args = [
+        NO_OPTIONAL_LOCKS,
+        "--literal-pathspecs",
+        "ls-tree",
+        "-t",
+        "--name-only",
+        "-z",
+        "--full-tree",
+        "HEAD",
+        "--",
+    ];
+    let args: Vec<OsString> = args
+        .into_iter()
+        .chain(paths.iter().map(String::as_str))
+        .map(OsString::from)
+        .collect();
+    let text = run_git(project_root, &args, STATE_TIMEOUT).await?;
+    let found: HashSet<&str> = text.split('\0').collect();
+    let missing = paths.iter().filter(|path| !found.contains(path.as_str()));
+    Ok(missing.cloned().collect())
+}
+
 /// The facts from the main repository that the state checks of one round
 /// need. git keeps them outside the worktrees, so an agent cannot change
 /// them.
@@ -2394,6 +2422,32 @@ prunable gitdir file points to non-existent location
         );
         let base = base_head(&root, "dev").await.unwrap();
         assert_eq!(base.revision, "origin/dev");
+    }
+
+    #[tokio::test]
+    async fn a_missing_path_is_not_in_the_last_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repository(dir.path());
+        for folder in ["src/a", ":(top)x", "new"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("one.txt"), "one\n").unwrap();
+        }
+        run(&root, &["--literal-pathspecs", "add", "src", ":(top)x"]);
+        run(&root, &["commit", "-q", "-m", "files"]);
+        let missing = async |dir: &Path, paths: &[&str]| {
+            let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+            missing_paths(dir, &paths).await
+        };
+        let there = ["README.md", "src", "src/a", "src/a/one.txt", ":(top)x"];
+        // `new` is only in the working tree. A pattern is not a path.
+        let not_there = ["a", "new", "sr", "src/*", "README.md/x", "-x", ":(top)src"];
+        for dir in [root.clone(), root.join("src")] {
+            assert!(missing(&dir, &there).await.unwrap().is_empty());
+            let all = [&there[..], &not_there].concat();
+            assert_eq!(missing(&dir, &all).await.unwrap(), not_there);
+        }
+        let no_repository = tempfile::tempdir().unwrap();
+        assert!(missing(no_repository.path(), &["src"]).await.is_err());
     }
 
     #[tokio::test]

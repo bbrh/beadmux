@@ -400,6 +400,10 @@ the agent changes a file outside them. `bdm` does not stop the write.
   A folder tree with checkboxes opens. `←` `→` close and open a folder,
   `Space` selects it, and `Enter` goes back to the form. Or use `bdm set
   <bead> --path crates/login --path docs`.
+- Give each path from the top directory of the repository, also when you are in
+  a subdirectory. `bdm set` prints a warning for a path that the last commit
+  does not have, for example after a typing error. It saves the path, because
+  the work can make a new folder.
 - Set the paths on an epic, and its children use them too. A child with its
   own paths uses only its own.
 - The agent gets the paths in its prompt. The session keeps the paths of its
