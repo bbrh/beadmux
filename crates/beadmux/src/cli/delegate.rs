@@ -1751,7 +1751,7 @@ fn proposal_text(bytes: Vec<u8>) -> anyhow::Result<String> {
 
 /// Asks a yes or no question on the terminal. Without a terminal, gives an
 /// error that asks for `--yes`.
-async fn confirm(question: &str) -> anyhow::Result<bool> {
+pub(super) async fn confirm(question: &str) -> anyhow::Result<bool> {
     if !std::io::stdin().is_terminal() {
         bail!(
             "stdin is not a terminal, so bdm cannot ask. Give --yes to continue without a question"

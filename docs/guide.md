@@ -642,10 +642,12 @@ For files that each task can change, for example `Cargo.lock`, use the setting
 ## Courses
 
 In a guest shell, use `bdm course` to check a course or one navpoint.
-A voyage is one run. This version does real work for five navpoints:
+A voyage is one run. This version does real work for these navpoints:
 [Import from Linear and Read bead](#import-from-linear-and-read-bead),
-[Implement](#implement-a-bead), and
-[Verify completeness and Run tests](#verify-completeness-and-run-tests). A course can combine them. For each other action,
+[Implement](#implement-a-bead),
+[Verify completeness and Run tests](#verify-completeness-and-run-tests), and
+[Push branch, Open PR and Open draft PR](#push-a-branch-and-open-a-pull-request).
+A course can combine them. For each other action,
 use `--simulate`. A simulation uses the project library and a detached tmux
 session. It makes no bead, branch, worktree or agent session. It runs no tests and
 contacts neither Linear nor GitHub. The issue, commit and evidence references are
@@ -693,11 +695,11 @@ See [Watch the voyages](#watch-the-voyages).
   a retry or a correction. Give all its inputs at the start. Use
   `--input commit=<full-id>` for `verify-completeness` and `run-tests`.
 - Use `--target development` to preview a course that needs a target.
-  Starts that include publication fail. A start without `--simulate` fails
+  A simulation of a course that publishes fails. A start without `--simulate` fails
   before it does something when the course has an action that is not available
   yet, for example `check-ci`.
   A simulation gives no permission to publish. A new voyage with
-  `--reuse` copies only the definition.
+  `--reuse` copies only the definition, never a permission.
 - Only the operator can start a voyage. While it runs, it reserves its
   issue. Agent steps wait for an agent slot. The simulated CI step waits
   for one poll. The driver continues when you leave the TUI or disconnect
@@ -881,6 +883,53 @@ for this change.
 
 `bdm course status --json` has the same values in `status`, and the steps in `steps`.
 
+### Push a branch and open a pull request
+
+A voyage stays on your computer until you permit it to publish. You give this
+permission at the start, for one voyage. A saved course, a reused voyage, a bead or
+an agent cannot give it.
+
+> This version cannot verify the review, the tests and the CI yet. Thus each of
+> these actions stops with a question before its first remote call. You can preview
+> and check a permission now.
+
+```sh
+bdm course preview --navpoint push-branch --bead app-12 --target development \
+  --input commit=<full-id> --input completeness=<reference> --input tests=<reference> \
+  --publish-remote origin
+bdm course start --navpoint push-branch --bead app-12 --target development \
+  --input commit=<full-id> --input completeness=<reference> --input tests=<reference> \
+  --publish-remote origin
+```
+
+The start shows the actions, the source branch, the remote with its URL, the target
+branch and the files. Then it asks. `--yes` answers the question.
+
+| Option | Meaning |
+| --- | --- |
+| `--publish-remote <remote>` | Permit the voyage to publish to this remote. |
+| `--publish-path <path>` | Publish only these files and folders. The default is the expected paths of the bead. A change below `.github` needs its own path here. |
+| `--publish-any-path` | Publish each file outside `.github`. |
+| `--allow-draft` | Permit a draft pull request before the CI result. Only for a course with `open-draft-pr`. |
+| `--allow-updates` | Permit later commits, for example a correction, to update the remote branch and the same pull request. |
+
+- `push-branch`, `open-pr` and `open-draft-pr` are separate steps, so a course can
+  wait between them. `open-pr` needs a CI result. `open-draft-pr` does not.
+- With `[[promote.stages]]`, the target must be the branch of a stage or the base
+  branch of the bead. Without stages, it can be each branch of the remote.
+- Before each write, `bdm` compares the permission, the branch, the commit, the
+  files, the evidence and the remote again. The bead must be closed and its worktree
+  clean. Each difference stops the voyage with a question, and `bdm` writes nothing.
+- A git hook that a push would run also stops the voyage. Push the commit yourself
+  with the command of the message, then run `bdm course retry`.
+- After an interruption, `bdm course resume` looks at the remote first. It uses the
+  pushed commit and the pull request that it finds there, and opens no second one.
+- `bdm` never forces a push, never writes the target branch and never merges. It
+  opens no new pull request when somebody closed or merged the first one.
+- An answer cannot make the permission larger. Take the voyage over and start a new
+  one with other options.
+- `bdm course status` shows the permission, the pushed commit and the pull request.
+
 ### Control a voyage
 
 ```sh
@@ -894,8 +943,8 @@ bdm course take-over voyage-0123456789ab
 
 The keys of the window `W` do the same.
 Only the operator can run these commands, not an agent session. No command
-changes the course, the target or a permission. A publication still needs its
-own approval, and this version refuses it.
+changes the course, the target or a permission. Only the start of a voyage can
+[permit a publication](#push-a-branch-and-open-a-pull-request).
 
 - **Pause.** No new action starts after the command returns. An action that
   runs continues, and the status shows it. The voyage keeps its result and

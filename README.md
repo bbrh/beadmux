@@ -165,6 +165,7 @@ bdm course list              # list courses and navpoints
 bdm course start --linear <key> --navpoint import-linear  # import one Linear issue as one bead
 bdm course start --bead <bead> --course 'Check requirements'  # an agent reads the bead and asks when it is not clear
 bdm course start --bead <bead> --navpoint implement  # a worker implements the bead, and a voyage watches it
+bdm course start --bead <bead> --navpoint push-branch --target <branch> --publish-remote origin ...  # permit one voyage to push
 bdm course summary          # list the running and the waiting voyages
 bdm course pause <voyage>    # start no new action (also: resume, retry, answer, take-over)
 bdm delegate plan --epic <epic>       # opt-in: a project agent proposes beads, and you accept them

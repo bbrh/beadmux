@@ -31,7 +31,9 @@
 //!
 //! [`Publication`]: super::Publication
 
-mod host;
+#[cfg(test)]
+pub(crate) mod fake;
+pub(crate) mod host;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -346,7 +348,7 @@ impl<R: Runner, B: Backend> Publisher<'_, R, B> {
                 host::edit(runner, root, &repository, pull.number, &summary).await?;
                 pull
             }
-            None => host::open(runner, root, &repository, branch, target, &summary).await?,
+            None => host::open(runner, root, &repository, branch, target, &summary, false).await?,
         };
         let (described, found) = (head.to_owned(), pull.clone());
         let proposal = self
@@ -517,7 +519,7 @@ impl<R: Runner, B: Backend> Publisher<'_, R, B> {
 /// Checks that a push to the remote goes to the authorized URL and never to
 /// the target branch, and gives the repository for `gh`. It makes no remote
 /// call.
-async fn check_remote<R: Runner>(
+pub(crate) async fn check_remote<R: Runner>(
     repo: &Repo<'_, R>,
     authority: &PublishAuthority,
     branch: &str,
@@ -558,7 +560,7 @@ fn without_login(url: &str) -> String {
 }
 
 /// The pull request that decides.
-enum Found<'a> {
+pub(crate) enum Found<'a> {
     Open(PullRequestRef),
     /// Somebody closed or merged it, and none is open.
     Ended(&'a Pull),
@@ -567,7 +569,7 @@ enum Found<'a> {
 
 /// Selects the pull request of the proposal from `pulls`, the newest first.
 /// `known` is the pull request in the record.
-fn select<'a>(
+pub(crate) fn select<'a>(
     pulls: &'a [Pull],
     known: Option<&PullRequestRef>,
     target: &str,

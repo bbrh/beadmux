@@ -3184,6 +3184,92 @@ fn course_driver_continues_after_start_returns_and_status_never_relaunches_it() 
     assert!(!fx.base.join("data/argv").exists());
 }
 
+/// The remote is a name without a server: this version holds before each call to it.
+#[test]
+fn course_start_needs_a_permission_to_publish_and_holds_without_evidence() {
+    let fx = course_fixture();
+    let bd = std::fs::read_to_string(fx.base.join("bd")).unwrap();
+    let closed = bd.replace(r#""status": "open""#, r#""status": "closed""#);
+    write_script(&fx.base.join("bd"), &closed);
+    git(&fx.project, &["init", "-q", "-b", "main"]);
+    git(
+        &fx.project,
+        &["commit", "-q", "--allow-empty", "-m", "start"],
+    );
+    git(&fx.project, &["branch", "bead/t-1"]);
+    let url = "git@github.test:acme/app.git";
+    git(&fx.project, &["remote", "add", "origin", url]);
+    let commit = git(&fx.project, &["rev-parse", "bead/t-1"]);
+    let commit = format!("commit={}", commit.trim());
+    let run = |command: &str, more: &[&str]| {
+        let mut args = vec![
+            "course",
+            command,
+            "--navpoint",
+            "push-branch",
+            "--bead",
+            "t-1",
+        ];
+        args.extend(["--target", "development", "--input", &commit]);
+        args.extend([
+            "--input",
+            "completeness=review-1",
+            "--input",
+            "tests=checks-1",
+        ]);
+        args.extend(more);
+        fx.bdm(&args)
+    };
+    let remote = ["--publish-remote", "origin", "--publish-path", "src"];
+    for (more, text) in [
+        (vec![], "--publish-remote"),
+        (vec!["--yes"], "--publish-remote"),
+        (vec!["--simulate"], "a simulation cannot publish"),
+        (
+            [&remote[..], &["--simulate"]].concat(),
+            "a simulation cannot publish",
+        ),
+        // No terminal answers the question.
+        (remote.to_vec(), "--yes"),
+        ([&remote[..], &["--json"]].concat(), "--yes"),
+        // The bead has no expected paths.
+        (vec!["--publish-remote", "origin", "--yes"], "permission"),
+        ([&remote[..], &["--allow-draft", "--yes"]].concat(), "draft"),
+    ] {
+        let output = run("start", &more);
+        assert!(!output.status.success(), "{more:?}");
+        let error = [output.stdout, output.stderr].concat();
+        let error = String::from_utf8_lossy(&error);
+        assert!(error.contains(text), "{more:?}: {error}");
+    }
+    assert_eq!(fx.bdm_ok(&["course", "history", "--json"]).trim(), "[]");
+
+    let preview = run("preview", &remote);
+    let preview = String::from_utf8(preview.stdout).unwrap();
+    for text in ["push-branch", "bead/t-1", url, "development", "src"] {
+        assert!(preview.contains(text), "{text}: {preview}");
+    }
+    let started = run("start", &[&remote[..], &["--yes", "--json"]].concat());
+    let error = String::from_utf8_lossy(&started.stderr);
+    assert!(started.status.success(), "{error}");
+    let started: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    let id = started["start"]["id"].as_str().unwrap();
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let store =
+        beadmux_core::course::CourseStore::for_workspace(&paths, &fx.project.join(".beads"));
+    let held = wait_for_course(&store, id, beadmux_core::course::runner::State::Decision);
+    let question = held.question.unwrap().text;
+    assert!(question.contains("cannot verify"), "{question}");
+    let status = fx.bdm_ok(&["course", "status", id, "--json"]);
+    let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(status["permission"]["authority"]["target"], "development");
+    assert!(
+        fx.bdm_ok(&["course", "status", id])
+            .contains("Permitted by")
+    );
+    assert!(!fx.base.join("bin/gh-calls.log").exists());
+}
+
 fn wait_for_course(
     store: &beadmux_core::course::CourseStore,
     id: &str,

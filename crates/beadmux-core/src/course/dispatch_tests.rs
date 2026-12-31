@@ -8,8 +8,11 @@ use super::*;
 use crate::course::catalog::ACTIONS;
 use crate::course::dispatch::Adapters;
 use crate::course::intake::{Intake, IssueSource, Reader, ReaderStatus, Readers, Secrets};
+use crate::course::publish::{NoEvidence, Publisher};
 use crate::course::runner::Found;
 use crate::course::verify::Verifier;
+use crate::decisions::memory::MemoryBackend;
+use crate::pull_request::SystemRunner;
 
 #[derive(Default)]
 struct Desk {
@@ -96,6 +99,8 @@ struct Port {
     harbor: Harbor,
     office: Office,
     panel: verify_tests::Panel,
+    programs: SystemRunner,
+    memory: MemoryBackend,
 }
 
 impl Port {
@@ -114,6 +119,8 @@ impl Port {
             harbor,
             office,
             panel,
+            programs: SystemRunner::default(),
+            memory: MemoryBackend::new(),
         }
     }
 
@@ -135,7 +142,12 @@ impl Port {
     /// The adapters of a new process.
     fn adapters(
         &self,
-    ) -> Adapters<Intake<Office, Office>, Worker<'_, Crew>, Verifier<'_, verify_tests::Panel>> {
+    ) -> Adapters<
+        Intake<Office, Office>,
+        Worker<'_, Crew>,
+        Verifier<'_, verify_tests::Panel>,
+        impl Actions + Send,
+    > {
         let (office, harbor) = (&self.office, &self.harbor);
         let beads = harbor.crew.beads.as_ref();
         let worker = Worker::new(harbor.store.clone(), beads, harbor.crew.clone());
@@ -143,6 +155,13 @@ impl Port {
             intake: Intake::new(office.clone(), office.clone(), Secrets::default()),
             worker: worker.without_waits(),
             verifier: self.verifier(),
+            publisher: Publisher::new(
+                harbor.store.clone(),
+                harbor.crew.repo.clone(),
+                &self.programs,
+                &self.memory,
+                NoEvidence,
+            ),
         }
     }
 
@@ -348,6 +367,9 @@ async fn an_action_without_an_adapter_stops_the_course_before_its_first_step() {
         "implement",
         "verify-completeness",
         "run-tests",
+        "push-branch",
+        "open-pr",
+        "open-draft-pr",
     ];
     assert_eq!(real, expected);
     for action in ACTIONS.iter().filter(|action| !action.is_available()) {

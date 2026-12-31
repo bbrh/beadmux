@@ -1,0 +1,978 @@
+//! The adapter of the navpoints Push branch, Open PR and Open draft PR
+//! (ARCHITECTURE 8.44).
+//!
+//! A voyage is local. Only the operator permits it to publish, at its start
+//! ([`permit`]). The [`Permission`] is in its own file of the voyage, so a
+//! definition, a snapshot, a bead and an agent cannot hold or change it.
+//!
+//! Each action first makes all its checks, then writes its intent, then checks
+//! the local facts and the evidence again, and only then writes to the remote.
+//! It always looks at the remote first, so a new try continues after a push or
+//! a pull request that a stopped driver made. `bdm` never forces a push, never
+//! writes the target branch and never merges.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use beadmux_beads::{Bead, BeadId, BeadStatus};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::catalog::Effect;
+use super::question::Revision;
+use super::runner::{Actions, Found, Observed, Outcome, Report, Voyage};
+use super::{
+    Action, ActionKind, CheckedStart, Course, CourseError, CourseStore, Fact, FailureKind, Result,
+    StartInputs,
+};
+use crate::agent::sandbox::home_dir;
+use crate::agent::status::strip_ansi;
+use crate::decisions::{Backend, clean_block, scope_of};
+use crate::delegate::deliver::public::Cleaner;
+use crate::delegate::deliver::publish::{Found as Pulled, check_remote, host, select};
+use crate::delegate::deliver::{PublishAuthority, PullRequestRef, Summary, authorize};
+use crate::delegate::run::{read_versioned, write_record};
+use crate::delegate::{DelegateError, GitQuery, TreeFact, read_git_facts};
+use crate::expected::{self, Permitted, shown};
+use crate::promote::{PromoteConfig, StartValues};
+use crate::promoter::repo::{PUSH_HOOKS, Repo};
+use crate::pull_request::{PullRequestError, Runner};
+use crate::slots::StartSlot;
+use crate::worktree::{BRANCH_PREFIX, default_branch};
+
+const VERSION: u32 = 1;
+const PERMISSION: &str = "permission.json";
+const RECORD: &str = "publication.json";
+/// The wait between two looks at a pull request that GitHub did not update yet.
+const PULL_WAIT: Duration = Duration::from_secs(5);
+/// The folder with the workflows. A change of it can run code with the secrets
+/// of the repository.
+const WORKFLOWS: &str = ".github";
+const TITLE_LIMIT: usize = 200;
+const LINE_LIMIT: usize = 200;
+const ERROR_LIMIT: usize = 2000;
+/// The most commits in the text of a pull request, and names in a message.
+const COMMIT_LIMIT: usize = 50;
+const NAME_LIMIT: usize = 10;
+
+/// The files that the voyage can publish.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Files {
+    /// Only these files and folders.
+    Only(Vec<String>),
+    /// Each file outside `.github`. The operator accepted it.
+    Any,
+}
+
+/// The permission of the operator for one voyage. `bdm` writes it one time.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Permission {
+    pub version: u32,
+    pub at: DateTime<Utc>,
+    pub by: String,
+    /// The remote with its URL, and the target branch.
+    pub authority: PublishAuthority,
+    /// The branch that `bdm` pushes. `None`: the branch of the bead that the
+    /// import finds.
+    pub source: Option<String>,
+    /// The ids of the actions that can publish.
+    pub actions: BTreeSet<String>,
+    pub files: Files,
+    /// A draft pull request can come before the CI result.
+    pub draft: bool,
+    /// A later commit can update the remote branch and its pull request.
+    pub update: bool,
+}
+
+/// The choices of the operator for [`permit`].
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Grant {
+    pub remote: String,
+    /// The files and folders. Empty: the expected paths of the bead.
+    pub paths: Vec<String>,
+    /// Accept each file outside `.github`.
+    pub any_path: bool,
+    pub draft: bool,
+    pub update: bool,
+}
+
+fn publishing(course: &Course) -> impl Iterator<Item = &'static Action> {
+    let actions = course.navpoints.iter().filter_map(|step| step.def.action());
+    actions.filter(|action| action.effect == Effect::Publishes)
+}
+
+/// Makes the permission for a checked start. It makes no remote call and writes
+/// nothing. The caller shows the result to the operator and asks. `values` are
+/// the settings of the bead, or the default before an import.
+pub async fn permit<R: Runner>(
+    runner: &R,
+    root: &Path,
+    config: &PromoteConfig,
+    start: &CheckedStart,
+    values: &StartValues,
+    grant: Grant,
+) -> Result<Permission> {
+    let refused = |reason: String| Err(CourseError::Permission(reason));
+    let inputs = start.inputs();
+    let Some(target) = inputs.get(&Fact::Target) else {
+        return refused("the course has no target branch".into());
+    };
+    if target.starts_with(BRANCH_PREFIX) {
+        return refused(format!("{target} is the branch of a bead, not a target"));
+    }
+    let base = values.promotion.as_ref().map(|p| p.base.as_str());
+    let stages = config.stages.iter().map(|stage| stage.branch.as_str());
+    let known: Vec<&str> = stages.chain(base).collect();
+    if !config.stages.is_empty() && !known.contains(&target.as_str()) {
+        return refused(format!(
+            "the target branch {target} is not a branch of the stages. The choices are {}",
+            known.join(", ")
+        ));
+    }
+    let files = if !grant.paths.is_empty() {
+        expected::check_list(&grant.paths).map_err(CourseError::Permission)?;
+        Files::Only(grant.paths)
+    } else if grant.any_path {
+        Files::Any
+    } else if let Some(paths) = &values.paths {
+        let always = config.always_permitted.iter();
+        Files::Only(paths.expected.iter().chain(always).cloned().collect())
+    } else {
+        return refused("no expected paths are known. Name the files or accept each file".into());
+    };
+    let permission = Permission {
+        version: VERSION,
+        at: Utc::now(),
+        by: String::new(),
+        authority: authorize(runner, root, &grant.remote, target).await?,
+        source: inputs.get(&Fact::Bead).map(|bead| default_branch(bead)),
+        actions: publishing(start.course()).map(|a| a.id.into()).collect(),
+        files,
+        draft: grant.draft,
+        update: grant.update,
+    };
+    permission.check(start.course(), inputs)?;
+    Ok(permission)
+}
+
+impl Permission {
+    /// Compares the permission with a course and the values of its start.
+    pub(super) fn check(&self, course: &Course, inputs: &StartInputs) -> Result<()> {
+        let refused = |reason: &str| Err(CourseError::Permission(reason.into()));
+        if !course.publishes() {
+            return refused("the course does not publish, so it takes no permission");
+        }
+        if let Some(action) = publishing(course).find(|a| !self.actions.contains(a.id)) {
+            return refused(&format!("it does not permit {}", action.id));
+        }
+        let has_draft = publishing(course).any(|a| a.kind == ActionKind::OpenDraftPullRequest);
+        if has_draft != self.draft {
+            return refused(match has_draft {
+                true => {
+                    "the course opens a draft pull request before the CI result, and this needs a permission"
+                }
+                false => "the course opens no draft pull request",
+            });
+        }
+        let source = inputs.get(&Fact::Bead).map(|bead| default_branch(bead));
+        if inputs.get(&Fact::Target) != Some(&self.authority.target) || source != self.source {
+            return refused("it is for another branch");
+        }
+        Ok(())
+    }
+}
+
+/// An external step that possibly has an effect.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Intent {
+    pub operation: Uuid,
+    pub action: String,
+    pub commit: String,
+    pub at: DateTime<Utc>,
+}
+
+/// The result of an operation. The runner possibly did not record it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Done {
+    pub operation: Uuid,
+    pub outcome: Outcome,
+}
+
+/// What a voyage published.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Publication {
+    pub version: u32,
+    pub intents: Vec<Intent>,
+    /// The commit of the remote branch.
+    pub pushed: Option<String>,
+    pub pull_request: Option<PullRequestRef>,
+    /// The commit that the text of the pull request is for. `None`: another
+    /// author has the text, and `bdm` does not change it.
+    pub described: Option<String>,
+    pub last: Option<Done>,
+}
+
+impl Publication {
+    fn is_pushed(&self, commit: &str) -> bool {
+        let is_push = |intent: &Intent| intent.action == "push-branch" && intent.commit == commit;
+        self.pushed.as_deref() == Some(commit) || self.intents.iter().any(is_push)
+    }
+
+    /// The commit of a pull request that this voyage possibly opened.
+    fn opening(&self) -> Option<&str> {
+        let mut intents = self.intents.iter().rev();
+        let found = intents.find(|intent| intent.action != "push-branch");
+        found.map(|intent| intent.commit.as_str())
+    }
+}
+
+impl CourseStore {
+    /// The permission of the voyage `id`. `None`: the voyage is local.
+    pub fn permission(&self, id: &str) -> Result<Option<Permission>> {
+        let path = self.voyage_dir(id)?.join(PERMISSION);
+        Ok(read_versioned(&path, VERSION)?)
+    }
+
+    /// Only the start of a voyage writes its permission.
+    pub(super) fn save_permission(&self, id: &str, permission: &Permission) -> Result<()> {
+        let path = self.voyage_dir(id)?.join(PERMISSION);
+        Ok(write_record(&path, permission)?)
+    }
+
+    /// What the voyage `id` published. `None`: no action to publish began.
+    pub fn publication(&self, id: &str) -> Result<Option<Publication>> {
+        let path = self.voyage_dir(id)?.join(RECORD);
+        Ok(read_versioned(&path, VERSION)?)
+    }
+
+    fn save_publication(&self, id: &str, record: &Publication) -> Result<()> {
+        let path = self.voyage_dir(id)?.join(RECORD);
+        let record = Publication {
+            version: VERSION,
+            ..record.clone()
+        };
+        Ok(write_record(&path, &record)?)
+    }
+}
+
+/// One prerequisite of a publication.
+#[derive(Clone, Copy, Debug)]
+pub struct Claim<'a> {
+    pub voyage: &'a Voyage,
+    /// [`Fact::Completeness`], [`Fact::Tests`] or [`Fact::Ci`].
+    pub fact: Fact,
+    /// The value of the fact on the voyage. It proves nothing.
+    pub reference: &'a str,
+    pub bead: &'a str,
+    /// The full id of the commit that `bdm` publishes.
+    pub commit: &'a str,
+    pub target: &'a str,
+}
+
+/// The answer to a [`Claim`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Proof {
+    /// The evidence is for exactly this claim. The text is a short summary for
+    /// the pull request.
+    Valid(String),
+    /// The evidence is absent, stale or for other work.
+    Missing(String),
+    /// The evidence cannot be read now. A retry can help.
+    Unreadable(String),
+}
+
+/// Reads the evidence of the review, the checks and the CI again. The publisher
+/// asks immediately before each write to the remote.
+pub trait Evidence: Send + Sync {
+    fn check(&self, claim: Claim<'_>) -> impl Future<Output = Proof> + Send;
+}
+
+/// Refuses each claim, because nothing can prove it yet.
+#[derive(Clone, Copy, Debug)]
+pub struct NoEvidence;
+
+impl Evidence for NoEvidence {
+    async fn check(&self, claim: Claim<'_>) -> Proof {
+        Proof::Missing(format!(
+            "this version of bdm cannot verify {} yet",
+            claim.fact
+        ))
+    }
+}
+
+/// Why an action does not publish now.
+#[derive(Debug)]
+enum Stop {
+    Wait(String),
+    /// Only the operator can continue.
+    Hold(String),
+    Trouble(String),
+}
+
+type Step<T> = std::result::Result<T, Stop>;
+
+impl From<Stop> for Outcome {
+    fn from(stop: Stop) -> Self {
+        match stop {
+            Stop::Wait(why) => Self::Waiting(clean(&why)),
+            Stop::Hold(why) => Self::Held(clean(&why)),
+            Stop::Trouble(why) => Self::Failed(FailureKind::Trouble, clean(&why)),
+        }
+    }
+}
+
+impl From<PullRequestError> for Stop {
+    fn from(error: PullRequestError) -> Self {
+        Self::Trouble(error.to_string())
+    }
+}
+
+impl From<DelegateError> for Stop {
+    fn from(error: DelegateError) -> Self {
+        let why = error.to_string();
+        match error {
+            DelegateError::PublishTarget { .. }
+            | DelegateError::RemoteChanged { .. }
+            | DelegateError::PullRequestTarget { .. }
+            | DelegateError::PullRequestGone { .. } => Self::Hold(why),
+            _ => Self::Trouble(why),
+        }
+    }
+}
+
+fn clean(text: &str) -> String {
+    let text = clean_block(&strip_ansi(text));
+    text.chars().take(ERROR_LIMIT).collect()
+}
+
+fn hold<T>(why: impl Into<String>) -> Step<T> {
+    Err(Stop::Hold(why.into()))
+}
+
+/// The local facts of a publication that passed all local checks.
+#[derive(Debug)]
+struct Ready {
+    permission: Permission,
+    repository: host::Repository,
+    bead: Bead,
+    branch: String,
+    commit: String,
+    proofs: Vec<(Fact, String)>,
+}
+
+/// The adapter of the actions that publish.
+pub struct Publisher<'a, R, B, E> {
+    store: CourseStore,
+    /// The project root.
+    root: PathBuf,
+    runner: &'a R,
+    beads: &'a B,
+    evidence: E,
+    wait: Duration,
+}
+
+impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
+    pub fn new(
+        store: CourseStore,
+        root: PathBuf,
+        runner: &'a R,
+        beads: &'a B,
+        evidence: E,
+    ) -> Self {
+        Self {
+            store,
+            root,
+            runner,
+            beads,
+            evidence,
+            wait: PULL_WAIT,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn without_waits(mut self) -> Self {
+        self.wait = Duration::ZERO;
+        self
+    }
+
+    fn repo(&self) -> Repo<'_, R> {
+        Repo {
+            runner: self.runner,
+            root: &self.root,
+        }
+    }
+
+    async fn load<T: Send + 'static>(
+        &self,
+        voyage: &Voyage,
+        read: impl FnOnce(&CourseStore, &str) -> Result<T> + Send + 'static,
+    ) -> Step<T> {
+        let id = voyage.start.id.clone();
+        let read = self.store.run(move |store| read(store, &id)).await;
+        read.map_err(|error| Stop::Hold(format!("cannot read the voyage: {error}")))
+    }
+
+    async fn save(&self, voyage: &Voyage, record: &Publication) -> Step<()> {
+        let (id, record) = (voyage.start.id.clone(), record.clone());
+        let saved = self
+            .store
+            .run(move |store| store.save_publication(&id, &record))
+            .await;
+        // Without the intent, no effect may follow.
+        saved.map_err(|error| Stop::Hold(format!("cannot write the publication record: {error}")))
+    }
+
+    async fn bead(&self, id: &str) -> Step<Bead> {
+        let id = BeadId::new(id);
+        let found = self.beads.beads(std::slice::from_ref(&id)).await;
+        let found = found.map_err(|e| Stop::Trouble(format!("cannot read the bead {id}: {e}")))?;
+        let found = found.into_iter().find(|meta| meta.bead.id == id);
+        match found {
+            Some(meta) => Ok(meta.bead),
+            None => hold(format!("bd does not have the bead {id}")),
+        }
+    }
+
+    async fn local_head(&self, branch: &str) -> Step<Option<String>> {
+        let mut heads = self.repo().heads(&[branch], false).await?;
+        Ok(heads.remove(branch).and_then(|heads| heads.local))
+    }
+
+    /// The permission, the branch, the commit, the bead, the remote settings and
+    /// the evidence. It makes no remote call.
+    async fn ready(&self, voyage: &Voyage, action: &Action) -> Step<Ready> {
+        let progress = &voyage.progress;
+        let facts = &progress.facts;
+        let permission = self.load(voyage, |store, id| store.permission(id)).await?;
+        let Some(permission) = permission else {
+            return hold(
+                "the operator did not permit this voyage to publish, so its work stays local. \
+                 Only a new start can give the permission",
+            );
+        };
+        let is_draft = action.kind == ActionKind::OpenDraftPullRequest;
+        if !permission.actions.contains(action.id) || (is_draft && !permission.draft) {
+            return hold(format!("the operator did not permit {}", action.id));
+        }
+        let target = &permission.authority.target;
+        if facts.get(&Fact::Target) != Some(target) {
+            return hold(format!("the operator permitted only the target {target}"));
+        }
+        let worker = self.load(voyage, |store, id| store.worker(id)).await?;
+        let bead = facts.get(&Fact::Bead).map_or("", String::as_str);
+        let branch = default_branch(bead);
+        let is_source = |other: &Option<String>| other.as_ref().is_none_or(|o| *o == branch);
+        if !branch.starts_with(BRANCH_PREFIX)
+            || !is_source(&permission.source)
+            || !is_source(&progress.branch)
+            || !worker.is_none_or(|worker| is_source(&worker.branch))
+        {
+            return hold(format!("the operator did not permit the branch {branch}"));
+        }
+        let commits = [Fact::Commit, Fact::PushedCommit].map(|fact| facts.get(&fact));
+        let commit = match commits {
+            [Some(commit), Some(pushed)] if commit != pushed => {
+                return hold(format!("the pushed commit {pushed} is not {commit}"));
+            }
+            [Some(commit), _] | [None, Some(commit)] => commit.clone(),
+            [None, None] => return hold("the voyage has no commit"),
+        };
+        let head = self.local_head(&branch).await?;
+        if head.as_ref() != Some(&commit) {
+            return hold(format!(
+                "the branch {branch} is at {}, not at the commit {commit}",
+                head.as_deref().unwrap_or("no commit")
+            ));
+        }
+        let detail = self.bead(bead).await?;
+        if detail.status != BeadStatus::Closed {
+            return hold(format!("the bead {bead} is not closed"));
+        }
+        self.check_tree(&branch).await?;
+        let repository = check_remote(&self.repo(), &permission.authority, &branch).await?;
+        let mut proofs = Vec::new();
+        for &fact in action.needs {
+            if !matches!(fact, Fact::Completeness | Fact::Tests | Fact::Ci) {
+                continue;
+            }
+            let Some(reference) = facts.get(&fact) else {
+                return hold(format!("the voyage does not have {fact}"));
+            };
+            let claim = Claim {
+                voyage,
+                fact,
+                reference,
+                bead,
+                commit: &commit,
+                target,
+            };
+            match self.evidence.check(claim).await {
+                Proof::Valid(summary) => proofs.push((fact, summary)),
+                Proof::Missing(why) => {
+                    return hold(format!("no valid evidence of {fact} for {commit}: {why}"));
+                }
+                Proof::Unreadable(why) => {
+                    return Err(Stop::Trouble(format!("cannot read {fact}: {why}")));
+                }
+            }
+        }
+        Ok(Ready {
+            permission,
+            repository,
+            bead: detail,
+            branch,
+            commit,
+            proofs,
+        })
+    }
+
+    async fn check_tree(&self, branch: &str) -> Step<()> {
+        let Some(path) = self.repo().checked_out(branch).await? else {
+            return Ok(());
+        };
+        // `bdm` reads the state of a linked worktree only.
+        if path == self.root {
+            return hold(format!(
+                "the project root has the branch {branch} checked out. Check out another branch \
+                 there, then retry"
+            ));
+        }
+        let query = GitQuery {
+            worktree: Some(path),
+            branch: Some(branch.to_owned()),
+            ..GitQuery::default()
+        };
+        let facts = read_git_facts(&self.root, &[query]).await;
+        match facts.first().map(|facts| facts.worktree) {
+            Some(TreeFact::Present { uncommitted: 0, .. } | TreeFact::Missing) => Ok(()),
+            Some(TreeFact::Present { uncommitted, .. }) => hold(format!(
+                "the worktree of {branch} has {uncommitted} files with changes that are not \
+                 committed"
+            )),
+            _ => Err(Stop::Trouble(format!(
+                "cannot read the worktree of {branch}"
+            ))),
+        }
+    }
+
+    /// The commits that the target does not have, after the holds of a promotion
+    /// that apply to them.
+    async fn content(&self, voyage: &Voyage, ready: &Ready) -> Step<Vec<String>> {
+        let repo = self.repo();
+        let (url, target) = (
+            &ready.permission.authority.url,
+            &ready.permission.authority.target,
+        );
+        let (branch, commit) = (&ready.branch, &ready.commit);
+        let Some(base) = repo.remote_head(url, target).await? else {
+            return hold(format!("the remote has no branch {target}"));
+        };
+        if !repo.has_commit(&base).await? {
+            repo.fetch(url, &[&format!("refs/heads/{target}")]).await?;
+        }
+        let commits = repo.range(&base, commit).await?;
+        if commits.is_empty() {
+            return hold(format!("{target} has all commits of {branch} already"));
+        }
+        let worker = self.load(voyage, |store, id| store.worker(id)).await?;
+        if let Some(start) = worker.and_then(|worker| worker.start_commit) {
+            let own: BTreeSet<String> = repo.range(&start, commit).await?.into_iter().collect();
+            let foreign = commits.iter().filter(|commit| !own.contains(*commit));
+            let foreign: Vec<&str> = foreign.map(String::as_str).collect();
+            if !foreign.is_empty() {
+                return hold(format!(
+                    "{branch} has commits from before this voyage that {target} does not have: {}",
+                    listed(&foreign)
+                ));
+            }
+        }
+        let others = repo.session_heads(&[]).await?;
+        let carried = |(name, oid): &(&String, &String)| {
+            *name != branch && *oid != commit && commits.contains(oid)
+        };
+        let carried: Vec<&str> = others
+            .iter()
+            .filter(carried)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if !carried.is_empty() {
+            return hold(format!(
+                "{branch} carries the work of other branches: {}",
+                listed(&carried)
+            ));
+        }
+        let files = repo.changed_files(&commits).await?;
+        let mut names_workflows = false;
+        if let Files::Only(paths) = &ready.permission.files {
+            let permitted = Permitted {
+                expected: paths,
+                always: &[],
+            };
+            let outside = files.iter().filter(|file| !permitted.covers(file));
+            let outside: Vec<String> = outside.map(|file| shown(file)).collect();
+            if !outside.is_empty() {
+                let outside: Vec<&str> = outside.iter().map(String::as_str).collect();
+                return hold(format!(
+                    "{branch} changes files that the operator did not permit: {}",
+                    listed(&outside)
+                ));
+            }
+            names_workflows = paths.iter().any(|path| expected::covers(WORKFLOWS, path));
+        }
+        if !names_workflows && repo.changes_workflows(&base, commit).await? {
+            return hold(format!(
+                "{branch} changes files below {WORKFLOWS}, and the permission does not name them"
+            ));
+        }
+        let programs = repo.programs().await?;
+        if repo.merge(&base, commit, &programs).await?.is_none() {
+            return hold(format!("{branch} has a conflict with {target}"));
+        }
+        Ok(commits)
+    }
+
+    /// The open pull request from the branch to the target. A pull request that
+    /// ended, or one to another branch, holds.
+    async fn pull(&self, ready: &Ready, record: &Publication) -> Step<Option<host::Pull>> {
+        let Ready {
+            repository, branch, ..
+        } = ready;
+        let pulls = host::pulls(self.runner, &self.root, repository, branch).await?;
+        let target = &ready.permission.authority.target;
+        let open = |pull: &&host::Pull| pull.state == host::PullState::Open;
+        if let Some(other) = pulls.iter().filter(open).find(|pull| pull.base != *target) {
+            return hold(format!(
+                "the open pull request {} of {branch} goes to {}, not to {target}",
+                other.pull.url, other.base
+            ));
+        }
+        match select(&pulls, record.pull_request.as_ref(), target)? {
+            Pulled::None => Ok(None),
+            Pulled::Open(found) => Ok(pulls.iter().find(|pull| pull.pull == found).cloned()),
+            Pulled::Ended(ended) => hold(format!(
+                "somebody closed or merged the pull request {}. bdm opens no second one",
+                ended.pull.url
+            )),
+        }
+    }
+
+    /// Writes the intent, then checks the local facts one more time. After this,
+    /// only the write to the remote follows.
+    async fn intend(
+        &self,
+        voyage: &Voyage,
+        action: &Action,
+        ready: &Ready,
+        record: &mut Publication,
+    ) -> Step<()> {
+        record.intents.push(Intent {
+            operation: voyage.progress.outstanding.unwrap_or_default(),
+            action: action.id.into(),
+            commit: ready.commit.clone(),
+            at: Utc::now(),
+        });
+        self.save(voyage, record).await?;
+        let checked = match self.ready(voyage, action).await {
+            Ok(fresh) if fresh.permission == ready.permission => return Ok(()),
+            Ok(_) => hold("the permission changed during the checks"),
+            Err(stop) => Err(stop),
+        };
+        // Nothing was written, so the intent does not count.
+        record.intents.pop();
+        self.save(voyage, record).await?;
+        checked
+    }
+
+    async fn push(
+        &self,
+        voyage: &Voyage,
+        action: &Action,
+        record: &mut Publication,
+    ) -> Step<StartInputs> {
+        let ready = self.ready(voyage, action).await?;
+        let (branch, commit) = (&ready.branch, &ready.commit);
+        let url = &ready.permission.authority.url;
+        self.content(voyage, &ready).await?;
+        self.pull(&ready, record).await?;
+        let repo = self.repo();
+        let remote = repo.remote_head(url, branch).await?;
+        if remote.as_ref() != Some(commit) {
+            let known = remote.as_deref().is_some_and(|oid| record.is_pushed(oid));
+            if record.pushed.is_some() && !known {
+                return hold(format!(
+                    "the remote branch {branch} is at {}, and this voyage did not push that",
+                    remote.as_deref().unwrap_or("no commit")
+                ));
+            }
+            if let Some(old) = &remote {
+                if !(repo.has_commit(old).await? && repo.is_ancestor(old, commit).await?) {
+                    return hold(format!(
+                        "the remote branch {branch} is at {old}, which is not in the work. bdm \
+                         does not overwrite it"
+                    ));
+                }
+                if !ready.permission.update {
+                    return hold(format!(
+                        "the remote branch {branch} exists at {old}, and the operator did not \
+                         permit an update"
+                    ));
+                }
+            }
+            let hooks = repo.hooks(&PUSH_HOOKS, &repo.programs().await?).await?;
+            if !hooks.is_empty() {
+                return hold(format!(
+                    "git would run hooks on this computer: {}. bdm runs no code of the repository \
+                     outside a sandbox. To accept them, push the commit yourself with `git push \
+                     {} {commit}:refs/heads/{branch}`, then retry",
+                    hooks.join(", "),
+                    ready.permission.authority.remote
+                ));
+            }
+            self.intend(voyage, action, &ready, record).await?;
+            // The URL and not the name: a change of the remote has no effect now.
+            repo.push(url, commit, branch).await?;
+        }
+        record.pushed = Some(commit.clone());
+        self.save(voyage, record).await?;
+        Ok([(Fact::PushedCommit, commit.clone())].into())
+    }
+
+    async fn open(
+        &self,
+        voyage: &Voyage,
+        action: &Action,
+        record: &mut Publication,
+    ) -> Step<StartInputs> {
+        let is_draft = action.kind == ActionKind::OpenDraftPullRequest;
+        let ready = self.ready(voyage, action).await?;
+        let (branch, commit) = (&ready.branch, &ready.commit);
+        let authority = &ready.permission.authority;
+        let commits = self.content(voyage, &ready).await?;
+        let remote = self.repo().remote_head(&authority.url, branch).await?;
+        if remote.as_ref() != Some(commit) {
+            return hold(format!(
+                "the remote branch {branch} is at {}, not at the commit {commit}",
+                remote.as_deref().unwrap_or("no commit")
+            ));
+        }
+        let pull = match self.pull(&ready, record).await? {
+            Some(pull) => {
+                let url = &pull.pull.url;
+                if pull.head.as_ref() != Some(commit) {
+                    return Err(Stop::Wait(format!(
+                        "the pull request {url} to show the commit {commit}"
+                    )));
+                }
+                if pull.is_draft != Some(is_draft) {
+                    return hold(match is_draft {
+                        true => format!("the pull request {url} is not a draft"),
+                        false => format!("the pull request {url} is a draft"),
+                    });
+                }
+                if record.pull_request.as_ref() != Some(&pull.pull) {
+                    // A stopped driver opened it, or another author.
+                    record.described = record.opening().map(str::to_owned);
+                    record.pull_request = Some(pull.pull.clone());
+                    self.save(voyage, record).await?;
+                }
+                if record.described.as_ref().is_some_and(|old| old != commit) {
+                    if !ready.permission.update {
+                        return hold(format!("the operator did not permit an update of {url}"));
+                    }
+                    let summary = self.describe(&ready, &commits).await?;
+                    self.intend(voyage, action, &ready, record).await?;
+                    let number = pull.pull.number;
+                    let (runner, root) = (self.runner, &self.root);
+                    host::edit(runner, root, &ready.repository, number, &summary).await?;
+                }
+                pull.pull
+            }
+            None => {
+                let summary = self.describe(&ready, &commits).await?;
+                self.intend(voyage, action, &ready, record).await?;
+                host::open(
+                    self.runner,
+                    &self.root,
+                    &ready.repository,
+                    branch,
+                    &authority.target,
+                    &summary,
+                    is_draft,
+                )
+                .await?
+            }
+        };
+        if record.pull_request.is_none() || record.described.is_some() {
+            record.described = Some(commit.clone());
+        }
+        record.pull_request = Some(pull.clone());
+        self.save(voyage, record).await?;
+        self.comment(&ready.bead.id, &pull.url).await;
+        let gives = action.gives.iter().map(|&fact| (fact, pull.url.clone()));
+        Ok(gives.collect())
+    }
+
+    /// The text of the pull request. The bead and the commits are untrusted.
+    async fn describe(&self, ready: &Ready, commits: &[String]) -> Step<Summary> {
+        let private = [self.root.clone()].into_iter().chain(home_dir());
+        let cleaner = Cleaner::new(private.map(|path| path.to_string_lossy().into_owned()));
+        let subjects = self.repo().subjects_of(commits).await?;
+        let id = ready.bead.id.as_str();
+        let title = match cleaner.plain(&ready.bead.title, TITLE_LIMIT) {
+            title if title.is_empty() => id.to_owned(),
+            title => title,
+        };
+        let mut body = format!("Bead: {}\n\nCommits:\n\n", cleaner.code(id));
+        for commit in commits.iter().take(COMMIT_LIMIT) {
+            let subject = subjects.get(commit).map_or("", String::as_str);
+            let subject = cleaner.inline(subject, LINE_LIMIT);
+            body.push_str(&format!("- `{commit:.12}` {subject}\n"));
+        }
+        if let Some(more) = commits.len().checked_sub(COMMIT_LIMIT + 1) {
+            body.push_str(&format!("- and {} more\n", more + 1));
+        }
+        body.push_str(&format!("\nChecks of the commit `{}`:\n\n", ready.commit));
+        for (fact, summary) in &ready.proofs {
+            let name = match fact {
+                Fact::Completeness => "Completeness",
+                Fact::Tests => "Tests",
+                _ => "CI",
+            };
+            let summary = cleaner.inline(summary, LINE_LIMIT);
+            body.push_str(&format!("- {name}: {summary}\n"));
+        }
+        if ready.proofs.iter().all(|(fact, _)| *fact != Fact::Ci) {
+            body.push_str("- CI: no result yet\n");
+        }
+        Ok(Summary { title, body })
+    }
+
+    /// Links the pull request on the bead one time. The pull request is the
+    /// result, so a failure is only a warning.
+    async fn comment(&self, bead: &BeadId, url: &str) {
+        let text = format!("PR: {url}");
+        let written = match self.beads.comments(bead).await {
+            Ok(comments) if comments.iter().any(|c| c.text.trim() == text) => Ok(()),
+            Ok(_) => self.beads.comment(bead, &text).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = written {
+            tracing::warn!(%bead, %error, "the bead has no link to its pull request");
+        }
+    }
+
+    async fn run(&self, voyage: &Voyage, action: &Action) -> Report {
+        let record = self.load(voyage, |store, id| store.publication(id)).await;
+        let (mut record, operation) = match (record, voyage.progress.outstanding) {
+            (Ok(record), Some(operation)) => (record.unwrap_or_default(), operation),
+            (Err(stop), _) => return report(stop.into()),
+            (_, None) => return report(Outcome::Held("no operation".into())),
+        };
+        if let Some(outcome) = stored(&record, operation) {
+            return report(outcome);
+        }
+        let done = match action.kind {
+            ActionKind::PushBranch => self.push(voyage, action, &mut record).await,
+            ActionKind::OpenPullRequest | ActionKind::OpenDraftPullRequest => {
+                self.open(voyage, action, &mut record).await
+            }
+            _ => hold(format!("the action {} has no adapter", action.id)),
+        };
+        let outcome = done.map_or_else(Outcome::from, Outcome::Passed);
+        if !outcome.is_wait() {
+            record.last = Some(Done {
+                operation,
+                outcome: outcome.clone(),
+            });
+            if let Err(stop) = self.save(voyage, &record).await {
+                return report(stop.into());
+            }
+        }
+        report(outcome)
+    }
+}
+
+fn stored(record: &Publication, operation: Uuid) -> Option<Outcome> {
+    let last = record.last.as_ref();
+    let last = last.filter(|last| last.operation == operation)?;
+    Some(last.outcome.clone())
+}
+
+fn listed(names: &[&str]) -> String {
+    let mut text = names[..names.len().min(NAME_LIMIT)].join(", ");
+    if names.len() > NAME_LIMIT {
+        text.push_str(&format!(" and {} more", names.len() - NAME_LIMIT));
+    }
+    text
+}
+
+fn report(outcome: Outcome) -> Report {
+    let evidence = match &outcome {
+        Outcome::Passed(values) => values.values().cloned().collect(),
+        _ => Vec::new(),
+    };
+    Report {
+        outcome,
+        evidence,
+        session: None,
+    }
+}
+
+impl<R: Runner, B: Backend, E: Evidence> Actions for Publisher<'_, R, B, E> {
+    async fn launch(
+        &mut self,
+        voyage: &Voyage,
+        action: &Action,
+        _slot: Option<StartSlot>,
+    ) -> Report {
+        self.run(voyage, action).await
+    }
+
+    async fn poll(&mut self, voyage: &Voyage, action: &Action) -> Report {
+        tokio::time::sleep(self.wait).await;
+        self.run(voyage, action).await
+    }
+
+    /// Without a stored result, the operation starts again: it looks at the
+    /// remote before each write, so it finds a push or a pull request of the
+    /// stopped driver, and it writes nothing a second time.
+    async fn observe(&mut self, voyage: &Voyage, _action: &Action) -> Observed {
+        let record = self.load(voyage, |store, id| store.publication(id)).await;
+        let (effect, result) = match (record, voyage.progress.outstanding) {
+            (Ok(Some(record)), Some(operation)) => (Found::No, stored(&record, operation)),
+            (Ok(_), _) => (Found::No, None),
+            (Err(_), _) => (
+                Found::Unknown("bdm cannot read the publication record".into()),
+                None,
+            ),
+        };
+        Observed {
+            session: Found::No,
+            effect,
+            result: result.map(report),
+        }
+    }
+
+    /// The bead and the head of its branch. The bead is closed before its work
+    /// goes to the remote.
+    async fn revision(&mut self, voyage: &Voyage) -> std::result::Result<Revision, String> {
+        let bead = voyage.progress.facts.get(&Fact::Bead);
+        let bead = bead.ok_or("the voyage has no bead")?;
+        let text = |stop: Stop| match stop {
+            Stop::Wait(why) | Stop::Hold(why) | Stop::Trouble(why) => clean(&why),
+        };
+        let found = self.bead(bead).await.map_err(text)?;
+        let commit = self.local_head(&default_branch(bead)).await.map_err(text)?;
+        Ok(Revision {
+            issue: Some(scope_of(&found)),
+            commit,
+        })
+    }
+}

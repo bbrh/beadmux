@@ -148,6 +148,8 @@ pub enum Adapter {
     Worker,
     /// [`super::verify`].
     Verifier,
+    /// [`super::publish`].
+    Publisher,
 }
 
 /// One action of the catalog.
@@ -182,6 +184,9 @@ impl Action {
             ActionKind::ImportLinear | ActionKind::ReadBead => Some(Adapter::Intake),
             ActionKind::Implement => Some(Adapter::Worker),
             ActionKind::VerifyCompleteness | ActionKind::RunTests => Some(Adapter::Verifier),
+            ActionKind::PushBranch
+            | ActionKind::OpenPullRequest
+            | ActionKind::OpenDraftPullRequest => Some(Adapter::Publisher),
             _ => None,
         }
     }

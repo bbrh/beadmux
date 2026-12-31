@@ -1,11 +1,10 @@
 //! The tests of the publishing with a local bare remote behind a fake `ssh`
 //! program, and with a fake `gh`. No test uses the network.
 
-use std::sync::Mutex;
-
 use beadmux_beads::{BeadStatus, BeadsError};
 use chrono::TimeZone;
 
+use super::fake::{Fake, FakePull, GitHub, git, script};
 use super::*;
 use crate::decisions::memory::{MemoryBackend, Op};
 use crate::delegate::deliver::record::{
@@ -15,175 +14,11 @@ use crate::delegate::deliver::{IntegrationInput, NotReadyReason, integrate, prep
 use crate::delegate::run::{
     BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunState,
 };
-use crate::pull_request::{Call, Finished, Program, PullRequestError};
 
 const URL: &str = "git@github.test:acme/app.git";
 
 fn at(minute: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, 29, 10, minute, 0).unwrap()
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_owned()
-}
-
-fn script(path: &Path, text: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, format!("#!/bin/sh\n{text}")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-/// A pull request of the fake GitHub.
-#[derive(Debug, Clone, PartialEq)]
-struct FakePull {
-    number: u64,
-    state: &'static str,
-    base: String,
-    head: String,
-    title: String,
-    body: String,
-}
-
-#[derive(Default)]
-struct GitHub {
-    pulls: Vec<FakePull>,
-    calls: Vec<String>,
-    /// The next call with this word fails and does nothing.
-    fail: Option<&'static str>,
-    /// The next `pr create` does its work, but `bdm` gets no result.
-    lose_create: bool,
-    /// Runs one time, at the next `pr list`.
-    at_list: Option<Box<dyn FnOnce() + Send>>,
-}
-
-/// Runs the real git with the fake `ssh`, and answers `gh` itself. The
-/// variable `GIT_SSH_COMMAND` wins over the configuration, so a variable of
-/// the caller cannot give the tests a real connection.
-struct Fake {
-    ssh: PathBuf,
-    github: Mutex<GitHub>,
-}
-
-impl Fake {
-    fn gh(&self, call: &Call) -> std::result::Result<Finished, PullRequestError> {
-        let line = call.shown();
-        let mut github = self.github.lock().unwrap();
-        github.calls.push(line.clone());
-        let args: Vec<&str> = call.args.iter().map(|a| a.to_str().unwrap()).collect();
-        let value = |name: &str| {
-            let found = args.iter().find_map(|arg| arg.strip_prefix(name));
-            found.unwrap_or_else(|| panic!("no {name} in {line}"))
-        };
-        let ok = |stdout: String| {
-            Ok(Finished {
-                success: true,
-                code: Some(0),
-                stdout,
-                stderr: String::new(),
-            })
-        };
-        if github.fail.is_some_and(|word| line.contains(word)) {
-            github.fail = None;
-            return Ok(Finished {
-                code: Some(1),
-                stderr: "HTTP 502".to_owned(),
-                ..Finished::default()
-            });
-        }
-        let url = |number| format!("https://github.test/acme/app/pull/{number}");
-        match (args[0], args[1]) {
-            ("pr", "list") => {
-                assert_eq!(value("--repo="), "github.test/acme/app");
-                if let Some(run) = github.at_list.take() {
-                    run();
-                }
-                let pulls: Vec<_> = github
-                    .pulls
-                    .iter()
-                    .rev()
-                    .filter(|pull| pull.head == value("--head="))
-                    .map(|pull| {
-                        serde_json::json!({
-                            "number": pull.number, "url": url(pull.number),
-                            "state": pull.state, "headRefName": pull.head,
-                            "baseRefName": pull.base, "isCrossRepository": false,
-                        })
-                    })
-                    .collect();
-                ok(serde_json::to_string(&pulls).unwrap())
-            }
-            ("pr", "create") => {
-                assert_eq!(value("--repo="), "github.test/acme/app");
-                let number = github.pulls.len() as u64 + 1;
-                github.pulls.push(FakePull {
-                    number,
-                    state: "OPEN",
-                    base: value("--base=").to_owned(),
-                    head: value("--head=").to_owned(),
-                    title: value("--title=").to_owned(),
-                    body: std::fs::read_to_string(value("--body-file=")).unwrap(),
-                });
-                if std::mem::take(&mut github.lose_create) {
-                    return Err(PullRequestError::Timeout {
-                        command: line,
-                        secs: 60,
-                    });
-                }
-                ok(format!("{}\n", url(number)))
-            }
-            ("api", "--method=PATCH") => {
-                assert_eq!(value("--hostname="), "github.test");
-                let number: u64 = value("repos/acme/app/pulls/").parse().unwrap();
-                let text = std::fs::read_to_string(value("--input=")).unwrap();
-                let new: serde_json::Value = serde_json::from_str(&text).unwrap();
-                let pull = github.pulls.iter_mut().find(|p| p.number == number);
-                let pull = pull.unwrap();
-                pull.title = new["title"].as_str().unwrap().to_owned();
-                pull.body = new["body"].as_str().unwrap().to_owned();
-                ok(String::new())
-            }
-            _ => panic!("unexpected call: {line}"),
-        }
-    }
-}
-
-impl Runner for Fake {
-    async fn run(&self, call: &Call) -> std::result::Result<Finished, PullRequestError> {
-        match call.program {
-            Program::Gh => self.gh(call),
-            _ => {
-                let output = std::process::Command::new("git")
-                    .args(&call.args)
-                    .current_dir(&call.dir)
-                    .env("GIT_SSH_COMMAND", &self.ssh)
-                    .env("GIT_SSH_VARIANT", "ssh")
-                    .env("GIT_TERMINAL_PROMPT", "0")
-                    .env_remove("GIT_DIR")
-                    .env_remove("GIT_WORK_TREE")
-                    .output()
-                    .unwrap();
-                Ok(Finished {
-                    success: output.status.success(),
-                    code: output.status.code(),
-                    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-                })
-            }
-        }
-    }
 }
 
 /// A project with two worker branches, an integrated proposal with complete
@@ -247,10 +82,7 @@ impl World {
             _dir: dir,
             runs: RunStore::new(base.join("runs")),
             beads: MemoryBackend::new(),
-            fake: Fake {
-                ssh,
-                github: Mutex::default(),
-            },
+            fake: Fake::new(ssh, remote.clone()),
             sessions: Vec::new(),
             checks: vec![CheckConfig {
                 name: "test".to_owned(),

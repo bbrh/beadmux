@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::check::is_value;
 use super::control::{Hold, HoldKind};
 use super::plan::PlanChange;
+use super::publish::Permission;
 use super::question::{self, Cause, Choice, Place, Question, Reply, Revision, Taken};
 use super::{
     Action, CheckedStart, Course, CourseError, CourseStore, Executor, Exhausted, Fact, FailureKind,
@@ -604,7 +605,7 @@ impl<'a, B: Backend> Runner<'a, B> {
         operator: String,
         start: CheckedStart,
     ) -> Result<Voyage> {
-        self.create(caller, operator, start, true).await
+        self.create(caller, operator, start, None, true).await
     }
 
     /// Records the start of a voyage with real actions. An action without a
@@ -616,7 +617,22 @@ impl<'a, B: Backend> Runner<'a, B> {
         start: CheckedStart,
     ) -> Result<Voyage> {
         check_available(&start.course)?;
-        self.create(caller, operator, start, false).await
+        self.create(caller, operator, start, None, false).await
+    }
+
+    /// [`Runner::begin_real`] for a course that publishes. The operator saw
+    /// `permission` and accepted it for this voyage.
+    pub async fn begin_permitted(
+        &self,
+        caller: &StepCaller,
+        operator: String,
+        start: CheckedStart,
+        permission: Permission,
+    ) -> Result<Voyage> {
+        check_available(&start.course)?;
+        permission.check(&start.course, &start.inputs)?;
+        self.create(caller, operator, start, Some(permission), false)
+            .await
     }
 
     async fn create(
@@ -624,11 +640,15 @@ impl<'a, B: Backend> Runner<'a, B> {
         caller: &StepCaller,
         operator: String,
         mut start: CheckedStart,
+        permission: Option<Permission>,
         simulation: bool,
     ) -> Result<Voyage> {
         caller.check_operator("start a course")?;
-        if start.course.publishes() {
-            return Err(CourseError::Publication);
+        if start.course.publishes() && permission.is_none() {
+            return Err(match simulation {
+                true => CourseError::Publication,
+                false => CourseError::NotPermitted,
+            });
         }
         let (fact, issue) = match (
             start.inputs.get(&Fact::Bead),
@@ -659,6 +679,10 @@ impl<'a, B: Backend> Runner<'a, B> {
                 let _selection = selection;
                 store.check_owner(fact, &issue, None)?;
                 let start = store.record_start(&caller, start, Utc::now())?;
+                if let Some(permission) = permission {
+                    let by = operator.clone();
+                    store.save_permission(&start.id, &Permission { by, ..permission })?;
+                }
                 let progress = Progress {
                     version: VERSION,
                     id: start.id.clone(),
@@ -748,8 +772,15 @@ impl<B: Backend> Driver<'_, B> {
         if !voyage.progress.simulation {
             check_available(voyage.course())?;
         }
-        if voyage.course().publishes()
-            || !voyage.course().problems().is_empty()
+        if voyage.course().publishes() {
+            if voyage.progress.simulation {
+                return Err(CourseError::Publication);
+            }
+            let key = id.clone();
+            let permission = self.runner.store.run(move |store| store.permission(&key));
+            permission.await?.ok_or(CourseError::NotPermitted)?;
+        }
+        if !voyage.course().problems().is_empty()
             || (voyage.progress.state == State::Starting
                 && (voyage.progress.attempt != 1
                     || voyage.progress.current != voyage.course().navpoints[0].id
