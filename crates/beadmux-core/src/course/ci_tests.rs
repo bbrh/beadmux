@@ -1,6 +1,8 @@
 //! Check CI and Mark PR ready with the fake GitHub of the parent module. No test
 //! uses the network.
 
+use serde_json::{Value, json};
+
 use super::*;
 use crate::course::ci::{CheckState, CiEntry};
 use crate::delegate::deliver::publish::fake::{Look, Trigger, Workflow};
@@ -306,6 +308,194 @@ async fn the_required_checks_decide() {
     quay.script(&[&[("ubuntu-latest", "SUCCESS")]]);
     let why = held(&quay.go(&steps(&["push-branch", "check-ci"])).await);
     assert!(why.contains("did not start: macos-latest"), "{why}");
+}
+
+const APP: i64 = 123;
+const OTHER_APP: i64 = 456;
+
+fn app(id: i64) -> Value {
+    json!({ "databaseId": id })
+}
+
+/// What one look tells about `jobs` with their apps.
+async fn look(
+    jobs: &[(&'static str, &'static str, Value)],
+    protection: Value,
+    ruleset: Value,
+) -> (Quay, Outcome) {
+    let quay = Quay::new();
+    let course = steps(&["push-branch", "check-ci"]);
+    let id = quay.begin(&course, "main", grant(&course)).await.start.id;
+    quay.push();
+    let looks: Vec<_> = jobs
+        .iter()
+        .map(|(name, state, _)| (*name, *state))
+        .collect();
+    quay.script(&[&looks]);
+    quay.workflow(|workflow| {
+        workflow.apps = jobs.iter().map(|(.., app)| app.clone()).collect();
+        workflow.protection = Some(protection);
+        workflow.ruleset = Some(ruleset);
+    });
+    let mut voyage = quay.store.status(&id).unwrap();
+    voyage.progress.outstanding = Some(uuid::Uuid::new_v4());
+    let head = quay.head();
+    voyage.progress.facts.insert(Fact::PushedCommit, head);
+    let action = catalog::find("check-ci").unwrap();
+    let outcome = quay.watcher().launch(&voyage, action, None).await.outcome;
+    (quay, outcome)
+}
+
+#[tokio::test]
+async fn a_required_check_of_an_app_accepts_only_this_app() {
+    // GitHub puts the name also in the plain list.
+    let protection = json!({"contexts": ["unit"], "checks": [{"context": "unit", "app_id": APP}]});
+    let ruleset = json!([{"context": "unit", "integration_id": APP}]);
+    let sources = [(protection, json!([])), (json!({"contexts": []}), ruleset)];
+    for (protection, ruleset) in &sources {
+        let look = async |jobs: &[_]| look(jobs, protection.clone(), ruleset.clone()).await.1;
+        // Another app, no app, and an app without an id.
+        for wrong in [app(OTHER_APP), Value::Null, json!({"databaseId": null})] {
+            let absent = look(&[("unit", "SUCCESS", wrong)]).await;
+            assert!(
+                matches!(&absent, Outcome::Waiting(why)
+                    if why.contains("did not start: unit (app 123)")),
+                "{absent:?}"
+            );
+        }
+        let passed = look(&[("unit", "SUCCESS", app(APP))]).await;
+        assert!(matches!(passed, Outcome::Passed(_)), "{passed:?}");
+        // The same name of another app decides nothing, in each order.
+        let own = ("unit", "SUCCESS", app(APP));
+        let other = ("unit", "FAILURE", app(OTHER_APP));
+        for jobs in [[own.clone(), other.clone()], [other, own]] {
+            let passed = look(&jobs).await;
+            assert!(matches!(passed, Outcome::Passed(_)), "{passed:?}");
+        }
+        let failed = [
+            ("unit", "SUCCESS", app(OTHER_APP)),
+            ("unit", "FAILURE", app(APP)),
+        ];
+        let failed = look(&failed).await;
+        assert!(matches!(failed, Outcome::Failed(FailureKind::Defect, _)));
+    }
+}
+
+#[tokio::test]
+async fn each_app_of_the_same_name_is_necessary() {
+    let both = json!([
+        {"context": "unit", "integration_id": APP},
+        {"context": "unit", "integration_id": OTHER_APP},
+    ]);
+    let none = json!({"contexts": []});
+    let one = [("unit", "SUCCESS", app(APP))];
+    let absent = look(&one, none.clone(), both.clone()).await.1;
+    assert!(matches!(&absent, Outcome::Waiting(why) if why.contains("unit (app 456)")));
+    let two = [one[0].clone(), ("unit", "SUCCESS", app(OTHER_APP))];
+    let passed = look(&two, none, both).await.1;
+    assert!(matches!(passed, Outcome::Passed(_)), "{passed:?}");
+    // The plain name of the protection does not release the app of a ruleset.
+    let pinned = json!([{"context": "unit", "integration_id": APP}]);
+    let other = [("unit", "SUCCESS", app(OTHER_APP))];
+    let absent = look(&other, json!({"contexts": ["unit"]}), pinned).await.1;
+    assert!(matches!(&absent, Outcome::Waiting(why) if why.contains("unit (app 123)")));
+}
+
+#[tokio::test]
+async fn a_required_check_without_an_app_accepts_each_source() {
+    let none = json!({"contexts": []});
+    let cases = [
+        (json!({"contexts": ["unit"]}), json!([])),
+        (
+            json!({"checks": [{"context": "unit", "app_id": -1}]}),
+            json!([]),
+        ),
+        (
+            json!({"checks": [{"context": "unit", "app_id": null}]}),
+            json!([]),
+        ),
+        (
+            none.clone(),
+            json!([{"context": "unit", "integration_id": -1}]),
+        ),
+        (
+            none.clone(),
+            json!([{"context": "unit", "integration_id": null}]),
+        ),
+        (none, json!([{"context": "unit"}])),
+    ];
+    for (protection, ruleset) in cases {
+        for source in [app(OTHER_APP), Value::Null] {
+            let jobs = [("unit", "SUCCESS", source)];
+            let passed = look(&jobs, protection.clone(), ruleset.clone()).await.1;
+            assert!(
+                matches!(passed, Outcome::Passed(_)),
+                "{protection} {ruleset}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_required_name_is_compared_completely() {
+    // The names differ only after the part that a message shows.
+    let start: &'static str = "n".repeat(250).leak();
+    let required = json!([{"context": format!("{start}-a"), "integration_id": APP}]);
+    let none = json!({"contexts": []});
+    let other: &'static str = format!("{start}-b").leak();
+    let absent = look(
+        &[(other, "SUCCESS", app(APP))],
+        none.clone(),
+        required.clone(),
+    )
+    .await;
+    assert!(matches!(&absent.1, Outcome::Waiting(why) if why.contains("did not start")));
+    let own: &'static str = format!("{start}-a").leak();
+    let (quay, passed) = look(&[(own, "SUCCESS", app(APP))], none, required).await;
+    assert!(matches!(passed, Outcome::Passed(_)), "{passed:?}");
+    let id = &quay.store.voyage_ids().unwrap()[0];
+    let check = &quay.ci(id)[0].found.checks[0];
+    assert_eq!((check.name.as_str(), check.app), (own, Some(APP)));
+}
+
+/// The app of the check changes to another one after the recorded pass.
+#[tokio::test]
+async fn no_pull_request_opens_or_gets_ready_with_the_check_of_another_app() {
+    let rule = json!([{"context": "ubuntu-latest", "integration_id": APP}]);
+    for (course, action) in [(branch_first(), "open-pr"), (draft_first(), "mark-ready")] {
+        let quay = Quay::new();
+        quay.workflow(|workflow| {
+            workflow.ruleset = Some(rule.clone());
+            workflow.apps = vec![app(OTHER_APP)];
+        });
+        let stopped = quay.go(&course).await;
+        assert!(held(&stopped).contains("ubuntu-latest (app 123)"));
+        assert!(!stopped.facts.contains_key(&Fact::Ci));
+        assert!(quay.pulls().iter().all(|pull| pull.draft));
+
+        let quay = Quay::new();
+        quay.workflow(|workflow| {
+            workflow.ruleset = Some(rule.clone());
+            workflow.apps = vec![app(APP)];
+        });
+        *quay.proofs.without.lock().unwrap() = Some(Fact::Ci);
+        let id = quay.begin(&course, "main", grant(&course)).await.start.id;
+        assert!(held(&quay.drive(&id).await).contains("did not run"));
+        *quay.proofs.without.lock().unwrap() = None;
+        quay.workflow(|workflow| workflow.apps = vec![app(OTHER_APP)]);
+        let mut voyage = quay.store.status(&id).unwrap();
+        voyage.progress.outstanding = Some(uuid::Uuid::new_v4());
+        let action = catalog::find(action).unwrap();
+        let refused = quay.publisher().launch(&voyage, action, None).await.outcome;
+        assert!(
+            matches!(&refused, Outcome::Held(why) if why.contains("ubuntu-latest (app 123)")),
+            "{refused:?}"
+        );
+        assert!(quay.pulls().iter().all(|pull| pull.draft));
+        let writes = quay.writes();
+        let is_final = |call: &String| call.contains("pr ready") || !call.contains("--draft");
+        assert!(!writes.iter().any(is_final), "{writes:?}");
+    }
 }
 
 #[tokio::test]
