@@ -50,6 +50,7 @@ mod set;
 pub(crate) mod slots;
 mod status_line;
 mod usage;
+mod verify;
 mod wait;
 
 use std::ffi::OsString;

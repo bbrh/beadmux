@@ -19,7 +19,7 @@ use serde::Deserialize;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::question::Revision;
+use super::question::{Question, Revision};
 use super::runner::{Actions, Found, Observed, Outcome, Report, Voyage};
 use super::{Action, ActionKind, Fact, FailureKind};
 use crate::decisions::{clean_block, clean_line, scope_of};
@@ -28,13 +28,13 @@ use crate::slots::StartSlot;
 
 /// The largest text of a bead without its comments, in bytes. A longer bead
 /// is a question for the operator: a reader must not judge a part of it.
-const BEAD_LIMIT: usize = 32 * 1024;
+pub(super) const BEAD_LIMIT: usize = 32 * 1024;
 /// The largest text of the comments, in bytes. The oldest ones go first.
 const COMMENTS_LIMIT: usize = 24 * 1024;
 /// The largest text of the earlier questions and answers, in bytes.
-const ANSWERS_LIMIT: usize = 16 * 1024;
+pub(super) const ANSWERS_LIMIT: usize = 16 * 1024;
 /// A reader that is idle for this time without a result has stopped.
-const IDLE_LIMIT: Duration = Duration::from_secs(60);
+pub(super) const IDLE_LIMIT: Duration = Duration::from_secs(60);
 /// The longest text of a problem or of a summary, in characters.
 const TEXT_CHARS: usize = 500;
 /// The most problems of one result.
@@ -136,12 +136,36 @@ struct Reading {
     problems: Vec<String>,
 }
 
+/// The credentials of Linear that no record and no prompt can have.
+#[derive(Clone, Debug, Default)]
+pub struct Secrets(Vec<String>);
+
+impl Secrets {
+    /// `env` is the environment of the driver. The values of its `LINEAR_*`
+    /// keys are secrets.
+    pub fn new(env: impl Iterator<Item = (String, String)>) -> Self {
+        let secrets = env.filter(|(name, value)| is_secret(name) && value.len() >= SECRET_LEN);
+        Self(secrets.map(|(_, value)| value).collect())
+    }
+
+    /// Replaces the credentials in a text.
+    pub(super) fn hide(&self, text: &str) -> String {
+        let mut text = text.to_owned();
+        for secret in &self.0 {
+            text = text.replace(secret, HIDDEN);
+        }
+        for prefix in ["lin_api_", "lin_oauth_"] {
+            text = hide_tokens(&text, prefix);
+        }
+        text
+    }
+}
+
 /// The real adapter of the two actions.
 pub struct Intake<S, R> {
     source: S,
     readers: R,
-    /// The values that no record and no prompt can have.
-    secrets: Vec<String>,
+    secrets: Secrets,
     /// The session that is idle, and since when.
     idle: Option<(String, Instant)>,
 }
@@ -155,13 +179,8 @@ enum Match {
 }
 
 impl<S: IssueSource, R: Readers> Intake<S, R> {
-    /// `env` is the environment of the driver. The values of its `LINEAR_*`
-    /// variables do not go into a record or a prompt.
-    pub fn new(source: S, readers: R, env: impl Iterator<Item = (String, String)>) -> Self {
-        let secrets = env
-            .filter(|(name, value)| is_secret(name) && value.len() >= SECRET_LEN)
-            .map(|(_, value)| value)
-            .collect();
+    /// The secrets do not go into a record or a prompt.
+    pub fn new(source: S, readers: R, secrets: Secrets) -> Self {
         Self {
             source,
             readers,
@@ -362,16 +381,8 @@ impl<S: IssueSource, R: Readers> Intake<S, R> {
         })
     }
 
-    /// Replaces the credentials of Linear in a text.
     fn hide(&self, text: &str) -> String {
-        let mut text = text.to_owned();
-        for secret in &self.secrets {
-            text = text.replace(secret, HIDDEN);
-        }
-        for prefix in ["lin_api_", "lin_oauth_"] {
-            text = hide_tokens(&text, prefix);
-        }
-        text
+        self.secrets.hide(text)
     }
 }
 
@@ -577,7 +588,7 @@ fn match_of(key: &str, found: Vec<ExternalBead>) -> Match {
     }
 }
 
-fn bead_text(bead: &BeadDetail) -> String {
+pub(super) fn bead_text(bead: &BeadDetail) -> String {
     let mut text = format!(
         "# Issue {}: {}\n\nType: {}. Status: {}.\n",
         bead.id,
@@ -612,7 +623,7 @@ fn bead_text(bead: &BeadDetail) -> String {
 }
 
 /// The newest comments that fit, in their order.
-fn comments_text(comments: &[Comment]) -> String {
+pub(super) fn comments_text(comments: &[Comment]) -> String {
     let blocks = comments.iter().map(|comment| {
         format!(
             "\n### {} at {}\n\n{}\n",
@@ -631,14 +642,7 @@ fn answers_text(voyage: &Voyage) -> String {
     let asked = voyage.progress.decisions.iter();
     let blocks = asked
         .filter(|question| question.navpoint == *current)
-        .filter_map(|question| {
-            let answer = question.answer.as_ref()?.text.as_deref()?;
-            Some(format!(
-                "\n### Question\n\n{}\n\n### Answer\n\n{}\n",
-                clean_block(&question.text),
-                clean_block(answer)
-            ))
-        });
+        .filter_map(answer_text);
     let text = newest("Answers of the operator", blocks.collect(), ANSWERS_LIMIT);
     if text.ends_with("(none)\n") {
         String::new()
@@ -647,9 +651,19 @@ fn answers_text(voyage: &Voyage) -> String {
     }
 }
 
+/// A question with the note of the operator. `None`: it has no note.
+pub(super) fn answer_text(question: &Question) -> Option<String> {
+    let answer = question.answer.as_ref()?.text.as_deref()?;
+    Some(format!(
+        "\n### Question\n\n{}\n\n### Answer\n\n{}\n",
+        clean_block(&question.text),
+        clean_block(answer)
+    ))
+}
+
 /// A section with the last blocks that fit into `limit` bytes. It tells how
 /// many blocks are not in it.
-fn newest(name: &str, blocks: Vec<String>, limit: usize) -> String {
+pub(super) fn newest(name: &str, blocks: Vec<String>, limit: usize) -> String {
     let mut size = 0;
     let fits = blocks.iter().rev().take_while(|block| {
         size += block.len();
@@ -667,7 +681,7 @@ fn newest(name: &str, blocks: Vec<String>, limit: usize) -> String {
     text
 }
 
-fn clip(text: &str) -> String {
+pub(super) fn clip(text: &str) -> String {
     text.chars().take(TEXT_CHARS).collect()
 }
 

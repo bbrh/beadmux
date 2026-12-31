@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::course::control::Decided;
-use crate::course::intake::{Intake, IssueSource, Reader, ReaderStatus, Readers};
+use crate::course::intake::{Intake, IssueSource, Reader, ReaderStatus, Readers, Secrets};
 use crate::course::question::{Cause, Choice, Place};
 use crate::course::runner::{Actions, Outcome, Runner, State, Voyage};
 use crate::decisions::memory::MemoryBackend;
@@ -91,7 +91,7 @@ impl World {
             ("LINEAR_API_KEY".to_owned(), SECRET.to_owned()),
             ("OTHER_KEY".to_owned(), "description".to_owned()),
         ];
-        Intake::new(self.clone(), self.clone(), env.into_iter())
+        Intake::new(self.clone(), self.clone(), Secrets::new(env.into_iter()))
     }
 }
 
@@ -720,9 +720,10 @@ async fn a_dialog_waits_for_the_operator_and_an_idle_reader_does_not_wait_foreve
 #[tokio::test]
 async fn a_course_with_another_action_cannot_start_for_real() {
     let project = Project::new(Remote::Has);
-    let refused = project.begin(&examples::local(), Fact::Bead, "t-1").await;
-    assert!(
-        matches!(refused, Err(CourseError::Unavailable(action)) if action == "verify-completeness")
-    );
+    let course = Course::standalone(NavpointDef::plain("check-ci")).for_bead();
+    let checked = Machine::new().start(&course).unwrap();
+    let runner = Runner::for_tests(project.store.clone());
+    let refused = runner.begin_real(&OPERATOR, "Alice".into(), checked).await;
+    assert!(matches!(refused, Err(CourseError::Unavailable(action)) if action == "check-ci"));
     assert!(project.store.snapshots().unwrap().is_empty());
 }

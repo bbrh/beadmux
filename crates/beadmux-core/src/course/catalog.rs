@@ -146,6 +146,8 @@ pub enum Adapter {
     Intake,
     /// [`super::worker`].
     Worker,
+    /// [`super::verify`].
+    Verifier,
 }
 
 /// One action of the catalog.
@@ -179,6 +181,7 @@ impl Action {
         match self.kind {
             ActionKind::ImportLinear | ActionKind::ReadBead => Some(Adapter::Intake),
             ActionKind::Implement => Some(Adapter::Worker),
+            ActionKind::VerifyCompleteness | ActionKind::RunTests => Some(Adapter::Verifier),
             _ => None,
         }
     }

@@ -990,7 +990,7 @@ impl<B: Backend> Driver<'_, B> {
         let Some(runtime) = self
             .runner
             .runtime
-            .filter(|_| matches!(action.executor, Executor::Agent(_)))
+            .filter(|_| matches!(action.executor, Executor::Agent(_) | Executor::Checks))
         else {
             return Ok(None);
         };

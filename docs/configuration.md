@@ -287,7 +287,8 @@ lower. `bdm` ignores `delegate.enabled = true` and a higher limit in
 `delegate.enabled = false`.
 
 Each `[[delegate.checks]]` is one quality gate for the combined change of a
-[deliver run](delegation.md#the-checks):
+[deliver run](delegation.md#the-checks). The navpoint
+[Run tests](guide.md#verify-completeness-and-run-tests) of a course uses the same checks:
 
 ```toml
 [[delegate.checks]]

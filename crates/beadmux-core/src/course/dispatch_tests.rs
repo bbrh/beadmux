@@ -7,8 +7,9 @@ use uuid::Uuid;
 use super::*;
 use crate::course::catalog::ACTIONS;
 use crate::course::dispatch::Adapters;
-use crate::course::intake::{Intake, IssueSource, Reader, ReaderStatus, Readers};
+use crate::course::intake::{Intake, IssueSource, Reader, ReaderStatus, Readers, Secrets};
 use crate::course::runner::Found;
+use crate::course::verify::Verifier;
 
 #[derive(Default)]
 struct Desk {
@@ -94,6 +95,7 @@ impl Readers for Office {
 struct Port {
     harbor: Harbor,
     office: Office,
+    panel: verify_tests::Panel,
 }
 
 impl Port {
@@ -107,7 +109,12 @@ impl Port {
             crew: harbor.crew.clone(),
             desk: Arc::default(),
         };
-        Self { harbor, office }
+        let panel = verify_tests::Panel::new(harbor.crew.clone());
+        Self {
+            harbor,
+            office,
+            panel,
+        }
     }
 
     async fn begin(&mut self, caller: &StepCaller, course: &Course) -> Result<()> {
@@ -126,14 +133,28 @@ impl Port {
     }
 
     /// The adapters of a new process.
-    fn adapters(&self) -> Adapters<Intake<Office, Office>, Worker<'_, Crew>> {
+    fn adapters(
+        &self,
+    ) -> Adapters<Intake<Office, Office>, Worker<'_, Crew>, Verifier<'_, verify_tests::Panel>> {
         let (office, harbor) = (&self.office, &self.harbor);
         let beads = harbor.crew.beads.as_ref();
         let worker = Worker::new(harbor.store.clone(), beads, harbor.crew.clone());
         Adapters {
-            intake: Intake::new(office.clone(), office.clone(), std::iter::empty()),
+            intake: Intake::new(office.clone(), office.clone(), Secrets::default()),
             worker: worker.without_waits(),
+            verifier: self.verifier(),
         }
+    }
+
+    fn verifier(&self) -> Verifier<'_, verify_tests::Panel> {
+        let harbor = &self.harbor;
+        let secrets = [("LINEAR_API_KEY".to_owned(), verify_tests::SECRET.to_owned())];
+        Verifier::new(
+            harbor.store.clone(),
+            harbor.crew.beads.as_ref(),
+            self.panel.clone(),
+            Secrets::new(secrets.into_iter()),
+        )
     }
 
     async fn try_drive(&self) -> Result<Progress> {
@@ -284,11 +305,12 @@ async fn a_new_driver_finds_the_work_of_the_right_adapter() {
 #[tokio::test]
 async fn an_action_without_an_adapter_stops_the_course_before_its_first_step() {
     let mut port = Port::new(&[]).await;
-    for last in ["verify-completeness", "run-tests"] {
-        let course = course(Fact::Bead, &["read-bead", "implement", last]);
-        let refused = port.begin(&OPERATOR, &course).await;
-        assert!(matches!(refused, Err(CourseError::Unavailable(action)) if action == last));
-    }
+    let unknown = Course {
+        starts_with: [Fact::Bead, Fact::PushedCommit].into(),
+        ..course(Fact::Bead, &["read-bead", "check-ci", "implement"])
+    };
+    let refused = port.begin(&OPERATOR, &unknown).await;
+    assert!(matches!(refused, Err(CourseError::Unavailable(action)) if action == "check-ci"));
     assert!(
         port.begin(&OPERATOR, &examples::ci_before_pr())
             .await
@@ -301,7 +323,7 @@ async fn an_action_without_an_adapter_stops_the_course_before_its_first_step() {
     assert!(port.is_untouched().await);
 
     // A record that another version wrote does not run either.
-    let checked = Machine::new().start_with(&examples::local(), inputs(&examples::local()));
+    let checked = Machine::new().start_with(&unknown, inputs(&unknown));
     let runner = Runner::for_tests(port.harbor.store.clone());
     let begun = runner.begin(&OPERATOR, "Alice".into(), checked.unwrap());
     port.harbor.id = begun.await.unwrap().start.id;
@@ -320,7 +342,14 @@ async fn an_action_without_an_adapter_stops_the_course_before_its_first_step() {
         .filter(|action| action.is_available())
         .map(|action| action.id)
         .collect();
-    assert_eq!(real, ["import-linear", "read-bead", "implement"]);
+    let expected = [
+        "import-linear",
+        "read-bead",
+        "implement",
+        "verify-completeness",
+        "run-tests",
+    ];
+    assert_eq!(real, expected);
     for action in ACTIONS.iter().filter(|action| !action.is_available()) {
         let launched = adapters.launch(&voyage, action, None).await;
         assert!(matches!(launched.outcome, Outcome::Held(_)));
@@ -331,3 +360,6 @@ async fn an_action_without_an_adapter_stops_the_course_before_its_first_step() {
     }
     assert!(port.is_untouched().await);
 }
+
+#[path = "verify_tests.rs"]
+mod verify_tests;

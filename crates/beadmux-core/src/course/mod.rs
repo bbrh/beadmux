@@ -15,6 +15,8 @@
 //! - [`intake`]: the actions Import from Linear and Read bead.
 //! - [`question`]: the questions of a voyage.
 //! - [`worker`]: the adapter of the navpoint Implement.
+//! - [`verify`]: the adapter of Verify completeness and Run tests, and the
+//!   evidence for one commit.
 //! - [`dispatch`]: the way from an action to its real adapter.
 //! - [`store`]: the library and the snapshots of a project.
 
@@ -30,6 +32,7 @@ pub mod question;
 pub mod runner;
 pub mod status;
 pub mod store;
+pub mod verify;
 pub mod worker;
 
 pub use catalog::{Action, ActionKind, Effect, Executor, Fact, Role};

@@ -107,15 +107,19 @@ use crate::agent::root_lock::RootLock;
 use crate::agent::sandbox::{BdServer, SandboxRules};
 use crate::config::{
     AgentConfig, BRANCH_REVIEW_SYSTEM_PROMPT, CHECKS_PROMPT, CHECKS_SYSTEM_PROMPT,
-    DEFAULT_EPIC_PROMPT, HEAVY_NOTE, READING_NOTE, READING_SYSTEM_PROMPT, RESULT_NOTE,
-    REVIEW_SYSTEM_PROMPT,
+    COMPLETENESS_NOTE, COMPLETENESS_SYSTEM_PROMPT, DEFAULT_EPIC_PROMPT, HEAVY_NOTE, READING_NOTE,
+    READING_SYSTEM_PROMPT, RESULT_NOTE, REVIEW_SYSTEM_PROMPT,
 };
 use crate::error::{CoreError, Result};
 use crate::expected::Permitted;
 use crate::fsutil::{atomic_write, remove_optional};
 use crate::heavy::HEAVY_COMMAND;
-use crate::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths, READING_FILE_NAME};
+use crate::paths::{
+    CHANGE_FILE_NAME, COMPLETENESS_FILE_NAME, CONFIG_DIR_ENV, DATA_DIR_ENV, Paths,
+    READING_FILE_NAME,
+};
 use crate::promote::SessionPromotion;
+use crate::session::model::ReadingTask;
 use crate::session::model::is_valid_session_name;
 use crate::worktree::default_branch;
 
@@ -363,9 +367,13 @@ impl LaunchPlan {
                 expand_placeholders(BRANCH_REVIEW_SYSTEM_PROMPT, &[("branch", &branch)])
             }
             Some(ReviewTarget::Checks(brief)) => {
-                expand_placeholders(CHECKS_SYSTEM_PROMPT, &[("run", &brief.run)])
+                let run = run_text(brief);
+                expand_placeholders(CHECKS_SYSTEM_PROMPT, &[("run", &run)])
             }
-            Some(ReviewTarget::Reading(_)) => READING_SYSTEM_PROMPT.to_owned(),
+            Some(ReviewTarget::Reading(brief)) => match brief.task {
+                ReadingTask::Bead => READING_SYSTEM_PROMPT.to_owned(),
+                ReadingTask::Completeness => COMPLETENESS_SYSTEM_PROMPT.to_owned(),
+            },
             None => expand_placeholders(&req.config.system_prompt, &vars)
                 .trim()
                 .to_string(),
@@ -395,8 +403,8 @@ impl LaunchPlan {
                 Some(checks_prompt(brief, req.agent_bdm())?)
             }
             (LaunchMode::Start, Some(ReviewTarget::Reading(brief))) => {
-                let file = req.paths.session_result_dir(req.session_name);
-                Some(reading_prompt(brief, &file.join(READING_FILE_NAME))?)
+                let dir = req.paths.session_result_dir(req.session_name);
+                Some(reading_prompt(brief, &dir)?)
             }
             (LaunchMode::Start, None) if !project => {
                 let template = prompt_template(req.def, req.config, req.bead);
@@ -765,6 +773,7 @@ pub fn check_validation(def: &AgentDef, config: &AgentConfig, sandbox: bool) -> 
         run: String::new(),
         head_oid: String::new(),
         checks: Vec::new(),
+        voyage: false,
     };
     let root = Path::new("/");
     let plan = LaunchPlan::build(&LaunchRequest {
@@ -1027,21 +1036,43 @@ pub fn prompt_template<'a>(
 /// where the agent runs.
 fn checks_prompt(brief: &ChecksBrief, bdm: &Path) -> Result<String> {
     let command = format!("{} {RUN_CHECKS_COMMAND}", shell_quote(utf8(bdm)?));
+    let change = match brief.voyage {
+        true => format!("the change of {}", run_text(brief)),
+        false => format!("the combined change of {}", run_text(brief)),
+    };
     let vars = [
-        ("run", brief.run.as_str()),
+        ("change", change.as_str()),
         ("commit", brief.head_oid.as_str()),
         ("command", command.as_str()),
     ];
     Ok(expand_placeholders(CHECKS_PROMPT, &vars))
 }
 
+fn run_text(brief: &ChecksBrief) -> String {
+    let kind = if brief.voyage {
+        "voyage"
+    } else {
+        "delegated run"
+    };
+    format!("the {kind} {}", brief.run)
+}
+
 /// The prompt of a reader session: its task, then the note about the result
-/// file `file`. The bead text in the task expands no placeholder.
-fn reading_prompt(brief: &ReadingBrief, file: &Path) -> Result<String> {
-    let path = shell_quote(utf8(file)?);
+/// file in `dir`. The bead text in the task expands no placeholder.
+fn reading_prompt(brief: &ReadingBrief, dir: &Path) -> Result<String> {
+    let (file, note) = match brief.task {
+        ReadingTask::Bead => (READING_FILE_NAME, READING_NOTE),
+        ReadingTask::Completeness => (COMPLETENESS_FILE_NAME, COMPLETENESS_NOTE),
+    };
+    let path = shell_quote(utf8(&dir.join(file))?);
+    let change = shell_quote(utf8(&dir.join(CHANGE_FILE_NAME))?);
     let operation = brief.operation.to_string();
-    let vars = [("path", path.as_str()), ("operation", operation.as_str())];
-    let note = expand_placeholders(READING_NOTE, &vars);
+    let vars = [
+        ("path", path.as_str()),
+        ("change", change.as_str()),
+        ("operation", operation.as_str()),
+    ];
+    let note = expand_placeholders(note, &vars);
     Ok(project_prompt(&format!(
         "{}\n\n{note}",
         brief.prompt.trim_end()
@@ -4012,6 +4043,7 @@ mod tests {
             run: "run-0000000b".to_owned(),
             head_oid: "c".repeat(40),
             checks: Vec::new(),
+            voyage: false,
         };
         let rules = rules();
         let mut req = request(def, config, &paths, &brief, LaunchMode::Start);

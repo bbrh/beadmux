@@ -633,6 +633,37 @@ impl SandboxRules {
         Ok(())
     }
 
+    /// Limits the rules to the checks of a voyage (ARCHITECTURE 8.43). The
+    /// commands run code of an agent. They write the throwaway worktree, the
+    /// result directory and the extra paths of the operator. They cannot move
+    /// a branch or read the workspace, which can hold the credentials of a
+    /// tracker. The git directory stays readable for `git status`. Call it
+    /// before [`Self::add_host_rules`].
+    pub fn restrict_to_checks(
+        &mut self,
+        workspace: &Path,
+        project_roots: &[&Path],
+        git_dir: Option<&Path>,
+    ) -> Result<()> {
+        let gate = suffixed(workspace, ".gate.lock");
+        let closed = |path: &Path| {
+            path.starts_with(workspace)
+                || path == gate
+                || git_dir.is_some_and(|dir| path.starts_with(dir))
+        };
+        self.write.retain(|path| !closed(Path::new(path)));
+        self.write_locks.retain(|path| !closed(Path::new(path)));
+        // The project root holds the workspace.
+        self.read.retain(|path| {
+            let path = Path::new(path);
+            git_dir == Some(path) || !(closed(path) || project_roots.contains(&path))
+        });
+        add(&mut self.deny_read, workspace)?;
+        self.env.retain(|name| !name.starts_with("LINEAR_"));
+        self.bd_server = None;
+        Ok(())
+    }
+
     /// Denies writes to the hooks directories of git and to the steps on
     /// the way to them ([`GitDirs::hooks`], [`GitDirs::hook_steps`]), because
     /// the git of the host runs the hooks outside the sandbox. A write root

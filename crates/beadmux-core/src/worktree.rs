@@ -820,6 +820,43 @@ pub async fn review_base(project_root: &Path, base: &str, commit: &str) -> Resul
     Ok(text.trim().to_owned())
 }
 
+/// The exact change from `base` to `commit`, two full commit ids, as one git
+/// diff. The files of `workspace` stay out: a repository can track all issues
+/// there, and the reviewer gets only one.
+pub async fn change(
+    project_root: &Path,
+    workspace: &Path,
+    base: &str,
+    commit: &str,
+) -> Result<String> {
+    let top = toplevel(project_root).await?;
+    let mut args: Vec<OsString> = [
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-relative",
+        "--full-index",
+        "--end-of-options",
+        base,
+        commit,
+        "--",
+    ]
+    .map(OsString::from)
+    .into();
+    let hidden = canonical_path(workspace)
+        .strip_prefix(canonical_path(&top))
+        .map(Path::to_path_buf);
+    if let Ok(hidden) = hidden
+        && !hidden.as_os_str().is_empty()
+    {
+        let mut spec = OsString::from(":(top,exclude,literal)");
+        spec.push(hidden);
+        args.extend([":(top)".into(), spec]);
+    }
+    git(project_root, &args).await
+}
+
 /// The error of the branch name `branch` of a branch review that is not
 /// valid ([`is_valid_review_branch_name`]).
 fn invalid_review_branch(branch: &str) -> CoreError {

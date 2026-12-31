@@ -250,7 +250,7 @@ The agent session that started you reads only this file, not your terminal.";
 /// changes it. `{command}` is the command that runs the checks, quoted for
 /// `sh`.
 pub const CHECKS_PROMPT: &str = "\
-Run the checks of the combined change of the delegated run {run} at the commit {commit}.
+Run the checks of {change} at the commit {commit}.
 
 1. Run exactly this command one time, in your shell tool and in your sandbox, from the current directory:
 
@@ -263,7 +263,7 @@ Do not run the checks in another way. Do not change, commit or push files, also 
 
 /// The system prompt of a validation session.
 pub const CHECKS_SYSTEM_PROMPT: &str = "\
-You run the checks of the delegated run {run}. You only start the command of the first prompt. Another session reviews and fixes the change.";
+You run the checks of {run}. You only start the command of the first prompt. Another session reviews and fixes the change.";
 
 /// The end of the first prompt of a reader session (ARCHITECTURE 8.40). No
 /// setting changes it. `{path}` is the result file, quoted for `sh`.
@@ -282,6 +282,28 @@ Then stop. bdm reads only this file, not your terminal.
 /// The system prompt of a reader session.
 pub const READING_SYSTEM_PROMPT: &str = "\
 You read one issue and report if its requirements are clear. You do not do the work of the issue. Do not change, commit or push files, do not run builds or tests, do not start other agents and do not use `bd` or `bdm`. Do not ask questions in this terminal: put them into the result.";
+
+/// The end of the first prompt of the reviewer of a course (ARCHITECTURE
+/// 8.43). `{path}` is the result file and `{change}` the file with the diff,
+/// quoted for `sh`.
+pub const COMPLETENESS_NOTE: &str = "\
+The exact change is in the file {change}, as one git diff. The current directory has the files after the change. You have no access to git.
+
+When you have the result, write it as one JSON object to the file {path}. \
+Use a shell command for the write, for example `cat > {path} <<'EOF'`, because the file tools can refuse this path. \
+Then stop. bdm reads only this file, not your terminal.
+
+{\"operation\": \"{operation}\", \"summary\": \"<your judgment>\", \"criteria\": [{\"criterion\": 1, \"state\": \"met\", \"requirement\": \"<what is asked for>\", \"detail\": \"<why>\", \"evidence\": [\"src/file.rs:12\"]}]}
+
+- `operation`: exactly the value above.
+- `criteria`: at least one entry for each number in the list of the criteria. When one criterion asks for more than one thing, give one entry with the same number for each. Use the number 0 for a requirement of the description or of an answer that no criterion has.
+- `state`: `met`, `missing` or `unverified`. Use `unverified` when you cannot tell, for example because only a run or an external service shows it. Never guess.
+- `detail`: for `missing`, what the developer must do. For `unverified`, what prevents the check and who can do it.
+- `evidence`: for `met`, at least one file with its line, or the answer of the operator that settles it.";
+
+/// The system prompt of the reviewer of a course.
+pub const COMPLETENESS_SYSTEM_PROMPT: &str = "\
+You review one change that another agent made, and report if it has all that its issue asks for. You did not write the change, and you do not correct it. Do not change, commit or push files, do not run builds or tests, do not start other agents and do not use `bd` or `bdm`. Do not ask questions in this terminal: put them into the result.";
 
 /// The complete configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

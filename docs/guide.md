@@ -642,9 +642,10 @@ For files that each task can change, for example `Cargo.lock`, use the setting
 ## Courses
 
 In a guest shell, use `bdm course` to check a course or one navpoint.
-A voyage is one run. This version does real work for three navpoints:
-[Import from Linear and Read bead](#import-from-linear-and-read-bead), and
-[Implement](#implement-a-bead). A course can combine them. For each other action,
+A voyage is one run. This version does real work for five navpoints:
+[Import from Linear and Read bead](#import-from-linear-and-read-bead),
+[Implement](#implement-a-bead), and
+[Verify completeness and Run tests](#verify-completeness-and-run-tests). A course can combine them. For each other action,
 use `--simulate`. A simulation uses the project library and a detached tmux
 session. It makes no bead, branch, worktree or agent session. It runs no tests and
 contacts neither Linear nor GitHub. The issue, commit and evidence references are
@@ -690,11 +691,11 @@ See [Watch the voyages](#watch-the-voyages).
   Use `--linear ENG-123` in place of `--bead demo-1` to add a simulated
   import before the course. A standalone navpoint never adds an import,
   a retry or a correction. Give all its inputs at the start. Use
-  `--input commit=<full-id>` for `verify-completeness`.
+  `--input commit=<full-id>` for `verify-completeness` and `run-tests`.
 - Use `--target development` to preview a course that needs a target.
   Starts that include publication fail. A start without `--simulate` fails
   before it does something when the course has an action that is not available
-  yet, for example the review or the tests.
+  yet, for example `check-ci`.
   A simulation gives no permission to publish. A new voyage with
   `--reuse` copies only the definition.
 - Only the operator can start a voyage. While it runs, it reserves its
@@ -782,9 +783,9 @@ agent apply. The setting `agent.sandbox = false` and the setting
   nothing until the voyage ends.
 - **A correction** goes to the same session. `bdm` sets the bead in progress again
   and sends the failure and your note. The worker makes a new commit. The checks
-  then need a new result. In this version, a correction comes from
-  `bdm course retry` or from your answer to a question, because the checks are not
-  available as real actions.
+  then need a new result. A correction comes from a failed
+  [check of the commit](#verify-completeness-and-run-tests), from
+  `bdm course retry` or from your answer to a question.
 - **A lost worker.** The question gives the head of the branch and the number of
   changed files. `retry` starts a new worker in the same worktree, and all work
   stays.
@@ -796,6 +797,45 @@ agent apply. The setting `agent.sandbox = false` and the setting
 The window `V` of the TUI starts only simulations. The session of the worker has no promotion stage,
 so `bdm promote` does not move its work. When the voyage is complete, press `u` on
 the session to push the branch and open a pull request.
+
+### Verify completeness and Run tests
+
+```sh
+commit=$(git rev-parse bead/app-12)
+bdm course start --navpoint verify-completeness --bead app-12 --input commit=$commit
+bdm course start --navpoint run-tests --bead app-12 --input commit=$commit
+bdm course start --course 'Local implementation' --bead app-12   # with corrections
+bdm course status <voyage>
+```
+
+Both examine one commit, which must be the head of the branch `bead/<id>`. They need
+`agent.sandbox = true` and an agent with a sandbox that `bdm` can check, Claude Code
+or Codex. They do not change the bead or the branch.
+
+**Verify completeness** starts a fresh agent that did not write the change. It gets the
+bead, your answers and the exact diff. It reports for each acceptance criterion if it is
+met, missing or not verified. You can select the agent, the model and the effort of the
+reviewer in the navpoint.
+
+**Run tests** runs the [`[[delegate.checks]]`](configuration.md) of the project
+in a sandbox, one at a time in the slot for heavy commands. At least one check must be
+required.
+
+| Result | In a course | Alone |
+| --- | --- | --- |
+| A missing criterion or a failed check | The worker gets the findings and makes a new commit, at most 3 times for each navpoint in the default course. Then both checks run again. | The voyage fails with the report. |
+| A criterion that the reviewer cannot verify | A question. Verify it, then answer `retry` with a note. The next reviewer gets the note. | The voyage fails with the report. |
+| A check that could not run: a missing program, a time limit or the sandbox | The rule for trouble of the navpoint. The worker gets no correction. | The voyage fails with the reason. |
+| The commit, the base, the bead or the checks changed during the work | The result does not count. | The result does not count. |
+
+- When you change the reviewer, the instructions or the selected checks of a paused
+  voyage, an older result of that navpoint does not count.
+- Passing tests do not replace the review, and the review does not replace the tests.
+- `bdm course status` shows who examined which commit, with one line for each criterion
+  and each check. `--json` has all of it in `evidence`.
+- A check that needs the network, a service or a credential cannot pass here.
+- A change of more than 4 MiB is too large for a review. Split the work.
+- Remove an ended session and its worktree with `bdm remove <session>`.
 
 ### Watch the voyages
 

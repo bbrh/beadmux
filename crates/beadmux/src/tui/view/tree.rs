@@ -7,7 +7,7 @@ use beadmux_beads::{BeadId, BeadTree, TreeRow};
 use beadmux_core::expected::PathState;
 use beadmux_core::runtime::SessionView;
 use beadmux_core::terminal::TerminalView;
-use beadmux_core::{AgentStatus, RootState};
+use beadmux_core::{AgentStatus, ReadingTask, RootState};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
@@ -580,11 +580,14 @@ impl SessionRow {
             (None, Some(review)) => (format!("review {}", review.branch), false),
             (None, None) => match &view.session.validation {
                 Some(validation) => (format!("checks {}", validation.run), false),
-                None if view.session.is_reading() => ("read the bead".to_owned(), false),
-                None => {
-                    let started = app.started_text(view);
-                    (format!("{} · {started}", view.session.agent), true)
-                }
+                None => match view.session.reading.as_ref().map(|reading| reading.task) {
+                    Some(ReadingTask::Bead) => ("read the bead".to_owned(), false),
+                    Some(ReadingTask::Completeness) => ("verify completeness".to_owned(), false),
+                    None => {
+                        let started = app.started_text(view);
+                        (format!("{} · {started}", view.session.agent), true)
+                    }
+                },
             },
         };
         Self {

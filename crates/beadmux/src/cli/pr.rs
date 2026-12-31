@@ -28,13 +28,13 @@ pub async fn run(ctx: &AppContext, target: &str, base: Option<String>) -> anyhow
     if tree.branch.is_empty() {
         if view.session.is_validation() {
             anyhow::bail!(
-                "the agent session {name} runs the checks of a deliver run in a worktree without \
+                "the agent session {name} runs checks in a worktree without \
                  a branch, so it has no branch for a pull request"
             );
         }
         if view.session.is_reading() {
             anyhow::bail!(
-                "the agent session {name} reads a bead in a worktree without a branch, so it has \
+                "the agent session {name} only reads a bead or a change in a worktree without a branch, so it has \
                  no branch for a pull request"
             );
         }

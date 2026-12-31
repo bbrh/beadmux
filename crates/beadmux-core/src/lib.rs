@@ -83,10 +83,10 @@ pub use paths::Paths;
 pub use project_git::ProjectGit;
 pub use root_changes::{RootChanges, RootHead, RootStart};
 pub use session::model::{
-    AgentSession, AgentStatus, BranchReview, Reading, Review, TmuxState, Validation, Worktree,
-    is_valid_session_name, project_dir_name, session_name_for_bead, session_name_for_branch_review,
-    session_name_for_project, session_name_for_reading, session_name_for_review,
-    session_name_for_validation,
+    AgentSession, AgentStatus, BranchReview, Reading, ReadingTask, Review, TmuxState, Validation,
+    Worktree, is_valid_session_name, project_dir_name, session_name_for_bead,
+    session_name_for_branch_review, session_name_for_project, session_name_for_reading,
+    session_name_for_review, session_name_for_validation,
 };
 pub use session::reconcile::{LiveRow, ReconcileKind, Reconciled, ReconciledSession, reconcile};
 pub use session::store::SessionStore;

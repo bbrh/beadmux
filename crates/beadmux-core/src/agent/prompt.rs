@@ -68,7 +68,7 @@ use crate::error::{CoreError, Result};
 use crate::expected::Permitted;
 use crate::hidden::{filter_hidden, is_hidden, is_line_separator};
 use crate::promote::SessionPromotion;
-use crate::session::model::BranchReview;
+use crate::session::model::{BranchReview, ReadingTask};
 
 /// The maximum length of the sections in `{content}`, in bytes. tmux refuses
 /// a command of more than about 16 KiB, and one tmux command starts the agent
@@ -250,20 +250,29 @@ pub struct ReadingBrief {
     pub operation: Uuid,
     /// The full commit id for the worktree.
     pub head_oid: String,
+    /// What the session reads.
+    pub task: ReadingTask,
     /// The first prompt, with the text of the bead. The start adds the path
     /// of the result file. Empty for a resume.
     pub prompt: String,
+    /// The change for [`ReadingTask::Completeness`]. The start writes it to
+    /// [`CHANGE_FILE_NAME`](crate::paths::CHANGE_FILE_NAME) in the result
+    /// directory, because the session cannot read the git directory.
+    pub diff: Option<String>,
 }
 
 /// The checks that a validation session runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChecksBrief {
-    /// The id of the deliver run.
+    /// The id of the deliver run, or of an attempt of a voyage.
     pub run: String,
-    /// The full commit id of the proposal.
+    /// The full commit id of the change.
     pub head_oid: String,
     /// The checks from the settings of the operator. Empty for a resume.
     pub checks: Vec<CheckConfig>,
+    /// The checks are for a voyage (ARCHITECTURE 8.43), and `run` names it.
+    /// The sandbox of such a session is smaller.
+    pub voyage: bool,
 }
 
 /// The pull request data for the first prompt of a review session. The

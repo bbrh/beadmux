@@ -186,10 +186,13 @@ pub struct BranchReview {
 /// the proposal of a deliver run in its sandbox (ARCHITECTURE 8.21).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Validation {
-    /// The id of the deliver run.
+    /// The id of the deliver run, or of an attempt of a voyage.
     pub run: String,
     /// The full commit id that the worktree of the session got.
     pub head_oid: String,
+    /// True for the checks of a voyage (ARCHITECTURE 8.43).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub voyage: bool,
     /// The sandbox of the launch plan of the session
     /// ([`crate::LaunchPlan::enforced_sandbox`]).
     pub sandbox: String,
@@ -203,6 +206,34 @@ pub struct Reading {
     pub operation: Uuid,
     /// The full commit id that the worktree of the session got.
     pub head_oid: String,
+    /// What the session reads.
+    #[serde(default, skip_serializing_if = "ReadingTask::is_bead")]
+    pub task: ReadingTask,
+}
+
+/// What a reader session reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReadingTask {
+    /// The requirements of a bead, for Read bead (ARCHITECTURE 8.40).
+    #[default]
+    Bead,
+    /// A change and its bead, for Verify completeness (ARCHITECTURE 8.43).
+    Completeness,
+}
+
+impl ReadingTask {
+    fn is_bead(&self) -> bool {
+        *self == Self::Bead
+    }
+
+    /// The name for the operator.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bead => "read",
+            Self::Completeness => "completeness",
+        }
+    }
 }
 
 /// A git worktree that `bdm` made for one agent session.
@@ -416,8 +447,13 @@ pub fn session_name_for_validation(run: &str) -> String {
 
 /// Returns the tmux session name of a reader session of the bead `bead_id`:
 /// `bdm-read-` and the bead id. The rules of [`session_name_for_bead`] apply.
-pub fn session_name_for_reading(bead_id: &str) -> String {
-    beadmux_tmux::session_name_for(&format!("read-{bead_id}"))
+/// A reviewer of a course gets `bdm-verify-`.
+pub fn session_name_for_reading(bead_id: &str, task: ReadingTask) -> String {
+    let prefix = match task {
+        ReadingTask::Bead => "read",
+        ReadingTask::Completeness => "verify",
+    };
+    beadmux_tmux::session_name_for(&format!("{prefix}-{bead_id}"))
 }
 
 /// The start of the directory name of the project root, for a session name
@@ -841,6 +877,7 @@ mod tests {
             run: "run-0000000b".to_owned(),
             head_oid: "c".repeat(40),
             sandbox: "bubblewrap".to_owned(),
+            voyage: false,
         });
         assert!(session.is_validation());
         assert!(!session.is_project() && !session.is_review());
