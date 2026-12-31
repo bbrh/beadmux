@@ -69,10 +69,12 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use beadmux_beads::TreeSort;
+use beadmux_beads::{TreeSort, WatchConfig};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::agent::sandbox::BdServer;
 use crate::error::{CoreError, Result};
 use crate::fsutil::read_optional_string;
 use crate::history::HistoryConfig;
@@ -326,8 +328,10 @@ pub struct BeadsConfig {
     /// until this value changes ([`crate::UiState`]).
     #[serde(deserialize_with = "sort_or_default")]
     pub sort: TreeSort,
-    /// The fallback reload timer.
-    pub reload_interval_secs: u64,
+    /// The fallback reload interval. Zero disables it. The default depends
+    /// on the Dolt mode of the workspace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reload_interval_secs: Option<u64>,
     /// The timeout of one `bd` command or one request to `bd serve`.
     pub command_timeout_secs: u64,
     /// The interface to the beads data.
@@ -349,7 +353,7 @@ impl Default for BeadsConfig {
             bd_path: "bd".to_string(),
             show_closed: false,
             sort: TreeSort::Default,
-            reload_interval_secs: 10,
+            reload_interval_secs: None,
             command_timeout_secs: 15,
             backend: BeadsBackend::Cli,
             http_addr: None,
@@ -360,6 +364,20 @@ impl Default for BeadsConfig {
 }
 
 impl BeadsConfig {
+    /// Server writes can leave all file fingerprints unchanged.
+    pub fn watch_config(&self, workspace: &Path) -> WatchConfig {
+        let mut watch = WatchConfig::default();
+        match self.reload_interval_secs {
+            Some(0) => watch.fallback = None,
+            Some(secs) => watch.fallback = Some(Duration::from_secs(secs)),
+            None if BdServer::of_workspace(workspace).is_some() => {
+                watch.fallback = Some(Duration::from_secs(2));
+            }
+            None => {}
+        }
+        watch
+    }
+
     /// Returns the key and the problem of the first value that is not valid.
     fn check(&self) -> std::result::Result<(), (&'static str, String)> {
         if let Some(addr) = self.http_addr
@@ -2080,7 +2098,7 @@ mod tests {
         assert_eq!(config.beads.bd_path, "bd");
         assert!(!config.beads.show_closed);
         assert_eq!(config.beads.sort, TreeSort::Default);
-        assert_eq!(config.beads.reload_interval_secs, 10);
+        assert_eq!(config.beads.reload_interval_secs, None);
         assert_eq!(config.beads.command_timeout_secs, 15);
         assert_eq!(config.beads.backend, BeadsBackend::Cli);
         assert_eq!(config.beads.http_addr, None);
@@ -2226,6 +2244,35 @@ mod tests {
     }
 
     #[test]
+    fn reload_timer_uses_the_workspace_mode_unless_configured() {
+        let dir = tempfile::tempdir().unwrap();
+        let metadata = dir.path().join("metadata.json");
+        let fallback = |global, project| {
+            load(global, project)
+                .0
+                .beads
+                .watch_config(dir.path())
+                .fallback
+        };
+        let ten = Some(Duration::from_secs(10));
+        assert_eq!(fallback("", ""), ten);
+        for data in ["invalid", "{}", r#"{"dolt_mode":"embedded"}"#] {
+            std::fs::write(&metadata, data).unwrap();
+            assert_eq!(fallback("", ""), ten);
+        }
+
+        std::fs::write(&metadata, r#"{"dolt_mode":"server"}"#).unwrap();
+        assert_eq!(fallback("", ""), Some(Duration::from_secs(2)));
+        let global = "[beads]\nreload_interval_secs = 10";
+        assert_eq!(fallback(global, ""), ten);
+        assert_eq!(fallback(global, "[beads]\nreload_interval_secs = 0"), None);
+        assert_eq!(
+            fallback("", "[beads]\nreload_interval_secs = 7"),
+            Some(Duration::from_secs(7))
+        );
+    }
+
+    #[test]
     fn project_overrides_global_and_overrides_win() {
         let global = r#"
             [beads]
@@ -2260,7 +2307,7 @@ mod tests {
         )
         .unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(config.beads.reload_interval_secs, 30);
+        assert_eq!(config.beads.reload_interval_secs, Some(30));
         assert!(config.beads.show_closed);
         assert_eq!(config.tmux.socket, "cli");
         assert_eq!(config.ui.default_view, PanelView::Details);
