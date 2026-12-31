@@ -21,7 +21,7 @@ type Result<T> = std::result::Result<T, PullRequestError>;
 /// The most pull requests that one call reads, the newest first.
 const PULL_LIMIT: &str = "100";
 const PULL_FIELDS: &str =
-    "number,url,state,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft";
+    "number,url,state,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,title,body";
 
 /// A repository on GitHub or on a GitHub Enterprise server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +110,8 @@ pub(crate) struct Pull {
     pub head: Option<String>,
     /// `None`: `gh` does not tell.
     pub is_draft: Option<bool>,
+    /// The untrusted title and text as GitHub has them, when `gh` gives them.
+    pub text: Option<Summary>,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +127,10 @@ struct RawPull {
     head_ref_oid: Option<String>,
     #[serde(default)]
     is_draft: Option<bool>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
 }
 
 /// All pull requests of the branch `branch`, the newest first.
@@ -176,6 +182,10 @@ pub(crate) async fn pulls<R: Runner>(
             base: clean_line(&pull.base_ref_name),
             head: pull.head_ref_oid.filter(|oid| is_commit_id(oid)),
             is_draft: pull.is_draft,
+            text: pull
+                .title
+                .zip(pull.body)
+                .map(|(title, body)| Summary { title, body }),
         });
     }
     Ok(out)

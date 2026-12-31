@@ -896,10 +896,10 @@ an agent cannot give it.
 ```sh
 bdm course preview --navpoint push-branch --bead app-12 --target development \
   --input commit=<full-id> --input completeness=<reference> --input tests=<reference> \
-  --publish-remote origin
+  --publish-remote origin --accept-commits
 bdm course start --navpoint push-branch --bead app-12 --target development \
   --input commit=<full-id> --input completeness=<reference> --input tests=<reference> \
-  --publish-remote origin
+  --publish-remote origin --accept-commits
 ```
 
 The start shows the actions, the source branch, the remote with its URL, the target
@@ -912,9 +912,13 @@ branch and the files. Then it asks. `--yes` answers the question.
 | `--publish-any-path` | Publish each file outside `.github`. |
 | `--allow-draft` | Permit a draft pull request before the CI result. Only for a course with `open-draft-pr`. |
 | `--allow-updates` | Permit later commits, for example a correction, to update the remote branch and the same pull request. |
+| `--accept-commits` | Accept each commit of the start commit that the target does not have. Necessary without `implement` in the course, because `bdm` then does not know the beads of the commits. |
 
 - `push-branch`, `open-pr` and `open-draft-pr` are separate steps, so a course can
-  wait between them. `open-pr` needs a CI result. `open-draft-pr` does not.
+  wait between them. With `promote.evaluator` on, each of them stops with a question,
+  because a voyage cannot ask the evaluator. Use `bdm promote` for this work.
+- An agent of the bead that still works, and a stage of the bead without the target,
+  also stop the voyage. `open-pr` needs a CI result. `open-draft-pr` does not.
 - With `[[promote.stages]]`, the target must be the branch of a stage or the base
   branch of the bead. Without stages, it can be each branch of the remote.
 - Before each write, `bdm` compares the permission, the branch, the commit, the
@@ -926,6 +930,9 @@ branch and the files. Then it asks. `--yes` answers the question.
   pushed commit and the pull request that it finds there, and opens no second one.
 - `bdm` never forces a push, never writes the target branch and never merges. It
   opens no new pull request when somebody closed or merged the first one.
+- `bdm` uses only the pull request that this voyage opened. The voyage stops when
+  another person or voyage opened one, or when somebody changed the title or the text.
+  This is also true with `--allow-updates`.
 - An answer cannot make the permission larger. Take the voyage over and start a new
   one with other options.
 - `bdm course status` shows the permission, the pushed commit and the pull request.

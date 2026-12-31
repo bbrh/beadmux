@@ -8,7 +8,7 @@ use super::*;
 use crate::course::catalog::ACTIONS;
 use crate::course::dispatch::Adapters;
 use crate::course::intake::{Intake, IssueSource, Reader, ReaderStatus, Readers, Secrets};
-use crate::course::publish::{NoEvidence, Publisher};
+use crate::course::publish::{HostRules, NoEvidence, Publisher, Rules};
 use crate::course::runner::Found;
 use crate::course::verify::Verifier;
 use crate::decisions::memory::MemoryBackend;
@@ -95,6 +95,14 @@ impl Readers for Office {
 }
 
 /// A harbor with a real voyage.
+struct NoRules;
+
+impl HostRules for NoRules {
+    async fn rules(&self, _: &beadmux_beads::BeadId) -> std::result::Result<Rules, String> {
+        Err("no rules".into())
+    }
+}
+
 struct Port {
     harbor: Harbor,
     office: Office,
@@ -161,6 +169,7 @@ impl Port {
                 &self.programs,
                 &self.memory,
                 NoEvidence,
+                NoRules,
             ),
         }
     }

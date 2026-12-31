@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, bail, ensure};
 use beadmux_beads::{BdCli, bd_actor};
+use beadmux_core::ConfigOverrides;
 use beadmux_core::agent::hook::SESSION_ENV;
 use beadmux_core::agent::launch::BD_ENV;
 use beadmux_core::course::catalog::Adapter;
@@ -44,7 +45,7 @@ use uuid::Uuid;
 use super::delegate::confirm;
 use super::{intake, verify};
 use crate::context::{LoadOptions, discover, project_root_of, workspace_bd};
-use crate::course_worker::{self, VoyageHost};
+use crate::course_worker::{self, ProjectRules, VoyageHost};
 use crate::promotion::read_for_session;
 
 #[derive(Debug, Subcommand)]
@@ -167,12 +168,19 @@ pub(super) struct Publish {
     /// branch and its pull request.
     #[arg(long, requires = "publish_remote")]
     allow_updates: bool,
+    /// Accept each commit of the start commit that the target does not have.
+    /// Necessary without a worker in the course: bdm then does not know the
+    /// beads of the commits.
+    #[arg(long, requires = "publish_remote")]
+    accept_commits: bool,
 }
 
 /// A permission with the hooks that will hold each push.
 struct Scope {
     permission: Permission,
     hooks: Vec<String>,
+    /// `promote.evaluator` is on, and a voyage cannot ask it.
+    evaluator: bool,
 }
 
 impl Publish {
@@ -199,11 +207,16 @@ impl Publish {
             any_path: self.publish_any_path,
             draft: self.allow_draft,
             update: self.allow_updates,
+            accept_commits: self.accept_commits,
         };
         let runner = SystemRunner::default();
         let permission = permit(&runner, root, &config.promote, start, &values, grant).await?;
         let hooks = publish_hooks(&runner, root).await?;
-        Ok(Some(Scope { permission, hooks }))
+        Ok(Some(Scope {
+            permission,
+            hooks,
+            evaluator: config.promote.evaluator.enabled,
+        }))
     }
 }
 
@@ -228,6 +241,7 @@ impl Scope {
              files          {}\n  \
              draft before CI           {}\n  \
              updates by later commits  {}\n  \
+             accepted history          {}\n  \
              bdm never forces a push, never writes the target branch and never merges.\n",
             line(&actions.join(", ")),
             line(source.unwrap_or("the branch of the imported bead")),
@@ -237,12 +251,24 @@ impl Scope {
             line(&files),
             yes_no(permission.draft),
             yes_no(permission.update),
+            line(
+                permission
+                    .accepted
+                    .as_deref()
+                    .unwrap_or("only commits of the worker")
+            ),
         );
         if !self.hooks.is_empty() {
             text.push_str(&format!(
                 "  WARNING: these git hooks hold each push: {}. bdm does not run them.\n",
                 line(&self.hooks.join(", "))
             ));
+        }
+        if self.evaluator {
+            text.push_str(
+                "  WARNING: promote.evaluator is on. A voyage cannot ask it, so bdm holds each \
+                 of these actions.\n",
+            );
         }
         text
     }
@@ -443,7 +469,7 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
                         bail!("nothing started");
                     }
                 }
-                Start::Real(scope.map(|scope| scope.permission))
+                Start::Real(scope.map(|scope| Box::new(scope.permission)))
             };
             (Job::Start(Box::new(checked), how), config, agents)
         }
@@ -494,7 +520,7 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             if store.status(&id)?.progress.simulation {
                 runner.drive(&caller, &id, &mut Simulation).await?;
             } else {
-                let mut actions = adapters(&runtime, &config, &store, &bd, &programs);
+                let mut actions = adapters(&runtime, &config, &overrides, &store, &bd, &programs);
                 let runner = runner.with_inbox(inbox(&runtime, bd.clone()).await);
                 runner.drive(&caller, &id, &mut actions).await?;
             }
@@ -515,6 +541,7 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
 fn adapters<'a>(
     runtime: &'a Runtime,
     config: &'a Config,
+    overrides: &ConfigOverrides,
     store: &CourseStore,
     beads: &'a BdCli,
     programs: &'a SystemRunner,
@@ -539,6 +566,11 @@ fn adapters<'a>(
             programs,
             beads,
             NoEvidence,
+            ProjectRules {
+                runtime,
+                overrides: overrides.clone(),
+                beads,
+            },
         ),
     }
 }
@@ -569,7 +601,9 @@ pub(crate) async fn control_voyage(
             course_worker::check_start(config, plan.start()).map_err(anyhow::Error::msg)?;
         }
         let programs = SystemRunner::default();
-        let actions = &mut adapters(runtime, config, store, bd, &programs);
+        // A command launches no action, so it reads no rules of the project.
+        let overrides = ConfigOverrides::default();
+        let actions = &mut adapters(runtime, config, &overrides, store, bd, &programs);
         let runner = runner.with_inbox(inbox(runtime, bd.clone()).await);
         control(runtime, &runner, &caller, id, operator, command, actions).await
     }
@@ -646,7 +680,7 @@ pub(crate) async fn start_simulation(
 enum Start {
     Simulation,
     /// With the permission that the operator gave. `None`: it stays local.
-    Real(Option<Permission>),
+    Real(Option<Box<Permission>>),
 }
 
 /// Records the start and runs its detached driver.
@@ -663,7 +697,7 @@ async fn start_voyage(
         Start::Simulation => runner.begin(&caller, operator, start).await?,
         Start::Real(None) => runner.begin_real(&caller, operator, start).await?,
         Start::Real(Some(permission)) => {
-            let begun = runner.begin_permitted(&caller, operator, start, permission);
+            let begun = runner.begin_permitted(&caller, operator, start, *permission);
             begun.await?
         }
     };

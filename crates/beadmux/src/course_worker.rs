@@ -5,7 +5,9 @@
 use std::path::Path;
 
 use beadmux_beads::{BeadDetail, BeadId, BeadsClient};
+use beadmux_core::config::ConfigOverrides;
 use beadmux_core::course::catalog::Adapter;
+use beadmux_core::course::publish::{HostRules, Rules};
 use beadmux_core::course::worker::{Launch, Line, Machine, Placed};
 use beadmux_core::course::{Action, AgentChoice, CheckedStart, Navpoint};
 use beadmux_core::delegate::{
@@ -14,6 +16,7 @@ use beadmux_core::delegate::{
     read_git_facts,
 };
 use beadmux_core::runtime::{EarlierWork, Runtime, StartOptions};
+use beadmux_core::session::model::AgentStatus;
 use beadmux_core::slots::StartSlot;
 use beadmux_core::worktree::default_branch;
 use beadmux_core::{BeadBrief, Config, Paths, Worktree};
@@ -21,6 +24,7 @@ use beadmux_core::{BeadBrief, Config, Paths, Worktree};
 use crate::delegate::{
     Delegation, RuntimeHost, check_worker_actor, seen_sessions, worker_brief, worker_options,
 };
+use crate::promotion::read_for_session;
 
 /// The size of a pane that nobody shows yet.
 const SIZE: (u16, u16) = (120, 40);
@@ -29,6 +33,36 @@ pub struct VoyageHost<'a> {
     pub runtime: &'a Runtime,
     pub config: &'a Config,
     pub beads: &'a dyn BeadsClient,
+}
+
+/// The rules that can hold a publication. Each question reads the files and the
+/// sessions again.
+pub struct ProjectRules<'a> {
+    pub runtime: &'a Runtime,
+    pub overrides: ConfigOverrides,
+    pub beads: &'a dyn BeadsClient,
+}
+
+impl HostRules for ProjectRules<'_> {
+    async fn rules(&self, bead: &BeadId) -> Result<Rules, String> {
+        let root = &self.runtime.options().project_root;
+        let loaded = Config::load(self.runtime.paths(), Some(root), &self.overrides);
+        let (config, _) = loaded.map_err(|error| error.to_string())?;
+        let values = read_for_session(&config.promote, self.beads, bead).await?;
+        let refreshed = self.runtime.refresh().await;
+        refreshed.map_err(|error| format!("cannot read the agent sessions: {error}"))?;
+        let stopped = |status| matches!(status, AgentStatus::Idle | AgentStatus::Exited { .. });
+        let sessions = seen_sessions(self.runtime).await.into_iter();
+        let working = sessions
+            .filter(|seen| seen.bead == bead.as_str() && !seen.is_review && !stopped(seen.status))
+            .map(|seen| seen.identity.name)
+            .collect();
+        Ok(Rules {
+            promote: config.promote,
+            values,
+            working,
+        })
+    }
 }
 
 /// Why a worker cannot start with the settings of the operator. The sandbox

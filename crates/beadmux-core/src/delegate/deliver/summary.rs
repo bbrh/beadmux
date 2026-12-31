@@ -10,6 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use serde::{Deserialize, Serialize};
+
 use super::facts::ProposalFacts;
 use super::public::Cleaner;
 use super::record::{CheckResult, Finding, FindingState, ReviewState};
@@ -34,7 +36,8 @@ const BODY_LIMIT: usize = 60_000;
 const SHORT: usize = 12;
 
 /// The title and the text of the pull request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Summary {
     /// The title: one line of plain text.
     pub title: String,

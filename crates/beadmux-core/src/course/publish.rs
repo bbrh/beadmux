@@ -31,7 +31,7 @@ use crate::agent::sandbox::home_dir;
 use crate::agent::status::strip_ansi;
 use crate::decisions::{Backend, clean_block, scope_of};
 use crate::delegate::deliver::public::Cleaner;
-use crate::delegate::deliver::publish::{Found as Pulled, check_remote, host, select};
+use crate::delegate::deliver::publish::{check_remote, host};
 use crate::delegate::deliver::{PublishAuthority, PullRequestRef, Summary, authorize};
 use crate::delegate::run::{read_versioned, write_record};
 use crate::delegate::{DelegateError, GitQuery, TreeFact, read_git_facts};
@@ -86,6 +86,9 @@ pub struct Permission {
     pub draft: bool,
     /// A later commit can update the remote branch and its pull request.
     pub update: bool,
+    /// The commit whose whole history after the target the operator accepts.
+    /// `bdm` knows the origin of the commits only after its own worker.
+    pub accepted: Option<String>,
 }
 
 /// The choices of the operator for [`permit`].
@@ -98,6 +101,53 @@ pub struct Grant {
     pub any_path: bool,
     pub draft: bool,
     pub update: bool,
+    /// Accept each commit of the start commit that the target does not have.
+    pub accept_commits: bool,
+}
+
+/// The rules of the project that can hold a publication. They can change while
+/// a voyage runs.
+#[derive(Clone, Debug, Default)]
+pub struct Rules {
+    pub promote: PromoteConfig,
+    /// The settings of the bead now.
+    pub values: StartValues,
+    /// The agent sessions of the bead that work, or whose status is unknown.
+    pub working: Vec<String>,
+}
+
+/// Reads the [`Rules`]. The publisher asks immediately before each write to the
+/// remote. An error holds the action.
+pub trait HostRules: Send + Sync {
+    fn rules(
+        &self,
+        bead: &BeadId,
+    ) -> impl Future<Output = std::result::Result<Rules, String>> + Send;
+}
+
+/// Why the stages of the project or the promotion of the bead refuse `target`.
+fn target_problem(config: &PromoteConfig, values: &StartValues, target: &str) -> Option<String> {
+    if target.starts_with(BRANCH_PREFIX) {
+        return Some(format!("{target} is the branch of a bead, not a target"));
+    }
+    let promotion = values.promotion.as_ref();
+    let base = promotion.map(|p| p.base.as_str());
+    let stages = config.stages.iter().map(|stage| stage.branch.as_str());
+    let known: Vec<&str> = stages.chain(base).collect();
+    if !config.stages.is_empty() && !known.contains(&target) {
+        return Some(format!(
+            "the target branch {target} is not a branch of the stages. The choices are {}",
+            known.join(", ")
+        ));
+    }
+    let route = promotion.filter(|p| !p.is_none())?;
+    let is_permitted = base == Some(target) || route.route.iter().any(|s| s.branch == target);
+    (!is_permitted).then(|| {
+        format!(
+            "the bead has the stage {}, and its work does not go to {target}",
+            route.to
+        )
+    })
 }
 
 fn publishing(course: &Course) -> impl Iterator<Item = &'static Action> {
@@ -121,17 +171,14 @@ pub async fn permit<R: Runner>(
     let Some(target) = inputs.get(&Fact::Target) else {
         return refused("the course has no target branch".into());
     };
-    if target.starts_with(BRANCH_PREFIX) {
-        return refused(format!("{target} is the branch of a bead, not a target"));
+    if let Some(problem) = target_problem(config, values, target) {
+        return refused(problem);
     }
-    let base = values.promotion.as_ref().map(|p| p.base.as_str());
-    let stages = config.stages.iter().map(|stage| stage.branch.as_str());
-    let known: Vec<&str> = stages.chain(base).collect();
-    if !config.stages.is_empty() && !known.contains(&target.as_str()) {
-        return refused(format!(
-            "the target branch {target} is not a branch of the stages. The choices are {}",
-            known.join(", ")
-        ));
+    let commit = inputs
+        .get(&Fact::Commit)
+        .or(inputs.get(&Fact::PushedCommit));
+    if grant.accept_commits && commit.is_none() {
+        return refused("the start has no commit, so there are no commits to accept".into());
     }
     let files = if !grant.paths.is_empty() {
         expected::check_list(&grant.paths).map_err(CourseError::Permission)?;
@@ -154,6 +201,7 @@ pub async fn permit<R: Runner>(
         files,
         draft: grant.draft,
         update: grant.update,
+        accepted: commit.filter(|_| grant.accept_commits).cloned(),
     };
     permission.check(start.course(), inputs)?;
     Ok(permission)
@@ -194,6 +242,8 @@ pub struct Intent {
     pub action: String,
     pub commit: String,
     pub at: DateTime<Utc>,
+    /// The exact text that the step gives to the pull request.
+    pub text: Option<Summary>,
 }
 
 /// The result of an operation. The runner possibly did not record it.
@@ -212,10 +262,10 @@ pub struct Publication {
     pub intents: Vec<Intent>,
     /// The commit of the remote branch.
     pub pushed: Option<String>,
+    /// A random id of this voyage in the text of its pull request. `bdm` writes
+    /// it here before GitHub gets it.
+    pub key: Option<Uuid>,
     pub pull_request: Option<PullRequestRef>,
-    /// The commit that the text of the pull request is for. `None`: another
-    /// author has the text, and `bdm` does not change it.
-    pub described: Option<String>,
     pub last: Option<Done>,
 }
 
@@ -225,12 +275,26 @@ impl Publication {
         self.pushed.as_deref() == Some(commit) || self.intents.iter().any(is_push)
     }
 
-    /// The commit of a pull request that this voyage possibly opened.
-    fn opening(&self) -> Option<&str> {
+    /// The commit that the text of `pull` is for. `None`: this voyage did not
+    /// write exactly this text.
+    fn described(&self, pull: &host::Pull) -> Option<&str> {
+        let found = pull.text.as_ref()?;
         let mut intents = self.intents.iter().rev();
-        let found = intents.find(|intent| intent.action != "push-branch");
-        found.map(|intent| intent.commit.as_str())
+        let ours = |intent: &&Intent| intent.text.as_ref().is_some_and(|t| is_same(t, found));
+        intents.find(ours).map(|intent| intent.commit.as_str())
     }
+
+    fn has_key(&self, pull: &host::Pull) -> bool {
+        let body = pull.text.as_ref().map(|text| text.body.as_str());
+        let key = self.key.map(|key| key.to_string());
+        key.is_some_and(|key| body.is_some_and(|body| body.contains(&key)))
+    }
+}
+
+/// GitHub can change the line ends and the space at the end.
+fn is_same(one: &Summary, other: &Summary) -> bool {
+    let body = |text: &Summary| text.body.replace("\r\n", "\n").trim_end().to_owned();
+    one.title.trim() == other.title.trim() && body(one) == body(other)
 }
 
 impl CourseStore {
@@ -364,27 +428,39 @@ struct Ready {
     bead: Bead,
     branch: String,
     commit: String,
+    /// The head of the branch before the first worker of the voyage.
+    start: Option<String>,
     proofs: Vec<(Fact, String)>,
 }
 
+/// An open pull request that this voyage opened.
+#[derive(Debug, PartialEq, Eq)]
+struct Ours {
+    pull: host::Pull,
+    /// The commit that its text is for.
+    described: String,
+}
+
 /// The adapter of the actions that publish.
-pub struct Publisher<'a, R, B, E> {
+pub struct Publisher<'a, R, B, E, H> {
     store: CourseStore,
     /// The project root.
     root: PathBuf,
     runner: &'a R,
     beads: &'a B,
     evidence: E,
+    rules: H,
     wait: Duration,
 }
 
-impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
+impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E, H> {
     pub fn new(
         store: CourseStore,
         root: PathBuf,
         runner: &'a R,
         beads: &'a B,
         evidence: E,
+        rules: H,
     ) -> Self {
         Self {
             store,
@@ -392,6 +468,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
             runner,
             beads,
             evidence,
+            rules,
             wait: PULL_WAIT,
         }
     }
@@ -472,7 +549,9 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
         if !branch.starts_with(BRANCH_PREFIX)
             || !is_source(&permission.source)
             || !is_source(&progress.branch)
-            || !worker.is_none_or(|worker| is_source(&worker.branch))
+            || !worker
+                .as_ref()
+                .is_none_or(|worker| is_source(&worker.branch))
         {
             return hold(format!("the operator did not permit the branch {branch}"));
         }
@@ -484,6 +563,14 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
             [Some(commit), _] | [None, Some(commit)] => commit.clone(),
             [None, None] => return hold("the voyage has no commit"),
         };
+        self.check_rules(bead, target).await?;
+        let start = worker.and_then(|worker| worker.start_commit);
+        if start.is_none() && permission.accepted.as_ref() != Some(&commit) {
+            return hold(format!(
+                "no worker of this voyage made {commit}, so bdm does not know the beads of its \
+                 commits. Only a new start can accept them (--accept-commits)"
+            ));
+        }
         let head = self.local_head(&branch).await?;
         if head.as_ref() != Some(&commit) {
             return hold(format!(
@@ -529,8 +616,35 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
             bead: detail,
             branch,
             commit,
+            start,
             proofs,
         })
+    }
+
+    /// The holds of a promotion that come from the settings and the sessions of
+    /// this computer. They can only stop the action.
+    async fn check_rules(&self, bead: &str, target: &str) -> Step<()> {
+        let rules = self.rules.rules(&BeadId::new(bead)).await.map_err(|why| {
+            Stop::Hold(format!("bdm cannot read the rules of the promotion: {why}"))
+        })?;
+        if rules.promote.evaluator.enabled {
+            return hold(
+                "promote.evaluator is on, and a voyage cannot ask the evaluator. bdm publishes \
+                 nothing. Take the voyage over and use bdm promote, or turn the evaluator off and \
+                 retry",
+            );
+        }
+        if let Some(problem) = target_problem(&rules.promote, &rules.values, target) {
+            return hold(problem);
+        }
+        if !rules.working.is_empty() {
+            let working: Vec<&str> = rules.working.iter().map(String::as_str).collect();
+            return hold(format!(
+                "an agent of the bead did not stop, or its status is unknown: {}",
+                listed(&working)
+            ));
+        }
+        Ok(())
     }
 
     async fn check_tree(&self, branch: &str) -> Step<()> {
@@ -564,7 +678,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
 
     /// The commits that the target does not have, after the holds of a promotion
     /// that apply to them.
-    async fn content(&self, voyage: &Voyage, ready: &Ready) -> Step<Vec<String>> {
+    async fn content(&self, ready: &Ready) -> Step<Vec<String>> {
         let repo = self.repo();
         let (url, target) = (
             &ready.permission.authority.url,
@@ -581,14 +695,19 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
         if commits.is_empty() {
             return hold(format!("{target} has all commits of {branch} already"));
         }
-        let worker = self.load(voyage, |store, id| store.worker(id)).await?;
-        if let Some(start) = worker.and_then(|worker| worker.start_commit) {
-            let own: BTreeSet<String> = repo.range(&start, commit).await?.into_iter().collect();
+        if let Some(start) = &ready.start {
+            if !(repo.has_commit(start).await? && repo.is_ancestor(start, commit).await?) {
+                return hold(format!("{branch} does not have its start commit {start}"));
+            }
+            // A merge brings the work of others, so only the first parents count.
+            let own = repo.made(commit, &base, Some(start), true).await?;
+            let own: BTreeSet<String> = own.into_iter().collect();
             let foreign = commits.iter().filter(|commit| !own.contains(*commit));
             let foreign: Vec<&str> = foreign.map(String::as_str).collect();
             if !foreign.is_empty() {
                 return hold(format!(
-                    "{branch} has commits from before this voyage that {target} does not have: {}",
+                    "{branch} has commits that no worker of this voyage made for sure, and that {target} \
+                     does not have: {}",
                     listed(&foreign)
                 ));
             }
@@ -638,38 +757,70 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
         Ok(commits)
     }
 
-    /// The open pull request from the branch to the target. A pull request that
-    /// ended, or one to another branch, holds.
-    async fn pull(&self, ready: &Ready, record: &Publication) -> Step<Option<host::Pull>> {
+    /// The open pull request of this voyage. Each other pull request of the
+    /// branch holds: `bdm` neither uses it nor changes it.
+    async fn pull(&self, ready: &Ready, record: &Publication) -> Step<Option<Ours>> {
         let Ready {
             repository, branch, ..
         } = ready;
         let pulls = host::pulls(self.runner, &self.root, repository, branch).await?;
         let target = &ready.permission.authority.target;
-        let open = |pull: &&host::Pull| pull.state == host::PullState::Open;
-        if let Some(other) = pulls.iter().filter(open).find(|pull| pull.base != *target) {
+        let known = record.pull_request.as_ref();
+        if pulls.iter().filter(|pull| record.has_key(pull)).count() > 1 {
             return hold(format!(
-                "the open pull request {} of {branch} goes to {}, not to {target}",
-                other.pull.url, other.base
+                "more than one pull request of {branch} has the id of this voyage. bdm cannot \
+                 tell which one is its own"
             ));
         }
-        match select(&pulls, record.pull_request.as_ref(), target)? {
-            Pulled::None => Ok(None),
-            Pulled::Open(found) => Ok(pulls.iter().find(|pull| pull.pull == found).cloned()),
-            Pulled::Ended(ended) => hold(format!(
-                "somebody closed or merged the pull request {}. bdm opens no second one",
-                ended.pull.url
-            )),
+        let mut open = pulls.iter().filter(|p| p.state == host::PullState::Open);
+        let (first, second) = (open.next(), open.next());
+        let Some(pull) = first else {
+            return match (pulls.first(), known) {
+                (Some(ended), _) => hold(format!(
+                    "somebody closed or merged the pull request {}. bdm opens no second one",
+                    ended.pull.url
+                )),
+                (None, Some(known)) => hold(format!("GitHub does not have {}", known.url)),
+                (None, None) => Ok(None),
+            };
+        };
+        let url = &pull.pull.url;
+        if second.is_some() {
+            return hold(format!("{branch} has more than one open pull request"));
         }
+        if pull.base != *target {
+            return hold(format!(
+                "the open pull request {url} of {branch} goes to {}, not to {target}",
+                pull.base
+            ));
+        }
+        let is_other = known.is_some_and(|known| *known != pull.pull);
+        if is_other || !record.has_key(pull) {
+            return hold(format!(
+                "this voyage did not open the pull request {url} of {branch}, or somebody \
+                 replaced its text. bdm does not use or change it"
+            ));
+        }
+        let Some(described) = record.described(pull) else {
+            return hold(format!(
+                "somebody changed the title or the text of {url}. bdm does not replace it"
+            ));
+        };
+        Ok(Some(Ours {
+            pull: pull.clone(),
+            described: described.to_owned(),
+        }))
     }
 
-    /// Writes the intent, then checks the local facts one more time. After this,
-    /// only the write to the remote follows.
+    /// Writes the intent, then checks the local facts and the pull request `seen`
+    /// one more time. After this, only the write to the remote follows.
     async fn intend(
         &self,
         voyage: &Voyage,
         action: &Action,
         ready: &Ready,
+        seen: Option<&Ours>,
+        text: Option<&Summary>,
         record: &mut Publication,
     ) -> Step<()> {
         record.intents.push(Intent {
@@ -677,13 +828,23 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
             action: action.id.into(),
             commit: ready.commit.clone(),
             at: Utc::now(),
+            text: text.cloned(),
         });
         self.save(voyage, record).await?;
-        let checked = match self.ready(voyage, action).await {
-            Ok(fresh) if fresh.permission == ready.permission => return Ok(()),
-            Ok(_) => hold("the permission changed during the checks"),
-            Err(stop) => Err(stop),
+        let checked = async {
+            let fresh = self.ready(voyage, action).await?;
+            if fresh.permission != ready.permission || fresh.commit != ready.commit {
+                return hold("the permission or the commit changed during the checks");
+            }
+            if self.pull(ready, record).await?.as_ref() != seen {
+                return hold("the pull request changed during the checks");
+            }
+            Ok(())
         };
+        let checked = checked.await;
+        if checked.is_ok() {
+            return checked;
+        }
         // Nothing was written, so the intent does not count.
         record.intents.pop();
         self.save(voyage, record).await?;
@@ -699,8 +860,9 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
         let ready = self.ready(voyage, action).await?;
         let (branch, commit) = (&ready.branch, &ready.commit);
         let url = &ready.permission.authority.url;
-        self.content(voyage, &ready).await?;
-        self.pull(&ready, record).await?;
+        self.content(&ready).await?;
+        // A push also changes the open pull request of the branch.
+        let pull = self.pull(&ready, record).await?;
         let repo = self.repo();
         let remote = repo.remote_head(url, branch).await?;
         if remote.as_ref() != Some(commit) {
@@ -735,7 +897,9 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
                     ready.permission.authority.remote
                 ));
             }
-            self.intend(voyage, action, &ready, record).await?;
+            let seen = pull.as_ref();
+            self.intend(voyage, action, &ready, seen, None, record)
+                .await?;
             // The URL and not the name: a change of the remote has no effect now.
             repo.push(url, commit, branch).await?;
         }
@@ -754,7 +918,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
         let ready = self.ready(voyage, action).await?;
         let (branch, commit) = (&ready.branch, &ready.commit);
         let authority = &ready.permission.authority;
-        let commits = self.content(voyage, &ready).await?;
+        let commits = self.content(&ready).await?;
         let remote = self.repo().remote_head(&authority.url, branch).await?;
         if remote.as_ref() != Some(commit) {
             return hold(format!(
@@ -762,8 +926,10 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
                 remote.as_deref().unwrap_or("no commit")
             ));
         }
+        let key = *record.key.get_or_insert_with(Uuid::new_v4);
         let pull = match self.pull(&ready, record).await? {
-            Some(pull) => {
+            Some(ours) => {
+                let pull = &ours.pull;
                 let url = &pull.pull.url;
                 if pull.head.as_ref() != Some(commit) {
                     return Err(Stop::Wait(format!(
@@ -776,27 +942,25 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
                         false => format!("the pull request {url} is a draft"),
                     });
                 }
-                if record.pull_request.as_ref() != Some(&pull.pull) {
-                    // A stopped driver opened it, or another author.
-                    record.described = record.opening().map(str::to_owned);
-                    record.pull_request = Some(pull.pull.clone());
-                    self.save(voyage, record).await?;
-                }
-                if record.described.as_ref().is_some_and(|old| old != commit) {
+                if ours.described != *commit {
                     if !ready.permission.update {
                         return hold(format!("the operator did not permit an update of {url}"));
                     }
-                    let summary = self.describe(&ready, &commits).await?;
-                    self.intend(voyage, action, &ready, record).await?;
+                    let summary = self.describe(&ready, &commits, key).await?;
+                    let (seen, text) = (Some(&ours), Some(&summary));
+                    self.intend(voyage, action, &ready, seen, text, record)
+                        .await?;
                     let number = pull.pull.number;
                     let (runner, root) = (self.runner, &self.root);
                     host::edit(runner, root, &ready.repository, number, &summary).await?;
                 }
-                pull.pull
+                ours.pull.pull
             }
             None => {
-                let summary = self.describe(&ready, &commits).await?;
-                self.intend(voyage, action, &ready, record).await?;
+                let summary = self.describe(&ready, &commits, key).await?;
+                let text = Some(&summary);
+                self.intend(voyage, action, &ready, None, text, record)
+                    .await?;
                 host::open(
                     self.runner,
                     &self.root,
@@ -809,9 +973,6 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
                 .await?
             }
         };
-        if record.pull_request.is_none() || record.described.is_some() {
-            record.described = Some(commit.clone());
-        }
         record.pull_request = Some(pull.clone());
         self.save(voyage, record).await?;
         self.comment(&ready.bead.id, &pull.url).await;
@@ -820,7 +981,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
     }
 
     /// The text of the pull request. The bead and the commits are untrusted.
-    async fn describe(&self, ready: &Ready, commits: &[String]) -> Step<Summary> {
+    async fn describe(&self, ready: &Ready, commits: &[String], key: Uuid) -> Step<Summary> {
         let private = [self.root.clone()].into_iter().chain(home_dir());
         let cleaner = Cleaner::new(private.map(|path| path.to_string_lossy().into_owned()));
         let subjects = self.repo().subjects_of(commits).await?;
@@ -851,6 +1012,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence> Publisher<'a, R, B, E> {
         if ready.proofs.iter().all(|(fact, _)| *fact != Fact::Ci) {
             body.push_str("- CI: no result yet\n");
         }
+        body.push_str(&format!("\nbdm voyage id: `{key}`\n"));
         Ok(Summary { title, body })
     }
 
@@ -925,7 +1087,7 @@ fn report(outcome: Outcome) -> Report {
     }
 }
 
-impl<R: Runner, B: Backend, E: Evidence> Actions for Publisher<'_, R, B, E> {
+impl<R: Runner, B: Backend, E: Evidence, H: HostRules> Actions for Publisher<'_, R, B, E, H> {
     async fn launch(
         &mut self,
         voyage: &Voyage,

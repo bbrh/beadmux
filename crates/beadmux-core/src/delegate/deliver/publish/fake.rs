@@ -122,6 +122,7 @@ impl Fake {
                             "state": pull.state, "headRefName": pull.head,
                             "baseRefName": pull.base, "isCrossRepository": false,
                             "headRefOid": self.head(&pull.head), "isDraft": pull.draft,
+                            "title": pull.title, "body": pull.body,
                         })
                     })
                     .collect();
