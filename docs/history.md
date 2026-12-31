@@ -2,8 +2,8 @@
 
 `bdm` can show the past prompts and the visible replies of the agents in
 your project. Use it to find a request that you made before, to read the
-answer, and to see why the work changed. The conversations of Claude Code
-and Codex that are older than this feature show too.
+answer, and to see why the work changed. The conversations of Claude Code,
+Codex and OpenCode that are older than this feature show too.
 
 The conversation history is off by default. It is local, it reads only the
 conversations of the current project, and it keeps no index.
@@ -47,7 +47,7 @@ Project root: /home/u/myapp
 Providers:
   Claude Code  /home/u/.claude/projects  found
   Codex        /home/u/.codex/sessions  found
-  OpenCode     /home/u/.local/share/opencode  found, but bdm does not read this provider
+  OpenCode     /home/u/.local/share/opencode  found
 
 Storage: bdm keeps no index and no copy of a conversation. Each command reads the files of the providers again, and writes nothing.
 ```
@@ -72,7 +72,8 @@ reads them:
 - the reasoning of the agent
 - the tool calls and the tool results
 - the system prompt, the developer instructions and the configuration
-- the conversations of subagents (Claude Code sidechains)
+- the conversations of subagents (Claude Code sidechains, and OpenCode
+  sessions with a parent session)
 
 ### Prompts that `bdm` cannot verify
 
@@ -128,7 +129,10 @@ session record.
 the text. For Claude Code, `bdm` opens only the directories of
 `~/.claude/projects` whose name starts with the name of one of these
 directories. For Codex, all projects share one directory, so `bdm` reads
-the first records of each rollout file to find its working directory.
+the first records of each rollout file to find its working directory. For
+OpenCode, all projects share one database or one directory, so `bdm` reads
+the session records of all projects: the id, the directory, the parent and
+the times. It reads the messages of the sessions of this project only.
 
 A conversation of another project never shows, and the search never reads
 its text.
@@ -178,7 +182,8 @@ CHANGED           PROVIDER  CONVERSATION     BEAD  SESSION   FIRST PROMPT
 ```
 
 The column `CONVERSATION` is the key of a conversation: the provider and
-the first 8 characters of the session id. Each command accepts the key,
+the first characters of the session id: 16 for OpenCode, 8 for the other
+providers. Each command accepts the key,
 the full session id, or a start of them. When two conversations match, the
 command fails and names them.
 
@@ -222,7 +227,7 @@ In the list:
 | `j` `k` or `↓` `↑`, `g` `G` or `Home` `End`, `PgUp` `PgDn` | Move the selection |
 | `Enter` | Open the conversation. A row of a search opens on the exchange of the match |
 | `/` | Type the words of a search, then `Enter`. An empty search shows the list of the conversations again. `Esc` ends the input |
-| `p` | Select the provider: all, Claude Code, Codex |
+| `p` | Select the provider: all, Claude Code, Codex, OpenCode |
 | `b` | Show only the conversations of the bead that was selected in the tree when you opened the browser. Press again to show all |
 | `d` | Select the period: all, 1 day, 7 days, 30 days |
 | `r` | Read the list again |
@@ -341,7 +346,7 @@ The rules of a share:
 | --- | --- | --- |
 | Claude Code | `<claude dir>/projects/<directory name>/<session id>.jsonl`. `<claude dir>` is `CLAUDE_CONFIG_DIR`, else `~/.claude`. | Read. |
 | Codex | `<codex dir>/sessions/<year>/<month>/<day>/rollout-<time>-<session id>.jsonl` and `<codex dir>/archived_sessions/`. `<codex dir>` is `CODEX_HOME`, else `~/.codex`. | Read. |
-| OpenCode | `<data dir>/opencode`. `<data dir>` is `XDG_DATA_HOME`, else `~/.local/share`. | Not read. `bdm history status` shows only if the directory exists. |
+| OpenCode | `<data dir>/opencode`. `<data dir>` is `XDG_DATA_HOME`, else `~/.local/share`. | Read: the SQLite database `opencode.db` (also `opencode-<channel>.db`) and the JSON files in `storage/`. |
 
 Claude Code:
 
@@ -366,8 +371,30 @@ Codex:
 
 OpenCode:
 
-- `bdm` does not read OpenCode conversations in this version (bead
-  `bdd-jsl.3`).
+- `bdm` reads the two storage formats: the SQLite database of the current
+  versions, and the JSON files (`storage/session`, `storage/message` and
+  `storage/part`) of older versions. A new version of OpenCode copies the
+  JSON files into the database and keeps them. For a session in the two
+  formats, `bdm` shows only the session of the database.
+- When you delete a session in OpenCode, its old JSON files can stay. Then
+  `bdm` shows the old copy. To remove it, delete
+  `storage/session/<project>/<session id>.json`.
+- `bdm` reads the database itself, and does not start `opencode`. It opens
+  the database read-only and makes no file next to it. While OpenCode
+  runs, `bdm` also reads its write-ahead log.
+- `bdm history status` reports a storage format that `bdm` cannot read, with
+  the reason: a file that is not a database, a database without a table
+  that `bdm` needs, a database with sessions that have their messages only
+  in the newer table `session_message`, and the first storage format in
+  `project/`. `list` and `search` show a note for a database that they
+  cannot read. The other sessions still show.
+- `bdm` looks only in the data directory. It does not use the variable
+  `OPENCODE_DB`.
+- The time of the last change comes from the session record. The records
+  have no git branch.
+- The text of a file that you attached to a prompt never shows. The text of
+  a custom command shows as `operator`, because OpenCode does not mark it.
+- In the number of skipped lines, one line is one message or one part.
 
 All providers:
 

@@ -316,6 +316,7 @@ input and the output of `vercel list --json` and of
 | `uuid` | The session id that `bdm` gives to Claude Code. |
 | `directories` | Platform paths. |
 | `fd-lock` | File lock for the session store. |
+| `rusqlite` (`bundled`) | Reads the database of OpenCode for the conversation history. The feature compiles SQLite, so a build needs a C compiler. |
 | `rustix` (`fs`) | `bdm result` opens the result file with `openat` and `O_NOFOLLOW` (8.20). `crossterm` uses the same crate. |
 | `rustix` (`fs`, `process`) | The lock of the slot for heavy commands, its inheritance, and the process group of a heavy command (8.31). The size of a file system (8.32). |
 | `rustix` (`process`, `termios`) | `bdm-bridge`: the process group of a check and the mode of the terminal (18). |
@@ -6221,7 +6222,8 @@ dependency:
 | `settings.rs` | `HistoryConfig`: the section `[history]`. |
 | `sources.rs` | `Sources`: the directory of each provider, from the environment. `inventory` gives the state of each directory for `bdm history status`. |
 | `scope.rs` | `ProjectScope`: the directories of the project, and `place_of(cwd)`. |
-| `claude.rs`, `codex.rs` | The readers of the two providers: `files`, `head` and `entries`. |
+| `claude.rs`, `codex.rs` | The readers of Claude Code and Codex: `files`, `head` and `entries`. |
+| `opencode.rs`, `opencode_db.rs` | The reader of OpenCode: `sessions`, `head`, `entries` and `unsupported`. `opencode_db.rs` has the SQLite access. |
 | `json.rs`, `text.rs` | The line reader with a size limit, the lenient JSON fields, and `safe_text`. |
 | `model.rs` | `Conversation`, `Entry`, `Author`, `Link`, `Certainty`, `Problem`, and the exchanges. |
 | `catalog.rs` | `Reader`: `scan`, `list`, `find` and `load`, and the link of a conversation to a session and a bead. |
@@ -6242,13 +6244,51 @@ of the tests from `beadmux-testutil/fixtures/history/`.
 | --- | --- | --- | --- |
 | Claude Code | `~/.claude/projects/<directory name>/<session id>.jsonl` | `CLAUDE_CONFIG_DIR` | Read. |
 | Codex | `~/.codex/sessions/<year>/<month>/<day>/rollout-*.jsonl` and `~/.codex/archived_sessions/` | `CODEX_HOME` | Read. |
-| OpenCode | `~/.local/share/opencode/` | `XDG_DATA_HOME` | Not read: `inventory` only checks that the directory exists (bead `bdd-jsl.3`). |
+| OpenCode | `~/.local/share/opencode/` | `XDG_DATA_HOME` | Read: the databases `opencode.db` and `opencode-<channel>.db`, and the JSON files in `storage/`. `inventory` also checks the storage formats. |
 
 The setting `history.providers` removes a provider from `Sources`
 (`Sources::only`). The formats are not a public interface of the agent
 CLIs, so each reader takes only the fields that it needs, with lenient
 types: a field of another type is an empty field, and a record of an
 unknown type is no entry.
+
+**The OpenCode storage.** OpenCode 1.2 and later keep the sessions in a
+SQLite database. The older versions keep JSON files. `bdm` reads the
+database with the crate `rusqlite` and its feature `bundled`, which
+compiles SQLite. Thus a build of `bdm` needs a C compiler, and `bdm` needs
+no SQLite library on the computer. The command `opencode export` was the
+other choice. `bdm` does not use it:
+
+- It starts the full CLI one time for each session. A search reads all
+  sessions.
+- A start of OpenCode opens the database for a write and applies
+  migrations. The history must not change a file of a provider.
+- It needs an installed OpenCode, and a test needs a fake one.
+
+The reader makes no file in the directory of OpenCode. SQLite makes the
+files `-wal` and `-shm` when it opens a database in the WAL mode, also
+read-only. Thus the reader first looks for a write-ahead log or a rollback
+journal with data:
+
+- No log: the reader opens the database with `immutable=1`, so SQLite takes
+  no lock and makes no file. The reader compares the size and the change
+  time of the file before and after the read. After a change, it reads
+  again, at most 3 times.
+- A log: the reader opens the database with `mode=ro&readonly_shm=1`.
+  SQLite then reads the log, and does not write the `-shm` file.
+
+One read is one transaction. The reader prepares its statements first, so a
+database without a necessary table or column is an error with the message
+of SQLite. `Sources::inventory` gives this message as
+`SourceState::NotSupported`. The reader uses the tables `session`, `message`
+and `part`. OpenCode 1.18 also has the table `session_message` for its next
+message format. `bdm` does not read this table. It reports the sessions
+that have messages only there.
+
+The JSON files stay after OpenCode copies them into the database. Thus the
+reader ignores a session file when a database has the session id. A session
+id must start with `ses` and have only letters, digits, `_` and `-`,
+because it is a part of a path.
 
 **Project scope.** `ProjectScope` has the canonical project root, the
 worktrees that git lists (not the one that contains the project root), the
@@ -6268,6 +6308,11 @@ the project when it is one of these directories or below one of them.
   reads at most 60 lines of each rollout file: the `cwd` of the
   `session_meta` record, or, in the old form, the `<cwd>` of the
   environment context.
+- OpenCode keeps the sessions of all projects in one database or one
+  directory. `sessions` reads only the session records, and `place_of`
+  checks the `directory` of each one. `head` and `entries` read the messages
+  only after this check. `sessions` ignores a session with a parent: it is
+  the conversation of a subagent.
 
 `head` returns `OtherProject` before it parses the text of a record. A file
 without a working directory is not in a project: the scan counts these
@@ -6280,6 +6325,7 @@ and text. The readers make an entry only from visible text:
 | --- | --- | --- |
 | Claude Code | A `user` record with text blocks, and the `text` blocks of an `assistant` record. | `thinking` and `tool_use` blocks, a `user` record with only `tool_result` blocks, a record with `isSidechain`, and the types `system`, `summary`, `attachment` and all others. |
 | Codex | A `response_item` message of the role `user` or `assistant`, and, in the old form, a message item. | `instructions`, a message of the role `developer` or `system`, `reasoning`, `function_call`, `function_call_output` and all others. |
+| OpenCode | The `text` parts of a message of the role `user` or `assistant`. | The parts `reasoning`, `tool`, `file`, `subtask` and all others, the `synthetic` text of an attached file, and the title of the session. |
 
 The authors:
 
@@ -6287,8 +6333,9 @@ The authors:
   `isMeta` or `isCompactSummary`, or text that starts with one of the fixed
   starts (`GENERATED_STARTS`, for example `<system-reminder>`). For Codex:
   text that starts with one of its fixed starts (for example
-  `<environment_context>`). A generated block next to a typed block in one
-  record is not a part of the prompt.
+  `<environment_context>`). For OpenCode: a message with only `synthetic`
+  or `ignored` text parts, and the summary of a compaction. A generated
+  block next to a typed block in one record is not a part of the prompt.
 - `Operator`: other user text.
 - `Unverified`: `Reader::load` changes `Operator` to `Unverified` for the
   first prompt of a conversation with a session that is not a project

@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+rusqlite = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]

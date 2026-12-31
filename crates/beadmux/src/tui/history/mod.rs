@@ -500,7 +500,8 @@ impl Browser {
                 list.provider = match list.provider {
                     None => Some(Provider::Claude),
                     Some(Provider::Claude) => Some(Provider::Codex),
-                    Some(Provider::Codex | Provider::Opencode) => None,
+                    Some(Provider::Codex) => Some(Provider::Opencode),
+                    Some(Provider::Opencode) => None,
                 };
                 self.reload(ctx.now, outcome);
             }

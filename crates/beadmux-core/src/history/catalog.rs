@@ -16,7 +16,7 @@ use super::provider::{Head, HeadOutcome, RawEntry, problem};
 use super::scope::{ProjectScope, canonical_path};
 use super::sources::Sources;
 use super::text::{limit, safe_label};
-use super::{claude, codex};
+use super::{claude, codex, opencode};
 use crate::session::model::AgentSession;
 use crate::worktree::BRANCH_PREFIX;
 
@@ -97,11 +97,14 @@ pub enum HistoryError {
     },
 }
 
-/// A file that can hold a conversation of the project.
+/// A file that can hold a conversation of the project, or one session of
+/// OpenCode.
 struct Candidate {
     provider: Provider,
     file: PathBuf,
     modified: Option<DateTime<Utc>>,
+    /// The session record of OpenCode, already checked against the scope.
+    session: Option<opencode::Session>,
 }
 
 /// Reads the conversations of one project.
@@ -158,11 +161,13 @@ impl Reader {
                 provider,
                 file,
                 modified,
+                session,
             } = candidate;
-            let outcome = match provider {
-                Provider::Claude => claude::head(&file, &self.scope),
-                Provider::Codex => codex::head(&file, &self.scope),
-                Provider::Opencode => continue,
+            let outcome = match (provider, session) {
+                (Provider::Claude, _) => claude::head(&file, &self.scope),
+                (Provider::Codex, _) => codex::head(&file, &self.scope),
+                (Provider::Opencode, Some(session)) => opencode::head(session),
+                (Provider::Opencode, None) => continue,
             };
             let head = match outcome {
                 Ok(HeadOutcome::Conversation(head)) => head,
@@ -249,7 +254,7 @@ impl Reader {
         let result = match conversation.provider {
             Provider::Claude => claude::entries(file),
             Provider::Codex => codex::entries(file),
-            Provider::Opencode => Ok(Default::default()),
+            Provider::Opencode => opencode::entries(file, &conversation.id),
         };
         let (raw, skipped) = result.map_err(|source| HistoryError::Io {
             path: file.clone(),
@@ -306,7 +311,9 @@ impl Reader {
     }
 
     /// The files that can hold a conversation of the project, the newest
-    /// first. The function reads directory names and file times only.
+    /// first. For Claude Code and Codex, the function reads directory names
+    /// and file times only. For OpenCode, it reads the session records,
+    /// because one database holds the sessions of all projects.
     fn candidates(&self, filter: &Filter, problems: &mut Vec<Problem>) -> Vec<Candidate> {
         let wanted = |provider: Provider| filter.provider.is_none_or(|only| only == provider);
         let mut found: Vec<(Provider, PathBuf)> = Vec::new();
@@ -322,6 +329,14 @@ impl Reader {
             found.extend(files.into_iter().map(|file| (Provider::Codex, file)));
             problems.append(&mut more);
         }
+        let mut sessions = Vec::new();
+        if wanted(Provider::Opencode)
+            && let Some(dir) = self.sources.dir(Provider::Opencode)
+        {
+            let (more_sessions, mut more) = opencode::sessions(dir, &self.scope);
+            sessions = more_sessions;
+            problems.append(&mut more);
+        }
         let mut candidates: Vec<Candidate> = found
             .into_iter()
             .filter_map(|(provider, file)| match std::fs::metadata(&file) {
@@ -329,12 +344,19 @@ impl Reader {
                     provider,
                     modified: meta.modified().ok().map(time_of),
                     file,
+                    session: None,
                 }),
                 Err(err) => {
                     problems.push(problem(provider, &file, err));
                     None
                 }
             })
+            .chain(sessions.into_iter().map(|session| Candidate {
+                provider: Provider::Opencode,
+                file: session.file.clone(),
+                modified: session.updated_at,
+                session: Some(session),
+            }))
             // A file without a change since the start of the period has no
             // entry in the period.
             .filter(|candidate| {

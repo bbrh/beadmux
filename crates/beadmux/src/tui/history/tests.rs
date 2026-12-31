@@ -353,6 +353,8 @@ fn the_search_and_the_filters_ask_for_a_new_list() {
     assert_eq!(provider(&mut app), Some(Provider::Claude));
     assert!(draw(&app).contains("provider: Claude Code"));
     assert_eq!(provider(&mut app), Some(Provider::Codex));
+    assert_eq!(provider(&mut app), Some(Provider::Opencode));
+    assert!(draw(&app).contains("provider: OpenCode"));
     assert_eq!(provider(&mut app), None);
 
     // The bead filter uses the bead of the selected row.

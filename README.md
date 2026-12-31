@@ -68,7 +68,8 @@ You need:
   `opencode`.
 - On Linux, [`bwrap`](https://github.com/containers/bubblewrap) and
   [`socat`](http://www.dest-unreach.org/socat/) for the sandbox.
-- Rust 1.90 or later, to build `bdm`.
+- Rust 1.90 or later and a C compiler, to build `bdm`. The build compiles
+  SQLite.
 - Optional: the [GitHub CLI](https://github.com/cli/cli) `gh`, for pull
   requests.
 
