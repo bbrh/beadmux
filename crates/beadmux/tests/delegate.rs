@@ -1222,6 +1222,96 @@ fn a_manual_blocker_holds_its_dependent_until_the_operator_releases_its_branch()
 }
 
 #[test]
+fn a_merged_blocker_holds_the_dependent_bead_until_the_operator_acts() {
+    let fx = Fixture::without_server();
+    beadmux_testutil::write_executable(fx.base.join("bin/tmux"), NO_TMUX);
+    beadmux_testutil::write_executable(fx.base.join("bin/gh"), "#!/bin/sh\necho '[]'\n");
+    let id = run_record(&fx, RunMode::Implement);
+    let mut dependent = bead("t-e.3", "task", Some("t-e"), None);
+    dependent["dependencies"] = json!([
+        {"issue_id": "t-e.3", "depends_on_id": "t-e.1", "type": "blocks"},
+        {"issue_id": "t-e.3", "depends_on_id": "t-e.2", "type": "blocks"},
+    ]);
+    let ready = json!([dependent]).to_string();
+    std::fs::write(fx.base.join("ready.json"), ready).expect("ready file");
+    let mut beads = vec![dependent];
+    let mut commits = Vec::new();
+    for blocker in ["t-e.1", "t-e.2"] {
+        let mut closed = bead(blocker, "task", Some("t-e"), None);
+        closed["status"] = json!("closed");
+        beads.push(closed);
+        let branch = format!("bead/{blocker}");
+        git(&fx.project, &["checkout", "-q", "-b", &branch, "main"]);
+        git(
+            &fx.project,
+            &["commit", "-q", "--allow-empty", "-m", blocker],
+        );
+        let commit = git(&fx.project, &["rev-parse", "HEAD"]);
+        commits.push(commit.trim().to_owned());
+    }
+    for bead in beads {
+        let id = bead["id"].as_str().expect("id");
+        let file = fx.base.join(format!("bead-{id}.json"));
+        std::fs::write(file, bead.to_string()).expect("bead file");
+    }
+    git(&fx.project, &["checkout", "-q", "main"]);
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let store = RunStore::for_workspace(&paths, &fx.project.join(".beads"));
+    let verified = commits.clone();
+    store
+        .update(&id, Utc::now(), |record| {
+            for (blocker, commit) in ["t-e.1", "t-e.2"].into_iter().zip(verified) {
+                let mut entry = BeadEntry::new(BeadState::Verified, Utc::now());
+                entry.commit = Some(commit);
+                record.beads.insert(blocker.to_owned(), entry);
+            }
+            Ok(())
+        })
+        .expect("verified beads");
+
+    let text_of = || {
+        let status = fx.json(&["delegate", "status", "--json"]);
+        let held = held(&status, "t-e.3");
+        assert_eq!(held["reason"], "separate_blockers");
+        assert_eq!(held["needs_operator"], true);
+        held["text"].as_str().expect("text").to_owned()
+    };
+    let text = text_of();
+    assert!(
+        text.starts_with("the blockers t-e.1, t-e.2 are on separate branches."),
+        "{text}"
+    );
+    git(
+        &fx.project,
+        &["merge", "-q", "--no-ff", "-m", "m", "bead/t-e.1"],
+    );
+    let text = text_of();
+    let way_out = format!(
+        "merges the branch bead/t-e.2 (commit {})",
+        &commits[1][..12]
+    );
+    assert!(text.contains(&way_out), "{text}");
+    assert!(
+        text.ends_with("without the work of t-e.1 with `bdm delegate release t-e.1`"),
+        "{text}"
+    );
+    let report = fx.bdm_ok(&["delegate", "status"]);
+    assert!(report.contains(&format!("  t-e.3: {text}\n")), "{report}");
+
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "release", "t-e.1"]);
+    assert_refused(&output, "only the operator can release a branch");
+    let released = fx.bdm_ok(&["delegate", "release", "t-e.1"]);
+    let expected = format!(
+        "The branch of the bead t-e.1 is released at the commit {}.",
+        commits[0]
+    );
+    assert!(released.starts_with(&expected), "{released}");
+    let status = fx.json(&["delegate", "status", "--json"]);
+    assert_eq!(status["can_start"][0]["bead"], "t-e.3");
+    assert!(fx.writes().is_empty());
+}
+
+#[test]
 fn the_operator_takes_a_bead_over_and_ends_an_implement_run() {
     let fx = Fixture::without_server();
     let id = run_record(&fx, RunMode::Implement);

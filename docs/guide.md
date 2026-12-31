@@ -1535,7 +1535,7 @@ bdm delegate proposal           # Plan run: show the proposal and what an accept
 bdm delegate apply              # Plan run: accept the proposal, write its beads and dependencies
 bdm delegate pause              # Pause the run (bdm delegate resume continues it)
 bdm delegate takeover <bead-id> # Take a bead of the run over
-bdm delegate release <bead-id>  # Do not hold other beads for the branch of this manual bead
+bdm delegate release <bead-id>  # Do not hold other beads for the work of this manual or verified bead
 bdm delegate summary            # Deliver run: write and print the summary of the proposal
 bdm delegate reject             # Deliver run: refuse the proposal and end the run
 bdm delegate recover            # Show what is left of the run after a crash or a reboot, and what you can do (--json)

@@ -23,7 +23,7 @@ use crate::delegate::run::{
     BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunRecord, RunScope, RunStore,
     SessionIdentity,
 };
-use crate::delegate::select::{ManualBlockers, Prerequisite, UnmergedBranch};
+use crate::delegate::select::{BlockerCheck, DependentBead, Prerequisite};
 use crate::delegate::start_point::{StartPoint, StartPointError};
 use crate::routing::Task;
 use crate::session::model::AgentStatus;
@@ -120,7 +120,7 @@ impl WorkerHost for FakeHost {
         panic!("a deliver run starts no worker");
     }
 
-    async fn unmerged(&self, _: &ManualBlockers) -> Vec<UnmergedBranch> {
+    async fn check_blockers(&self, _: &DependentBead) -> BlockerCheck {
         panic!("a deliver run starts no worker");
     }
 

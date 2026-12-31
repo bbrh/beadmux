@@ -19,6 +19,7 @@
 //! There is no daemon. Each step reads the run record, `bd`, tmux and git,
 //! does its work and ends.
 
+mod blockers;
 pub mod caller;
 pub mod deliver;
 pub mod dispatch;
@@ -84,14 +85,15 @@ pub use run::{
     RunStore, SessionIdentity, StepLock, is_valid_run_id,
 };
 
+pub use blockers::{check_blockers, unknown_blockers};
 pub use select::{
-    AREA_PREFIX, Held, HoldReason, HostMerge, ManualBlocker, ManualBlockers, Prerequisite,
-    SelectInput, Selection, Start, UnmergedBranch, UnmergedWork, manual_blockers, scope_beads,
-    select,
+    AREA_PREFIX, BlockerCheck, DependentBead, Held, HoldReason, HostMerge, ManualBlocker,
+    ManualBlockers, OpenBlocker, Prerequisite, SelectInput, Selection, SeparateWork, Start,
+    UnmergedBranch, UnmergedWork, VerifiedBlocker, dependent_beads, scope_beads, select,
 };
 pub use start_point::{
-    HostMerges, StartPoint, StartPointError, all_unknown, check_adopted_start, check_worker_start,
-    prepare_start_point, unmerged_branches,
+    HostMerges, StartPoint, StartPointError, check_adopted_start, check_worker_start,
+    prepare_start_point,
 };
 pub use text::{counted, limits_text};
 

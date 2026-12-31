@@ -62,8 +62,10 @@ Limits: 2 workers at the same time, 3 attempts for each bead.
 
 - A bead that depends on another bead of the run starts after you verified its blocker.
   Its worktree starts at the verified commit of the blocker.
-- When two blockers of a bead are on separate branches, bdm holds the bead.
-  The operator must integrate the branches first.
+- When no start commit has the work of all blockers of a bead, the bead has the hold reason
+  `separate_blockers`. Tell the operator the text of the hold: it names the branches that the
+  operator must merge. Do not merge them yourself. The next dispatch after the merge starts the bead.
+- When a dispatch shows a warning for a worker, tell the operator.
 - When the operator took a blocker over, its dependent bead has the hold reason `unmerged` until
   the base branch has the commits of the blocker or the operator releases its branch.
   Tell the operator. You cannot run `bdm delegate release`.

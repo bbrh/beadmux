@@ -446,6 +446,7 @@ their id.
 | `blocked` | A blocker is not closed |
 | `unverified` | The run worked on a blocker and did not verify it |
 | `unmerged` | You took a blocker over, and its branch has commits that are not in the base branch. See [The hold of a dependent bead](#the-hold-of-a-dependent-bead) |
+| `separate_blockers` | No start commit has the work of all blockers. See [Two blockers of one bead](#two-blockers-of-one-bead) |
 | `not_ready` | `bd ready` does not list the bead |
 | `attempts_spent` | The bead had all attempts of the run |
 | `plan_mode`, `deliver_mode`, `run_paused`, `run_ended` | The run starts no worker now |
@@ -492,14 +493,64 @@ Such a bead keeps the state `running`, and it is not a success. See
 - `bdm` examines the worktree again after the start. When the worktree has
   commits that the run does not know, `bdm` stops the worker. This counts
   one attempt.
-- When two blockers of a bead are on separate branches, `bdm` holds the
-  bead. An implement run does not merge. Integrate the branches first, or
-  take the bead over.
+- When no start commit has the work of all blockers of a bead, `bdm` holds the
+  bead. An implement run does not merge. See
+  [Two blockers of one bead](#two-blockers-of-one-bead).
 - Beads with the same label `area:<name>` do not run at the same time.
   Give the same area to beads that change the same files.
 - The number of beads in the state `running` is never more than
   `max_workers`. A bead keeps the state `running` until its verify, also
   when its worker is idle.
+
+#### Two blockers of one bead
+
+A bead can depend on two beads of the run. When the verified commit of a blocker is
+not in the base branch of the bead, the worker starts at this commit, and not at the
+base branch. Then it can miss the work of the other blocker. Thus `bdm` compares the
+blockers before the claim. The bead has the hold reason `separate_blockers` in these
+cases:
+
+| The blockers `app-31` and `app-32` | The way out |
+| --- | --- |
+| The base branch has the work of `app-31`. The verified commit of `app-32` is not in the base branch and does not have the work of `app-31` | Merge the branch of `app-32` into the base branch |
+| Both are verified and on separate branches, and the base branch has none of them | Merge both branches into the base branch |
+
+`app-31` can be a verified bead, or a bead that you took over and merged. The text of
+the hold names the blockers, the branches to merge and their commits. After the merge,
+the next dispatch starts the bead at the base branch, in the same run.
+
+The hold comes before the claim, and in a run with `--route-workers` also before the
+selection of a profile. The bead stays free, uses no attempt and does not become
+`escalated`. The other beads of the run continue.
+
+- **The start without the work of a blocker.** Release the blocker:
+
+  ```sh
+  bdm delegate release app-31
+  ```
+
+  Only you can run this command. The run record keeps the verified commit, and the
+  blocker stays `verified`. The release is for all beads that depend on this blocker.
+  The text of the hold gives the command. When you release `app-32` and the base
+  branch has the work of `app-31`, the worker starts at the base branch.
+- **A squash merge or a rebase merge.** `bdm` asks `gh` for a merged pull request
+  whose head is exactly the verified commit. It asks only when git alone gives a hold.
+  The local base branch must have the merge: update it, for example with `git pull`.
+- **A squash merge without a pull request**, or without an answer of `gh`. `bdm` does
+  not see it, and the hold stays. Release the blocker with the squash merge. When all
+  other blockers are in the base branch, the worker starts at the base branch and has
+  the work.
+- **A base branch that only got other commits** holds nothing. The worker starts at the
+  verified commit, without these commits.
+- **When `bdm` cannot know.** For example, you removed the branch of a bead that you
+  took over. Then `bdm` has no proof that work is missing, and the bead starts at the
+  verified commit of the other blocker. `bdm delegate dispatch` shows a warning (the
+  field `warning` in the JSON), and the entry of the bead in the run has it as its note.
+  The note of a failed check, of a retry or of a restart replaces it.
+- **An error.** When git cannot read the base branch, the bead holds and the text gives
+  the reason.
+- **What `bdm` does not compare.** A blocker that the run did not work on and that you
+  did not take over. `bdm` does not know its branch.
 
 ### The checks before a bead is verified
 
@@ -1474,8 +1525,9 @@ its branch, the number of commits and what you can do.
 - **An error.** When `bdm` cannot read the base branch, the hold stays and shows the
   reason.
 - **Two blockers.** When the bead also has a verified blocker whose commit is not in
-  the base branch, its worktree starts at that commit. It then does not have the
-  commits that came into the base branch later.
+  the base branch, its worktree starts at that commit. After the merge of your branch,
+  the bead can thus have the hold `separate_blockers`. See
+  [Two blockers of one bead](#two-blockers-of-one-bead).
 
 To start the bead without the commits, release the branch:
 

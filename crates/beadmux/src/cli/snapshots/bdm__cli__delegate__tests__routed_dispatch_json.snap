@@ -112,6 +112,7 @@ expression: json
         }
       },
       "session": "bdm-x_1",
+      "warning": "bdm cannot know\nthe work",
       "worktree": null
     }
   ],

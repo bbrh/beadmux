@@ -19,6 +19,7 @@ use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
 use tokio::sync::Notify;
 
 use super::Result;
+use super::blockers::check_blockers;
 use super::caller::StepCaller;
 use super::dispatch::{
     AdoptRequest, Launched, RestartError, RestartRequest, Started, Steps, WorkerHost, WorkerRequest,
@@ -32,10 +33,10 @@ use super::run::{
     Attempt, AttemptKind, AttemptPhase, BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunMode,
     RunRecord, RunScope, RunStore, SessionIdentity,
 };
-use super::select::{ManualBlockers, Prerequisite, UnmergedBranch};
+use super::select::{BlockerCheck, DependentBead, Prerequisite};
 use super::start_point::{
     HostMerges, StartPoint, StartPointError, check_adopted_start, check_worker_start,
-    prepare_start_point, unmerged_branches,
+    prepare_start_point,
 };
 use crate::capacity::Report;
 use crate::routing::{Profile, ProfileCheck, Task, Unsupported};
@@ -525,8 +526,8 @@ impl WorkerHost for Host {
         prepare_start_point(&self.repo, bead, after, None).await
     }
 
-    async fn unmerged(&self, manual: &ManualBlockers) -> Vec<UnmergedBranch> {
-        unmerged_branches(&self.repo, manual, None, self).await
+    async fn check_blockers(&self, bead: &DependentBead) -> BlockerCheck {
+        check_blockers(&self.repo, bead, None, self).await
     }
 
     async fn launch(&self, request: WorkerRequest<'_>) -> HostResult<Launched> {

@@ -4972,6 +4972,7 @@ the description for the operator.
 | `run.rs` | `RunRecord`, `RunMode`, `RunState`, `BeadState`, `BeadEntry`, `Attempt`, `AttemptPhase`, `SessionIdentity`, `DecisionRef` and `RunStore` (`create`, `update`, `open_run`, `resolve`, `lock_steps`, `record_visit`, `refer_decision`). |
 | `select.rs` | The dispatch selection: `select`, `scope_beads`, `Selection`, `HoldReason`. No I/O. |
 | `outcome.rs` | The outcome of a worker from facts: `classify`, `WorkerFacts`, `WorkerOutcome`. No I/O. |
+| `blockers.rs` | The check of the blockers before the claim: `check_blockers`, `unknown_blockers`. |
 | `start_point.rs` | The start commit of a worker: `prepare_start_point`, `check_worker_start`, `check_adopted_start`, `StartPoint`. |
 | `git_facts.rs` | The git facts of the reconcile step: `read_git_facts`, `GitQuery`, `GitFacts`. |
 | `reconcile.rs` | The comparison of the record with the machine: `Steps::reconcile`, `classify_bead`, `classify_coordinator`, `summarize`. |
@@ -5350,7 +5351,8 @@ its `HoldReason`:
 6. The run worked on a blocker and did not verify it. A worker closes its
    bead itself, so a closed blocker is not sufficient.
 7. The operator took a blocker over, and its branch has commits that the worker
-   would not get (`unmerged`).
+   would not get (`unmerged`). Or no start commit has the work of all blockers
+   (`separate_blockers`).
 8. `bd ready` does not list the bead. `bd` decides the readiness.
 9. The bead had `max_attempts` attempts.
 10. The run is a plan run, is paused or is ended.
@@ -5360,9 +5362,11 @@ its `HoldReason`:
 13. In a routed run, the bead has no known classification, or no approved
     profile qualifies (8.38).
 
-`select` does no I/O. For rule 7, `manual_blockers` gives the beads that only a
-manual blocker can hold, and `WorkerHost::unmerged` examines the branches
-(`unmerged_branches`):
+`select` does no I/O. For rule 7, `dependent_beads` gives the beads with a manual
+blocker or with two verified blockers that no other rule from 1 to 9 holds.
+`WorkerHost::check_blockers` examines each of them (`check_blockers`) and gives a
+`BlockerCheck`: a hold, or the blockers for the start point. First, it examines the
+branches of the manual blockers (`unmerged_branches`):
 
 - No branch, or a branch at the released head: no hold.
 - It counts the commits that are not in the base of the worker and not in the
@@ -5372,6 +5376,30 @@ manual blocker can hold, and `WorkerHost::unmerged` examines the branches
   base has the merge commit, because the worker starts at the local base
   (`HostMerge::NotInBase`). `MergeCommits` keeps an answer for one minute.
 - An error of git or of `gh` holds, and the text gives the reason.
+
+Then it compares the blockers (`SeparateWork`). The *open* blockers are the verified
+blockers whose commit is not in the base. Without an open blocker, the worker starts
+at the base, and nothing holds. Else the worker starts at the open commit that has all
+other open commits. The bead holds in these cases:
+
+- No open commit has all others: the blockers are on separate branches.
+- The base has the work of another blocker, and the start commit does not have it. For
+  a verified blocker, this is its commit. For a manual blocker, this is the head of its
+  branch. A branch at the commit where the run made it has no work.
+
+When git alone gives a hold, `HostMerges` gets a question for each open blocker. A
+merged pull request with exactly the verified commit as its head, whose merge commit is
+in the base, brings the work of this commit and of the commits below it into the base.
+Such a blocker is not in `Start::after`, because the start point sees only commits.
+
+A released blocker does not count as missing work. When a hold is left, the released
+open blockers do not count as open, and the check runs again. `BlockerCheck::Start`
+has a `warning` when nobody can know if the start commit has the work of a manual
+blocker: its branch does not exist, `gh` gives no answer, or the run did not make the
+branch and its head is on the first-parent line of the base. The bead then starts as
+without the check. The warning is in `Started::warning`, and in the `note` of the entry
+from the first write of the start, so it also stays after a crash. A verify that passes
+without a note keeps it. An error of git holds.
 
 The hold comes before the claim. A hold of the start point would make the bead
 `escalated`.
@@ -5415,8 +5443,9 @@ base. A base branch that does not exist gives `StartPointError::Hold`.
 - One commit has all other commits that are not in the base:
   `StartPoint::Branch`. `bdm` makes the session branch `bead/<id>` at this
   commit, and the worktree start takes the branch that exists (8.9).
-- Else `StartPointError::Hold`: the blockers are on separate branches.
-  `bdm` does not merge, so the bead needs the operator.
+- Else `StartPointError::Hold`: the blockers are on separate branches. Rule 7
+  finds this before the claim, so this result is only for a change of the base
+  between the two steps.
 
 A worker starts only at a commit that the run knows: a commit of the
 base, or the verified commit of a blocker. An agent in a sandbox
@@ -5686,9 +5715,11 @@ current coordinator looks like the current coordinator.
   touch it again: no step and no recovery action changes the entry. The
   session, the worktree and the claim stay. In a deliver run, only the operator
   gives the bead back (see "The fixes").
-- `Steps::release` writes the present branch head in the entry of a manual bead of
-  an implement run (`BranchRelease`). This head then holds no dependent bead
-  (rule 7), but a later commit does. Only the operator can do this.
+- `Steps::release` writes a commit in the entry of a bead of an implement run
+  (`BranchRelease`): the present branch head of a manual bead, or the verified
+  commit of a verified bead. This commit then holds no dependent bead (rule 7),
+  but a later commit on the branch of a manual bead does. Only the operator can
+  do this.
 - `handoff` gives the state `handed_off`. It stops no session, removes no
   worktree and releases no claim. The handoff itself makes no push, no pull
   request and no merge.

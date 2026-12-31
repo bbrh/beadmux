@@ -18,7 +18,9 @@ use super::outcome::WorkerOutcome;
 use super::reconcile::{Action, CoordinatorFinding, Finding, InterruptedWorker, VerifiedChange};
 use super::route::Tasks;
 use super::run::{AttemptPhase, BeadEntry, BeadState, BranchRelease, RunStore, SessionIdentity};
-use super::select::{HoldReason, HostMerge, ManualBlocker, UnmergedBranch, UnmergedWork};
+use super::select::{
+    HoldReason, HostMerge, ManualBlocker, OpenBlocker, SeparateWork, UnmergedBranch, UnmergedWork,
+};
 use super::{DelegateError, Result, RunState};
 use crate::session::model::AgentStatus;
 
@@ -1466,12 +1468,12 @@ async fn only_the_operator_releases_and_only_a_manual_bead() {
     assert_eq!(test.entry().released, None);
 }
 
-// Two blockers of one bead. These tests show the behavior of today (bdd-65hk).
+// Two blockers of one bead.
 
 impl Test {
     /// The run with workers on `x-1` and `x-2`. The bead `x-3` depends on both.
     async fn with_two_blockers() -> Test {
-        let test = Test::new(2, 2).await;
+        let test = Test::new(2, 3).await;
         test.second_blocks_dependent().await;
         assert_eq!(started(&test.dispatch().await), [BEAD, SECOND]);
         test
@@ -1493,6 +1495,14 @@ impl Test {
         self.pass(bead).await;
     }
 
+    /// The operator takes `bead` over, makes the file `<bead>.txt` and closes
+    /// the bead.
+    async fn manual(&mut self, bead: &str) {
+        self.commit(bead, &format!("{bead}.txt"));
+        self.take_over(bead).await;
+        self.close(bead).await;
+    }
+
     /// The operator merges the branch of `bead` into the base.
     fn merge(&self, bead: &str) {
         let branch = format!("bead/{bead}");
@@ -1500,86 +1510,335 @@ impl Test {
         git(&self.host.repo, &args);
     }
 
-    /// `x-3` starts at the verified commit of `open`, without the file of
-    /// `merged` that the base has. No later step finds this.
-    async fn starts_without(&mut self, merged: &str, open: &str) {
-        let (merged, own) = (format!("{merged}.txt"), format!("{open}.txt"));
-        assert!(self.host.repo.join(&merged).exists());
-        let report = self.dispatch().await;
-        assert_eq!(started(&report), [DEPENDENT]);
-        assert_eq!(self.head(DEPENDENT), self.head(open));
-        let tree = self.tree_of(DEPENDENT);
-        assert!(tree.join(own).exists());
-        assert!(!tree.join(&merged).exists());
+    /// The operator makes a squash merge of `bead`. Returns its commit.
+    fn squash(&self, bead: &str) -> String {
+        let repo = &self.host.repo;
+        git(repo, &["merge", "-q", "--squash", &format!("bead/{bead}")]);
+        git(repo, &["commit", "-q", "-m", "squash"]);
+        git(repo, &["rev-parse", "HEAD"])
+    }
 
-        self.verified(DEPENDENT).await;
-        assert!(!tree.join(&merged).exists());
-        assert_eq!(self.entry_of(DEPENDENT).note, None);
+    fn open(&self, bead: &str, host: HostMerge) -> OpenBlocker {
+        OpenBlocker {
+            bead: bead.to_owned(),
+            branch: format!("bead/{bead}"),
+            commit: self.head(bead),
+            host,
+        }
+    }
+
+    /// A dispatch starts nothing and holds `x-3`: the base has the work of
+    /// `missing`, and the operator must merge `open`. The bead stays free, and
+    /// the record does not change.
+    async fn holds(&self, missing: &[&str], open: &[OpenBlocker]) {
+        let before = self.record();
+        let report = self.dispatch().await;
+        assert_eq!(started(&report), [""; 0]);
+        let held = report.held.iter().find(|held| held.bead == DEPENDENT);
+        let expected = HoldReason::Separate(SeparateWork::Blockers {
+            base: "HEAD of the project root".to_owned(),
+            missing: missing.iter().map(|bead| (*bead).to_owned()).collect(),
+            open: open.to_vec(),
+        });
+        assert_eq!(held.unwrap().reason, expected);
+        assert!(is_free(&self.bead_of(DEPENDENT).await));
+        assert_eq!(self.record().beads, before.beads);
+        self.check().await;
+    }
+
+    /// A dispatch starts `x-3` with only the files of `present`. Returns the
+    /// warning.
+    async fn starts_with(&self, present: &[&str]) -> Option<String> {
+        let mut report = self.dispatch().await;
+        assert_eq!(started(&report), [DEPENDENT], "{:?}", report.held);
+        for bead in [BEAD, SECOND] {
+            let file = self.tree_of(DEPENDENT).join(format!("{bead}.txt"));
+            assert_eq!(file.exists(), present.contains(&bead), "{bead}");
+        }
+        self.check().await;
+        let warning = report.started.remove(0).warning;
+        assert_eq!(self.entry_of(DEPENDENT).note, warning);
+        warning
     }
 }
 
 #[tokio::test]
-async fn a_merged_manual_and_a_verified_blocker_start_without_the_merge() {
+async fn a_merged_manual_blocker_holds_until_the_verified_one_is_merged() {
     let mut test = Test::with_two_blockers().await;
     test.verified(SECOND).await;
-    test.commit(BEAD, "x-1.txt");
-    test.take_over(BEAD).await;
-    test.close(BEAD).await;
-    // Before the merge, the hold of the manual blocker is there.
+    test.manual(BEAD).await;
+    // Before the merge, the manual blocker holds.
     assert_eq!(unmerged(&test.dispatch().await), not_merged(1));
     test.merge(BEAD);
-    test.starts_without(BEAD, SECOND).await;
+    let open = [test.open(SECOND, HostMerge::NotMerged)];
+    test.holds(&[BEAD], &open).await;
+    test.reopen();
+    test.holds(&[BEAD], &open).await;
+
+    test.merge(SECOND);
+    assert_eq!(test.starts_with(&[BEAD, SECOND]).await, None);
+    assert_eq!(test.entry_of(DEPENDENT).attempts, 1);
 }
 
 #[tokio::test]
-async fn a_merged_and_an_unmerged_verified_blocker_start_without_the_merge() {
+async fn a_fast_forward_of_a_manual_blocker_also_holds() {
+    let mut test = Test::with_two_blockers().await;
+    test.verified(SECOND).await;
+    test.manual(BEAD).await;
+    git(&test.host.repo, &["merge", "-q", "--ff-only", "bead/x-1"]);
+    let open = [test.open(SECOND, HostMerge::NotMerged)];
+    test.holds(&[BEAD], &open).await;
+}
+
+#[tokio::test]
+async fn a_merged_verified_blocker_holds_until_the_other_one_is_merged() {
     for (merged, open) in [(BEAD, SECOND), (SECOND, BEAD)] {
         let mut test = Test::with_two_blockers().await;
         test.verified(BEAD).await;
         test.verified(SECOND).await;
         test.merge(merged);
-        test.starts_without(merged, open).await;
+        let blocker = [test.open(open, HostMerge::NotMerged)];
+        test.holds(&[merged], &blocker).await;
+        test.merge(open);
+        assert_eq!(test.starts_with(&[BEAD, SECOND]).await, None);
     }
 }
 
 #[tokio::test]
-async fn a_verified_blocker_that_has_the_merge_gives_both_changes() {
+async fn separate_verified_blockers_hold_until_both_are_merged() {
+    let mut test = Test::with_two_blockers().await;
+    test.verified(BEAD).await;
+    test.verified(SECOND).await;
+    let (one, two) = (
+        test.open(BEAD, HostMerge::NotMerged),
+        test.open(SECOND, HostMerge::NotMerged),
+    );
+    test.holds(&[], &[one, two.clone()]).await;
+    test.merge(BEAD);
+    test.holds(&[BEAD], &[two]).await;
+    test.merge(SECOND);
+    assert_eq!(test.starts_with(&[BEAD, SECOND]).await, None);
+}
+
+#[tokio::test]
+async fn a_base_that_only_moved_holds_nothing() {
     let mut test = Test::with_worker(2).await;
+    test.second_blocks_dependent().await;
     test.verified(BEAD).await;
     test.merge(BEAD);
-    test.second_blocks_dependent().await;
     // The worker of x-2 starts after the merge.
     assert_eq!(started(&test.dispatch().await), [SECOND]);
     test.verified(SECOND).await;
-    assert_eq!(started(&test.dispatch().await), [DEPENDENT]);
+    let args = ["commit", "-q", "--allow-empty", "-m", "later"];
+    git(&test.host.repo, &args);
+    assert_eq!(test.starts_with(&[BEAD, SECOND]).await, None);
     assert_eq!(test.head(DEPENDENT), test.head(SECOND));
-    for file in ["x-1.txt", "x-2.txt"] {
-        assert!(test.tree_of(DEPENDENT).join(file).exists());
+}
+
+#[tokio::test]
+async fn a_manual_blocker_without_work_holds_nothing_after_the_base_moved() {
+    let mut test = Test::new(1, 2).await;
+    test.second_blocks_dependent().await;
+    let only = [SECOND.to_owned()];
+    let steps = test.operator();
+    let (none, now) = (BTreeMap::new(), test.host.now());
+    let report = steps.dispatch(&test.id, &only, &none, now).await.unwrap();
+    assert_eq!(started(&report), [SECOND]);
+    test.verified(SECOND).await;
+    // The branch of x-1 starts at a commit that x-2 does not have.
+    let args = ["commit", "-q", "--allow-empty", "-m", "later"];
+    git(&test.host.repo, &args);
+    assert_eq!(started(&test.dispatch().await), [BEAD]);
+    test.take_over(BEAD).await;
+    test.close(BEAD).await;
+    assert_eq!(test.starts_with(&[SECOND]).await, None);
+}
+
+#[tokio::test]
+async fn a_squash_merge_of_a_verified_blocker_counts_with_its_pull_request() {
+    let mut test = Test::with_two_blockers().await;
+    test.verified(BEAD).await;
+    test.verified(SECOND).await;
+    let one = (test.head(BEAD), test.squash(BEAD));
+    // Without gh, bdm does not see the merge, and the text gives the reason.
+    let error = "gh is not installed".to_owned();
+    *test.host.merged.lock().unwrap() = Err(error.clone());
+    let unknown = |bead| test.open(bead, HostMerge::Unknown(error.clone()));
+    test.holds(&[], &[unknown(BEAD), unknown(SECOND)]).await;
+
+    test.merged_on_host(&one.0, &one.1);
+    let open = [test.open(SECOND, HostMerge::NotMerged)];
+    test.holds(&[BEAD], &open).await;
+
+    // The merge of x-2 is on the git host, but not in the base.
+    let two = (test.head(SECOND), "1".repeat(40));
+    *test.host.merged.lock().unwrap() = Ok(vec![one.clone(), two]);
+    let open = [test.open(SECOND, HostMerge::NotInBase)];
+    test.holds(&[BEAD], &open).await;
+
+    let two = (test.head(SECOND), test.squash(SECOND));
+    *test.host.merged.lock().unwrap() = Ok(vec![one, two.clone()]);
+    assert_eq!(test.starts_with(&[BEAD, SECOND]).await, None);
+    assert_eq!(test.head(DEPENDENT), two.1);
+}
+
+#[tokio::test]
+async fn a_verified_blocker_with_the_squash_merge_of_the_other_one_is_a_start() {
+    for is_manual in [false, true] {
+        let mut test = Test::with_worker(2).await;
+        test.second_blocks_dependent().await;
+        if is_manual {
+            test.manual(BEAD).await;
+        } else {
+            test.verified(BEAD).await;
+        }
+        let merge = test.squash(BEAD);
+        test.merged_on_host(&test.head(BEAD), &merge);
+        assert_eq!(started(&test.dispatch().await), [SECOND]);
+        test.verified(SECOND).await;
+        assert_eq!(test.starts_with(&[BEAD, SECOND]).await, None);
+        assert_eq!(test.head(DEPENDENT), test.head(SECOND));
     }
 }
 
 #[tokio::test]
-async fn two_unmerged_verified_blockers_escalate_and_a_later_merge_does_not_help() {
-    for squash in [false, true] {
+async fn a_squash_merge_of_a_manual_blocker_holds_like_a_merge() {
+    let mut test = Test::with_two_blockers().await;
+    test.verified(SECOND).await;
+    test.manual(BEAD).await;
+    let merge = test.squash(BEAD);
+    test.merged_on_host(&test.head(BEAD), &merge);
+    let open = [test.open(SECOND, HostMerge::NotMerged)];
+    test.holds(&[BEAD], &open).await;
+}
+
+#[tokio::test]
+async fn the_operator_releases_a_verified_blocker() {
+    let mut test = Test::with_two_blockers().await;
+    test.verified(SECOND).await;
+    // A bead that runs has no release.
+    let refused = test.release(BEAD).await;
+    assert_refused(refused, "cannot release the bead x-1");
+    test.verified(BEAD).await;
+    test.merge(BEAD);
+    let open = [test.open(SECOND, HostMerge::NotMerged)];
+    test.holds(&[BEAD], &open).await;
+
+    let coordinator = session(&test.record().coordinator_identity().unwrap());
+    let (id, now) = (test.id.clone(), test.host.now());
+    let refused = test.steps(&coordinator).release(&id, BEAD, now).await;
+    assert!(matches!(refused, Err(DelegateError::OperatorOnly { .. })));
+
+    let released = test.release(BEAD).await.unwrap();
+    assert_eq!(released.commit, test.head(BEAD));
+    test.is_done(BEAD);
+    test.reopen();
+    // The second release changes nothing, and the bead stays verified.
+    assert_eq!(test.release(BEAD).await.unwrap(), released);
+    assert_eq!(test.finding().await, Finding::Verified);
+    assert_eq!(test.starts_with(&[SECOND]).await, None);
+    assert_eq!(test.head(DEPENDENT), test.head(SECOND));
+}
+
+#[tokio::test]
+async fn a_release_starts_the_bead_without_the_open_work() {
+    // The other blocker is on a separate branch, or is in the base.
+    for is_merged in [false, true] {
         let mut test = Test::with_two_blockers().await;
         test.verified(BEAD).await;
         test.verified(SECOND).await;
-        if squash {
-            // git does not see that the base has the change of x-1.
-            let repo = &test.host.repo;
-            git(repo, &["merge", "-q", "--squash", "bead/x-1"]);
-            git(repo, &["commit", "-q", "-m", "squash"]);
+        if is_merged {
+            test.merge(BEAD);
         }
-        assert!(test.dispatch().await.started.is_empty());
-        let entry = test.entry_of(DEPENDENT);
-        assert_eq!(entry.state, BeadState::Escalated);
-        assert!(entry.note.unwrap().contains("are on separate branches"));
+        test.release(SECOND).await.unwrap();
+        test.is_done(SECOND);
+        assert_eq!(test.starts_with(&[BEAD]).await, None);
+    }
+}
 
+#[tokio::test]
+async fn a_released_manual_blocker_does_not_hold_after_its_merge() {
+    let mut test = Test::with_two_blockers().await;
+    test.verified(SECOND).await;
+    test.manual(BEAD).await;
+    test.merge(BEAD);
+    test.release(BEAD).await.unwrap();
+    test.is_done(BEAD);
+    assert_eq!(test.starts_with(&[SECOND]).await, None);
+}
+
+/// `x-2` is verified. The operator made a squash merge of the manual `x-1` and
+/// removed its branch, so nobody can know if `x-2` has the work.
+async fn with_a_removed_branch() -> Test {
+    let mut test = Test::with_two_blockers().await;
+    test.verified(SECOND).await;
+    test.take_over(BEAD).await;
+    let tree = test.tree_of(BEAD);
+    std::fs::write(tree.join("x-1.txt"), "work").unwrap();
+    git(&tree, &["add", "x-1.txt"]);
+    git(&tree, &["commit", "-q", "-m", "work"]);
+    test.close(BEAD).await;
+    test.squash(BEAD);
+    let path = tree.to_str().unwrap();
+    git(&test.host.repo, &["worktree", "remove", "--force", path]);
+    git(&test.host.repo, &["branch", "-q", "-D", "bead/x-1"]);
+    test
+}
+
+const REMOVED: &str = "bdm cannot know if the worker has the work of the manual blocker x-1: the \
+                       repository has no branch bead/x-1. The worker starts at the verified commit \
+                       of the blocker x-2, not at HEAD of the project root";
+
+#[tokio::test]
+async fn an_unknown_work_starts_with_a_warning_that_stays_after_the_check() {
+    let mut test = with_a_removed_branch().await;
+    let warning = test.starts_with(&[SECOND]).await;
+    assert_eq!(warning.as_deref(), Some(REMOVED));
+    test.verified(DEPENDENT).await;
+    assert_eq!(test.entry_of(DEPENDENT).note, warning);
+
+    // At the base, the worker has the work.
+    let test = with_a_removed_branch().await;
+    test.merge(SECOND);
+    assert_eq!(test.starts_with(&[BEAD, SECOND]).await, None);
+}
+
+#[tokio::test]
+async fn a_stopped_start_keeps_the_warning_and_the_worker() {
+    let mut test = with_a_removed_branch().await;
+    test.dispatch_stops(Stop::After(Point::Session)).await;
+    let seen = test.finding_of(DEPENDENT).await;
+    let steps = test.operator();
+    steps.adopt(&test.id, DEPENDENT, &seen).await.unwrap();
+    let entry = test.entry_of(DEPENDENT);
+    assert_eq!(entry.note.as_deref(), Some(REMOVED));
+    assert_eq!(entry.attempts, 1);
+    test.verified(DEPENDENT).await;
+}
+
+#[tokio::test]
+async fn a_settled_bead_gets_the_hold_and_starts_after_the_merge() {
+    for stop in [Stop::Before(Point::Claim), Stop::Before(Point::Prepare)] {
+        let mut test = Test::with_two_blockers().await;
+        test.verified(SECOND).await;
+        test.manual(BEAD).await;
+        test.release(BEAD).await.unwrap();
+        test.is_done(BEAD);
+        test.dispatch_stops(stop).await;
+        assert_eq!(test.settle_bead(DEPENDENT).await.0, BeadState::Failed);
+        assert!(is_free(&test.bead_of(DEPENDENT).await));
+
+        // The operator goes on with x-1 and merges it.
+        test.commit(BEAD, "late.txt");
         test.merge(BEAD);
+        let before = test.entry_of(DEPENDENT);
+        let open = [test.open(SECOND, HostMerge::NotMerged)];
+        test.holds(&[BEAD], &open).await;
+        assert_eq!(test.finding_of(DEPENDENT).await, Finding::LaunchFailed);
+        assert_eq!(test.entry_of(DEPENDENT), before);
+
         test.merge(SECOND);
-        let report = test.dispatch().await;
-        assert!(report.started.is_empty());
-        let held = report.held.iter().find(|held| held.bead == DEPENDENT);
-        assert_eq!(held.unwrap().reason, HoldReason::Escalated);
+        assert_eq!(test.starts_with(&[BEAD, SECOND]).await, None);
+        assert!(test.tree_of(DEPENDENT).join("late.txt").exists());
     }
 }

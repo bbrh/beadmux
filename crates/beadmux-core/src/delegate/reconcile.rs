@@ -1744,7 +1744,7 @@ mod tests {
         AttemptCheck, DecisionRef, NewRun, RunAgent, RunLimits, RunScope, RunStore,
     };
     use crate::delegate::select::HoldReason;
-    use crate::delegate::select::{ManualBlockers, Prerequisite, UnmergedBranch};
+    use crate::delegate::select::{BlockerCheck, DependentBead, Prerequisite};
     use crate::delegate::start_point::{StartPoint, StartPointError};
     use crate::worktree::WorktreeCounts;
 
@@ -2730,8 +2730,8 @@ mod tests {
             panic!("a start point for {bead}")
         }
 
-        async fn unmerged(&self, manual: &ManualBlockers) -> Vec<UnmergedBranch> {
-            panic!("the blockers of {}", manual.bead)
+        async fn check_blockers(&self, bead: &DependentBead) -> BlockerCheck {
+            panic!("the blockers of {}", bead.manual.bead)
         }
 
         async fn launch(
