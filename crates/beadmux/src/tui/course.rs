@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use beadmux_beads::{Bead, BeadStatus};
+use beadmux_core::course::plan::CheckedPlan;
 use beadmux_core::course::runner::{State, Voyage};
 use beadmux_core::course::{
     CheckedStart, Course, CourseError, Environment, Exhausted, Fact, FailureRules, Library,
@@ -27,8 +28,8 @@ use tui_input::{Input, InputRequest};
 pub use step::{Rule, StepField, StepForm};
 
 use super::app::Level;
-use super::{keymap, textarea, view};
-use crate::cli::course::response;
+use super::{keymap, textarea, view, voyages};
+use crate::cli::course::{Control, response};
 
 /// The name of a course from an empty list.
 const NEW_NAME: &str = "New course";
@@ -362,6 +363,16 @@ pub enum Dialog {
         start: Box<CheckedStart>,
         issue: Issue,
     },
+    /// The question before a paused voyage gets new steps.
+    Revise(Box<CheckedPlan>),
+}
+
+/// The change of the remaining steps of a paused voyage.
+#[derive(Debug, Clone)]
+pub struct Revision {
+    pub voyage: Voyage,
+    /// The new steps, when they are valid.
+    plan: Option<Box<CheckedPlan>>,
 }
 
 /// The request that runs.
@@ -369,12 +380,15 @@ pub enum Dialog {
 pub enum Busy {
     Save,
     Start,
+    Revise,
 }
 
 /// What a key asks from the application.
 #[derive(Debug, Default)]
 pub struct Outcome {
     pub requests: Vec<Request>,
+    /// New steps for a paused voyage.
+    pub revise: Option<voyages::Request>,
     pub message: Option<(Level, String)>,
     pub close: bool,
 }
@@ -411,9 +425,42 @@ pub struct Window {
     /// The first line on the screen after `PgUp` or `PgDn`. `None`: the
     /// selected row decides.
     pub scroll: Option<usize>,
+    /// With it, the window has only the editor of this voyage.
+    pub revision: Option<Box<Revision>>,
 }
 
 impl Window {
+    /// The editor of the remaining steps of `voyage`.
+    pub fn revise(id: u64, voyage: Voyage, issue: Issue, machine: &Machine) -> Self {
+        let course = voyage.course().clone();
+        let mut editor = Editor::new(course, None, "the steps of a paused voyage");
+        editor.values = voyage.start.inputs.clone();
+        editor.cursor = voyage.fixed_steps();
+        let mut window = Self::new(id, issue);
+        window.editor = Some(editor);
+        window.revision = Some(Box::new(Revision { voyage, plan: None }));
+        window.recheck(machine);
+        window
+    }
+
+    /// The steps that the editor cannot change.
+    pub fn fixed(&self) -> usize {
+        let revision = self.revision.as_ref();
+        revision.map_or(0, |revision| revision.voyage.fixed_steps())
+    }
+
+    /// The voyage of a [`Revision`] has a new state. After a change of its
+    /// steps by another process, the old ones stay, so the change fails.
+    pub fn follow(&mut self, voyage: &Voyage, machine: &Machine) {
+        let Some(revision) = &mut self.revision else {
+            return;
+        };
+        if revision.voyage.course() == voyage.course() && revision.voyage != *voyage {
+            revision.voyage = voyage.clone();
+            self.recheck(machine);
+        }
+    }
+
     pub fn new(id: u64, issue: Issue) -> Self {
         Self {
             id,
@@ -425,6 +472,7 @@ impl Window {
             dialog: None,
             busy: None,
             scroll: None,
+            revision: None,
         }
     }
 
@@ -458,11 +506,11 @@ impl Window {
         {
             let alone = voyages
                 .iter()
-                .filter(|v| v.start.course.is_standalone() && self.issue.owns(v));
+                .filter(|v| v.course().is_standalone() && self.issue.owns(v));
             rows.extend(alone.filter_map(|voyage| {
                 Some(Row::Run {
                     voyage: voyage.start.id.clone(),
-                    def: voyage.start.course.navpoints.first()?.def.clone(),
+                    def: voyage.course().navpoints.first()?.def.clone(),
                     at: voyage.start.started_at,
                     passed: voyage.progress.state == State::Completed,
                 })
@@ -514,10 +562,7 @@ impl Window {
             config: &machine.config,
             project_root: &machine.project_root,
         };
-        let start = course.start(inputs, &env).map_err(|error| match error {
-            CourseError::Invalid { problems, .. } => problems.iter().map(problem_text).collect(),
-            other => vec![other.to_string()],
-        })?;
+        let start = course.start(inputs, &env).map_err(problem_texts)?;
         if start.course().publishes() {
             return Err(vec![NO_PUBLICATION.to_owned()]);
         }
@@ -533,6 +578,24 @@ impl Window {
 
     /// Checks the course of the editor again.
     fn recheck(&mut self, machine: &Machine) {
+        if let (Some(revision), Some(editor)) = (&mut self.revision, &mut self.editor) {
+            let env = Environment {
+                agents: &machine.agents,
+                config: &machine.config,
+                project_root: &machine.project_root,
+            };
+            let old = &revision.voyage.course().starts_with;
+            editor.course.starts_with.clone_from(old);
+            let checked = revision.voyage.check_plan(&editor.course, &env);
+            let checked = checked.map(Box::new).map_err(problem_texts);
+            editor.check = match &checked {
+                Ok(plan) => Ok(Box::new(plan.start().clone())),
+                Err(problems) => Err(problems.clone()),
+            };
+            revision.plan = checked.ok();
+            editor.cursor = editor.cursor.min(editor.len().saturating_sub(1));
+            return;
+        }
         let Some(editor) = &self.editor else {
             return;
         };
@@ -596,6 +659,11 @@ impl Window {
             (Some(Dialog::Change(_)), _) => keymap::COURSE_CHANGE_HINTS,
             (Some(Dialog::Discard), _) => keymap::COURSE_DISCARD_HINTS,
             (Some(Dialog::Confirm { .. }), _) => keymap::COURSE_CONFIRM_HINTS,
+            (Some(Dialog::Revise(plan)), _) if plan.scope().is_empty() => {
+                keymap::COURSE_REVISE_HINTS
+            }
+            (Some(Dialog::Revise(_)), _) => keymap::COURSE_AUTHORIZE_HINTS,
+            (None, Some(_)) if self.revision.is_some() => keymap::COURSE_REVISION_HINTS,
             (None, Some(editor)) if editor.single => keymap::COURSE_ACTION_HINTS,
             (None, Some(_)) => keymap::COURSE_EDIT_HINTS,
             (None, None) => keymap::COURSE_LIST_HINTS,
@@ -604,11 +672,16 @@ impl Window {
 
     pub fn on_key(&mut self, key: KeyEvent, ctx: &Ctx<'_>) -> Outcome {
         let mut out = Outcome::default();
-        if self.busy == Some(Busy::Start) {
-            // The start has its plan already, so no key can change it.
+        // The request has its plan already, so no key can change it.
+        let runs = match self.busy {
+            Some(Busy::Start) => Some("The voyage starts. Esc closes the window."),
+            Some(Busy::Revise) => Some("The voyage gets its steps. Esc closes the window."),
+            Some(Busy::Save) | None => None,
+        };
+        if let Some(text) = runs {
             match key.code {
                 KeyCode::Esc => out.close = true,
-                _ => out.say(Level::Info, "The voyage starts. Esc closes the window."),
+                _ => out.say(Level::Info, text),
             }
             return out;
         }
@@ -636,7 +709,54 @@ impl Window {
             },
         }
         self.recheck(ctx.machine);
+        out.close |= self.revision.is_some() && self.editor.is_none();
         out
+    }
+
+    /// The keys of the editor that a paused voyage does not permit. Returns
+    /// false for a key that does the same as in each other course.
+    fn on_revision_key(&mut self, editor: &Editor, key: KeyEvent, out: &mut Outcome) -> bool {
+        let Some(revision) = &self.revision else {
+            return false;
+        };
+        let fixed = revision.voyage.fixed_steps();
+        let at = editor.cursor;
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let blocked = match key.code {
+            KeyCode::Char('s') => {
+                match (&revision.plan, &editor.check) {
+                    _ if !editor.changed() => out.say(Level::Info, "The steps did not change."),
+                    (Some(plan), _) => self.dialog = Some(Dialog::Revise(plan.clone())),
+                    (None, Err(problems)) => {
+                        let first = problems.first().cloned().unwrap_or_default();
+                        out.say(Level::Warn, format!("Not saved: {first}"));
+                    }
+                    (None, Ok(_)) => {}
+                }
+                return true;
+            }
+            KeyCode::Char('i' | 'r' | 'n' | 'S') => {
+                let text = "Only the remaining steps can change. s saves them.";
+                out.say(Level::Info, text);
+                return true;
+            }
+            KeyCode::Enter | KeyCode::Char('e') if editor.ask().is_some() => {
+                out.say(Level::Info, "The start values of a voyage cannot change.");
+                return true;
+            }
+            KeyCode::Enter | KeyCode::Char('e' | 'x' | 'J') => at < fixed,
+            KeyCode::Down if shift => at < fixed,
+            KeyCode::Char('K') => at <= fixed,
+            KeyCode::Up if shift => at <= fixed,
+            // The new step follows the selected one.
+            KeyCode::Char('a' | 'c') => at + 1 < fixed,
+            _ => false,
+        };
+        if blocked {
+            let text = "The voyage did this step already, so it cannot change.";
+            out.say(Level::Info, text);
+        }
+        blocked
     }
 
     fn on_list_key(&mut self, key: KeyEvent, ctx: &Ctx<'_>, out: &mut Outcome) {
@@ -717,6 +837,9 @@ impl Window {
         ctx: &Ctx<'_>,
         out: &mut Outcome,
     ) -> Option<Editor> {
+        if self.on_revision_key(&editor, key, out) {
+            return Some(editor);
+        }
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let single = editor.single;
         match key.code {
@@ -950,6 +1073,21 @@ impl Window {
                 });
                 None
             }
+            // More scope needs its own key, so a fast `y` does not permit it.
+            Dialog::Revise(plan)
+                if (yes && plan.scope().is_empty())
+                    || (key.code == KeyCode::Char('A') && !plan.scope().is_empty()) =>
+            {
+                self.busy = Some(Busy::Revise);
+                if let Some(revision) = &self.revision {
+                    let authorized = plan.scope().to_vec();
+                    out.revise = Some(voyages::Request {
+                        id: revision.voyage.start.id.clone(),
+                        control: Control::Revise(plan, authorized),
+                    });
+                }
+                None
+            }
             _ if no => None,
             dialog => Some(dialog),
         }
@@ -1046,7 +1184,8 @@ impl Window {
         }
     }
 
-    /// The voyage did not start. The course stays for another try.
+    /// The voyage did not start, or it did not get the steps. The course stays
+    /// for another try.
     pub fn on_start_failed(&mut self) {
         self.busy = None;
     }
@@ -1098,6 +1237,14 @@ fn insert(input: &mut Input, pasted: &str) {
     for c in pasted.trim_end().chars() {
         let c = if c.is_control() { ' ' } else { c };
         input.handle(InputRequest::InsertChar(c));
+    }
+}
+
+fn problem_texts(error: CourseError) -> Vec<String> {
+    match error {
+        CourseError::Invalid { problems, .. } => problems.iter().map(problem_text).collect(),
+        CourseError::Publication => vec![NO_PUBLICATION.to_owned()],
+        other => vec![other.to_string()],
     }
 }
 

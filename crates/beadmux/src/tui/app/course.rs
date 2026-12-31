@@ -16,7 +16,7 @@ impl App {
         self.machine = Some(machine);
     }
 
-    fn find_issue(&self, id: &str) -> Option<Issue> {
+    pub(super) fn find_issue(&self, id: &str) -> Option<Issue> {
         let bead = self.tree.as_ref()?.bead(&BeadId::from(id))?;
         Some(Issue::bead(bead, live_session(self, id)))
     }
@@ -56,7 +56,16 @@ impl App {
             self.flash(level, text);
         }
         cmds.extend(outcome.requests.into_iter().map(Cmd::Course));
-        (!outcome.close).then_some(Overlay::Course(window))
+        cmds.extend(outcome.revise.map(Cmd::Voyage));
+        if outcome.close {
+            // The editor of a voyage goes back to that voyage.
+            if let Some(revision) = window.revision {
+                self.open_voyages(Some(&revision.voyage.start.id));
+                return self.overlay.take();
+            }
+            return None;
+        }
+        Some(Overlay::Course(window))
     }
 
     /// Gives the window the present state of its bead.

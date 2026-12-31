@@ -301,20 +301,12 @@ impl Job<'_> {
     }
 
     fn instructions(&self) -> Option<&str> {
-        let step = self
-            .voyage
-            .start
-            .course
-            .navpoint(&self.voyage.progress.current)?;
+        let step = self.voyage.step(&self.voyage.progress.current)?;
         step.def.settings.instructions.as_deref()
     }
 
     fn agent(&self) -> AgentChoice {
-        let step = self
-            .voyage
-            .start
-            .course
-            .navpoint(&self.voyage.progress.current);
+        let step = self.voyage.step(&self.voyage.progress.current);
         step.and_then(|step| step.def.settings.agent.clone())
             .unwrap_or_default()
     }
@@ -356,9 +348,8 @@ impl Job<'_> {
     /// The answers to the questions of Read bead, the newest first. They are
     /// only on the voyage, so the bead does not have them.
     fn requirements(&self) -> String {
-        let course = &self.voyage.start.course;
         let is_read = |id: &str| {
-            let action = course.navpoint(id).and_then(|step| step.def.action());
+            let action = self.voyage.step(id).and_then(|step| step.def.action());
             action.is_some_and(|action| action.kind == ActionKind::ReadBead)
         };
         let asked = self.voyage.progress.decisions.iter().rev();

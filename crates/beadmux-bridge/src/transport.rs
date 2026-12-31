@@ -62,6 +62,8 @@ pub struct StatusReply {
     /// The output of `bdm beads --json`, or the reason why it is absent. An
     /// older `bdm` has no such command: the exit code is then 2.
     pub beads: Result<Vec<u8>, StatusError>,
+    /// The output of `bdm course summary --json`, in the same way.
+    pub voyages: Result<Vec<u8>, StatusError>,
 }
 
 /// The source of the usage limits in the guest.

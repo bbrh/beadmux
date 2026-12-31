@@ -107,6 +107,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         }
         Overlay::Decisions(inbox) => super::decisions::render(app, inbox, area, buf),
         Overlay::Course(window) => super::course::render(window, app.machine.as_ref()?, area, buf),
+        Overlay::Voyages(window) => super::voyages::render(app, window, area, buf),
         Overlay::QueueForm(form) => {
             super::queue::render_form(form, area, buf);
             None

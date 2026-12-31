@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use super::check::is_value;
 use super::control::{Hold, HoldKind};
+use super::plan::PlanChange;
 use super::question::{self, Cause, Choice, Place, Question, Reply, Revision, Taken};
 use super::{
     Action, CheckedStart, Course, CourseError, CourseStore, Executor, Exhausted, Fact, FailureKind,
@@ -27,8 +28,8 @@ use crate::slots::StartSlot;
 use crate::{Flock, worktree};
 
 /// Version 2 has the question, the decisions and the sessions. Version 3 has
-/// [`Outcome::Held`].
-const VERSION: u32 = 3;
+/// [`Outcome::Held`]. Version 4 has the changes of the steps.
+const VERSION: u32 = 4;
 const RECORD: &str = "progress.json";
 const DRIVER: &str = "driver.lock";
 const START_GRACE: TimeDelta = TimeDelta::seconds(30);
@@ -146,6 +147,10 @@ pub struct Progress {
     /// the last one is a note for the next attempt.
     #[serde(default)]
     pub decisions: Vec<Question>,
+    /// The changes of the remaining steps, the oldest first. The last one has
+    /// the present course ([`Voyage::course`]).
+    #[serde(default)]
+    pub plans: Vec<PlanChange>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -359,7 +364,7 @@ impl Progress {
     }
 
     /// The record tells that a driver runs or starts.
-    pub(super) fn is_active(&self) -> bool {
+    pub fn is_active(&self) -> bool {
         matches!(
             self.state,
             State::Starting | State::Resuming | State::Running | State::Waiting
@@ -395,7 +400,7 @@ impl Progress {
         self.reason = Some(reason.into());
     }
 
-    fn select(&mut self, id: &str) {
+    pub(super) fn select(&mut self, id: &str) {
         self.current = id.into();
         self.attempt = 1 + self.attempts.iter().filter(|a| a.navpoint == id).count() as u32;
         self.next = Next::Launch;
@@ -678,6 +683,7 @@ impl<'a, B: Backend> Runner<'a, B> {
                     issue: None,
                     question: None,
                     decisions: Vec::new(),
+                    plans: Vec::new(),
                 };
                 drop(lock(&store.voyage_dir(&start.id)?.join(DRIVER))?);
                 store.save(&progress)?;
@@ -740,13 +746,13 @@ impl<B: Backend> Driver<'_, B> {
     async fn run(&self, mut voyage: Voyage, actions: &mut impl Actions) -> Result<Voyage> {
         let id = voyage.start.id.clone();
         if !voyage.progress.simulation {
-            check_available(&voyage.start.course)?;
+            check_available(voyage.course())?;
         }
-        if voyage.start.course.publishes()
-            || !voyage.start.course.problems().is_empty()
+        if voyage.course().publishes()
+            || !voyage.course().problems().is_empty()
             || (voyage.progress.state == State::Starting
                 && (voyage.progress.attempt != 1
-                    || voyage.progress.current != voyage.start.course.navpoints[0].id
+                    || voyage.progress.current != voyage.course().navpoints[0].id
                     || !voyage.progress.attempts.is_empty()
                     || voyage.progress.outstanding.is_some()
                     || voyage.progress.facts != voyage.start.inputs))
@@ -885,8 +891,8 @@ impl<B: Backend> Driver<'_, B> {
         match taken {
             Taken::Open => {}
             Taken::Reply(reply) => {
-                let steps = &voyage.start.course.navpoints;
-                voyage.progress.answer(steps, reply, &now)?;
+                let steps = voyage.course().navpoints.clone();
+                voyage.progress.answer(&steps, reply, &now)?;
             }
             Taken::Refused(why) => {
                 voyage.progress.reason = Some(format!("{}. Answer again: {why}", question.text));
@@ -1289,7 +1295,8 @@ impl<B: Backend> Driver<'_, B> {
             attempt.finished_at = Some(Utc::now());
         }
         p.outstanding = None;
-        let steps = &voyage.start.course.navpoints;
+        let steps = voyage.course().navpoints.clone();
+        let p = &mut voyage.progress;
         let index = steps
             .iter()
             .position(|s| s.id == p.current)
@@ -1341,8 +1348,7 @@ pub fn check_available(course: &Course) -> Result<()> {
 
 fn action_of(voyage: &Voyage) -> Result<&'static Action> {
     voyage
-        .start
-        .course
+        .course()
         .navpoint(&voyage.progress.current)
         .and_then(|step| step.def.action())
         .ok_or_else(|| CourseError::InvalidRecord(voyage.start.id.clone()))

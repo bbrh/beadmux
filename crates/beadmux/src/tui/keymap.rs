@@ -312,6 +312,11 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 When::Always,
             ),
             (
+                "W",
+                "Watch the voyages: their steps, their questions and their controls",
+                When::Always,
+            ),
+            (
                 "O",
                 "Delegate the beads to an agent, or show the run",
                 When::Tmux,
@@ -780,6 +785,60 @@ pub const COURSE_TEXT_HINTS: &[(&str, &str)] = &[
     ("⏎", "done"),
     ("esc", "cancel"),
 ];
+
+/// The hints of the editor of the remaining steps of a voyage.
+pub const COURSE_REVISION_HINTS: &[(&str, &str)] = &[
+    ("⏎", "edit"),
+    ("a", "add"),
+    ("x", "remove"),
+    ("J K", "move"),
+    ("s", "save the steps"),
+    ("esc", "back"),
+];
+
+/// The hints of the question before a voyage gets new steps.
+pub const COURSE_REVISE_HINTS: &[(&str, &str)] = &[("y", "save the steps"), ("n", "back")];
+
+/// The hints of the question before a voyage gets more external scope.
+pub const COURSE_AUTHORIZE_HINTS: &[(&str, &str)] = &[("A", "permit and save"), ("n", "back")];
+
+/// The hints of the list of the voyages (`W`).
+pub const VOYAGE_LIST_HINTS: &[(&str, &str)] = &[
+    ("⏎", "steps"),
+    ("p", "pause"),
+    ("r", "resume"),
+    ("R", "retry"),
+    ("a", "answer"),
+    ("T", "take over"),
+    ("e", "edit steps"),
+    ("s", "session"),
+    ("y", "copy the result"),
+    ("esc", "close"),
+];
+
+/// The hints of one voyage.
+pub const VOYAGE_HINTS: &[(&str, &str)] = &[
+    ("p", "pause"),
+    ("r", "resume"),
+    ("R", "retry"),
+    ("a", "answer"),
+    ("T", "take over"),
+    ("e", "edit steps"),
+    ("s", "session"),
+    ("y", "copy the result"),
+    ("j k", "scroll"),
+    ("esc", "list"),
+];
+
+/// The hints of the questions about a voyage.
+pub const VOYAGE_CONFIRM_HINTS: &[(&str, &str)] = &[("y", "yes"), ("n", "no")];
+
+/// The hints of the options of a question of a voyage.
+pub const VOYAGE_CHOICE_HINTS: &[(&str, &str)] =
+    &[("j k", "move"), ("⏎", "select"), ("esc", "back")];
+
+/// The hints of an input about a voyage.
+pub const VOYAGE_INPUT_HINTS: &[(&str, &str)] = &[("⏎", "send"), ("esc", "back")];
 
 /// The hints of the Capacity window (`%`).
 pub const CAPACITY_HINTS: &[(&str, &str)] =

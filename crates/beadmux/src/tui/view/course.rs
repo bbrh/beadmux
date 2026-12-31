@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 
+use beadmux_core::course::plan::CheckedPlan;
 use beadmux_core::course::{
     CheckedStart, Course, Effect, Executor, Exhausted, Fact, Navpoint, NavpointDef, Route,
 };
@@ -116,6 +117,7 @@ fn page_height(screen: Rect) -> usize {
 fn page(window: &Window, machine: &Machine, screen: Rect) -> Page {
     match (&window.dialog, &window.editor) {
         (Some(Dialog::Confirm { start, issue }), _) => confirm(start, issue, screen),
+        (Some(Dialog::Revise(plan)), _) => revise(plan, window.fixed(), screen),
         (Some(Dialog::Add(at)), _) => library(window, *at, screen),
         (Some(Dialog::Change(change)), Some(editor)) => question(editor, change, screen),
         (_, Some(editor)) => edit(window, editor, screen),
@@ -324,7 +326,10 @@ fn details(page: &mut Page, window: &Window, row: &Row, machine: &Machine) {
 }
 
 fn edit(window: &Window, editor: &Editor, screen: Rect) -> Page {
-    let title = if editor.single {
+    let fixed = window.fixed();
+    let title = if window.revision.is_some() {
+        " Change the remaining steps "
+    } else if editor.single {
         " Run one action "
     } else {
         " Chart a course "
@@ -360,6 +365,10 @@ fn edit(window: &Window, editor: &Editor, screen: Rect) -> Page {
         let active = at == editor.cursor;
         page.row(active, |page| {
             navpoint_lines(page, at, navpoint, active, editor.single);
+            if at < fixed {
+                let text = "     done or in work: it stays as it is";
+                page.push(vec![Span::styled(text, theme::faint())], 5);
+            }
         });
     }
     let asks = editor.asks();
@@ -393,11 +402,15 @@ fn edit(window: &Window, editor: &Editor, screen: Rect) -> Page {
             "  The start on this Linear issue adds Import from Linear as the first navpoint.";
         page.text(text, theme::work());
     }
-    leaves(&mut page, shown);
+    leaves(&mut page, shown, window.revision.is_none());
     match &editor.check {
         Ok(_) => {
             page.heading("Ready");
-            page.text("  r shows the start before anything runs.", theme::dim());
+            let text = match window.revision {
+                Some(_) => "  s shows the change before the voyage gets it.",
+                None => "  r shows the start before anything runs.",
+            };
+            page.text(text, theme::dim());
         }
         Err(problems) => {
             page.heading("Not ready");
@@ -464,7 +477,7 @@ fn settings(navpoint: &Navpoint) -> String {
 }
 
 /// What can leave the machine.
-fn leaves(page: &mut Page, course: &Course) {
+fn leaves(page: &mut Page, course: &Course, simulates: bool) {
     page.heading("What may leave the machine");
     let mut agents = Vec::new();
     for navpoint in &course.navpoints {
@@ -491,6 +504,9 @@ fn leaves(page: &mut Page, course: &Course) {
             agents.join(", ")
         );
         page.push(vec![Span::raw(text)], 4);
+    }
+    if !simulates {
+        return;
     }
     let text = "  This version only simulates: it starts no agent and no check, and nothing \
                 leaves the machine.";
@@ -535,7 +551,41 @@ fn confirm(start: &CheckedStart, issue: &Issue, screen: Rect) -> Page {
     for (at, navpoint) in course.navpoints.iter().enumerate() {
         navpoint_lines(&mut page, at, navpoint, false, course.is_standalone());
     }
-    leaves(&mut page, course);
+    leaves(&mut page, course, true);
+    page
+}
+
+/// The question before a paused voyage gets new steps. It names each new
+/// thing that leaves the machine.
+fn revise(plan: &CheckedPlan, fixed: usize, screen: Rect) -> Page {
+    let mut page = Page::new(" Save the remaining steps ".to_owned(), WIDTH, screen);
+    if plan.scope().is_empty() {
+        page.text("Give the voyage these steps? y/n", Style::new());
+    } else {
+        page.text("The new steps do more outside this machine:", theme::work());
+        for change in plan.scope() {
+            page.push(vec![Span::styled(format!("  {change}"), theme::work())], 4);
+        }
+        page.text(
+            "A permits exactly this for this voyage and saves the steps. n goes back.",
+            Style::new(),
+        );
+    }
+    page.text(
+        "The voyage stays paused. The completed steps and the attempts stay.",
+        theme::dim(),
+    );
+    page.lines.push(Line::default());
+    let steps = plan.course().navpoints.iter().enumerate().skip(fixed);
+    for (at, navpoint) in steps {
+        navpoint_lines(
+            &mut page,
+            at,
+            navpoint,
+            false,
+            plan.course().is_standalone(),
+        );
+    }
     page
 }
 

@@ -3464,3 +3464,40 @@ fn a_real_course_start_waits_for_a_slot_before_the_claim() {
     assert!(!fx.base.join("data/argv").exists());
     slot.unlock().unwrap();
 }
+
+/// `bdm-bridge` reads this output each 15 seconds.
+#[test]
+fn the_summary_of_the_voyages_needs_no_tmux_and_writes_nothing() {
+    let fx = course_fixture();
+    let files = |dir: &std::path::Path| {
+        let mut found = std::collections::BTreeSet::new();
+        let mut dirs = vec![dir.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if entry.file_type().unwrap().is_dir() {
+                    dirs.push(entry.path());
+                }
+                found.insert(entry.path());
+            }
+        }
+        found
+    };
+    let before = files(&fx.base.join("data"));
+    let output = fx
+        .command(&["course", "summary", "--json"])
+        .env("BDM_SESSION", "bdm-unknown")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let wanted = serde_json::json!({
+        "version": 1, "voyages": [], "more": 0, "finished": 0, "failed": 0, "unreadable": 0,
+    });
+    assert_eq!(summary, wanted);
+    let text = fx.bdm_ok(&["course", "summary"]);
+    assert!(text.contains("No running or waiting voyages"), "{text}");
+    assert_eq!(files(&fx.base.join("data")), before);
+    // An older bdm has no such command. The bridge knows it from this code.
+    let old = fx.bdm(&["course", "no-such-command", "--json"]);
+    assert_eq!(old.status.code(), Some(2));
+}

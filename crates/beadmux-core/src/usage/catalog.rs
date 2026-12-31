@@ -518,6 +518,7 @@ commands! {
     "course preview" => Policy::NotCounted("It only checks a definition."),
     "course start" => Policy::NotCounted("Courses have no counter yet."),
     "course status" => Policy::NotCounted("It only reads a voyage."),
+    "course summary" => Policy::NotCounted("It only reads voyages."),
     "course history" => Policy::NotCounted("It only reads voyages."),
     "course pause" => Policy::NotCounted("Courses have no counter yet."),
     "course resume" => Policy::NotCounted("Courses have no counter yet."),

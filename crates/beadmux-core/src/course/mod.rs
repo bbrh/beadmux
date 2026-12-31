@@ -10,6 +10,8 @@
 //! - [`examples`]: the courses that `bdm` has.
 //! - [`runner`]: the driver of a voyage and its record.
 //! - [`control`]: the commands of the operator on a voyage.
+//! - [`plan`]: the change of the remaining steps of a paused voyage.
+//! - [`status`]: what a voyage tells the operator.
 //! - [`intake`]: the actions Import from Linear and Read bead.
 //! - [`question`]: the questions of a voyage.
 //! - [`worker`]: the adapter of the navpoint Implement.
@@ -23,8 +25,10 @@ pub mod dispatch;
 pub mod examples;
 pub mod intake;
 pub mod model;
+pub mod plan;
 pub mod question;
 pub mod runner;
+pub mod status;
 pub mod store;
 pub mod worker;
 
@@ -78,6 +82,10 @@ pub enum CourseError {
         step: &'static str,
         reason: String,
     },
+    /// The new steps do more outside the machine than the old ones, and the
+    /// operator did not permit it. `bdm` wrote nothing.
+    #[error("the change needs your permission: {}", plan::scope_text(.0))]
+    Scope(Vec<plan::ScopeChange>),
     /// The inbox did not do its part.
     #[error(transparent)]
     Decision(#[from] crate::decisions::DecisionError),

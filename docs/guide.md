@@ -677,9 +677,9 @@ navpoint library, or change a copy of a saved or recent one. You can also
 run one action. A change of a recent course applies to one run until you save
 it. The start question shows the exact plan, and only `y` starts the
 simulation. See [The window Chart a course](keys.md#the-window-chart-a-course).
-The window cannot remove a saved course, save a changed navpoint in the
-library, or show the progress of a voyage. Use `bdm course status` for the
-progress.
+The window cannot remove a saved course or save a changed navpoint in the
+library. Press `W` for the progress of a voyage, or use `bdm course status`.
+See [Watch the voyages](#watch-the-voyages).
 
 - Each command accepts `--json`. A preview checks the definition and the
   inputs. It does not reserve the issue or change the library. A status
@@ -797,6 +797,50 @@ The window `V` of the TUI starts only simulations. The session of the worker has
 so `bdm promote` does not move its work. When the voyage is complete, press `u` on
 the session to push the branch and open a pull request.
 
+### Watch the voyages
+
+In the TUI, `W` shows the voyages of the project. The details of a bead also show
+its voyage. Each voyage has its bead, its step, its attempt and the reason of a
+wait. `Enter` shows the steps and all attempts: what failed, the evidence, and
+the step that followed, for example `returned to Implement`. To look at a voyage
+never continues it. See [The voyages](keys.md#the-voyages) for the keys.
+
+| State | What to do |
+| --- | --- |
+| `running` | Nothing. A wait for a slot or for CI is also here. |
+| `dialog in the session` | Answer the dialog of the agent in its session: `s`. |
+| `needs a decision` | Answer the question: `a`. |
+| `needs an inspection` | Compare the work with the last operation. Then resume or take over. |
+| `paused` | Resume it: `r`. The question names the step. |
+| `finished` | The voyage did all its steps. |
+
+A finished implementation is not a finished voyage. While checks or a pull request
+are left, the voyage shows
+`The implementation is finished. The voyage is not: 2 steps left.`
+
+**Change the remaining steps.** Pause the voyage, then press `e`. You can change,
+add, move and remove the steps that the voyage did not do yet. The completed steps
+and all attempts stay. `s` checks the new steps and shows them, and `y` saves them.
+The voyage stays paused until you resume it.
+
+When the new steps do more outside the machine, for example with an agent of another
+provider, the question names each new item. Only `A` permits them, for this voyage
+only. Steps with a publication are refused in this version. There is no CLI command
+for this change.
+
+**The summary.** `bdm course summary` lists the running and the waiting voyages.
+`bdm-bridge` reads `bdm course summary --json`:
+
+| Field | Content |
+| --- | --- |
+| `version` | `1`. |
+| `voyages` | At most 20 voyages, those that need you first. Each one has `id`, `course`, `issue`, `phase` (`running` or `waiting`), `need` (`dialog`, `decision`, `inspect`, `paused` or `null`), `navpoint`, `step`, `steps`, `attempt`, `reason`, `next`, `session`, `decision`, `implementation_finished`, `tests`, `ci` and `pull_request`. |
+| `more` | The number of the other running and waiting voyages. |
+| `finished`, `failed` | The voyages that ended in the last 24 hours. |
+| `unreadable` | The records that this `bdm` cannot read. |
+
+`bdm course status --json` has the same values in `status`, and the steps in `steps`.
+
 ### Control a voyage
 
 ```sh
@@ -808,6 +852,7 @@ bdm course answer voyage-0123456789ab <question id> --option retry --text "Use t
 bdm course take-over voyage-0123456789ab
 ```
 
+The keys of the window `W` do the same.
 Only the operator can run these commands, not an agent session. No command
 changes the course, the target or a permission. A publication still needs its
 own approval, and this version refuses it.

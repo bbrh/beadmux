@@ -53,6 +53,8 @@ struct Selector {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
     Select,
+    /// Selects the next target that needs the operator.
+    Next,
     Open(GuestProgram),
     Refresh,
     /// Opens or closes the Capacity view, or moves its text.
@@ -87,6 +89,7 @@ impl Selector {
             }
             Key::Enter if rows > 0 => Action::Open(GuestProgram::Bdm),
             Key::Char('t') if rows > 0 => Action::Open(GuestProgram::Shell),
+            Key::Char('n') if rows > 0 => Action::Next,
             Key::Char('r') => Action::Refresh,
             Key::Char('%') => {
                 self.capacity = Some(Cell::default());
@@ -168,6 +171,10 @@ pub async fn run(targets: Vec<Target>, transport: Arc<dyn Transport>) -> io::Res
         };
         match selector.press(key, overview.rows().len()) {
             None | Some(Action::Select) => {}
+            Some(Action::Next) => match overview.next_waiting(selector.selected) {
+                Some(next) => selector.selected = next,
+                None => selector.failure = Some("No target waits for you.".to_owned()),
+            },
             Some(Action::Capacity) => overview.watch_limits(selector.capacity.is_some()),
             Some(Action::Refresh) => overview.refresh(),
             Some(Action::Quit) => return Ok(End::Quit),
@@ -271,6 +278,7 @@ mod tests {
             (Key::Char('q'), Some(Action::Quit)),
             (Key::Interrupt, Some(Action::Quit)),
             (Key::Down, Some(Action::Select)),
+            (Key::Char('n'), Some(Action::Next)),
             (Key::Char('x'), None),
             (Key::Char('T'), None),
         ] {

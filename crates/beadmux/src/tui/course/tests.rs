@@ -243,6 +243,7 @@ impl Tui {
             issue: None,
             question: None,
             decisions: Vec::new(),
+            plans: Vec::new(),
         };
         self.voyages.insert(
             0,

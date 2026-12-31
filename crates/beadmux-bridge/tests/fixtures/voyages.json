@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "voyages": [
+    {
+      "id": "v-1", "course": "Local implementation", "issue": "app-3", "simulation": false,
+      "phase": "waiting", "need": "decision", "navpoint": "Verify completeness", "step": 3, "steps": 4,
+      "attempt": 2, "reason": "Page or API?", "next": "answer app-dec1 in the decision inbox, then resume",
+      "session": "bdm-app-3", "decision": "app-dec1", "implementation_finished": true, "tests": null,
+      "ci": null, "pull_request": null, "updated_at": "2026-12-31T14:00:00Z"
+    },
+    {
+      "id": "v-2", "course": "Local implementation", "issue": "app-1", "simulation": false,
+      "phase": "waiting", "need": "dialog", "navpoint": "Implement", "step": 2, "steps": 4,
+      "attempt": 1, "reason": null, "next": "answer the dialog in the session bdm-app-1",
+      "session": "bdm-app-1", "decision": null, "implementation_finished": false, "tests": null,
+      "ci": null, "pull_request": null, "updated_at": "2026-12-31T14:00:00Z"
+    },
+    {
+      "id": "v-3", "course": "Local implementation", "issue": "app-4", "simulation": false,
+      "phase": "waiting", "need": "paused", "navpoint": "Implement", "step": 2, "steps": 4,
+      "attempt": 2, "reason": "paused by Alice", "next": "resume at Implement",
+      "session": null, "decision": null, "implementation_finished": false, "tests": null,
+      "ci": null, "pull_request": null, "updated_at": "2026-12-31T14:00:00Z"
+    },
+    {
+      "id": "v-4", "course": "Local implementation", "issue": "app-5", "simulation": false,
+      "phase": "running", "need": null, "navpoint": "Run tests", "step": 4, "steps": 4,
+      "attempt": 1, "reason": null, "next": "Run tests runs",
+      "session": null, "decision": null, "implementation_finished": true, "tests": null,
+      "ci": null, "pull_request": null, "updated_at": "2026-12-31T14:00:00Z"
+    }
+  ],
+  "more": 0,
+  "finished": 1,
+  "failed": 0,
+  "unreadable": 0
+}

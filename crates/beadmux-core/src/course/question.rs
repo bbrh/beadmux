@@ -194,7 +194,7 @@ pub(super) async fn ask<B: Backend>(
     let context = format!(
         "The voyage {id} ({}) on the issue {bead} stopped at the navpoint {}{attempt}.\n{}\n\n\
          After the answer, run `bdm course resume {id}`.",
-        voyage.start.course.name,
+        voyage.course().name,
         question.navpoint,
         clip(&clean_block(&question.text), BLOCK_CHARS / 2),
     );

@@ -16,6 +16,7 @@ use super::Selector;
 use crate::overview::{CheckError, CheckState, Condition, MachineRow, Overview, Reading, Row};
 use crate::summary::{AgentCounts, Agents, BeadCounts};
 use crate::transport::StatusError;
+use crate::voyages::{Need, Voyage};
 
 const ACCENT: Color = Color::Indexed(172);
 const BORDER: Color = Color::Indexed(239);
@@ -37,6 +38,7 @@ const HINTS: &[(&str, &str)] = &[
     ("q", "quit"),
     ("r", "refresh"),
     ("%", "limits"),
+    ("n", "next waiting"),
     ("↑↓/jk", "select"),
 ];
 
@@ -61,6 +63,12 @@ const BEADS: usize = 17;
 const DISK: usize = 10;
 /// A directory with less space shows only below the list.
 const MIN_DIRECTORY: usize = 8;
+
+/// The most voyages below the list.
+const MAX_VOYAGES: usize = 3;
+/// The longest name and the longest reason from a guest.
+const MAX_NAME: usize = 40;
+const MAX_REASON: usize = 120;
 
 type Text = Vec<Span<'static>>;
 
@@ -146,6 +154,7 @@ fn rule(area: Rect, y: u16, buf: &mut Buffer) {
 
 fn title(overview: &Overview) -> Text {
     let rows = overview.rows();
+    let voyages: usize = rows.iter().map(Row::voyage_attention).sum();
     let (mut waiting, mut unresponsive, mut failed) = (0, 0, 0);
     for row in rows {
         let reading = row.reading();
@@ -166,6 +175,15 @@ fn title(overview: &Overview) -> Text {
     if waiting > 0 {
         spans.push(Span::styled(" · ", dim()));
         spans.push(Span::styled(format!("{waiting} waiting"), waiting_style()));
+    }
+    if voyages > 0 {
+        // The voyages whose session already is in the count before stay out.
+        let text = match voyages {
+            1 => "1 voyage needs you".to_owned(),
+            count => format!("{count} voyages need you"),
+        };
+        spans.push(Span::styled(" · ", dim()));
+        spans.push(Span::styled(text, waiting_style()));
     }
     let red = Style::new().fg(RED);
     let (killed, low) = machine::warnings(overview.machines());
@@ -396,7 +414,11 @@ fn draw_list(overview: &Overview, selected: usize, area: Rect, buf: &mut Buffer)
 fn row_line(row: &Row, machine: &MachineRow, selected: bool, columns: &Columns) -> Text {
     let target = row.target();
     let reading = row.reading();
-    let (mark, style) = mark(&reading);
+    let (mark, style) = match mark(&reading) {
+        ('✕', style) => ('✕', style),
+        _ if row.voyage_attention() > 0 => ('◆', waiting_style()),
+        mark => mark,
+    };
     let (pointer, name) = if selected {
         ("› ", Style::new().fg(AMBER).bold())
     } else {
@@ -596,6 +618,83 @@ fn bead_texts(row: &Row) -> Vec<String> {
     texts
 }
 
+/// A text of the guest: at most `max` characters, and without a character that can change the
+/// screen or that does not show.
+fn guest_text(text: &str, max: usize) -> String {
+    let safe = |c: char| {
+        if c == ' ' || c.is_ascii_graphic() {
+            c
+        } else {
+            '?'
+        }
+    };
+    let mut short: String = text.chars().take(max).map(safe).collect();
+    if text.chars().count() > max {
+        short.push('…');
+    }
+    short
+}
+
+/// The voyages: a line with the counts, then those that are first. A project
+/// without a voyage has no line.
+fn voyage_texts(row: &Row) -> Vec<(String, Style)> {
+    let mut texts = Vec::new();
+    let reading = row.voyages_reading();
+    let Some(good) = reading.last_good else {
+        return texts;
+    };
+    let all = &good.value;
+    let count = |is_it: &dyn Fn(&Voyage) -> bool| all.voyages.iter().filter(|v| is_it(v)).count();
+    let parts = [
+        (count(&|v| v.needs_operator()) as u64, "need you"),
+        (count(&|v| v.need == Some(Need::Paused)) as u64, "paused"),
+        (count(&|v| v.need.is_none()) as u64, "running"),
+        (all.more, "more"),
+        (all.finished, "finished in 24 h"),
+        (all.failed, "failed in 24 h"),
+        (all.unreadable, "not readable"),
+    ];
+    let parts: Vec<_> = parts
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+    if parts.is_empty() {
+        return texts;
+    }
+    let old = if reading.is_current {
+        String::new()
+    } else {
+        format!(" at {}, perhaps old", good.at)
+    };
+    texts.push((format!("voyages{old}: {}", parts.join(", ")), dim()));
+    for voyage in all.voyages.iter().take(MAX_VOYAGES) {
+        let issue = guest_text(voyage.issue.as_deref().unwrap_or("?"), MAX_NAME);
+        let mut text = format!(
+            "  {issue} {} · {}/{} {} · attempt {}",
+            voyage.label(),
+            voyage.step,
+            voyage.steps,
+            guest_text(&voyage.navpoint, MAX_NAME),
+            voyage.attempt
+        );
+        if voyage.implementation_finished {
+            text.push_str(" · implementation finished, voyage not");
+        }
+        if let Some(reason) = &voyage.reason {
+            text.push_str(&format!(" · {}", guest_text(reason, MAX_REASON)));
+        }
+        let style = if reading.is_current && voyage.needs_operator() {
+            text.push_str(" · ⏎, then W");
+            Style::new().fg(AMBER)
+        } else {
+            dim()
+        };
+        texts.push((text, style));
+    }
+    texts
+}
+
 /// A failure in a few words. The details below the list have all of it.
 fn short(error: &CheckError) -> &'static str {
     match error {
@@ -607,6 +706,7 @@ fn short(error: &CheckError) -> &'static str {
         CheckError::InvalidReply(_) => "bad reply",
         CheckError::NoResources => "resources not available",
         CheckError::NoBeadCounts => "bead counts not available",
+        CheckError::NoVoyages => "voyages not available",
         CheckError::NoCapacity => "limits not available",
     }
 }
@@ -640,6 +740,7 @@ fn details(
                 texts.push((format!("Check failed: {reason}"), error));
             }
             texts.push((check_text(row), dim()));
+            texts.extend(voyage_texts(row));
             machine = machine::details(row, &overview.machines()[row.machine()]);
         }
         None => texts.push(("The configuration has no targets.".to_owned(), dim())),
@@ -692,6 +793,9 @@ fn check_text(row: &Row) -> String {
     };
     let mut texts = vec![format!("Last good check {}", good.at), agents];
     texts.extend(bead_texts(row));
+    if let Some(error) = row.voyages_error() {
+        texts.push(format!("voyages not available: {error}"));
+    }
     texts.join(" · ")
 }
 

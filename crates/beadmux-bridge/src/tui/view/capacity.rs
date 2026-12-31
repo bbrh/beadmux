@@ -10,16 +10,13 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Line;
 
-use super::{ACCENT, AMBER, RED, UNRESPONSIVE, dim, height, wrap};
+use super::{ACCENT, AMBER, MAX_NAME, RED, UNRESPONSIVE, dim, guest_text, height, wrap};
 use crate::capacity::{Account, Said, Shared, SharedLimit, SharedWindow, Value, WindowState};
 use crate::config::Provider;
 use crate::overview::{CheckError, CheckState, Condition, MachineRow, Overview};
 use crate::transport::StatusError;
 
 const REACHED: &str = "LIMIT REACHED";
-
-/// The longest text of a guest on the screen.
-const MAX_GUEST_TEXT: usize = 40;
 
 /// A line with its indent. A long one breaks.
 struct Text {
@@ -175,7 +172,7 @@ fn limit_texts(
     for limit in &limits.limits {
         let mut indent = 4;
         if !is_plain(limit) || limit.reached.is_some() {
-            let mut title = format!("limit {}", guest_text(limit.name));
+            let mut title = format!("limit {}", guest_text(limit.name, MAX_NAME));
             let mut style = Style::new();
             if let Some(said) = limit.reached {
                 title.push_str(&format!(": {REACHED}, {}", said_text(overview, said)));
@@ -318,7 +315,7 @@ fn workers(machine: &MachineRow) -> (String, Style) {
     };
     let agents = count.by_agent.iter();
     let mut parts: Vec<String> = agents
-        .map(|(agent, count)| format!("{count} {}", guest_text(agent)))
+        .map(|(agent, count)| format!("{count} {}", guest_text(agent, MAX_NAME)))
         .collect();
     if count.starting > 0 {
         parts.push(format!("{} starting", count.starting));
@@ -332,21 +329,4 @@ fn workers(machine: &MachineRow) -> (String, Style) {
     } else {
         (format!("last: {text}"), dim())
     }
-}
-
-/// A name from the guest: short, and without a character that can change the
-/// screen or that does not show.
-fn guest_text(text: &str) -> String {
-    let safe = |c: char| {
-        if c == ' ' || c.is_ascii_graphic() {
-            c
-        } else {
-            '?'
-        }
-    };
-    let mut short: String = text.chars().take(MAX_GUEST_TEXT).map(safe).collect();
-    if text.chars().count() > MAX_GUEST_TEXT {
-        short.push('…');
-    }
-    short
 }

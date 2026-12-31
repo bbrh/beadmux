@@ -76,7 +76,7 @@ pub struct Decided {
     pub text: Option<String>,
 }
 
-fn refused(id: &str, step: &'static str, reason: impl Into<String>) -> CourseError {
+pub(super) fn refused(id: &str, step: &'static str, reason: impl Into<String>) -> CourseError {
     CourseError::Refused {
         id: id.into(),
         step,
@@ -108,7 +108,7 @@ impl CourseStore {
 
     /// The driver lock and the record. `None`: a driver runs or starts. A
     /// driver that wrote its last state gets a short time to end.
-    fn stopped(&self, id: &str) -> Result<Option<(Flock, Progress)>> {
+    pub(super) fn stopped(&self, id: &str) -> Result<Option<(Flock, Progress)>> {
         for _ in 0..EXIT_TRIES {
             if let Some(driver) = self.driver(id, true)? {
                 let mut progress = self.load_progress(id)?;

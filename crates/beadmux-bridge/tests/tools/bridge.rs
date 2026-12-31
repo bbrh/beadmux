@@ -64,6 +64,7 @@ impl Setup {
             "echo \"$PWD|$*\" >> '{log}'\n\
              if [ \"$1\" = ls ]; then cat ls.json; exit; fi\n\
              if [ \"$1\" = beads ]; then [ -f beads.json ] || exit 2; cat beads.json; exit; fi\n\
+             if [ \"$1\" = course ]; then exit 2; fi\n\
              if [ \"$1\" = resources ]; then cat '{resources}'; exit; fi\n\
              if [ \"$1\" = capacity ]; then cat '{capacity}'; exit; fi\n\
              echo \"guest bdm in $PWD\"\n\
@@ -415,6 +416,7 @@ async fn healthy_targets_work_next_to_unavailable_ones() {
             format!("{path}|"),
             format!("{path}|ls --json"),
             format!("{path}|beads --json"),
+            format!("{path}|course summary --json"),
             format!("/|resources --json -C {path}"),
             format!("/|capacity --json --cached -C {path}"),
         ]

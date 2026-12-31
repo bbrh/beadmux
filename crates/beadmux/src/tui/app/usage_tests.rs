@@ -187,6 +187,12 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
     ),
     (
         "Agents",
+        "W",
+        When::Always,
+        Policy::NotCounted("Courses have no counter yet."),
+    ),
+    (
+        "Agents",
         "O",
         When::Tmux,
         counts(&[

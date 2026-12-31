@@ -15,3 +15,4 @@ pub mod summary;
 pub mod tools;
 pub mod transport;
 pub mod tui;
+pub mod voyages;

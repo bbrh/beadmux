@@ -225,7 +225,7 @@ beadmux/
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons, the begin and the end of a start (8.30)
 │   │       ├── flock.rs        # the guard of an `flock` lock: its drop unlocks the file
 │   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
-│   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs), the driver (runner.rs), the commands of the operator (control.rs), the questions (question.rs), the way to the real adapters (dispatch.rs), the import and the read (intake.rs, 8.40), the worker (worker.rs, 8.41)
+│   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs), the driver (runner.rs), the commands of the operator (control.rs), the questions (question.rs), the way to the real adapters (dispatch.rs), the import and the read (intake.rs, 8.40), the worker (worker.rs, 8.41), the change of the remaining steps (plan.rs) and the status for the operator (status.rs, 8.42)
 │   │       ├── routing.rs      # the named profiles: the names of a project, the check, the choices of a start (8.36); the recommendation for a task in routing/recommend.rs (8.37)
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
@@ -249,6 +249,7 @@ beadmux/
 │   │       ├── guest.rs        # the fixed scripts for the guest and their exit codes
 │   │       ├── process.rs      # a child without a terminal, with limits
 │   │       ├── summary.rs      # the counts from `bdm ls --json` and `bdm beads --json`
+│   │       ├── voyages.rs      # the voyages from `bdm course summary --json`
 │   │       ├── overview.rs     # the state and the checks of each target
 │   │       └── tui/            # mod.rs (keys and the handoff), input.rs, terminal.rs, view.rs
 │   └── beadmux/                # the binary bdm
@@ -281,6 +282,7 @@ beadmux/
 │               ├── history/    # the browser of the conversation history (8.23): mod.rs (state and keys), view.rs, jobs.rs. The hooks of App are in app/history.rs
 │               ├── deployments.rs # the Deployments row, the panel and its loads (9.16). The keys are in app/deployments.rs
 │               ├── course.rs   # the window Chart a course (9.17): the state and the keys, with the form of a navpoint in course/step.rs. The hooks of App are in app/course.rs, the drawing in view/course.rs, the requests in exec/course.rs
+│               ├── voyages.rs  # the voyages (9.18): the state, the keys and the text. The hooks of App are in app/voyages.rs, the drawing in view/voyages.rs, the reads and the commands in exec/voyages.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
 │               ├── hidden.rs   # the filter of the screen for hidden characters (9.2)
@@ -8598,7 +8600,7 @@ voyage. The command gives the runner no inbox for a simulation.
 `Outcome::Dialog` is a wait for the operator in a session. It makes no record,
 the runner sends nothing, and the time limit starts again after the dialog.
 
-The record version is 3. The versions 1 and 2 are readable.
+The record version is 4. The versions 1 to 3 are readable.
 
 ### 8.40 Import from Linear and Read bead
 
@@ -8719,6 +8721,50 @@ voyage.
 operator confirms a stage for it. The setting `promote.on_finish` then does nothing.
 `Runtime::promote` also refuses each bead of a voyage. The worker runs only in the
 sandbox (`agent.sandbox`), and `bdm` refuses the start without it.
+
+### 8.42 The status of a voyage and the change of its steps
+
+**One status.** `Voyage::status` (`course/status.rs`) gives the values for the
+operator: the present step, the attempt, the reason, the need, the next action
+and the references. The TUI, `bdm course status` and the summary for
+`bdm-bridge` use it, so they cannot tell different things. `Voyage::steps` gives
+the state of each step, and `Voyage::past` gives each attempt with its failure,
+its evidence and the step that followed. All three only read a record.
+
+| `need` | Meaning |
+| --- | --- |
+| `dialog` | A session shows a dialog of its provider. The session already is an agent that waits, so it is not a second issue. |
+| `decision` | A question. `decision` has the id of the record when the question is in the inbox. |
+| `inspect` | The result of the last operation is not certain. |
+| `paused` | The operator paused the voyage. This is not a call for attention. |
+
+`implementation_finished` tells that each step that gives a commit passed. The
+phase `completed` tells that the voyage is finished. A returned voyage has no
+finished implementation, because its present step is the implementation again.
+
+**The summary.** `Fleet::summary` has the running and the waiting voyages, at most
+20, those that need the operator first, with texts of at most 200 characters. The
+others are only counts. `bdm course summary` reads files only: it opens no runtime
+and starts no driver. A record that `bdm` cannot read is a count and hides no other
+voyage.
+
+**The change of the remaining steps.** `Voyage::check_plan` gives a `CheckedPlan`,
+and only `Runner::revise` stores one (`course/plan.rs`).
+
+- The voyage must be `paused`. It stays paused after the change.
+- The steps before the present one do not change. The present one is also fixed
+  while its operation has no result. A step with attempts keeps its action, because
+  the attempts and the budgets belong to its id. One step must remain.
+- The name, the start values and `start.json` do not change. The record keeps each
+  new course in `plans`. `Voyage::course` gives the present one, and `Voyage::step`
+  also finds a step that a change removed. The attempts thus keep their names.
+- The checks are those of a start. A course with a publication is refused.
+- **More external scope.** `ScopeChange` names each new action that reads or writes a
+  remote service, and each new agent, with the provider in its model. Without a
+  permission that names each of them, `revise` fails with `CourseError::Scope`. The
+  record keeps the permission.
+- `revise` compares the course with the one that the operator changed. It holds the
+  control lock and the driver lock, so no driver can start a step in between.
 
 ## 9. TUI
 
@@ -10461,6 +10507,27 @@ add a navpoint. The start list shows the prerequisite that is missing.
 navpoint in the library or show the progress of a voyage. Only simulations
 start from the window, and a course that publishes cannot start.
 
+### 9.18 The voyages
+
+`W` opens the list of the voyages of the project, and `Enter` shows one of them.
+`tui/voyages.rs` has the state, the keys and the text (8.42). A task reads the
+records each 3 seconds and sends only a change (`exec/voyages.rs`), so the window
+also shows the work of the CLI and of a driver. To open the window or to move in it
+sends no `Cmd::Voyage`. Only the controls do, after a question or an input.
+
+- The selection is the id of a voyage and not a place in the list. A question closes
+  when its voyage changes, so an answer never goes to another state.
+- `cli::course::control_voyage` does each command, as for the CLI: the same caller
+  check, locks, inbox and driver.
+- A dialog goes to its session, and a question of the inbox goes to the inbox. Only a
+  question that is on the voyage gets its answer in this window.
+- `e` opens the editor of the window Chart a course with a `Revision`. The editor then
+  has only the remaining steps, and `s` shows the change. `y` saves it. With more
+  external scope, only `A` saves it, and the question names each new item.
+- The details of a bead have its voyage. The Activity view has one line with the
+  counts and no sum of the open issues, because the inbox line has the dialogs and
+  the decisions.
+
 ## 10. Persistence and start-up
 
 ### 10.1 Files
@@ -10866,6 +10933,7 @@ escape applies to the system prompt of a project session.
 | Unit | Import from Linear and Read bead (8.40, `intake_tests.rs`): a new and an existing issue, a duplicate start, an interrupted import, an ambiguous match, missing credentials, an unreadable bead, a question and its answer, the prompt, results that are not valid, a dialog, an idle reader and a new driver. | A fake Linear, fake beads and fake readers that stay when a driver stops. |
 | Unit | Implement (8.41, `worker_tests.rs`): a correction for the same worker, a racing claim, a failed start, an idle turn, a lost worker, a changed branch, a dirty worktree, an old branch and a new driver. `dispatch_tests.rs`: the import, the read and the worker in one voyage, and a course with an action that is not available. | A real git repository, `FakeBeadsClient`, fake readers and a fake worker. |
 | Contract | `bd linear pull` in `beadmux-beads`, and both actions with the binary (`beadmux/tests/intake.rs`). | The real `bd` in a temporary workspace, a fake Linear server, a fake agent and a fake `tmux`. |
+| Unit | The voyages (8.42, 9.18): a return, a pause, a question, a dialog, a finished pull request, a change of the steps with and without more scope, a stale change, and a read that changes no file. | The fake actions of the runner tests, and `update` with records of the test. |
 | Unit | The window Chart a course (9.17): a course from the empty one, a repeated check, a save, a changed copy, another issue, one action alone, a Linear key, a bead that goes away, a wrong order, a changed return, a cancel, a late answer, a long name and a small terminal. | `update` with a `CourseStore` in a temporary directory. No driver, no agent and no `bd`. |
 | Unit | A profile for each bead of a run (8.38): two profiles, a fallback, a hold and its end, the shared limit, a changed configuration, a retry, a restart, an interrupted launch, the callers, old records, and a run without the opt-in. | The fixture of the delegated runs with reports of a fixed clock, and snapshots from the code before the change. |
 | Integration | `bdm status-line` (8.35, `crates/beadmux/tests/status_line.rs`): the input, the output and the exit code of the command of the user, also when the record fails. | The binary with small shell commands. |
@@ -11171,7 +11239,8 @@ limits and the open live checks.
 ```
         host                                   guest
  terminal ── bdm-bridge ──┬── orb run ──┬── bdm ls --json, then
-                          │             │   bdm beads --json   (a check)
+                          │             │   bdm beads --json, then
+                          │             │   bdm course summary --json (a check)
                           └── ssh ──────┼── bdm resources --json (a check)
                                         ├── bdm capacity --json  (a check)
                                         ├── bdm ── tmux server (Enter)
@@ -11182,7 +11251,7 @@ limits and the open live checks.
   look for a workspace and does not read a repository. `bdm` and its crates
   know nothing about VMs. The interface is the command `bdm`, the
   fields `status`, `bead_id` and `review` of `bdm ls --json`, version 1 of
-  `bdm beads --json` (docs/guide.md), version 1 of
+  `bdm beads --json` and of `bdm course summary --json` (docs/guide.md), version 1 of
   `bdm resources --json` (8.32) and version 1 of `bdm capacity --json` (8.35). A new status counts as `unknown`. A session with
   `null` in `bead_id` and in `review` is a project session, and each other
   session is a worker, also without one of the fields. Two optional fields
@@ -11201,14 +11270,23 @@ limits and the open live checks.
   1 MiB of output. Its end or its cancel kills its process group. For
   OrbStack, `orb status` and `orb list --format json` come before `orb run`,
   because `orb run` can start a stopped machine.
-- **One check has two commands.** The script runs `bdm beads --json` after a good
-  `bdm ls --json`, in the same connection and in the same limits. Between the two
-  outputs it writes the byte `RS` (0x1E), which no JSON text contains. After this
-  byte, each failure is only a failure of the bead counts: `StatusReply` has the
-  agents and a `Result` for the counts. This also applies to the time limit and to
+- **One check has three commands.** The script runs `bdm beads --json` and
+  `bdm course summary --json` after a good `bdm ls --json`, in the same connection and
+  in the same limits. After the first
+  output it writes the byte `RS` (0x1E), which no JSON text contains. After this
+  byte, no failure is a failure of the agents. After the counts, the script writes their
+  exit code between two of these bytes, so a failure of the counts does not hide the
+  voyages. `StatusReply` has the agents, a `Result` for the counts and one for the
+  voyages. This also applies to the time limit and to
   the size limit, because `capture` keeps the output until then. The exit code 2
-  tells an older guest. `Row` has a `Record` for the agents and one for the counts,
-  with the same freshness rules.
+  tells an older guest. `Row` has a `Record` for the agents, one for the counts
+  and one for the voyages, with the same freshness rules.
+- **A session is one issue.** `Voyages::parse` also reads the names of the sessions that
+  wait. A voyage with such a session is not in the count of the voyages that need the
+  operator, because the count of the agents has it. The texts of a voyage come from the
+  guest, so `guest_text` makes them short and replaces each unsafe character.
+- **The voyages are read-only.** The bridge has no command for a voyage. The operator
+  opens the `bdm` of the guest with `Enter`.
 - **The checks belong to the event loop.** `Overview` has no task. Each target
   has at most one check, and at most 8 run at the same time. The next check
   starts 15 seconds after the last one. A failure keeps the last good counts.

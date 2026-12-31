@@ -191,6 +191,7 @@ Start `bdm-bridge` in any directory.
 | `Enter` | Open the `bdm` of the target |
 | `t` | Open a login shell in the directory of the target |
 | `r` | Check all targets now |
+| `n` | Select the next target with an agent or a voyage that waits for you |
 | `%` | Show [the usage limits](#the-usage-limits). There, `%` or `q` goes back, and `↑` `↓` move the text |
 | `q` or `Ctrl-c` | Quit. The agents continue to run |
 
@@ -205,8 +206,9 @@ after a failure, so that you can read the messages.
 ## States
 
 `bdm-bridge` checks each target 15 seconds after its last check, and after
-each return from a guest. A check runs `bdm ls --json` and then
-`bdm beads --json` in the guest, in one connection. The two commands together have
+each return from a guest. A check runs `bdm ls --json`,
+`bdm beads --json` and `bdm course summary --json` in the guest, in one connection.
+The three commands together have
 a limit of 10 seconds and of 1 MiB of output. A slow target does not delay the other targets.
 
 | Column | Content |
@@ -229,7 +231,8 @@ is empty. The states have this order:
 | `□` | idle | The agent is idle. |
 | `?` | unknown | `bdm` does not know the state of the agent, or the state is new for this `bdm-bridge`. |
 
-The mark at the left of a target is the first glyph of all its agents. A text
+The mark at the left of a target is the first glyph of all its agents. It is also `◆`
+when [a voyage](#the-voyages) needs you. A text
 can replace the counts:
 
 | Mark | Text | Meaning |
@@ -290,6 +293,30 @@ show as before, and the lines below the list tell `bead counts not available` wi
 the reason. For a `bdm` that is too old for the command, the reason is
 `update bdm in the guest`. When only the counts reach the time limit, the old counts
 stay, and after 60 seconds without new counts they get `last:`.
+
+## The voyages
+
+A voyage is one run of a [course](guide.md#courses). For the selected target, the
+lines below the list show the number of its voyages and the first three of them:
+the issue, the state, the step, the attempt and the reason. Those that need you are
+first. A project without a voyage has no such line.
+
+The title shows `1 voyage needs you` for a question or an inspection. A voyage that
+waits in a dialog of its agent is not in this number, because the agent is already in
+`waiting`. A paused voyage is not in it.
+
+To decide, press `n` to select the target and `Enter` to open its `bdm`. There, `W`
+shows the voyages. The overview only reads: it cannot continue, change or publish
+anything, and the host needs no checkout and no credentials of a service.
+
+| Text | Meaning |
+| --- | --- |
+| `voyages at 14:32:05, perhaps old: …` | The values are not from a current check. They do not count in the title. |
+| `voyages not available: update bdm in the guest` | The `bdm` of the guest has no command `bdm course summary`. The agents and the beads are correct. |
+| `voyages not available: …` | Press `t` and run `bdm course summary` in the guest. |
+| `… not readable` | A newer `bdm` wrote the record of a voyage. Update `bdm` in the guest. |
+
+The bridge replaces each character of a voyage that is not ASCII with `?`.
 
 ## The machines
 
@@ -427,6 +454,7 @@ first directory of the targets that exists.
 | `no bdm on the PATH of the machine …` | Install `bdm` in the guest, or add its directory to `~/.zshenv` or `~/.profile` there. |
 | `the bdm of the machine has no command bdm resources` | Update `bdm` in the guest. |
 | `bead counts not available: update bdm in the guest` | The `bdm` of the guest has no command `bdm beads`. Update it. The agents are correct. |
+| `voyages not available: …` | See [the voyages](#the-voyages). |
 | `bead counts not available: …` | Press `t` and run `time bdm beads --json` in the guest. |
 | `no values: update bdm in the guest` below `%` | The `bdm` of the guest has no command `bdm capacity`. Update it. All other values are correct. |
 | `the machine … is in the … accounts … and …` | Two tables of `[accounts]` have targets of this machine. Remove one. |
@@ -460,7 +488,8 @@ first directory of the targets that exists.
   worktrees and can call `gh` in the guest. This occurs each 15 seconds while
   the overview is open.
 - Each check of a target also runs `bdm beads --json`, which loads all beads with
-  `bd list`. The agents show only after this command ends. If it hangs, the agents
+  `bd list`, and `bdm course summary --json`, which reads the record of each voyage.
+  The agents show only after these commands end. If it hangs, the agents
   show after the limit of 10 seconds.
 - The 30 and 60 seconds do not include the time in which the host sleeps, for
   example on macOS. After a sleep, old counts can look current until the next

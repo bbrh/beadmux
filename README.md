@@ -120,6 +120,7 @@ all keys, or read [docs/keys.md](docs/keys.md).
 | `t` | Open the start window of the selected bead. `Enter` starts an agent with the default values. With picked beads, `Enter` starts one agent on each picked bead |
 | `P` | Start an agent in the project root |
 | `V` | Chart a course for the selected bead or a Linear issue, or select one action. The TUI only simulates |
+| `W` | Watch the voyages: the steps, the attempts, the questions, and pause, resume, retry and take over |
 | `O` | Delegate the selected epic, or the picked beads, to a project agent for one run. This start is opt-in |
 | `Enter` | Type to the selected agent. `Ctrl-q` gives the keys back to `bdm` |
 | `f` | Attach full screen to the agent. `Ctrl-b d` comes back |
@@ -164,6 +165,7 @@ bdm course list              # list courses and navpoints
 bdm course start --linear <key> --navpoint import-linear  # import one Linear issue as one bead
 bdm course start --bead <bead> --course 'Check requirements'  # an agent reads the bead and asks when it is not clear
 bdm course start --bead <bead> --navpoint implement  # a worker implements the bead, and a voyage watches it
+bdm course summary          # list the running and the waiting voyages
 bdm course pause <voyage>    # start no new action (also: resume, retry, answer, take-over)
 bdm delegate plan --epic <epic>       # opt-in: a project agent proposes beads, and you accept them
 bdm delegate implement --epic <epic>  # opt-in: a project agent starts agents on the beads and checks their results

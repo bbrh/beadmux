@@ -11,10 +11,12 @@ use beadmux_core::agent::launch::BD_ENV;
 use beadmux_core::course::catalog::Adapter;
 use beadmux_core::course::control::{Decided, HoldKind, Woken};
 use beadmux_core::course::dispatch::Adapters;
+use beadmux_core::course::plan::{CheckedPlan, ScopeChange};
 use beadmux_core::course::question::{Choice, Place, Question, Revision};
 use beadmux_core::course::runner::{
     Actions, Found, Observed, Outcome, Report, Runner, State, Voyage, check_available,
 };
+use beadmux_core::course::status::{Status, Summary};
 use beadmux_core::course::worker::{Worker, WorkerRecord};
 use beadmux_core::course::{
     Action, CheckedStart, Course, CourseStore, Environment, Fact, Navpoint, NavpointDef, Response,
@@ -27,6 +29,7 @@ use beadmux_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, RuntimeOptions};
 use beadmux_core::slots::StartSlot;
 use beadmux_core::{AgentRegistry, Config, Paths, worktree};
 use beadmux_tmux::NewSession;
+use chrono::Utc;
 use clap::{Args, Subcommand};
 use serde_json::json;
 use uuid::Uuid;
@@ -88,6 +91,8 @@ pub(super) enum CourseCommand {
     },
     /// List voyages, newest first.
     History,
+    /// Show the running and waiting voyages. It reads only: it starts no work.
+    Summary,
     #[command(hide = true)]
     Drive { id: String, workspace: PathBuf },
 }
@@ -118,12 +123,21 @@ pub(super) struct Plan {
 }
 
 /// A command of the operator on one voyage.
-enum Control {
-    Pause { reason: Option<String> },
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Control {
+    Pause {
+        reason: Option<String>,
+    },
     Resume,
-    Retry { navpoint: String },
+    Retry {
+        navpoint: String,
+    },
     Answer(Decided),
-    TakeOver { reason: Option<String> },
+    TakeOver {
+        reason: Option<String>,
+    },
+    /// New remaining steps, with the scope that the operator permitted.
+    Revise(Box<CheckedPlan>, Vec<ScopeChange>),
 }
 
 impl Plan {
@@ -239,6 +253,15 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             }
             return Ok(());
         }
+        CourseCommand::Summary => {
+            let summary = store.fleet()?.summary(Utc::now());
+            if json {
+                println!("{}", serde_json::to_string(&summary)?);
+            } else {
+                print!("{}", summary_text(&summary));
+            }
+            return Ok(());
+        }
         CourseCommand::Preview(plan) => {
             let (config, agents) = load()?;
             let env = Environment {
@@ -320,20 +343,11 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             }
         }
         Job::Control(id, command) => {
-            let caller = caller(&runtime).await?;
-            let runner = Runner::new(&runtime);
-            caller.check_operator("control a course")?;
-            let operator = bd_actor(&runtime.options().project_root).await;
-            // A simulation writes no bead, so its questions stay on the
-            // voyage.
-            let voyage = if store.status(&id)?.progress.simulation {
-                let actions = &mut Simulation;
-                control(&runtime, &runner, &caller, &id, operator, command, actions).await?
-            } else {
-                let actions = &mut adapters(&runtime, &config, &store, &bd);
-                let runner = runner.with_inbox(inbox(&runtime, bd.clone()).await);
-                control(&runtime, &runner, &caller, &id, operator, command, actions).await?
-            };
+            let (voyage, warning) =
+                control_voyage(&runtime, &config, &bd, &store, &id, command).await?;
+            if let Some(warning) = warning {
+                eprintln!("bdm: warning: {}", one_line(&warning, 600));
+            }
             show(&voyage, store.worker(&id)?.as_ref(), json, true);
         }
     }
@@ -362,6 +376,33 @@ async fn inbox(runtime: &Runtime, bd: BdCli) -> Decisions<BdCli> {
     Decisions::new(bd, bd_actor(&runtime.options().project_root).await)
 }
 
+/// Does a command of the operator, also for the TUI. The text is a warning.
+pub(crate) async fn control_voyage(
+    runtime: &Runtime,
+    config: &Config,
+    bd: &BdCli,
+    store: &CourseStore,
+    id: &str,
+    command: Control,
+) -> anyhow::Result<(Voyage, Option<String>)> {
+    let caller = caller(runtime).await?;
+    let runner = Runner::new(runtime);
+    caller.check_operator("control a course")?;
+    let operator = bd_actor(&runtime.options().project_root).await;
+    // A simulation writes no bead, so its questions stay on the voyage.
+    if store.status(id)?.progress.simulation {
+        let actions = &mut Simulation;
+        control(runtime, &runner, &caller, id, operator, command, actions).await
+    } else {
+        if let Control::Revise(plan, _) = &command {
+            course_worker::check_start(config, plan.start()).map_err(anyhow::Error::msg)?;
+        }
+        let actions = &mut adapters(runtime, config, store, bd);
+        let runner = runner.with_inbox(inbox(runtime, bd.clone()).await);
+        control(runtime, &runner, &caller, id, operator, command, actions).await
+    }
+}
+
 async fn control<B: Backend>(
     runtime: &Runtime,
     runner: &Runner<'_, B>,
@@ -370,17 +411,17 @@ async fn control<B: Backend>(
     operator: String,
     command: Control,
     actions: &mut impl Actions,
-) -> anyhow::Result<Voyage> {
+) -> anyhow::Result<(Voyage, Option<String>)> {
     let woken = match command {
         Control::Pause { reason } => {
-            return Ok(runner.pause(caller, id, operator, reason).await?);
+            return Ok((runner.pause(caller, id, operator, reason).await?, None));
         }
         Control::TakeOver { reason } => {
-            let (voyage, warning) = runner.take_over(caller, id, operator, reason).await?;
-            if let Some(warning) = warning {
-                eprintln!("bdm: warning: {}", one_line(&warning, 600));
-            }
-            return Ok(voyage);
+            return Ok(runner.take_over(caller, id, operator, reason).await?);
+        }
+        Control::Revise(plan, authorized) => {
+            let revised = runner.revise(caller, id, *plan, authorized, operator);
+            return Ok((revised.await?, None));
         }
         Control::Resume => runner.resume(caller, id).await?,
         Control::Retry { navpoint } => {
@@ -401,7 +442,7 @@ async fn control<B: Backend>(
     if needs_driver {
         launch_driver(runtime, &voyage).await?;
     }
-    Ok(voyage)
+    Ok((voyage, None))
 }
 
 async fn launch_driver(runtime: &Runtime, voyage: &Voyage) -> anyhow::Result<()> {
@@ -593,6 +634,10 @@ fn preview(checked: &CheckedStart, json: bool) -> anyhow::Result<()> {
 fn show(voyage: &Voyage, worker: Option<&WorkerRecord>, json: bool, detail: bool) {
     if json {
         let mut value = json!(voyage);
+        value["status"] = json!(voyage.status());
+        if detail {
+            value["steps"] = json!(voyage.steps());
+        }
         if let Some(worker) = worker {
             value["worker"] = json!(worker);
         }
@@ -600,11 +645,7 @@ fn show(voyage: &Voyage, worker: Option<&WorkerRecord>, json: bool, detail: bool
         return;
     }
     let p = &voyage.progress;
-    let issue = voyage
-        .start
-        .inputs
-        .get(&Fact::Bead)
-        .or_else(|| voyage.start.inputs.get(&Fact::LinearIssue));
+    let status = voyage.status();
     println!(
         "{}",
         one_line(
@@ -612,8 +653,8 @@ fn show(voyage: &Voyage, worker: Option<&WorkerRecord>, json: bool, detail: bool
                 "{}  {}  {}  {}  {}  {} attempt {}  next {:?}  {}",
                 p.id,
                 if p.simulation { "simulation" } else { "real" },
-                issue.map_or("?", String::as_str),
-                voyage.start.course.name,
+                status.issue.as_deref().unwrap_or("?"),
+                status.course,
                 p.state,
                 p.current,
                 p.attempt,
@@ -624,6 +665,9 @@ fn show(voyage: &Voyage, worker: Option<&WorkerRecord>, json: bool, detail: bool
         )
     );
     if detail {
+        for line in status_lines(&status) {
+            println!("{}", one_line(&line, 600));
+        }
         println!(
             "Operator {}  branch {}",
             one_line(&p.operator, 100),
@@ -675,6 +719,64 @@ fn show(voyage: &Voyage, worker: Option<&WorkerRecord>, json: bool, detail: bool
             ask(&p.id, question);
         }
     }
+}
+
+fn status_lines(status: &Status) -> Vec<String> {
+    let mut lines = vec![format!(
+        "Status {}  step {} of {}  {}",
+        status.label(),
+        status.step,
+        status.steps,
+        status.navpoint
+    )];
+    lines.push(format!("Next  {}", status.next));
+    lines.extend(status.milestone());
+    let links = [
+        ("Session", &status.session),
+        ("Decision", &status.decision),
+        ("Tests", &status.tests),
+        ("CI", &status.ci),
+        ("Pull request", &status.pull_request),
+    ];
+    let present = links
+        .into_iter()
+        .filter_map(|(name, value)| Some(format!("{name}  {}", value.as_ref()?)));
+    lines.extend(present);
+    lines
+}
+
+fn summary_text(summary: &Summary) -> String {
+    let mut text = String::new();
+    for status in &summary.voyages {
+        let line = format!(
+            "{}  {}  {}  {}/{} {} attempt {}  {}  next: {}",
+            status.id,
+            status.issue.as_deref().unwrap_or("?"),
+            status.course,
+            status.step,
+            status.steps,
+            status.navpoint,
+            status.attempt,
+            status.label(),
+            status.next
+        );
+        text.push_str(&one_line(&line, 600));
+        text.push('\n');
+    }
+    if summary.voyages.is_empty() {
+        text.push_str("No running or waiting voyages\n");
+    }
+    if summary.more > 0 {
+        text.push_str(&format!("{} more\n", summary.more));
+    }
+    text.push_str(&format!(
+        "Last 24 hours: {} finished, {} failed\n",
+        summary.finished, summary.failed
+    ));
+    if summary.unreadable > 0 {
+        text.push_str(&format!("{} not readable\n", summary.unreadable));
+    }
+    text
 }
 
 /// The line of work: a closed bead does not end the voyage, so the commit is on
