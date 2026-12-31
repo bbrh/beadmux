@@ -5933,6 +5933,11 @@ Else the window opens and the executor reads the run (`DelegateCmd::Open`).
   value of the run, and `Enter` gives `DelegateCmd::Start`. The default
   mode is `Plan`. A default value gives no value in the request, so the
   settings apply.
+- `App::sync_delegate_picks` removes a bead that is not picked now (9.6) from
+  the scope of the form. The other values stay. The window then leaves a start
+  text and a request for one, because their plan has the old scope. A form
+  without a picked bead starts no run: a deliver run does not get all verified
+  beads.
 - The form selects the agents only. The model and the effort level come
   from the settings.
 - The form has the mode `Deliver` only when an ended implement run has a
@@ -7496,7 +7501,10 @@ last line the bead that `+` adds.
   screen. `PgUp` and `PgDn` set `QueueForm::scroll`, and the bottom border shows
   the number of hidden rows.
 - The picked beads give one `Change::Add` after the last form. A bead that `bdm`
-  cannot add does not stop the others.
+  cannot add does not stop the others. `QueueForm::keep_beads` removes a bead that
+  is not picked now (9.6), also when it has its answer. The form stays on the
+  current bead (`FormKind::Add::dropped`), and `Enter` skips it. Thus `Enter`
+  does not confirm the values of a bead that the operator did not see.
 - The right side of the status bar shows the entries that wait for the approval
   (`QueueState::approvals`) at all times.
 - A change counts as the feature of its command (8.34). `Outcome::used` names it
@@ -8809,6 +8817,14 @@ terminal too.
   (`App::drop_hidden_picks`), and does nothing when the operator changed the
   filter. The status bar shows one message with the number of beads, for
   example `The list does not show 2 picked beads now. They are not picked.`
+- After each message, `App::sync_dialog_picks` makes an open dialog on the
+  picked beads (`Overlay::on_picks`) agree with the set: the status menu, the
+  close reason input, the start window, the add form of the queue (8.30) and
+  the Delegate window (8.21). Thus a command never applies to a bead that left
+  the set. The dialog stays open also without a bead, because its next key
+  must not go to the tree. The confirmation then shows a message and sends no
+  command. It does not use the selected bead. A dialog on the selected bead
+  (`BeadTarget::One`) does not change.
 - A picked row shows `▌` in the padding column at the left of the row. The
   selection highlight colors only the background of this column, so the
   marker shows on the selected row. The right side of the status bar shows
@@ -8832,7 +8848,8 @@ terminal too.
   between them, in the order of the tree. The line is correct input for
   `bd close` or `bd show`. `y` does not change the set.
 - One action on the picked beads is one `Cmd::Bead` and one `bd` process
-  (7.1). After a success, the TUI empties the set, loads the detail of each
+  (7.1). After a success, the TUI empties the set (not while a dialog on the
+  picked beads is open), loads the detail of each
   bead of the action again, and shows the number of changed beads, and the
   number of skipped beads when it is not zero. After a failure, some beads
   can have the change (7.5). Thus the TUI also reloads the snapshot, shows

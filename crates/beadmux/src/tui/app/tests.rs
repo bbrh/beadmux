@@ -15,8 +15,8 @@ use super::*;
 use crate::tui::editor::Editor;
 use crate::tui::layout::Panel;
 use crate::tui::testutil::{
-    self, beads, clock, ctrl, key, loaded, model, models_loaded, press, press_start, select,
-    session, sessions, type_text,
+    self, beads, beads_closed, clock, ctrl, key, loaded, model, models_loaded, press, press_start,
+    select, session, sessions, type_text,
 };
 
 fn ids(app: &App) -> Vec<String> {
@@ -2199,17 +2199,6 @@ fn picked_beads_stay_after_a_filter_a_collapse_and_a_reload() {
     assert_eq!(app.picked_count(), 2);
 }
 
-/// The snapshot of [`beads`] with the beads `closed` closed.
-fn beads_closed(closed: &[&str]) -> Vec<Bead> {
-    let mut list = beads();
-    for bead in &mut list {
-        if closed.contains(&bead.id.as_str()) {
-            bead.status = BeadStatus::Closed;
-        }
-    }
-    list
-}
-
 const ONE_DROPPED: &str = "The list does not show 1 picked bead now. It is not picked.";
 const TWO_DROPPED: &str = "The list does not show 2 picked beads now. They are not picked.";
 
@@ -2344,6 +2333,146 @@ fn enter_starts_nothing_when_all_picked_beads_left_the_list() {
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert!(starts_of(&cmds).is_none());
     assert_eq!(flash_text(&app), "Started 0 agents. No bead is picked.");
+}
+
+/// `bdtest-hkd.3` leaves the picked beads `bdtest-hkd.3` and `bdtest-k2m.1`
+/// while the dialog of `key` is open. The selected bead is not picked.
+fn dialog_with_dropped(key: char, dropped: &[&str]) -> App {
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-hkd.3", "bdtest-k2m.1"]);
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, key);
+    app.flash = None;
+    update(&mut app, Msg::BeadsLoaded(Ok(beads_closed(dropped))));
+    app
+}
+
+#[test]
+fn a_dialog_does_not_change_a_bead_that_left_the_picked_beads() {
+    let dropped = ["bdtest-hkd.3"];
+    let rest = picked_target(&["bdtest-k2m.1"], 0);
+    let mut app = dialog_with_dropped('m', &dropped);
+    assert_eq!(flash_text(&app), ONE_DROPPED);
+    assert!(matches!(
+        &app.overlay,
+        Some(Overlay::StatusMenu { beads, .. }) if *beads == rest
+    ));
+    let blocked = BeadAction::SetStatus(rest.clone(), BeadStatus::Blocked);
+    assert_eq!(bead_cmds(&press(&mut app, 'b')), [blocked]);
+
+    let mut app = dialog_with_dropped('C', &[]);
+    type_text(&mut app, "Done");
+    update(&mut app, Msg::BeadsLoaded(Ok(beads_closed(&dropped))));
+    let close = BeadAction::Close {
+        beads: rest,
+        reason: "Done".to_owned(),
+    };
+    assert_eq!(
+        bead_cmds(&update(&mut app, key(KeyCode::Enter))),
+        [close],
+        "the reason stays"
+    );
+}
+
+#[test]
+fn a_dialog_changes_nothing_when_all_its_beads_left_the_picked_beads() {
+    for (open, confirm) in [
+        ('m', KeyCode::Char('b')),
+        ('m', KeyCode::Enter),
+        ('C', KeyCode::Enter),
+    ] {
+        let mut app = dialog_with_dropped(open, &["bdtest-hkd.3", "bdtest-k2m.1"]);
+        // The dialog stays open: its next key must not go to the tree.
+        assert!(app.overlay.is_some());
+        let cmds = update(&mut app, key(confirm));
+        assert!(bead_cmds(&cmds).is_empty(), "{open}");
+        assert!(app.overlay.is_none());
+        assert_eq!(flash_text(&app), "Changed 0 beads. No bead is picked.");
+    }
+
+    // One picked bead that is also the selected bead.
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-q7d"]);
+    select(&mut app, "bdtest-q7d");
+    press(&mut app, 'm');
+    update(
+        &mut app,
+        Msg::BeadsLoaded(Ok(beads_closed(&["bdtest-q7d"]))),
+    );
+    assert!(bead_cmds(&press(&mut app, 'b')).is_empty());
+}
+
+#[test]
+fn the_status_menu_follows_the_end_of_an_agent_with_agents_only() {
+    let mut app = loaded(120, 30);
+    press(&mut app, 'A');
+    pick(&mut app, &["bdtest-hkd.2", "bdtest-hkd.1"]);
+    press(&mut app, 'm');
+    let list = vec![session("bdtest-hkd.2", AgentStatus::Running)];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    let target = picked_target(&["bdtest-hkd.2"], 0);
+    let blocked = BeadAction::SetStatus(target, BeadStatus::Blocked);
+    assert_eq!(bead_cmds(&press(&mut app, 'b')), [blocked]);
+}
+
+#[test]
+fn a_dialog_skips_a_picked_bead_that_closes_and_stays_in_the_list() {
+    let mut app = with_picked();
+    press(&mut app, 'm');
+    let closed = beads_closed(&["bdtest-k2m.1"]);
+    update(&mut app, Msg::BeadsLoaded(Ok(closed)));
+    let target = picked_target(&["bdtest-hkd.1"], 2);
+    let blocked = BeadAction::SetStatus(target, BeadStatus::Blocked);
+    assert_eq!(bead_cmds(&press(&mut app, 'b')), [blocked]);
+}
+
+#[test]
+fn a_dialog_keeps_hidden_picks_and_an_explicit_bead() {
+    // The query hides both picked beads.
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-hkd.3", "bdtest-k2m.1"]);
+    press(&mut app, '/');
+    type_text(&mut app, "logout");
+    update(&mut app, key(KeyCode::Enter));
+    press(&mut app, 'm');
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    let target = picked_target(&["bdtest-hkd.3", "bdtest-k2m.1"], 0);
+    let blocked = BeadAction::SetStatus(target, BeadStatus::Blocked);
+    assert_eq!(bead_cmds(&press(&mut app, 'b')), [blocked]);
+
+    // Without picked beads, the dialog keeps the bead of its row.
+    let mut app = loaded(120, 30);
+    select(&mut app, "bdtest-hkd.1");
+    press(&mut app, 'm');
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    let one = BeadAction::SetStatus(id("bdtest-hkd.1").into(), BeadStatus::Blocked);
+    assert_eq!(bead_cmds(&press(&mut app, 'b')), [one]);
+}
+
+#[test]
+fn a_success_below_an_open_dialog_keeps_its_picked_beads() {
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-hkd.3", "bdtest-k2m.1"]);
+    let claim = bead_cmds(&press(&mut app, 'c')).remove(0);
+    press(&mut app, 'm');
+    update(&mut app, Msg::BeadActionDone(claim, Ok(())));
+    let target = picked_target(&["bdtest-hkd.3", "bdtest-k2m.1"], 0);
+    let blocked = BeadAction::SetStatus(target, BeadStatus::Blocked);
+    assert_eq!(
+        bead_cmds(&press(&mut app, 'b')),
+        std::slice::from_ref(&blocked)
+    );
+    update(&mut app, Msg::BeadActionDone(blocked, Ok(())));
+    assert_eq!(app.picked_count(), 0);
+}
+
+#[test]
+fn the_start_window_shows_the_picked_beads_that_stay() {
+    let app = dialog_with_dropped('t', &["bdtest-hkd.3"]);
+    assert_eq!(
+        start_form(&app).picked,
+        Some(picked_target(&["bdtest-k2m.1"], 0))
+    );
 }
 
 /// Two sessions on `bdtest-hkd.2`: the running first session and a second

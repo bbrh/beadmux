@@ -198,6 +198,11 @@ impl FormRows {
             }
         };
         rows.title = format!(" {} ", clean_line(&title));
+        if let FormKind::Add { dropped: true, .. } = form.kind {
+            let text = "This bead is not picked now. Enter skips it.";
+            let note = DocLine::new(vec![Span::styled(text, theme::work())]);
+            rows.lines.extend(text::wrap(&[note], inner));
+        }
         let names = std::iter::once("Default".to_owned())
             .chain(form.agents.iter().map(|(_, name)| name.clone()));
         let agents = radio(names, |i| i == form.agent, rows.field);

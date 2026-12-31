@@ -175,12 +175,12 @@ struct ChosenProfile {
 #[derive(Debug, Clone)]
 pub struct StartForm {
     /// The row key: a bead id, [`PROJECT_ID`] or a review key. With
-    /// `picked`: the first bead of the start.
+    /// `picked`: the first bead of the start when the window opened.
     pub bead: BeadId,
     /// The title of the bead or of the pull request.
     pub title: String,
-    /// The picked beads of the start: the target at the time when the
-    /// window opened. `None`: the window starts on the row `bead`.
+    /// The picked beads of the start ([`App::sync_dialog_picks`]). `None`:
+    /// the window starts on the row `bead`.
     pub picked: Option<BeadTarget>,
     pub field: StartField,
     /// The agents of [`App::agents`].
@@ -716,27 +716,25 @@ impl App {
 
     /// The picked beads for a start: the beads without a live agent and
     /// without an agent that is starting. The start skips the other picked
-    /// beads. When it skips all picked beads, this function shows a message
-    /// and returns `None`. All picked beads can leave the list while the
-    /// start window is open.
+    /// beads.
+    pub(super) fn picks_for_start(&self) -> BeadTarget {
+        self.picks_where(|bead| !self.start_skips(&bead.id))
+    }
+
+    /// As [`App::picks_for_start`]. When the start skips all picked beads,
+    /// this function shows a message and returns `None`. All picked beads
+    /// can leave the list while the start window is open.
     fn picked_start_target(&mut self) -> Option<BeadTarget> {
-        let picked = self.picked_beads();
-        if picked.is_empty() {
-            self.flash(Level::Info, "Started 0 agents. No bead is picked.");
-            return None;
+        let target = self.picks_for_start();
+        if !target.ids().is_empty() {
+            return Some(target);
         }
-        let ids: Vec<BeadId> = picked
-            .iter()
-            .filter(|bead| !self.start_skips(&bead.id))
-            .map(|bead| bead.id.clone())
-            .collect();
-        let skipped = picked.len() - ids.len();
-        if ids.is_empty() {
-            let text = format!("Started 0 agents. {}", skipped_start_text(skipped));
-            self.flash(Level::Info, text);
-            return None;
-        }
-        Some(BeadTarget::Picked { ids, skipped })
+        let text = match target.skipped() {
+            None | Some(0) => "Started 0 agents. No bead is picked.".to_owned(),
+            Some(skipped) => format!("Started 0 agents. {}", skipped_start_text(skipped)),
+        };
+        self.flash(Level::Info, text);
+        None
     }
 
     /// Opens the start window for the selected row: a bead, the project

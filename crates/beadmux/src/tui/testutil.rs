@@ -110,6 +110,17 @@ pub fn beads() -> Vec<Bead> {
     beads
 }
 
+/// The snapshot of [`beads`] with the beads `closed` closed.
+pub fn beads_closed(closed: &[&str]) -> Vec<Bead> {
+    let mut list = beads();
+    for bead in &mut list {
+        if closed.contains(&bead.id.as_str()) {
+            bead.status = BeadStatus::Closed;
+        }
+    }
+    list
+}
+
 /// The three groups of the tree: `x-a` and `x-b` in progress, `x-c` to
 /// `x-f` open, and `x-g` closed.
 pub fn grouped_beads() -> Vec<Bead> {

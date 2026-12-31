@@ -18,7 +18,7 @@
 //! number of its last command. Thus a late answer does not change another
 //! window.
 
-use beadmux_beads::{Bead, BeadStatus};
+use beadmux_beads::{Bead, BeadId, BeadStatus};
 use beadmux_core::decisions::printable;
 use beadmux_core::delegate::deliver::PublishRemote;
 use beadmux_core::delegate::{
@@ -60,6 +60,11 @@ pub const DELEGATE_OFF: &str =
 /// The message of `O` without a run and without a bead.
 pub const NO_SCOPE: &str =
     "This project has no delegated run. Select an epic or a bead, or pick beads, then press O.";
+
+/// The message of `Enter` when all beads of the scope left the picked beads.
+pub const NO_PICKS: &str = "Started no run. No bead of the scope is picked.";
+/// The message when the scope changes after `Enter` asked for the start text.
+pub const SCOPE_CHANGED: &str = "The scope changed. Press Enter to read the new start text.";
 
 /// The message of a recovery key for a bead when no bead is selected.
 pub const NO_BEAD: &str = "Select a bead of the run in the tree, then press O.";
@@ -219,8 +224,8 @@ pub struct DeliverForm {
     pub options: DeliverOptions,
     /// The index of the source run in the options.
     source: usize,
-    /// The picked beads: the scope. Empty: each verified bead of the source.
-    picked: Vec<String>,
+    /// The picked beads: the scope. `None`: each verified bead of the source.
+    picked: Option<Vec<String>>,
     /// The base branch. Empty: the base of the options.
     base: Input,
     /// The index of the remote in the options. `None`: publishing is off.
@@ -230,7 +235,7 @@ pub struct DeliverForm {
 }
 
 impl DeliverForm {
-    fn new(options: DeliverOptions, picked: Vec<String>) -> Self {
+    fn new(options: DeliverOptions, picked: Option<Vec<String>>) -> Self {
         Self {
             options,
             source: 0,
@@ -254,11 +259,8 @@ impl DeliverForm {
 
     /// The scope of the run.
     fn scope(&self) -> RunScope {
-        let beads = if self.picked.is_empty() {
-            self.source().map(|(_, source)| source.beads.clone())
-        } else {
-            Some(self.picked.clone())
-        };
+        let verified = || self.source().map(|(_, source)| source.beads.clone());
+        let beads = self.picked.clone().or_else(verified);
         RunScope {
             epic: None,
             beads: beads.unwrap_or_default(),
@@ -318,14 +320,25 @@ pub struct DelegateForm {
     /// The settings `delegate.max_workers` and `delegate.max_attempts`: the
     /// largest values of the two limits.
     pub limits: (u8, u8),
-    /// The picked beads of the tree.
-    picked: Vec<String>,
+    /// The picked beads of the scope. `None`: the scope is the selected bead.
+    /// It can become empty, and then no run can start.
+    picked: Option<Vec<String>>,
     /// The values of a deliver run. `None`: no deliver run can start, and
     /// the form does not offer the mode.
     deliver: Option<DeliverForm>,
 }
 
 impl DelegateForm {
+    /// True when the scope is the picked beads.
+    pub(super) fn on_picks(&self) -> bool {
+        self.picked.is_some()
+    }
+
+    /// True when no bead of the scope is picked now.
+    fn lost_picks(&self) -> bool {
+        self.picked.as_ref().is_some_and(Vec::is_empty)
+    }
+
     /// Sets the choices for a deliver run. The publishing is off again, and
     /// the form does not keep the mode `Deliver`.
     fn offer_deliver(&mut self, options: Option<DeliverOptions>) {
@@ -948,6 +961,21 @@ fn clean_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
+fn bead_ids(beads: &[&Bead]) -> Vec<String> {
+    let ids = beads.iter().map(|bead| bead.id.as_str().to_owned());
+    ids.collect()
+}
+
+/// The scope of a run on `beads`. The first epic is the epic of the run.
+fn run_scope(beads: &[&Bead]) -> RunScope {
+    let epic = beads.iter().position(|bead| bead.issue_type == EPIC_TYPE);
+    let mut beads = bead_ids(beads);
+    RunScope {
+        epic: epic.map(|index| beads.remove(index)),
+        beads,
+    }
+}
+
 impl App {
     /// `O`: opens the Delegate window. The executor then reads the run of
     /// the project. With the setting `delegate.enabled = false`, the key
@@ -1007,43 +1035,62 @@ impl App {
         }
     }
 
-    /// The scope of a new run: the picked beads, else the selected bead.
-    /// The first epic is the epic of the run. `None` without a bead.
-    fn delegate_scope(&self) -> Option<RunScope> {
-        let picked = self.picked_beads();
-        let chosen: Vec<&Bead> = if picked.is_empty() {
-            self.selected_bead().into_iter().collect()
-        } else {
-            picked
+    /// Removes the beads that are not picked now from the scope of the form.
+    /// The other values stay. A start text that has such a bead goes away.
+    pub(super) fn sync_delegate_picks(&mut self, window: &mut DelegateWindow) {
+        let Some(form) = &mut window.form else {
+            return;
         };
-        if chosen.is_empty() {
-            return None;
+        let is_picked = |id: &String| self.tree_state.is_picked(&BeadId::from(id.as_str()));
+        let Some(old) = form
+            .picked
+            .as_ref()
+            .filter(|old| !old.iter().all(is_picked))
+        else {
+            return;
+        };
+        let mut chosen = self.picked_beads();
+        chosen.retain(|bead| old.iter().any(|id| id == bead.id.as_str()));
+        form.scope = run_scope(&chosen);
+        form.counts = self.scope_counts(&form.scope);
+        form.picked = Some(bead_ids(&chosen));
+        if let Some(deliver) = &mut form.deliver {
+            deliver.picked.clone_from(&form.picked);
         }
-        let epic = chosen.iter().find(|bead| bead.issue_type == EPIC_TYPE);
-        let epic = epic.map(|bead| bead.id.as_str().to_owned());
-        let beads = chosen
+        if matches!(
+            window.view,
+            DelegateView::Checking | DelegateView::Confirm(_)
+        ) {
+            window.view = DelegateView::Form;
+            window.waits = None;
+            self.notice(Level::Warn, SCOPE_CHANGED.to_owned());
+        }
+    }
+
+    /// The number of beads in the scope, and of those that are not closed.
+    fn scope_counts(&self, scope: &RunScope) -> (usize, usize) {
+        let tree = self.tree.as_ref();
+        let all: Vec<Bead> = tree
+            .map(|tree| tree.beads().cloned().collect())
+            .unwrap_or_default();
+        let in_scope = scope_beads(scope, &all);
+        let open = in_scope
             .iter()
-            .map(|bead| bead.id.as_str())
-            .filter(|id| Some(*id) != epic.as_deref())
-            .map(str::to_owned)
-            .collect();
-        Some(RunScope { epic, beads })
+            .filter(|bead| bead.status != BeadStatus::Closed);
+        (in_scope.len(), open.count())
     }
 
     /// The start form with the default values, for the scope of the
     /// selection.
     fn delegate_form(&self) -> Option<DelegateForm> {
-        let scope = self.delegate_scope()?;
-        let all: Vec<Bead> = self
-            .tree
-            .as_ref()
-            .map(|tree| tree.beads().cloned().collect())
-            .unwrap_or_default();
-        let in_scope = scope_beads(&scope, &all);
-        let open = in_scope
-            .iter()
-            .filter(|bead| bead.status != BeadStatus::Closed);
-        let counts = (in_scope.len(), open.count());
+        let beads = self.picked_beads();
+        let picked = (!beads.is_empty()).then(|| bead_ids(&beads));
+        let scope = if picked.is_some() {
+            run_scope(&beads)
+        } else {
+            run_scope(&[self.selected_bead()?])
+        };
+        let counts = self.scope_counts(&scope);
         let agents: Vec<FormAgent> = self
             .agents
             .iter()
@@ -1072,11 +1119,7 @@ impl App {
             max_workers: settings.max_workers,
             max_attempts: settings.max_attempts,
             limits: (settings.max_workers, settings.max_attempts),
-            picked: self
-                .picked_beads()
-                .iter()
-                .map(|bead| bead.id.as_str().to_owned())
-                .collect(),
+            picked,
             deliver: None,
         })
     }
@@ -1218,6 +1261,7 @@ impl App {
                 let form = window.form.as_mut()?;
                 match key.code {
                     KeyCode::Esc => return None,
+                    KeyCode::Enter if form.lost_picks() => self.flash(Level::Info, NO_PICKS),
                     KeyCode::Enter if form.confirms() => {
                         let request = Box::new(form.request());
                         send = Some(DelegateCmd::Plan(request));

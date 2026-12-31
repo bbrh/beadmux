@@ -290,6 +290,7 @@ impl App {
             done: Vec::new(),
             next: ids,
             picked,
+            dropped: false,
         };
         Some(self.queue_form(kind, &first, 0))
     }
@@ -334,7 +335,8 @@ impl App {
     }
 
     /// The keys of the form, as in the start window. `Enter` goes to the next
-    /// picked bead, or starts the change. `Esc` changes nothing.
+    /// picked bead, or starts the change. It skips a bead that is not picked
+    /// now. `Esc` changes nothing.
     pub(super) fn on_queue_form_key(
         &mut self,
         mut form: QueueForm,
@@ -376,12 +378,20 @@ impl App {
                 mut done,
                 mut next,
                 picked,
+                dropped,
             } => {
-                done.push(Add {
-                    bead: form.bead,
-                    agent,
-                    confirmed,
-                });
+                if !dropped {
+                    done.push(Add {
+                        bead: form.bead,
+                        agent,
+                        confirmed,
+                    });
+                }
+                if next.is_empty() && done.is_empty() {
+                    let text = "Added 0 beads to the queue. No bead of the form is picked.";
+                    self.flash(Level::Info, text);
+                    return None;
+                }
                 if next.is_empty() {
                     if picked {
                         self.tree_state.clear_picked();
@@ -390,7 +400,12 @@ impl App {
                     return None;
                 }
                 let id = next.remove(0);
-                let kind = FormKind::Add { done, next, picked };
+                let kind = FormKind::Add {
+                    done,
+                    next,
+                    picked,
+                    dropped: false,
+                };
                 // The next bead starts with the same agent.
                 Some(self.queue_form(kind, &id, form.agent))
             }
