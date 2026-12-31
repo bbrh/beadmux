@@ -91,7 +91,10 @@ impl World {
     }
 
     pub fn bdm(&self, body: &str) {
-        write_executable(self.path("guest/bin/bdm"), &format!("#!/bin/sh\n{body}\n"));
+        // A bridge check can still be starting the previous bdm.
+        let next = self.path("guest/bin/bdm.next");
+        write_executable(&next, &format!("#!/bin/sh\n{body}\n"));
+        fs::rename(next, self.path("guest/bin/bdm")).expect("replace the guest bdm");
     }
 
     pub fn login_shell(&self, shell: &str) {
