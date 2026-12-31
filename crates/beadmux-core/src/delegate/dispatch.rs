@@ -885,12 +885,13 @@ impl<H: WorkerHost> Steps<'_, H> {
     /// When its status or its assignee changed after the read, `bd` changes
     /// nothing, and the result is [`DelegateError::Refused`]. Returns the
     /// status after the step.
-    pub(super) async fn reopen(&self, bead: &BeadDetail) -> Result<BeadStatus> {
+    async fn reopen(&self, bead: &BeadDetail) -> Result<BeadStatus> {
         if bead.status != BeadStatus::Closed {
             return Ok(bead.status);
         }
         let assignee = bead.assignee.as_deref();
-        if self.beads.reopen_in_progress(&bead.id, assignee).await? {
+        let (id, from) = (&bead.id, bead.status);
+        if self.beads.set_in_progress(id, from, assignee).await? {
             return Ok(BeadStatus::InProgress);
         }
         Err(DelegateError::Refused {
@@ -1410,8 +1411,13 @@ pub(super) fn checked_commit(
 
 /// The assignee of `bead` when it is not the claimant of `run`.
 fn other_person<'a>(run: &RunRecord, bead: &'a BeadDetail) -> Option<&'a str> {
+    other_than(&[&run.claimant], bead)
+}
+
+/// The assignee of `bead` when it is not one of `claimants`.
+pub(super) fn other_than<'a>(claimants: &[&str], bead: &'a BeadDetail) -> Option<&'a str> {
     let assignee = bead.assignee.as_deref().filter(|a| !a.trim().is_empty());
-    assignee.filter(|assignee| *assignee != run.claimant)
+    assignee.filter(|assignee| !claimants.contains(assignee))
 }
 
 /// The problem of a result file from the time `result_at`: it must be newer

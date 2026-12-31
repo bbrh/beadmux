@@ -19,7 +19,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use beadmux_beads::{BeadId, BeadStatus};
+use beadmux_beads::{BeadDetail, BeadId, BeadStatus};
 use chrono::{DateTime, Utc};
 
 use super::record::{
@@ -32,6 +32,7 @@ use crate::agent::status::strip_ansi;
 use crate::decisions::{Backend, Record, Resolution, State};
 use crate::delegate::dispatch::{
     ATTEMPTS_SPENT, Checks, RunStatus, Steps, VerifyReport, WorkerStatus, checked_commit,
+    other_than,
 };
 use crate::delegate::outcome::{ResultState, SessionFacts, WorkerFacts, WorkerOutcome, classify};
 use crate::delegate::run::{BeadEntry, BeadState, RunRecord};
@@ -184,6 +185,44 @@ impl<H> Steps<'_, H> {
             ..BeadEntry::new(BeadState::Verified, now)
         })
     }
+
+    /// The `bd` actors that can have a bead of the deliver run `run`: its
+    /// claimant, and the claimant of its source run.
+    async fn claimants(&self, run: &RunRecord) -> Result<Vec<String>> {
+        let source = self.source(run).await?;
+        let source = source.map(|source| source.claimant);
+        Ok([Some(run.claimant.clone()), source]
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
+    /// Gives the bead that the step read as `detail` the status
+    /// `in_progress`. When its status or its assignee changed after the
+    /// read, `bd` changes nothing, and the result is
+    /// [`DelegateError::Refused`].
+    async fn start_again(
+        &self,
+        detail: &BeadDetail,
+        claimants: &[String],
+        step: &'static str,
+    ) -> Result<()> {
+        if detail.status == BeadStatus::InProgress {
+            return Ok(());
+        }
+        let (id, assignee) = (&detail.id, detail.assignee.as_deref());
+        let written = self.beads.set_in_progress(id, detail.status, assignee);
+        if written.await? {
+            return Ok(());
+        }
+        // This read names the person who took the bead.
+        check_claimant(&self.beads.show(id).await?, claimants, step)?;
+        Err(DelegateError::Refused {
+            bead: id.0.clone(),
+            step,
+            reason: "it changed in bd during the step. Look at the bead, then try again".to_owned(),
+        })
+    }
 }
 
 impl<H: DeliverHost> Steps<'_, H> {
@@ -194,6 +233,10 @@ impl<H: DeliverHost> Steps<'_, H> {
     /// A bead that the operator took over gives an error. An escalated bead
     /// can get a fix again below the limit of attempts, for example after
     /// the operator resumed its worker session.
+    ///
+    /// A bead that another person has, also one that this person takes before
+    /// the write of the status, gives [`DelegateError::Refused`]. Then the
+    /// worker gets no prompt, and nothing changes.
     pub async fn fix(
         &self,
         id: &str,
@@ -213,6 +256,15 @@ impl<H: DeliverHost> Steps<'_, H> {
             return Err(wrong_state(bead, entry.state, "fix"));
         }
         let problems = self.problems(&proposal, bead, request).await?;
+        let claimants = self.claimants(&run).await?;
+        let agent = match &target.session {
+            Some(session) => self.host.facts(session).await.status,
+            None => None,
+        };
+        // A prompt has no condition in `bd`. Thus this read comes after the
+        // read of the worker.
+        let detail = self.beads.show(&BeadId::new(bead)).await?;
+        check_claimant(&detail, &claimants, "fix")?;
 
         let entry = match &old_entry {
             Some(entry) => entry.clone(),
@@ -228,7 +280,7 @@ impl<H: DeliverHost> Steps<'_, H> {
             let reason = "The bead has no worker session.".to_owned();
             return self.escalate_fix(id, entry, bead, reason, now).await;
         };
-        match self.host.facts(&session).await.status {
+        match agent {
             Some(AgentStatus::Idle) => {}
             Some(AgentStatus::Waiting) => return Ok(FixReport::NeedsOperator { session }),
             None | Some(AgentStatus::Exited { .. }) => {
@@ -256,7 +308,6 @@ impl<H: DeliverHost> Steps<'_, H> {
 
         // The record comes first. A process that stops during the send then
         // leaves a bead that needs a verify.
-        let status = self.beads.show(&BeadId::new(bead)).await?;
         let fix = BeadFix {
             findings: request.findings.clone(),
             checks: request.checks.clone(),
@@ -275,16 +326,18 @@ impl<H: DeliverHost> Steps<'_, H> {
             };
         })
         .await?;
-        let sent = self.send_fix(bead, status.status, &session, &prompt).await;
-        if let Err(error) = sent {
+        if let Err(error) = self.start_again(&detail, &claimants, "fix").await {
             self.undo_fix(id, target, old_entry, now).await;
-            if status.status == BeadStatus::Closed {
-                let reason = status.close_reason.unwrap_or_default();
-                if let Err(error) = self.beads.close(&status.id, &reason).await {
-                    tracing::warn!(bead, %error, "cannot close a bead again after a failed fix");
-                }
+            // After another error, `bd` possibly wrote the status.
+            if !matches!(error, DelegateError::Refused { .. }) {
+                self.close_again(&detail).await;
             }
             return Err(error);
+        }
+        if let Err(reason) = self.host.send(&session, &prompt).await {
+            self.undo_fix(id, target, old_entry, now).await;
+            self.close_again(&detail).await;
+            return Err(DelegateError::Send { session, reason });
         }
         Ok(FixReport::Sent { session, attempt })
     }
@@ -298,6 +351,10 @@ impl<H: DeliverHost> Steps<'_, H> {
     /// without one.
     /// After a failed check of a fix, the bead needs a new fix first. A bead
     /// that the operator took over needs [`Steps::verify_takeover`].
+    ///
+    /// A failed check of a bead that another person has, also of one that
+    /// this person takes before the write of the status, gives
+    /// [`DelegateError::Refused`], and nothing changes.
     pub async fn verify_fix(
         &self,
         id: &str,
@@ -321,8 +378,7 @@ impl<H: DeliverHost> Steps<'_, H> {
             Some(entry) => entry.clone(),
             None => self.new_entry(&run, target, now).await?,
         };
-        let bead_id = BeadId::new(bead);
-        let detail = self.beads.show(&bead_id).await?;
+        let detail = self.beads.show(&BeadId::new(bead)).await?;
         let outcome = self.fixed_outcome(target, detail.status).await;
         let mut bead_status = detail.status;
         let commit = match &checks {
@@ -335,7 +391,12 @@ impl<H: DeliverHost> Steps<'_, H> {
                 Some(commit)
             }
             Checks::Failed => {
-                bead_status = self.reopen(&detail).await?;
+                let claimants = self.claimants(&run).await?;
+                check_claimant(&detail, &claimants, "verify")?;
+                if bead_status == BeadStatus::Closed {
+                    self.start_again(&detail, &claimants, "verify").await?;
+                    bead_status = BeadStatus::InProgress;
+                }
                 entry.state = BeadState::Failed;
                 None
             }
@@ -590,23 +651,25 @@ impl<H: DeliverHost> Steps<'_, H> {
         Ok(FixReport::Escalated { attempts, reason })
     }
 
-    /// Gives the bead the status `in_progress` and sends the prompt.
-    async fn send_fix(
-        &self,
-        bead: &str,
-        status: BeadStatus,
-        session: &str,
-        prompt: &str,
-    ) -> Result<()> {
-        if status != BeadStatus::InProgress {
-            let id = BeadId::new(bead);
-            self.beads.set_status(&id, BeadStatus::InProgress).await?;
+    /// Closes a bead again that was closed before a fix that the worker did
+    /// not get. `before` is the bead before the fix. `bd close` has no
+    /// condition, so this step reads the bead first: a bead that changed
+    /// after the fix stays as it is.
+    async fn close_again(&self, before: &BeadDetail) {
+        if before.status != BeadStatus::Closed {
+            return;
         }
-        let sent = self.host.send(session, prompt).await;
-        sent.map_err(|reason| DelegateError::Send {
-            session: session.to_owned(),
-            reason,
-        })
+        let close = async {
+            let now = self.beads.show(&before.id).await?;
+            if now.status != BeadStatus::InProgress || now.assignee != before.assignee {
+                return Ok(());
+            }
+            let reason = before.close_reason.as_deref().unwrap_or_default();
+            self.beads.close(&before.id, reason).await
+        };
+        if let Err(error) = close.await {
+            tracing::warn!(bead = %before.id, %error, "cannot close a bead again after a failed fix");
+        }
     }
 
     /// Takes the record of a fix back that the worker did not get. The
@@ -651,6 +714,20 @@ impl<H: DeliverHost> Steps<'_, H> {
                 Ok(())
             })
             .await
+    }
+}
+
+/// Refuses a bead with an assignee that is not one of `claimants`. A bead
+/// without an assignee is usable.
+fn check_claimant(bead: &BeadDetail, claimants: &[String], step: &'static str) -> Result<()> {
+    let names: Vec<&str> = claimants.iter().map(String::as_str).collect();
+    match other_than(&names, bead) {
+        Some(other) => Err(DelegateError::Refused {
+            bead: bead.id.0.clone(),
+            step,
+            reason: format!("{other} has the bead"),
+        }),
+        None => Ok(()),
     }
 }
 

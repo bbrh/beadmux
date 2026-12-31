@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use tokio::sync::mpsc;
 
-use crate::client::{BeadsClient, checked_assignee, is_claimed_by, is_closed_by, is_free};
+use crate::client::{BeadsClient, checked_assignee, has_assignee, is_claimed_by, is_free};
 use crate::error::BeadsError;
 use crate::journal::{Journal, JournalEvent, JournalRecord};
 use crate::model::{
@@ -49,8 +49,8 @@ pub enum FakeOp {
     ClaimUnassigned,
     /// [`BeadsClient::release_claim`].
     ReleaseClaim,
-    /// [`BeadsClient::reopen_in_progress`].
-    ReopenInProgress,
+    /// [`BeadsClient::set_in_progress`].
+    SetInProgress,
     /// [`BeadsClient::add_dependency`].
     AddDependency,
 }
@@ -115,8 +115,8 @@ struct State {
 /// `in_progress` and the given assignee. Else the result is `false`, and
 /// nothing changes.
 ///
-/// `reopen_in_progress` gives a closed bead with the given assignee the status
-/// `in_progress`. Else the result is `false`, and nothing changes.
+/// `set_in_progress` gives a bead with the given status and the given assignee
+/// the status `in_progress`. Else the result is `false`, and nothing changes.
 ///
 /// `add_dependency` adds one `blocks` dependency to the list bead, and to
 /// the stored details of the two beads. A second call with the same beads
@@ -542,12 +542,13 @@ impl BeadsClient for FakeBeadsClient {
         Ok(true)
     }
 
-    async fn reopen_in_progress(
+    async fn set_in_progress(
         &self,
         id: &BeadId,
+        from: BeadStatus,
         assignee: Option<&str>,
     ) -> Result<bool, BeadsError> {
-        let mut guard = self.begin(FakeOp::ReopenInProgress)?;
+        let mut guard = self.begin(FakeOp::SetInProgress)?;
         let state = &mut *guard;
         let bead = state
             .beads
@@ -558,7 +559,7 @@ impl BeadsClient for FakeBeadsClient {
         let Some(fields) = bead.as_ref().or(detail.as_ref()) else {
             return Err(BeadsError::NotFound(id.clone()));
         };
-        if !is_closed_by(*fields.status, fields.assignee.as_deref(), assignee) {
+        if *fields.status != from || !has_assignee(fields.assignee.as_deref(), assignee) {
             return Ok(false);
         }
         for fields in bead.into_iter().chain(detail) {

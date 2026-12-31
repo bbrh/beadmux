@@ -233,9 +233,14 @@ impl BeadsClient for Bd {
         Ok(())
     }
 
-    async fn reopen_in_progress(&self, id: &BeadId, assignee: Option<&str>) -> BeadsResult<bool> {
+    async fn set_in_progress(
+        &self,
+        id: &BeadId,
+        from: BeadStatus,
+        assignee: Option<&str>,
+    ) -> BeadsResult<bool> {
         self.machine.pass(Stop::Before(Point::SetStatus)).await;
-        let changed = self.fake.reopen_in_progress(id, assignee).await?;
+        let changed = self.fake.set_in_progress(id, from, assignee).await?;
         if changed {
             self.stamp(std::slice::from_ref(id)).await?;
         }

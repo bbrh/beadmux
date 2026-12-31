@@ -277,25 +277,27 @@ pub trait BeadsClient: Send + Sync {
         Ok(true)
     }
 
-    /// Gives a closed bead the status `in_progress` again. `Ok(true)`: the
-    /// status is now `in_progress`, and the assignee is the same.
-    /// `Ok(false)`: the bead was not closed, or its assignee was not
-    /// `assignee`, and nothing changed. `None` is a bead without an assignee.
+    /// Gives a bead with the status `from` the status `in_progress`.
+    /// `Ok(true)`: the status is now `in_progress`, and the assignee is the
+    /// same. `Ok(false)`: the bead did not have the status `from` and the
+    /// assignee `assignee`, and nothing changed. `None` is a bead without an
+    /// assignee.
     ///
     /// The atomic write of `BdCli` and the default implementation are as for
     /// [`BeadsClient::claim_unassigned`]. `BdCli` runs `bd update
-    /// --if-assignee=<assignee> --if-status=closed --status=in_progress --
+    /// --if-assignee=<assignee> --if-status=<from> --status=in_progress --
     /// <id>`.
     ///
     /// The write check of `BdCli` (see [`BeadsClient::claim`]): the status is
     /// `in_progress`, and the assignee is `assignee`.
-    async fn reopen_in_progress(
+    async fn set_in_progress(
         &self,
         id: &BeadId,
+        from: BeadStatus,
         assignee: Option<&str>,
     ) -> Result<bool, BeadsError> {
         let detail = self.show(id).await?;
-        if !is_closed_by(detail.status, detail.assignee.as_deref(), assignee) {
+        if detail.status != from || !has_assignee(detail.assignee.as_deref(), assignee) {
             return Ok(false);
         }
         self.set_status(id, BeadStatus::InProgress).await?;
@@ -348,14 +350,10 @@ pub(crate) fn is_claimed_by(status: BeadStatus, assignee: Option<&str>, claimant
     status == BeadStatus::InProgress && assignee == Some(claimant)
 }
 
-/// Returns true for a closed bead with the assignee `expected`. An empty
-/// assignee is no assignee.
-pub(crate) fn is_closed_by(
-    status: BeadStatus,
-    assignee: Option<&str>,
-    expected: Option<&str>,
-) -> bool {
-    status == BeadStatus::Closed && assignee.unwrap_or_default() == expected.unwrap_or_default()
+/// Returns true when `assignee` is `expected`. An empty assignee is no
+/// assignee.
+pub(crate) fn has_assignee(assignee: Option<&str>, expected: Option<&str>) -> bool {
+    assignee.unwrap_or_default() == expected.unwrap_or_default()
 }
 
 /// The state of a bead after a write, for the write check after a timeout
@@ -570,7 +568,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn default_reopen_in_progress_changes_only_a_closed_bead_of_the_assignee() {
+    async fn default_set_in_progress_changes_only_a_bead_with_the_status_and_the_assignee() {
         let closed = |id: &str, assignee: Option<&str>| {
             let mut bead = bead(id, id);
             bead.status = BeadStatus::Closed;
@@ -587,13 +585,20 @@ mod tests {
         ]));
         for other in ["x-2", "x-3", "x-4"] {
             let id = BeadId::from(other);
-            let result = client.reopen_in_progress(&id, Some("alice")).await;
+            let result = client
+                .set_in_progress(&id, BeadStatus::Closed, Some("alice"))
+                .await;
             assert_eq!(result, Ok(false), "{other}");
         }
         assert_eq!(client.0.calls(FakeOp::SetStatus), 0);
-        for (id, assignee) in [("x-1", Some("alice")), ("x-4", None)] {
+        for (id, from, assignee) in [
+            ("x-1", BeadStatus::Closed, Some("alice")),
+            ("x-3", BeadStatus::Open, Some("alice")),
+            ("x-4", BeadStatus::Closed, None),
+        ] {
             let id = BeadId::from(id);
-            assert_eq!(client.reopen_in_progress(&id, assignee).await, Ok(true));
+            let done = client.set_in_progress(&id, from, assignee).await;
+            assert_eq!(done, Ok(true));
             let shown = client.show(&id).await.unwrap();
             assert_eq!(shown.status, BeadStatus::InProgress);
             assert_eq!(shown.assignee.as_deref(), assignee);

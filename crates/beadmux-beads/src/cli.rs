@@ -414,16 +414,17 @@ impl BeadsClient for BdCli {
         )
     }
 
-    async fn reopen_in_progress(
+    async fn set_in_progress(
         &self,
         id: &BeadId,
+        from: BeadStatus,
         assignee: Option<&str>,
     ) -> Result<bool, BeadsError> {
         let assignee = assignee.unwrap_or_default();
         let args = vec![
             "update".to_owned(),
             format!("--if-assignee={assignee}"),
-            "--if-status=closed".to_owned(),
+            format!("--if-status={}", from.as_str()),
             "--status=in_progress".to_owned(),
         ];
         let done = Done::InProgressFor(assignee.to_owned());

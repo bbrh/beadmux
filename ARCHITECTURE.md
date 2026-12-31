@@ -5021,7 +5021,7 @@ The binary has these parts:
   `DelegateEnv`, so the TUI and the CLI have the same checks.
 
 `BeadsClient` has four methods for a run: `claim_unassigned`,
-`release_claim`, `reopen_in_progress` and `add_dependency`.
+`release_claim`, `set_in_progress` and `add_dependency`.
 
 **The run record.** Each run has the directory
 `<data>/projects/<hash>/runs/<run id>/` (`Paths::runs_dir`). The run id is
@@ -5504,12 +5504,12 @@ problem in this order, else `WorkerOutcome::ReadyForCheck`:
   branch.
 - `Checks::Failed` gives the state `failed`. A bead that the worker closed
   gets the status `in_progress` again. The bead of another person does not
-  change in `bd`. The write is `BeadsClient::reopen_in_progress` (`bd update
+  change in `bd`. The write is `BeadsClient::set_in_progress` (`bd update
   --if-assignee=<the assignee that bdm read> --if-status=closed
   --status=in_progress`). When the bead changed after the read, the result is
-  `DelegateError::Refused`, and nothing changes. A deliver run has the same
-  condition. `VerifyReport` has the status and the assignee of the bead after the
-  step, so the text of `bdm delegate verify` says what `bd` shows.
+  `DelegateError::Refused`, and nothing changes. A deliver run refuses the bead
+  of another person (`deliver/fix.rs`). `VerifyReport` has the status and the
+  assignee of the bead after the step, so the text of `bdm delegate verify` says what `bd` shows.
 - A start or a restart that stopped before its end has no result, and its
   worker possibly lives. `verify` refuses the bead, also with
   `Checks::Failed`, until the operator adopts the worker or settles the step.
@@ -5804,6 +5804,12 @@ the start options, each hold, each verdict reason and the way out of each one.
   counts one attempt of this run. A hold needs an answered decision of this run
   that is not older than the hold. A prompt that fails is taken back. At
   `max_attempts`, and without a live worker, the bead becomes `escalated`.
+- `Steps::fix` and `Steps::verify_fix` with `Checks::Failed` give
+  `DelegateError::Refused` with the name of the assignee when this is not the
+  claimant of the deliver run or of its source run. The write is
+  `BeadsClient::set_in_progress` with the status and the assignee that `bdm`
+  read. When the bead changed after the read, `bd` and the records stay as they
+  were: `fix` takes its record back.
 - The worker must add a commit: the proposal has the old commits, so an amend or
   a rebase gives the hold `branch_moved`. `old_result` keeps the time of the
   result file before the prompt, so an old file is not a result of the fix.
