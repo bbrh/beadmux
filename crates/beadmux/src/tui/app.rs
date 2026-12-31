@@ -1159,6 +1159,21 @@ pub enum Overlay {
     Capacity(Box<CapacityWindow>),
 }
 
+impl Overlay {
+    /// True for a dialog that applies to the picked beads.
+    fn on_picks(&self) -> bool {
+        match self {
+            Self::StatusMenu { beads, .. } | Self::CloseReason { beads, .. } => {
+                beads.skipped().is_some()
+            }
+            Self::StartForm(form) => form.picked.is_some(),
+            Self::QueueForm(form) => form.on_picks(),
+            Self::Delegate(window) => window.form.as_ref().is_some_and(DelegateForm::on_picks),
+            _ => false,
+        }
+    }
+}
+
 /// The session of the base branch menu (`u`), and the base branches when
 /// the menu is open.
 #[derive(Debug, Clone)]
@@ -2143,6 +2158,16 @@ impl App {
         if let Some(tree) = &mut self.tree {
             tree.set_filter(&self.filter);
         }
+    }
+
+    /// The picked beads as the target of an action that applies to the beads
+    /// with `applies`. It skips the other picked beads.
+    fn picks_where(&self, applies: impl Fn(&Bead) -> bool) -> BeadTarget {
+        let picked = self.picked_beads();
+        let beads = picked.iter().filter(|bead| applies(bead));
+        let ids: Vec<BeadId> = beads.map(|bead| bead.id.clone()).collect();
+        let skipped = picked.len() - ids.len();
+        BeadTarget::Picked { ids, skipped }
     }
 
     /// The filter and the picked beads that it shows, or `None` when it
@@ -5370,6 +5395,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
     if let Some((filter, shown)) = picks {
         app.drop_hidden_picks(&filter, &shown);
     }
+    app.sync_dialog_picks();
     app.expect_uses(&cmds, next);
     app.used_recommendation();
     app.sync(&mut cmds);

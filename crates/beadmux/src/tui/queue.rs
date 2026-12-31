@@ -380,6 +380,9 @@ pub enum FormKind {
         next: Vec<BeadId>,
         /// The beads are the picked beads.
         picked: bool,
+        /// The current bead is not picked now. The form stays on it, so that
+        /// a key does not go to a different bead, and `Enter` skips it.
+        dropped: bool,
     },
     /// Approves this entry.
     Approve(Box<QueueEntry>),
@@ -408,6 +411,28 @@ pub struct QueueForm {
 }
 
 impl QueueForm {
+    /// True for the add of the picked beads.
+    pub fn on_picks(&self) -> bool {
+        matches!(self.kind, FormKind::Add { picked: true, .. })
+    }
+
+    /// Removes the beads that `is_picked` refuses from the add, also those
+    /// that have their answer.
+    pub fn keep_beads(&mut self, is_picked: impl Fn(&BeadId) -> bool) {
+        let keep = |bead: &str| is_picked(&BeadId::from(bead));
+        if let FormKind::Add {
+            done,
+            next,
+            dropped,
+            ..
+        } = &mut self.kind
+        {
+            done.retain(|add| keep(&add.bead));
+            next.retain(|id| is_picked(id));
+            *dropped = !keep(&self.bead);
+        }
+    }
+
     /// The other field.
     pub fn next_field(&mut self) {
         self.scroll = None;

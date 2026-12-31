@@ -147,6 +147,10 @@ screen, it shows the active field, and `PgUp` `PgDn` show the other rows.
   because each bead has its own stage. `bdm` adds the beads after the last
   form. `Esc` in one of the forms adds none of them. `bdm` skips a picked bead
   that is closed, in the queue or has a live agent, and tells you why.
+- A bead that does not stay picked while a form is open is not added, also
+  when you already pressed `Enter` in its form. When it is the bead of the open
+  form, the form tells you, and `Enter` skips the bead. See
+  [The picked beads](#the-picked-beads).
 - When you press a key while the last change still runs, `bdm` shows a message.
   Press the key again.
 
@@ -202,6 +206,22 @@ with an agent. The status bar then shows the number of these beads:
 that changes while you hide it stays picked. A bead that leaves the
 workspace leaves the picked beads.
 
+A dialog that you open for the picked beads follows them while it is open.
+This applies to the status menu, the close reason input, the start window,
+the form of `+` in the queue and the Delegate window:
+
+- A bead that does not stay picked also leaves the dialog. The numbers and
+  the scope in the dialog change at once, and the other values that you
+  entered stay. A picked bead that closes but stays in the list is skipped by
+  the status menu and the close reason input.
+- The dialog never applies to the selected bead in place of the picked
+  beads. When no bead is left, the dialog stays open, and the key that
+  confirms it changes nothing and shows a message, for example
+  `Changed 0 beads. No bead is picked.`
+- A bead that you hide stays in the dialog.
+
+A dialog that you open without picked beads keeps its bead.
+
 While some beads are picked, these keys apply to the picked beads and not
 to the selected bead:
 
@@ -227,7 +247,8 @@ action applies to no picked bead, `bdm` runs no `bd` command, and the beads
 stay picked.
 
 `bdm` runs one `bd` command for one action on the picked beads. After a
-success of `c`, `m`, `C` or `o`, no bead is picked. `y` keeps the picked
+success of `c`, `m`, `C` or `o`, no bead is picked. But when a dialog for the
+picked beads is open at that time, they stay picked. `y` keeps the picked
 beads. When `bd` fails for some of the beads, the other beads have the
 change. Then `bdm` loads the beads again, shows the error of `bd` with the
 ids of the beads that failed, and keeps the picked beads. One exception:
@@ -290,7 +311,10 @@ The form shows each value of the run before the start: the project, the
 scope, the mode, the goal, the agents and the run limits. For an implement
 run, the form also shows the number of beads in the scope and the claimant.
 The scope is the picked beads. Without picked beads, the scope is the
-selected bead. An epic in the scope is the epic of the run. A deliver run
+selected bead. An epic in the scope is the epic of the run. A bead that does
+not stay picked leaves the scope of the open form, and a start text with this
+bead goes back to the form: press `Enter` to read the new text. When no picked
+bead is left, `Enter` starts no run. A deliver run
 has a different scope and form: see
 [The form of a deliver run](#the-form-of-a-deliver-run).
 

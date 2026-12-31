@@ -16,25 +16,50 @@ use super::{
 };
 use crate::tui::{summary, textarea};
 
+/// The message of a change that applies to no picked bead.
+fn no_change_text(beads: &BeadTarget, reopen: bool) -> String {
+    match beads.skipped() {
+        None | Some(0) => "Changed 0 beads. No bead is picked.".to_owned(),
+        Some(skipped) => format!("Changed 0 beads. {}", skipped_text(skipped, reopen)),
+    }
+}
+
 impl App {
     /// The picked beads for a change: the closed beads for a reopen, else
     /// the beads that are not closed. The change skips the other picked
-    /// beads. When it skips all picked beads, this function shows a message
-    /// and returns `None`.
+    /// beads.
+    fn picks_for_change(&self, reopen: bool) -> BeadTarget {
+        self.picks_where(|bead| (bead.status == BeadStatus::Closed) == reopen)
+    }
+
+    /// As [`App::picks_for_change`]. When the change skips all picked beads,
+    /// this function shows a message and returns `None`.
     fn picked_target(&mut self, reopen: bool) -> Option<BeadTarget> {
-        let picked = self.picked_beads();
-        let ids: Vec<BeadId> = picked
-            .iter()
-            .filter(|bead| (bead.status == BeadStatus::Closed) == reopen)
-            .map(|bead| bead.id.clone())
-            .collect();
-        let skipped = picked.len() - ids.len();
-        if ids.is_empty() {
-            let text = format!("Changed 0 beads. {}", skipped_text(skipped, reopen));
-            self.flash(Level::Info, text);
+        let beads = self.picks_for_change(reopen);
+        if beads.ids().is_empty() {
+            self.flash(Level::Info, no_change_text(&beads, reopen));
             return None;
         }
-        Some(BeadTarget::Picked { ids, skipped })
+        Some(beads)
+    }
+
+    /// Reads the target of an open dialog on the picked beads again. The
+    /// picked beads can change while the dialog is open. The dialog stays
+    /// open also without a bead: else its next key goes to the tree.
+    pub(super) fn sync_dialog_picks(&mut self) {
+        let Some(mut overlay) = self.overlay.take_if(|overlay| overlay.on_picks()) else {
+            return;
+        };
+        match &mut overlay {
+            Overlay::StatusMenu { beads, .. } | Overlay::CloseReason { beads, .. } => {
+                *beads = self.picks_for_change(false);
+            }
+            Overlay::StartForm(form) => form.picked = Some(self.picks_for_start()),
+            Overlay::QueueForm(form) => form.keep_beads(|id| self.tree_state.is_picked(id)),
+            Overlay::Delegate(window) => self.sync_delegate_picks(window),
+            _ => {}
+        }
+        self.overlay = Some(overlay);
     }
 
     /// The selected bead and its status, or `None` without a selection.
@@ -192,7 +217,14 @@ impl App {
         }
     }
 
+    /// Sends the action. All its beads can be gone after a dialog: then this
+    /// function only shows a message.
     pub(super) fn bead_action(&mut self, action: BeadAction, cmds: &mut Vec<Cmd>) {
+        if let Some(beads) = action.target().filter(|beads| beads.ids().is_empty()) {
+            let reopen = matches!(action, BeadAction::Reopen(_));
+            self.flash(Level::Info, no_change_text(beads, reopen));
+            return;
+        }
         self.flash(Level::Info, action.progress_text());
         cmds.push(Cmd::Bead(action));
     }
@@ -201,7 +233,8 @@ impl App {
     /// After a failed change, the next form of the bead shows the values of
     /// that change again.
     ///
-    /// A success of an action on the picked beads empties the picked beads.
+    /// A success of an action on the picked beads empties the picked beads,
+    /// but not below an open dialog that applies to them.
     /// A failure keeps them. `bd` can change some of the beads before it
     /// fails, so the beads reload also after the failure.
     pub(super) fn on_bead_action(
@@ -214,7 +247,7 @@ impl App {
             Ok(()) => {
                 self.used_bead_action(action);
                 self.reload_changed(action, cmds);
-                if action.is_picked() {
+                if action.is_picked() && !self.overlay.as_ref().is_some_and(Overlay::on_picks) {
                     self.tree_state.clear_picked();
                 }
                 self.flash(Level::Info, action.done_text());

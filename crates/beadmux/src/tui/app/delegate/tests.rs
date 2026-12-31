@@ -10,7 +10,9 @@ use crate::delegate::fixtures::{
     plan_status, reconciliation, recovery_plan,
 };
 use crate::tui::app::{Msg, update};
-use crate::tui::testutil::{beads, init, key, loaded, press, select, sessions, type_text};
+use crate::tui::testutil::{
+    beads, beads_closed, init, key, loaded, press, select, sessions, type_text,
+};
 
 const EPIC: &str = "bdtest-hkd";
 
@@ -826,6 +828,95 @@ fn the_picked_beads_are_the_scope_of_a_deliver_run() {
     assert_eq!(request.beads, ["bdtest-hkd.1"]);
     assert_eq!(request.epic, None);
     assert_eq!(request.source.as_deref(), Some("run-0000000a"));
+}
+
+fn pick(app: &mut App, ids: &[&str]) {
+    for id in ids {
+        select(app, id);
+        press(app, ' ');
+    }
+}
+
+fn close_beads(app: &mut App, ids: &[&str]) {
+    update(app, Msg::BeadsLoaded(Ok(beads_closed(ids))));
+}
+
+#[test]
+fn a_bead_that_leaves_the_picked_beads_leaves_the_scope() {
+    let mut app = loaded(110, 40);
+    pick(&mut app, &["bdtest-hkd.1", "bdtest-hkd.3"]);
+    open(&mut app, "bdtest-k2m.1", None);
+    press(&mut app, 'l');
+    go_to(&mut app, DelegateField::Goal);
+    type_text(&mut app, "My goal");
+    close_beads(&mut app, &["bdtest-hkd.3"]);
+    assert_eq!(form(&app).scope.beads, ["bdtest-hkd.1"]);
+    assert_eq!(form(&app).counts, (1, 1));
+    let DelegateCmd::Start { request, .. } = sent(update(&mut app, key(KeyCode::Enter))) else {
+        panic!("no start");
+    };
+    assert_eq!(request.beads, ["bdtest-hkd.1"]);
+    assert_eq!(request.mode, RunMode::Implement);
+    assert_eq!(request.goal.as_deref(), Some("My goal"));
+
+    // Without a picked bead, the selected bead is not the scope.
+    let mut app = loaded(110, 40);
+    pick(&mut app, &["bdtest-hkd.3", "bdtest-q7d"]);
+    open(&mut app, "bdtest-k2m.1", None);
+    close_beads(&mut app, &["bdtest-hkd.3", "bdtest-q7d"]);
+    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+    assert_eq!(flash(&app), Some((Level::Info, NO_PICKS)));
+    assert_eq!(form(&app).run_scope(), RunScope::default());
+}
+
+#[test]
+fn a_deliver_run_without_a_picked_bead_does_not_get_all_verified_beads() {
+    // The beads leave the list before and after the answer of the executor.
+    for early in [true, false] {
+        let mut app = loaded(110, 40);
+        pick(&mut app, &["bdtest-q7d"]);
+        if early {
+            select(&mut app, EPIC);
+            press(&mut app, 'O');
+            close_beads(&mut app, &["bdtest-q7d"]);
+            opened_with(&mut app, None, Some(deliver_options()));
+            press(&mut app, 'h');
+        } else {
+            open_deliver(&mut app);
+            close_beads(&mut app, &["bdtest-q7d"]);
+        }
+        assert_eq!(form(&app).mode, RunMode::Deliver);
+        assert_eq!(form(&app).run_scope(), RunScope::default());
+        assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
+        assert_eq!(flash(&app), Some((Level::Info, NO_PICKS)));
+    }
+}
+
+#[test]
+fn a_start_text_with_a_dropped_bead_goes_away() {
+    let plan = || DelegateMsg::Planned(Box::new(deliver_plan(false, |_| {})));
+    for shown in [true, false] {
+        let mut app = loaded(110, 40);
+        pick(&mut app, &["bdtest-hkd.1", "bdtest-hkd.3"]);
+        open_deliver(&mut app);
+        planned_request(&mut app);
+        let late = window(&app).waits.expect("a request");
+        if shown {
+            delegate(&mut app, plan());
+            question(&app);
+        }
+        // The same picked beads keep the start text.
+        update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+        assert!(!matches!(window(&app).view, DelegateView::Form));
+        app.flash = None;
+        close_beads(&mut app, &["bdtest-hkd.3"]);
+        assert!(matches!(window(&app).view, DelegateView::Form));
+        assert!(app.notices.iter().any(|(_, text)| text == SCOPE_CHANGED));
+        assert!(press(&mut app, 'y').is_empty());
+        update(&mut app, Msg::Delegate(late, plan()));
+        assert!(matches!(window(&app).view, DelegateView::Form));
+        assert_eq!(planned_request(&mut app).beads, ["bdtest-hkd.1"]);
+    }
 }
 
 #[test]
