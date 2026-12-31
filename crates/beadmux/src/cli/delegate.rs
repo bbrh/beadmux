@@ -32,8 +32,8 @@ use beadmux_core::delegate::{
     ApplyReport, BeadState, Checks, Classification, DispatchReport, GOAL_LIMIT, MAX_PROPOSAL_BYTES,
     RetryReport, RunAgent, RunMode, RunStore, StepCaller, Steps, Tasks, one_line, propose, report,
 };
+use beadmux_core::show_hidden;
 use beadmux_core::usage::Feature;
-use beadmux_core::{show_hidden, strip_ansi};
 use chrono::Utc;
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -1655,7 +1655,7 @@ fn dispatch_json(report: &DispatchReport) -> serde_json::Value {
 /// ([`show_hidden`]).
 fn print_untrusted(text: &str) -> anyhow::Result<()> {
     let mut stdout = std::io::stdout().lock();
-    stdout.write_all(show_hidden(&strip_ansi(text)).as_bytes())?;
+    stdout.write_all(super::safe_text(text).as_bytes())?;
     stdout.flush()?;
     Ok(())
 }

@@ -48,14 +48,14 @@ pub async fn run(ctx: &AppContext, target: &str, base: Option<String>) -> anyhow
     if let Some(WorktreeState::Known(counts)) = &view.worktree_state
         && counts.uncommitted() > 0
     {
-        eprintln!(
+        report!(
             "warning: {} files in {} have changes that are not committed. \
              The pull request does not contain them.",
             counts.uncommitted(),
             tree.path.display()
         );
     }
-    eprintln!(
+    report!(
         "Pushing {} to origin and opening a pull request to {base}…",
         tree.branch
     );
@@ -69,7 +69,7 @@ pub async fn run(ctx: &AppContext, target: &str, base: Option<String>) -> anyhow
     let done =
         pull_request::open(&runner, ctx.beads.as_ref(), &bd, &ctx.project_root, &target).await?;
     if done.opened.created {
-        eprintln!("Opened a pull request to {}.", target.base);
+        report!("Opened a pull request to {}.", target.base);
     } else {
         eprintln!("The branch has an open pull request. The push updated it.");
     }

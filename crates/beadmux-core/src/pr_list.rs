@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::agent::prompt::ReviewBrief;
 use crate::config::PrScope;
+use crate::hidden::{plain_line, plain_name};
 use crate::pull_request::{Call, Program, PullRequestError, Runner};
 use crate::runtime::SessionView;
 use crate::session::model::AgentSession;
@@ -231,7 +232,7 @@ pub async fn list_merged<R: Runner>(
             url: clean(&pr.url),
             merged_at: pr.merged_at,
             author: pr.author.map(|a| clean(&a.login)).unwrap_or_default(),
-            head: clean(&pr.head_ref_name),
+            head: plain_name(&pr.head_ref_name),
             cross_repository: pr.is_cross_repository,
         })
         .collect())
@@ -433,9 +434,9 @@ impl RawPullRequest {
             number: self.number,
             title: clean(&self.title),
             url: clean(&self.url),
-            head: clean(&self.head_ref_name),
-            head_oid: clean(&self.head_ref_oid),
-            base: clean(&self.base_ref_name),
+            head: plain_name(&self.head_ref_name),
+            head_oid: plain_name(&self.head_ref_oid),
+            base: plain_name(&self.base_ref_name),
             author: self.author.map(|a| clean(&a.login)).unwrap_or_default(),
             draft: self.is_draft,
             cross_repository: self.is_cross_repository,
@@ -478,11 +479,10 @@ fn summary(checks: &[RawCheck]) -> Option<Checks> {
     result
 }
 
-/// Untrusted text without control characters.
+/// Untrusted text without control characters and without hidden characters
+/// ([`plain_line`]).
 pub(crate) fn clean(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
+    plain_line(text)
 }
 
 #[cfg(test)]
@@ -687,6 +687,38 @@ mod tests {
         args.extend(["--author", "@me"]);
         let mine = Call::new(Program::Gh, dir, &args);
         assert_eq!(*fake.calls.lock().unwrap(), [mine, all]);
+    }
+
+    #[tokio::test]
+    async fn the_text_has_no_hidden_character_and_a_branch_shows_it() {
+        use crate::hidden::{NORMAL, SAMPLES};
+        let read = async |text: &str, head: &str| {
+            let output = serde_json::json!([{
+                "number": 7, "title": text, "url": text,
+                "headRefName": head, "headRefOid": "abc", "baseRefName": head,
+                "isDraft": false, "isCrossRepository": false, "author": {"login": text},
+                "reviewDecision": "", "statusCheckRollup": [],
+                "updatedAt": "2026-12-05T10:00:00Z", "createdAt": "2026-12-04T08:15:00Z"
+            }]);
+            let fake = Fake::new(true, &output.to_string(), "");
+            let list = list(&fake, Path::new("/repo"), PrScope::All).await;
+            list.unwrap().remove(0)
+        };
+        for c in SAMPLES {
+            let pr = read(&format!("a {c}b"), &format!("bead/x{c}")).await;
+            let separator = matches!(c, '\u{2028}' | '\u{2029}');
+            let text = if separator { "a  b" } else { "a b" };
+            assert_eq!([&pr.title, &pr.url, &pr.author], [text; 3], "{c:?}");
+            // The name must not become the name of the branch `bead/x`.
+            let head = if separator {
+                "bead/x ".to_owned()
+            } else {
+                format!("bead/x{}", c.escape_unicode())
+            };
+            assert_eq!([&pr.head, &pr.base], [&head; 2], "{c:?}");
+        }
+        let pr = read(NORMAL, NORMAL).await;
+        assert_eq!([&pr.title, &pr.author, &pr.head], [NORMAL; 3]);
     }
 
     #[tokio::test]

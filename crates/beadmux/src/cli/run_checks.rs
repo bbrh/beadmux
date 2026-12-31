@@ -47,7 +47,7 @@ pub fn run() -> ExitCode {
     match run_session() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("bdm run-checks: {error:#}");
+            report!("bdm run-checks: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -96,7 +96,7 @@ impl<'a> SlotSource<'a> {
         match heavy::limits(paths) {
             Ok(limits) => Self::Machine(paths, limits),
             Err(error) => {
-                eprintln!("bdm run-checks: the checks run without the heavy slot: {error}");
+                report!("bdm run-checks: the checks run without the heavy slot: {error}");
                 Self::None
             }
         }

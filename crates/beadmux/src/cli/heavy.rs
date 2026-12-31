@@ -36,7 +36,7 @@ pub fn run(command: &[OsString], dir: Option<&Path>, usage: &Recorder) -> ExitCo
         .context("cannot start tokio")
         .and_then(|runtime| runtime.block_on(run_in_slot(command, dir, usage)));
     result.unwrap_or_else(|error| {
-        eprintln!("bdm heavy: the command did not run: {error:#}");
+        report!("bdm heavy: the command did not run: {error:#}");
         ExitCode::FAILURE
     })
 }
@@ -76,7 +76,7 @@ async fn run_in_slot(
             Ok(exit_code(wait(child, &mut signals).await?))
         }
         Err(error) => {
-            eprintln!(
+            report!(
                 "bdm heavy: cannot start {}: {error}",
                 program.to_string_lossy()
             );
@@ -101,7 +101,7 @@ async fn wait_for_slot(signals: &mut Signals) -> anyhow::Result<Result<Slot, Exi
         match waiter.step()? {
             Step::Ready(slot) => return Ok(Ok(slot)),
             Step::GiveUp(held) => {
-                eprintln!(
+                report!(
                     "bdm heavy: the command did not run: {held}. The wait was {} seconds. Try \
                      again later.",
                     longest.as_secs()
@@ -111,7 +111,7 @@ async fn wait_for_slot(signals: &mut Signals) -> anyhow::Result<Result<Slot, Exi
             Step::Wait { news, pause } => {
                 if let Some(held) = news {
                     let longest = longest.as_secs();
-                    eprintln!("bdm heavy: waits, at most {longest} seconds: {held}");
+                    report!("bdm heavy: waits, at most {longest} seconds: {held}");
                 }
                 tokio::select! {
                     () = tokio::time::sleep(pause) => {}

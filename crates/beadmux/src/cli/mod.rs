@@ -10,6 +10,14 @@
 //! All other commands run in a tokio runtime and log to
 //! `<data>/logs/bdm.log`, never to the terminal.
 
+/// Writes a line to stderr. The text can have a part from `bd`, from a
+/// bead or from an agent, so it goes through [`safe_text`].
+macro_rules! report {
+    ($($arg:tt)*) => {
+        eprintln!("{}", $crate::cli::safe_text(&format!($($arg)*)))
+    };
+}
+
 pub(crate) mod agent;
 mod agent_exec;
 mod beads;
@@ -51,7 +59,7 @@ use beadmux_core::agent::launch::{BD_ENV, SOCKET_ENV};
 use beadmux_core::capacity::status_line::{COMMAND_OPTION, STATUS_LINE_COMMAND};
 use beadmux_core::routing::Task;
 use beadmux_core::usage::Recorder;
-use beadmux_core::{EffortChoice, ModelChoice};
+use beadmux_core::{EffortChoice, ModelChoice, show_hidden, strip_ansi};
 use clap::{Parser, Subcommand};
 
 use crate::context::{AppContext, LoadOptions};
@@ -637,9 +645,16 @@ pub fn main() -> ExitCode {
     count.end(result)
 }
 
+/// Untrusted text for the terminal: without escape sequences and without
+/// control characters other than the line break and the tab. The operator
+/// sees each hidden character as an escape ([`show_hidden`]).
+fn safe_text(text: &str) -> String {
+    show_hidden(&strip_ansi(text))
+}
+
 fn fail(err: &anyhow::Error) -> ExitCode {
     tracing::error!("{err:#}");
-    eprintln!("bdm: {err:#}");
+    report!("bdm: {err:#}");
     ExitCode::FAILURE
 }
 

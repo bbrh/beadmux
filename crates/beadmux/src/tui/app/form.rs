@@ -327,6 +327,27 @@ impl BeadForm {
         .collect()
     }
 
+    /// The fields with hidden characters, and the number of these characters
+    /// in each field. The fields keep the raw text, and the screen does not
+    /// show such a character.
+    pub fn hidden(&self) -> Vec<(FormField, usize)> {
+        let count = |field: FormField| {
+            let text = match field {
+                FormField::Title => self.title.value().to_owned(),
+                FormField::Type => self.issue_type().to_owned(),
+                FormField::Assignee => self.assignee.value().to_owned(),
+                FormField::Promote => self.promotes.get(self.promote).cloned()?,
+                FormField::Feature => self.feature_branch.value().to_owned(),
+                FormField::Paths => self.paths.clone()?,
+                FormField::Labels => self.labels.value().to_owned(),
+                field => self.text(field)?.value(),
+            };
+            let (_, count) = beadmux_core::reveal_hidden(&text);
+            (count > 0).then_some((field, count))
+        };
+        FormField::ALL.into_iter().filter_map(count).collect()
+    }
+
     /// The multi-line text field of `field`, if it has one.
     pub fn text(&self, field: FormField) -> Option<&TextArea> {
         match field {

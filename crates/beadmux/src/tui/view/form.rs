@@ -93,11 +93,17 @@ pub fn render(app: &App, form: &BeadForm, area: Rect, buf: &mut Buffer) -> Optio
         Some(target) => format!(" Edit {} ", target.id),
         None => " New bead ".to_owned(),
     };
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(theme::ACCENT_BRIGHT))
         .title(Line::styled(title, Style::new().fg(theme::ACCENT_BRIGHT)))
         .padding(Padding::horizontal(1));
+    if let Some(notice) = hidden_notice(form) {
+        block = block.title_bottom(super::fit(
+            Line::styled(notice, theme::error()),
+            rect.width.saturating_sub(2),
+        ));
+    }
     let inner = block.inner(rect);
     block.render(rect, buf);
     if inner.is_empty() {
@@ -157,6 +163,22 @@ pub fn render(app: &App, form: &BeadForm, area: Rect, buf: &mut Buffer) -> Optio
         cursor = cursor.or(in_texts).or(in_properties);
     }
     cursor
+}
+
+/// The notice for the fields with hidden characters. The form shows the text
+/// without them, and a save keeps them.
+fn hidden_notice(form: &BeadForm) -> Option<String> {
+    let fields: Vec<String> = form
+        .hidden()
+        .into_iter()
+        .map(|(field, count)| format!("{} {count}", field.label()))
+        .collect();
+    (!fields.is_empty()).then(|| {
+        format!(
+            " Hidden characters, a save keeps them: {} ",
+            fields.join(", ")
+        )
+    })
 }
 
 /// A faint horizontal line over the width of `inner` in the row `y`. A

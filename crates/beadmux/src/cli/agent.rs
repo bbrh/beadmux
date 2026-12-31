@@ -236,14 +236,14 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         }
     };
     for warning in &prepared.warnings {
-        eprintln!("warning: {warning}");
+        report!("warning: {warning}");
     }
     let started = runtime
         .start_agent_with(&id, &prepared.brief, options)
         .await?;
     let view = started.view;
     for warning in started.warnings {
-        eprintln!("warning: {warning}");
+        report!("warning: {warning}");
     }
     if let Some(code) = check_started(runtime, &view.session.name).await? {
         return Ok(code);
@@ -333,7 +333,7 @@ async fn with_profile(
 pub(super) async fn with_slot(runtime: &Runtime, mut options: StartOptions) -> StartOptions {
     let slot = runtime.take_slot().await;
     if let Some(warning) = slot.warning() {
-        eprintln!("warning: {warning}");
+        report!("warning: {warning}");
     }
     options.slot = Some(slot);
     options
@@ -744,7 +744,7 @@ pub async fn remove(
         }
         BranchOutcome::Deleted => println!("Deleted the branch {branch}."),
         BranchOutcome::NotDeleted(error) => {
-            eprintln!("bdm: the branch {branch} stays: {error}");
+            report!("bdm: the branch {branch} stays: {error}");
             return Ok(ExitCode::FAILURE);
         }
     }
@@ -798,7 +798,7 @@ pub(super) async fn ask(
     question: &str,
     mut out: impl std::io::Write + Send + 'static,
 ) -> anyhow::Result<bool> {
-    let question = format!("{question} [y/N] ");
+    let question = format!("{} [y/N] ", super::safe_text(question));
     let answer = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
         out.write_all(question.as_bytes())?;
         out.flush()?;
@@ -891,10 +891,10 @@ pub(super) async fn check_started(
         )
         .await
         .unwrap_or_default();
-    eprintln!("bdm: the agent in {name} exited at once: {}", view.status);
+    report!("bdm: the agent in {name} exited at once: {}", view.status);
     let last = last_lines(&output, LAST_LINES);
     if !last.is_empty() {
-        eprintln!("Last output:\n{last}");
+        report!("Last output:\n{last}");
     }
     Ok(Some(ExitCode::FAILURE))
 }

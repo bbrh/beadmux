@@ -565,6 +565,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_table_and_the_json_have_no_hidden_character() {
+        use beadmux_core::{NORMAL, SAMPLES};
+        let title = |raw: String| async move {
+            let output = OUTPUT.replace("Fix the parser", &raw);
+            let gh = FakeGh::new(true, &output, "");
+            let (prs, known) = load(&gh, &fake_beads(), Path::new("/repo"), PrScope::All)
+                .await
+                .unwrap();
+            let linked = link(&prs, &[], &known);
+            let json = render_json(&linked).unwrap();
+            let rows: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let row = rows.as_array().unwrap().iter().find(|r| r["number"] == 7);
+            let title = row.unwrap()["title"].as_str().unwrap().to_owned();
+            (title, render_table(&linked, PrScope::All))
+        };
+        for c in SAMPLES {
+            let separator = matches!(c, '\u{2028}' | '\u{2029}');
+            let clean = if separator { "Fix  it" } else { "Fix it" };
+            let (json, table) = title(format!("Fix {c}it")).await;
+            assert_eq!(json, clean, "{c:?}");
+            assert!(table.contains(&format!("  {clean}\n")), "{c:?}\n{table}");
+            assert!(!table.contains(c), "{c:?}\n{table}");
+        }
+        let (json, table) = title(NORMAL.to_owned()).await;
+        assert_eq!(json, NORMAL);
+        assert!(table.contains(NORMAL), "{table}");
+    }
+
+    #[tokio::test]
     async fn a_missing_gh_and_a_project_without_github_give_a_clear_error() {
         let beads = fake_beads();
         let dir = Path::new("/repo");

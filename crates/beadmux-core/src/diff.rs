@@ -7,7 +7,8 @@
 //! through the command of `ui.diff_filter`, for example `delta`. The patch
 //! comes from the git host or from an agent, so it is untrusted text: the
 //! path of a file has no control characters, and the patch goes only to
-//! the standard input of the filter.
+//! the standard input of the filter. The path and the patch show each hidden
+//! character as an escape, because a review must not miss it.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -16,6 +17,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+use crate::hidden::reveal_hidden;
 use crate::pull_request::{Call, Program, PullRequestError, Runner};
 
 /// The time limit of one run of the filter.
@@ -49,7 +51,11 @@ pub struct FileDiff {
     pub header_lines: usize,
     /// The number of lines of the patch.
     pub lines: usize,
-    /// The patch text, from the `diff --git` line.
+    /// The number of the hidden characters in the patch.
+    pub hidden: usize,
+    /// The patch text, from the `diff --git` line. An escape such as
+    /// `\u{202e}` replaces each hidden character and each control character
+    /// other than the tab ([`reveal_hidden`]).
     pub patch: String,
 }
 
@@ -117,8 +123,9 @@ fn file_diff(lines: &[&str]) -> FileDiff {
         let count = hunks.iter().filter(|line| line.starts_with(mark)).count();
         u32::try_from(count).unwrap_or(u32::MAX)
     };
+    let (patch, hidden) = reveal_hidden(&lines.join("\n"));
     FileDiff {
-        path: clean(&path_of(header)),
+        path: reveal_hidden(&clean(&path_of(header))).0,
         added: count('+'),
         removed: count('-'),
         binary: header
@@ -126,7 +133,8 @@ fn file_diff(lines: &[&str]) -> FileDiff {
             .any(|line| line.starts_with("Binary files ") || *line == "GIT binary patch"),
         header_lines,
         lines: lines.len(),
-        patch: lines.join("\n"),
+        hidden,
+        patch,
     }
 }
 

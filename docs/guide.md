@@ -256,7 +256,9 @@ session, `±` tells that the project root changed during the session. `▌` at t
   status of a bead or an epic, and `o` `i` `b` `d` set it. `open` reopens a
   closed bead. The parent choices are no parent, the current parent, and
   the parents of the current parent up to the root. `bdm` sends only the
-  changed fields to `bd update`.
+  changed fields to `bd update`. When a field has characters that the
+  terminal does not show, the bottom border of the form tells the field and
+  their number. A save keeps them.
 - A long text in the editor (`Ctrl-g`). In a text field of the left column
   of the bead form, `Ctrl-g` opens the text in the editor. When the editor
   closes, the text of the file replaces the text of the field, and the form
@@ -1356,7 +1358,8 @@ See ARCHITECTURE 8.24 and 9.16.
   file. `d` shows the diff in the right panel. On a bead or an agent with
   a worktree, `d` shows the diff of the commits of the session branch
   against the base branch (`git diff <base>...HEAD`). Changes that are not
-  committed are not in it. In the diff view, `j` `k` scroll one line,
+  committed are not in it. The diff shows a hidden character as an escape,
+  for example `\u{202e}`. In the diff view, `j` `k` scroll one line,
   `PgUp` `PgDn` and `Ctrl-u` `Ctrl-d` scroll more, `g` `G` go to the start
   or the end, `]` `[` go to the next or previous file, and `d` or `Esc`
   closes the view. The view also closes when you select another row.

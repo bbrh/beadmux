@@ -90,6 +90,14 @@ case "$*" in
 esac
 "#;
 
+/// Fails each `list` with the message of the file `bd-error`. Else it is the
+/// program `bd-real`.
+const FAILING_BD: &str = r#"#!/bin/sh
+dir="$(dirname "$0")"
+if [ "$1" = list ]; then cat "$dir/bd-error" >&2; exit 1; fi
+exec "$dir/bd-real" "$@"
+"#;
+
 struct Fixture {
     _dir: tempfile::TempDir,
     base: PathBuf,
@@ -2979,4 +2987,29 @@ fn prs_shows_the_session_and_the_review_sessions_of_the_records() {
         row.contains("bdm-t-1_2 (exited), bdm-pr3-project (exited)"),
         "{table}"
     );
+}
+
+#[test]
+fn an_error_of_bd_shows_its_hidden_characters() {
+    use beadmux_core::{NORMAL, SAMPLES};
+    let fx = Fixture::without_server();
+    std::fs::rename(fx.base.join("bd"), fx.base.join("bd-real")).expect("rename bd");
+    write_script(&fx.base.join("bd"), FAILING_BD);
+    let error_of = |text: &str| {
+        std::fs::write(fx.base.join("bd-error"), format!("Error: {text}\n")).expect("bd-error");
+        let output = fx.bdm(&["beads"]);
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).expect("utf-8 stderr")
+    };
+    // A joiner is hidden only at the end of a word.
+    let raw: String = SAMPLES.iter().map(|c| format!("a{c} b")).collect();
+    let shown: String = SAMPLES
+        .iter()
+        .map(|c| format!("a{} b", c.escape_unicode()))
+        .collect();
+    let error = error_of(&raw);
+    assert!(error.contains(&shown), "{error}");
+    let error = error_of(&format!("\u{1b}[31m{NORMAL}"));
+    assert!(error.contains(NORMAL), "{error}");
+    assert!(!error.contains('\u{1b}'), "{error:?}");
 }

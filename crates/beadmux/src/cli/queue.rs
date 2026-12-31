@@ -151,7 +151,7 @@ async fn approve_all(ctx: &AppContext, beads: &[String]) -> anyhow::Result<ExitC
         match approve(ctx, bead).await {
             Ok(()) => approved = true,
             Err(error) => {
-                eprintln!("bdm: {error:#}");
+                report!("bdm: {error:#}");
                 code = ExitCode::FAILURE;
             }
         }
@@ -199,13 +199,13 @@ async fn confirm_stage(
     let options = match with_promotion(ctx, runtime, id, options, true).await {
         Ok(options) => options,
         Err(error) => {
-            eprintln!("warning: {}", no_stage_text(id.as_str(), &error));
+            report!("warning: {}", no_stage_text(id.as_str(), &error));
             return None;
         }
     };
     let promotion = options.promotion.filter(|found| !found.is_none())?;
     if !options.stage_confirmed {
-        eprintln!(
+        report!(
             "warning: nobody confirmed the stage {} for the entry of {id}, so its work stays on \
              the session branch",
             promotion.to

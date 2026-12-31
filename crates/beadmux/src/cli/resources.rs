@@ -23,7 +23,7 @@ pub fn run(json: bool, dir: Option<&Path>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("bdm resources: {error:#}");
+            report!("bdm resources: {error:#}");
             ExitCode::FAILURE
         }
     }

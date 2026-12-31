@@ -270,6 +270,7 @@ beadmux/
 │               ├── deployments.rs # the Deployments row, the panel and its loads (9.16). The keys are in app/deployments.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
+│               ├── hidden.rs   # the filter of the screen for hidden characters (9.2)
 │               ├── hit.rs      # the mouse targets: the tree lines, the view tabs and the separator (9.9)
 │               ├── select.rs   # the text selection with the mouse (9.9)
 │               ├── clipboard.rs # the copy to the system clipboard: a clipboard program or OSC 52 (9.9)
@@ -2612,7 +2613,8 @@ sequence to the terminal (`ESC ] 9 ; <title>: <body> BEL`, `notify::osc9`):
 - Other terminals, for example Terminal.app and Alacritty, ignore the
   sequence. There, the bell (`ui.bell_on_waiting`, on by default) is the
   only signal. The terminal does not tell if it accepts the sequence.
-- The title and the body lose their control characters, as for the
+- The title and the body lose their control characters and their hidden
+  characters (`plain_line` in `hidden.rs`), as for the
   notification programs, so a bead title cannot end the sequence. Each `;`
   becomes `,`: WezTerm drops a text with a `;`, foot splits the text there,
   and `OSC 9 ; 4 ;` is the progress bar of some terminals.
@@ -4069,6 +4071,10 @@ apply to both lists.
 
 The list has the newest change first. The title, the author and the branch
 names come from the git host, so `bdm` removes their control characters.
+The title, the author and the URL also lose their hidden characters
+(`plain_line` in `hidden.rs`). In a branch name, an escape such as
+`\u{200b}` replaces a hidden character (`plain_name`): without it, the name
+could become the name of the branch of a different bead.
 The review prompt also has no hidden character of them (`clean_line` in
 `agent/prompt.rs`).
 The checks of the head commit give one summary: a failed, cancelled or
@@ -4528,7 +4534,13 @@ for each file: the path, the added and removed lines of its hunks, the
 binary mark, and the patch text. The path comes from the `+++` line, else
 the `---` line, else `rename to`, else the `diff --git` line. The patch
 comes from the git host or from an agent, so the path has no control
-characters.
+characters. A review must not miss a hidden character: in the path and in
+the patch, an escape such as `\u{202e}` replaces each one
+(`reveal_hidden` in `hidden.rs`), before the filter of the colors gets the
+patch. This also applies to a joiner between two ASCII characters and to a
+presentation selector after an ASCII letter, which the other filters keep.
+In the patch, an escape also replaces each control character other than the
+tab. `FileDiff::hidden` is the number of the hidden characters of the file.
 
 `App::sync_diff` sends `Cmd::LoadDiff` when the right panel shows the
 Details view of a pull request row or the diff view, and the cache has no
@@ -4554,8 +4566,9 @@ load.
 `ui.default_view` does not know it, and with two panels `Tab` changes the
 view under it. The first line is the title: `diff`, the position of the
 file at the top of the view, its path and its counts, for example
-`diff · 2/7 · src/store.rs  +12 -3`. The lines of all files follow as one
-text.
+`diff · 2/7 · src/store.rs  +12 -3`. A file with hidden characters also has
+`hidden characters: <count>` there, because the end of a long line is not on
+the screen. The lines of all files follow as one text.
 
 | Key | Action |
 | --- | --- |
@@ -8282,6 +8295,12 @@ Tests call `update` directly with messages. They do not need a terminal,
   a one-panel layout, the shown panel has the accent border only when it
   gets the keys.
 
+**Hidden characters.** `view::draw` ends with `hidden::filter_cells`. It
+removes the hidden characters from the cells of the screen, with the rules
+of `filter_hidden` (`hidden.rs` in `beadmux-core`). Thus no panel, dialog or
+message shows them, and each character keeps its cell. The copy of a text
+selection (9.9) uses the same filter. The state keeps the raw text.
+
 ### 9.3 Right panel modes
 
 - **Details**: the header has the id, the type, the status, the priority and
@@ -8714,6 +8733,11 @@ terminal too.
   the status, the priority and the parent. `t` `b` `f` `e` `c` set the type,
   `o` `i` `b` `d` set the status, and `0` to `4` set the priority. The labels field has a comma between two labels.
   The form removes blank labels and doubles, and sorts the labels.
+- The fields of the form keep the raw text, also its hidden characters. The
+  bottom border then shows `Hidden characters, a save keeps them:` with the
+  name of each such field and the number of the characters
+  (`BeadForm::hidden`). A field that the user does not change is not in the
+  command, so a save does not remove these characters.
 - Below the labels field, the form shows the top labels of the workspace:
   at most 20 labels, sorted by the number of beads that use the label, then
   by the name. The form counts the labels of the loaded beads when it
@@ -10055,6 +10079,9 @@ escape applies to the system prompt of a project session.
   status bar shows it until the next success.
 - A failed agent start shows the error and the last 20 lines of the pane in a
   dialog.
+- An error or a warning on stderr can have text from `bd`, from a bead or from
+  an agent. The macro `report!` of `cli/mod.rs` removes its escape sequences
+  and shows each hidden character as an escape (`show_hidden`).
 - `tracing` writes to `<data>/logs/bdm.log`. `BDM_LOG=debug` sets the level.
   Each `bd` and `tmux` call is logged with its argv, duration and exit code.
 

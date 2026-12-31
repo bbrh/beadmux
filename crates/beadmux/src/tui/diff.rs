@@ -181,12 +181,12 @@ diff --git a/b.rs b/b.rs
         assert_eq!(style(5).fg, Some(theme::RED));
         assert_eq!(style(6).fg, Some(theme::GREEN));
         assert_eq!(text(&lines[5]), "-old    x");
-        assert_eq!(text(&lines[6]), "+new [31m", "no control character");
+        assert_eq!(text(&lines[6]), "+new\\u{1b}[31m", "no control character");
         let window = doc.lines(6, 3);
         let window: Vec<String> = window.iter().map(text).collect();
         assert_eq!(
             window,
-            ["+new [31m", "diff --git a/b.rs b/b.rs", "--- a/b.rs"]
+            ["+new\\u{1b}[31m", "diff --git a/b.rs b/b.rs", "--- a/b.rs"]
         );
     }
 

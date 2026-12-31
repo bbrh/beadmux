@@ -120,17 +120,92 @@ pub fn show_hidden(text: &str) -> String {
     out
 }
 
+/// `text` for a review that must not miss a hidden character, and the number
+/// of these characters. The text is as [`show_hidden`] gives it. In addition,
+/// an escape replaces a joiner between two ASCII characters and a
+/// presentation selector after an ASCII character that has no emoji form:
+/// [`filter_hidden`] keeps them, but no text needs them, for example in a
+/// name of a program.
+pub fn reveal_hidden(text: &str) -> (String, usize) {
+    let mut count = 0;
+    let mut marked = String::with_capacity(text.len());
+    // The visible or white space characters around a run of hidden characters.
+    let (mut before, mut after) = (None, None);
+    let mut in_run = false;
+    for (at, c) in text.char_indices() {
+        if is_hidden(c) && !in_run {
+            after = text[at..].chars().find(|c| !is_hidden(*c));
+        }
+        in_run = is_hidden(c);
+        let needless = match c {
+            '\u{200c}' | '\u{200d}' => [before, after]
+                .iter()
+                .all(|c| c.is_some_and(|c: char| c.is_ascii_graphic())),
+            '\u{fe0e}' | '\u{fe0f}' => before.is_some_and(|c: char| {
+                c.is_ascii_graphic() && !c.is_ascii_digit() && !matches!(c, '#' | '*')
+            }),
+            _ => false,
+        };
+        if needless {
+            count += 1;
+            marked.extend(c.escape_unicode());
+        } else {
+            marked.push(c);
+        }
+        if !in_run {
+            before = Some(c);
+        }
+    }
+    filter_hidden(&marked, |_, _| count += 1);
+    count += marked.chars().filter(|c| is_line_separator(*c)).count();
+    (show_hidden(&marked), count)
+}
+
+/// `text` for one line of an output: without the hidden characters that
+/// [`filter_hidden`] removes. A space replaces each control character and
+/// each line separator.
+pub(crate) fn plain_line(text: &str) -> String {
+    filter_hidden(&spaced(text), |_, _| {})
+}
+
+/// A value that `bdm` compares, for example the name of a branch, for one
+/// line of an output: as [`plain_line`], but an escape such as `\u{200b}`
+/// replaces each hidden character. Thus the value does not become equal to
+/// a value without the hidden character.
+pub(crate) fn plain_name(text: &str) -> String {
+    filter_hidden(&spaced(text), |out, c| out.extend(c.escape_unicode()))
+}
+
+/// `text` with a space for each control character and each line separator.
+fn spaced(text: &str) -> String {
+    let moves = |c: char| c.is_control() || is_line_separator(c);
+    text.chars()
+        .map(|c| if moves(c) { ' ' } else { c })
+        .collect()
+}
+
+/// `text` with `mask` for each hidden character that [`filter_hidden`]
+/// removes, and with a space for each line separator. The result has the
+/// same number of characters. `None` when nothing changes.
+pub fn mask_hidden(text: &str, mask: char) -> Option<String> {
+    if !text.chars().any(|c| is_hidden(c) || is_line_separator(c)) {
+        return None;
+    }
+    let text = text.replace(is_line_separator, " ");
+    Some(filter_hidden(&text, |out, _| out.push(mask)))
+}
+
 /// Text of a person that each filter keeps as it is, for the tests of the
 /// callers: accents, emoji with a joiner and a selector, right-to-left text
 /// and a joiner in a word.
-#[cfg(test)]
-pub(crate) const NORMAL: &str =
+#[cfg(any(test, feature = "fake"))]
+pub const NORMAL: &str =
     "é ü ñ 👩\u{200d}💻 🏳\u{fe0f}\u{200d}🌈 ❤\u{fe0f} שלום עולם مرحبا می\u{200c}خواهم";
 
 /// One or more characters of each group that is not safe in untrusted
 /// text, for the tests of the callers.
-#[cfg(test)]
-pub(crate) const SAMPLES: [char; 17] = [
+#[cfg(any(test, feature = "fake"))]
+pub const SAMPLES: [char; 17] = [
     '\u{202a}',
     '\u{202e}',
     '\u{2066}',
@@ -172,6 +247,47 @@ mod tests {
         let normal = format!("  one\n\n\t{NORMAL}\n");
         assert_eq!(show_hidden(&normal), normal);
         assert_eq!(show_hidden("a\r\nb"), "a\nb");
+    }
+
+    #[test]
+    fn reveal_hidden_counts_and_escapes_each_hidden_character() {
+        for c in SAMPLES {
+            let expected = (format!("a{}b", c.escape_unicode()), 1);
+            assert_eq!(reveal_hidden(&format!("a{c}b")), expected, "{c:?}");
+        }
+        assert_eq!(
+            reveal_hidden("is_ok\u{fe0f}(1\u{fe0f}\u{20e3}) a\u{200d}\u{200d}b"),
+            (
+                "is_ok\\u{fe0f}(1\u{fe0f}\u{20e3}) a\\u{200d}\\u{200d}b".to_owned(),
+                3
+            )
+        );
+        // A long run needs one scan, not one scan for each character.
+        let run = "\u{200d}".repeat(200_000);
+        assert_eq!(reveal_hidden(&format!("a{run}b")).1, 200_000);
+        let normal = format!("  one\n\t{NORMAL}\n");
+        assert_eq!(reveal_hidden(&normal), (normal, 0));
+    }
+
+    #[test]
+    fn one_line_filters_have_no_hidden_character() {
+        for c in SAMPLES {
+            let (plain, name) = if is_line_separator(c) {
+                ("a  b".to_owned(), "a  b".to_owned())
+            } else {
+                ("a b".to_owned(), format!("a {}b", c.escape_unicode()))
+            };
+            let raw = format!("a {c}b");
+            assert_eq!(plain_line(&raw), plain, "{c:?}");
+            assert_eq!(plain_name(&raw), name, "{c:?}");
+            let masked = if is_line_separator(c) { "a  b" } else { "a _b" };
+            assert_eq!(mask_hidden(&raw, '_').as_deref(), Some(masked), "{c:?}");
+        }
+        assert_eq!(plain_line("a\nb\u{1b}c"), "a b c");
+        assert_eq!(plain_line(NORMAL), NORMAL);
+        assert_eq!(plain_name(NORMAL), NORMAL);
+        assert_eq!(mask_hidden(NORMAL, '_').as_deref(), Some(NORMAL));
+        assert_eq!(mask_hidden("a b", '_'), None);
     }
 
     #[test]
