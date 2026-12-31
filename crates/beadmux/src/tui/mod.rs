@@ -35,6 +35,7 @@ mod textarea;
 mod theme;
 mod usage;
 mod view;
+mod voyages;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;

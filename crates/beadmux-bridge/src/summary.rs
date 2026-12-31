@@ -1,6 +1,7 @@
 //! The number of agents of each kind in each state, from the reply of
 //! `bdm ls --json`, and the number of beads, from that of `bdm beads --json`.
 
+use std::collections::HashSet;
 use std::ops::Add;
 
 use serde::de::IgnoredAny;
@@ -40,6 +41,8 @@ pub enum InvalidReply {
     Resources,
     #[error("the reply is not the JSON of `bdm beads --json` that this bdm-bridge knows")]
     Beads,
+    #[error("the reply is not the JSON of `bdm course summary --json` that this bdm-bridge knows")]
+    Voyages,
     #[error("the reply is not the JSON of `bdm capacity --json` that this bdm-bridge knows")]
     Capacity,
 }
@@ -113,6 +116,21 @@ enum Status {
     Exited,
     #[serde(other)]
     Unknown,
+}
+
+/// The names of the sessions in `reply` that wait for the operator. The names
+/// are text of the guest.
+pub(crate) fn waiting_sessions(reply: &[u8]) -> HashSet<String> {
+    #[derive(Deserialize)]
+    struct Named {
+        status: Status,
+        #[serde(default)]
+        session: Option<String>,
+    }
+    let sessions: Vec<Named> = serde_json::from_slice(reply).unwrap_or_default();
+    let waiting = sessions.into_iter();
+    let waiting = waiting.filter(|session| matches!(session.status, Status::Waiting));
+    waiting.filter_map(|session| session.session).collect()
 }
 
 impl Agents {

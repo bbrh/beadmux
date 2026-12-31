@@ -118,6 +118,7 @@ fn hint_set(app: &App) -> Hints {
             return keep_last(set.to_vec());
         }
         Some(Overlay::Course(ref window)) => return keep_last(window.hints().to_vec()),
+        Some(Overlay::Voyages(ref window)) => return keep_last(window.hints().to_vec()),
         Some(Overlay::QueueRemove(_)) => keymap::QUEUE_REMOVE_HINTS,
         Some(Overlay::Capacity(_)) => keymap::CAPACITY_HINTS,
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,

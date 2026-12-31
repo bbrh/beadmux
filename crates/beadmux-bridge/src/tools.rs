@@ -18,7 +18,7 @@ use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::config::{GuestDirectory, Machine, Target, TransportKind};
-use crate::guest::{self, End, Failure, Operation, SEPARATOR};
+use crate::guest::{self, BDM_CODE_MAX, End, Failure, Operation, SEPARATOR};
 use crate::process::{CaptureError, Captured, capture};
 use crate::transport::{
     GuestProgram, LimitsFrom, OpenError, StatusError, StatusLimits, StatusReply, Transport,
@@ -270,16 +270,37 @@ impl Transport for HostTools {
             result?;
             return Err(unavailable("the reply of the guest is not complete"));
         };
-        let beads = agents.split_off(end + 1);
+        let rest = agents.split_off(end + 1);
         agents.truncate(end);
+        let mut parts = rest.splitn(3, |byte| *byte == SEPARATOR);
+        let (Some(beads), Some(code), Some(voyages)) = (parts.next(), parts.next(), parts.next())
+        else {
+            // The connection ended before the end of the counts.
+            let incomplete = unavailable("the reply of the guest is not complete");
+            let error = result.err().unwrap_or(incomplete);
+            return Ok(StatusReply {
+                agents,
+                beads: Err(error.clone()),
+                voyages: Err(error),
+            });
+        };
+        let beads = match code {
+            b"0" => Ok(beads.to_vec()),
+            code => {
+                let code = std::str::from_utf8(code).ok().and_then(|c| c.parse().ok());
+                // The shell gives a larger code after a signal.
+                let code = code.filter(|code| *code <= BDM_CODE_MAX);
+                Err(command_failed("bdm beads --json", code))
+            }
+        };
         Ok(StatusReply {
             agents,
-            beads: result.map(|()| beads).map_err(|err| match err {
-                // After the separator, only the second command can fail.
-                StatusError::CommandFailed { code, .. } => StatusError::CommandFailed {
-                    code,
-                    reason: bdm_failure("bdm beads --json", code),
-                },
+            beads,
+            voyages: result.map(|()| voyages.to_vec()).map_err(|err| match err {
+                // Here, only the last command can fail.
+                StatusError::CommandFailed { code, .. } => {
+                    command_failed("bdm course summary --json", code)
+                }
                 err => err,
             }),
         })
@@ -449,6 +470,13 @@ fn guest_failure(
             format!("no bdm on the PATH of the machine {}", machine.name),
         ),
         Failure::Bdm(code) => (code, bdm_failure(operation.name(), code)),
+    }
+}
+
+fn command_failed(command: &str, code: Option<i32>) -> StatusError {
+    StatusError::CommandFailed {
+        code,
+        reason: bdm_failure(command, code),
     }
 }
 

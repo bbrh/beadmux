@@ -33,19 +33,23 @@ const FIND_BDM: &str = r#"command -v bdm >/dev/null 2>&1 || PATH=$PATH:$HOME/.lo
 const REPORT: &str =
     r#"c=$?; [ $c -eq 0 ] && exit 0; [ $c -le 20 ] && exit $((100 + c)); exit 100"#;
 
-/// Between the agents and the bead counts in the output of a status request:
-/// `RS`, which no JSON text contains. It tells that the agents are complete.
+/// Between the parts of the output of a status request: `RS`, which no JSON
+/// text contains. The parts are the agents, the bead counts, the exit code of
+/// the counts and the voyages. It tells that the part before it is complete.
 pub(crate) const SEPARATOR: u8 = 0x1e;
 
 const NO_DIRECTORY: i32 = 97;
 const NO_BDM: i32 = 98;
 const BDM_FAILED: i32 = 100;
-const BDM_FAILED_MAX: i32 = 120;
+/// The largest exit code of `bdm` itself. A larger one is of a signal.
+pub(crate) const BDM_CODE_MAX: i32 = 20;
+const BDM_FAILED_MAX: i32 = BDM_FAILED + BDM_CODE_MAX;
 
 /// The operations in the guest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Operation {
-    /// The agents of the project in the directory, then its bead counts.
+    /// The agents of the project in the directory, then its bead counts and its
+    /// voyages.
     Status,
     /// The resources of the machine, once for each directory.
     Resources,
@@ -83,7 +87,7 @@ pub(crate) fn command(operation: Operation, directories: &[GuestDirectory]) -> [
         Operation::Status => (
             " 3>&1 1>&2",
             format!(
-                r#"{enter}{FIND_BDM}bdm ls --json 1>&3 3>&- || {{ {REPORT}; }}; printf '\036' >&3; bdm beads --json 1>&3 3>&-; {REPORT}"#
+                r#"{enter}{FIND_BDM}bdm ls --json 1>&3 3>&- || {{ {REPORT}; }}; printf '\036' >&3; bdm beads --json 1>&3 3>&-; printf '\036%s\036' $? >&3; bdm course summary --json 1>&3 3>&-; {REPORT}"#
             ),
         ),
         Operation::Resources => (

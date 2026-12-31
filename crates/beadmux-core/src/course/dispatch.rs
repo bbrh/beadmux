@@ -33,7 +33,7 @@ fn is_with_worker(voyage: &Voyage) -> bool {
     let progress = &voyage.progress;
     let began = progress.attempts.iter().map(|attempt| &attempt.navpoint);
     began.chain([&progress.current]).any(|id| {
-        let step = voyage.start.course.navpoint(id);
+        let step = voyage.step(id);
         let action = step.and_then(|step| step.def.action());
         action.and_then(Action::adapter) == Some(Adapter::Worker)
     })

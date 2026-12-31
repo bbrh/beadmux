@@ -857,10 +857,13 @@ async fn a_record_of_the_first_version_is_readable() {
     let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
     let record = value.as_object_mut().unwrap();
     record.insert("version".into(), 1.into());
-    for field in ["issue", "question", "decisions"] {
+    for field in ["issue", "question", "decisions", "plans"] {
         assert!(record.remove(field).is_some());
     }
     std::fs::write(&file, value.to_string()).unwrap();
     assert_eq!(trip.drive().await.state, State::Completed);
-    assert_eq!(trip.progress().version, 3);
+    assert_eq!(trip.progress().version, 4);
 }
+
+#[path = "plan_tests.rs"]
+mod plan_tests;

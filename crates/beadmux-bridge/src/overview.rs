@@ -19,6 +19,7 @@ use crate::config::{Accounts, GuestDirectory, Machine, Provider, Target};
 use crate::resources::{Disk, NewKills, OomWatch, Resources};
 use crate::summary::{Agents, BeadCounts, InvalidReply};
 use crate::transport::{LimitsFrom, StatusError, StatusLimits, StatusReply, Transport};
+use crate::voyages::Voyages;
 
 /// The time from the end of a check to the next check of the same target or
 /// machine.
@@ -72,6 +73,8 @@ pub enum CheckError {
     NoResources,
     #[error("update bdm in the guest")]
     NoBeadCounts,
+    #[error("update bdm in the guest")]
+    NoVoyages,
     #[error("update bdm in the guest")]
     NoCapacity,
 }
@@ -292,6 +295,7 @@ pub struct Row {
     agents: Source<Agents>,
     /// From the same checks as the agents.
     beads: Record<BeadCounts>,
+    voyages: Record<Voyages>,
 }
 
 impl Row {
@@ -317,20 +321,53 @@ impl Row {
 
     /// The reason why the last check gave the agents, but no bead counts.
     pub fn beads_error(&self) -> Option<&CheckError> {
-        match (&self.agents.record.state, &self.beads.state) {
+        self.own_error(&self.beads)
+    }
+
+    pub fn voyages(&self) -> &CheckState<Voyages> {
+        &self.voyages.state
+    }
+
+    pub fn voyages_reading(&self) -> Reading<'_, Voyages> {
+        self.voyages.reading()
+    }
+
+    /// The reason why the last check gave the agents, but no voyages.
+    pub fn voyages_error(&self) -> Option<&CheckError> {
+        self.own_error(&self.voyages)
+    }
+
+    fn own_error<'a, T>(&self, record: &'a Record<T>) -> Option<&'a CheckError> {
+        match (&self.agents.record.state, &record.state) {
             (CheckState::Failed { .. }, _) => None,
             (_, CheckState::Failed { error, .. }) => Some(error),
             _ => None,
         }
     }
 
+    /// The voyages that need the operator now and that are not in the count of
+    /// the agents that wait.
+    pub fn voyage_attention(&self) -> usize {
+        let reading = self.voyages.reading();
+        let good = reading.last_good.filter(|_| reading.is_current);
+        good.map_or(0, |good| good.value.attention())
+    }
+
+    /// An agent or a voyage waits for the operator now.
+    pub fn needs_operator(&self) -> bool {
+        let reading = self.reading();
+        let good = reading.last_good.filter(|_| reading.is_current);
+        good.is_some_and(|good| good.value.all().waiting > 0) || self.voyage_attention() > 0
+    }
+
     fn finish(&mut self, result: Result<Counted, CheckError>, now: Moment) {
-        let (agents, beads) = match result {
-            Ok((agents, beads)) => (Ok(agents), beads),
-            Err(error) => (Err(error.clone()), Err(error)),
+        let (agents, beads, voyages) = match result {
+            Ok(counted) => (Ok(counted.agents), counted.beads, counted.voyages),
+            Err(error) => (Err(error.clone()), Err(error.clone()), Err(error)),
         };
         self.agents.finish(agents, now, CHECK_INTERVAL);
         self.beads.finish(beads, now);
+        self.voyages.finish(voyages, now);
     }
 
     /// The index of the machine in [`Overview::machines`].
@@ -415,12 +452,17 @@ impl MachineRow {
     }
 }
 
-/// The values of a good check of a target. The bead counts can be absent.
-type Counted = (Agents, Result<BeadCounts, CheckError>);
+/// The values of a good check of a target. The bead counts and the voyages can
+/// be absent.
+struct Counted {
+    agents: Agents,
+    beads: Result<BeadCounts, CheckError>,
+    voyages: Result<Voyages, CheckError>,
+}
 
 /// The end of a check, with the index of its row or machine.
 enum Ended {
-    Target(usize, Result<Counted, CheckError>),
+    Target(usize, Box<Result<Counted, CheckError>>),
     Resources(usize, Box<Result<Resources, CheckError>>),
     Limits(usize, Box<Result<Capacity, CheckError>>),
 }
@@ -474,6 +516,7 @@ impl Overview {
                 directory,
                 agents: Source::new(now),
                 beads: Record::new(now),
+                voyages: Record::new(now),
             });
         }
         rows.sort_by_key(|row| row.machine);
@@ -493,6 +536,15 @@ impl Overview {
     /// order never changes.
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    /// The next row after `selected` that needs the operator, from the start
+    /// again after the last one.
+    pub fn next_waiting(&self, selected: usize) -> Option<usize> {
+        let count = self.rows.len();
+        let next = (1..=count).map(|step| (selected + step) % count);
+        next.into_iter()
+            .find(|index| self.rows[*index].needs_operator())
     }
 
     /// The machines, in the order of the rows.
@@ -554,7 +606,7 @@ impl Overview {
                 Some(ended) = self.probes.next() => {
                     let now = Moment::now(&self.clock);
                     match ended {
-                        Ended::Target(index, result) => self.rows[index].finish(result, now),
+                        Ended::Target(index, result) => self.rows[index].finish(*result, now),
                         Ended::Resources(index, result) => self.machines[index].finish(*result, now),
                         Ended::Limits(index, result) => {
                             let interval = self.limits_interval();
@@ -598,6 +650,7 @@ impl Overview {
         for row in &mut self.rows {
             row.agents.suspend(now);
             row.beads.suspend();
+            row.voyages.suspend();
         }
         for machine in &mut self.machines {
             machine.resources.suspend(now);
@@ -615,6 +668,7 @@ impl Overview {
         for row in &mut self.rows {
             row.agents.resume(now);
             row.beads.since = now;
+            row.voyages.since = now;
         }
         for machine in &mut self.machines {
             machine.resources.resume(now);
@@ -669,7 +723,7 @@ impl Overview {
                 Ok(reply) => counted(reply),
                 Err(err) => Err(err.into()),
             };
-            Ended::Target(index, result)
+            Ended::Target(index, Box::new(result))
         }));
     }
 
@@ -768,15 +822,26 @@ impl Overview {
 
 fn counted(reply: StatusReply) -> Result<Counted, CheckError> {
     let agents = Agents::parse(&reply.agents)?;
-    let beads = match reply.beads {
-        Ok(beads) => BeadCounts::parse(&beads).map_err(CheckError::from),
-        Err(StatusError::CommandFailed {
+    let absent = |error, unknown| match error {
+        StatusError::CommandFailed {
             code: Some(UNKNOWN_COMMAND),
             ..
-        }) => Err(CheckError::NoBeadCounts),
-        Err(err) => Err(err.into()),
+        } => unknown,
+        err => CheckError::from(err),
     };
-    Ok((agents, beads))
+    let beads = match reply.beads {
+        Ok(beads) => BeadCounts::parse(&beads).map_err(CheckError::from),
+        Err(err) => Err(absent(err, CheckError::NoBeadCounts)),
+    };
+    let voyages = match reply.voyages {
+        Ok(voyages) => Voyages::parse(&voyages, &reply.agents).map_err(CheckError::from),
+        Err(err) => Err(absent(err, CheckError::NoVoyages)),
+    };
+    Ok(Counted {
+        agents,
+        beads,
+        voyages,
+    })
 }
 
 /// The index of the first item that `is_it` accepts, else of a new item.

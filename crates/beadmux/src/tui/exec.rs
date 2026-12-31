@@ -11,6 +11,7 @@ use beadmux_beads::{
     BdCli, BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalRecord, JournalStop,
     NewBead, ReloadReason, WatchConfig, WorkspaceWatcher, bd_actor,
 };
+use beadmux_core::course::CourseStore;
 use beadmux_core::decisions::Decisions;
 use beadmux_core::deployments::Environment;
 use beadmux_core::diff::{self, DiffSource, FileDiff, FilterError};
@@ -92,6 +93,7 @@ const QUEUE_INTERVAL: Duration = Duration::from_secs(1);
 
 mod course;
 mod delegate;
+mod voyages;
 
 pub type MsgSender = mpsc::UnboundedSender<Msg>;
 
@@ -250,6 +252,10 @@ impl Executor {
         }
         tasks.push(tokio::spawn(queue_records(
             queue_store(&delegate),
+            tx.clone(),
+        )));
+        tasks.push(tokio::spawn(voyages::records(
+            CourseStore::for_workspace(&delegate.paths, &delegate.workspace),
             tx.clone(),
         )));
         let size = PaneSize::of_terminal();
@@ -764,6 +770,10 @@ impl Executor {
                     let event = course::run(&env, request).await;
                     let _ = tx.send(Msg::Course(Box::new(event)));
                 });
+            }
+            Cmd::Voyage(request) => {
+                let (env, bd, tx) = (self.delegate.clone(), self.bd.clone(), self.tx.clone());
+                tokio::spawn(voyages::run(env, bd, request, tx));
             }
             Cmd::ReadCapacity => {
                 let (paths, runtime) = (self.delegate.paths.clone(), self.runtime.clone());

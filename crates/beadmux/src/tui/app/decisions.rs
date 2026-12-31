@@ -309,7 +309,7 @@ impl App {
 
     /// Selects an agent session in the tree and shows its Agent view. The
     /// keys stay with bdm: the operator starts the live focus or attaches.
-    fn open_session_link(&mut self, name: &str) -> bool {
+    pub(super) fn open_session_link(&mut self, name: &str) -> bool {
         let Some(view) = self.sessions.iter().find(|s| s.session.name == name) else {
             self.flash(Level::Info, format!("bdm has no session {name}."));
             return false;

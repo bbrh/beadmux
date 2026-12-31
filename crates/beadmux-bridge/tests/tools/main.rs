@@ -277,7 +277,7 @@ async fn a_failure_of_bdm_has_its_code_and_no_guest_output() {
 const LIMIT: Duration = Duration::from_secs(60);
 
 #[tokio::test]
-async fn one_connection_gives_the_agents_and_the_bead_counts() {
+async fn one_connection_gives_the_agents_the_bead_counts_and_the_voyages() {
     let world = World::new();
     let path = world.mkdir("it's");
     for kind in KINDS {
@@ -286,6 +286,7 @@ async fn one_connection_gives_the_agents_and_the_bead_counts() {
         let output = |command| format!("{}|{command}|--json|", path.display()).into_bytes();
         assert_eq!(reply.agents, output("ls"));
         assert_eq!(reply.beads, Ok(output("beads")));
+        assert_eq!(reply.voyages, Ok(output("course|summary")));
         let calls = world.calls().split_off(before);
         let connections = calls
             .iter()
@@ -309,7 +310,8 @@ async fn a_failure_of_the_bead_counts_keeps_the_agents() {
         ),
     ] {
         world.bdm(&format!(
-            "if [ \"$1\" = ls ]; then echo '[]'; exit; fi\necho secret; echo secret >&2; {body}"
+            "case $1 in ls) echo '[]'; exit ;; course) echo '{{}}'; exit ;; esac\n\
+             echo secret; echo secret >&2; {body}"
         ));
         for kind in KINDS {
             let reply = world.reply_in(kind, "~/p", LIMIT).await.unwrap();
@@ -320,12 +322,48 @@ async fn a_failure_of_the_bead_counts_keeps_the_agents() {
                 Err(StatusError::CommandFailed { code, reason }),
                 "{kind}"
             );
+            // One failure does not hide the other values.
+            assert_eq!(reply.voyages, Ok(b"{}\n".to_vec()), "{kind}");
         }
     }
 }
 
 #[tokio::test]
-async fn the_two_commands_have_one_limit_of_time_and_of_output() {
+async fn a_failure_of_the_voyages_keeps_the_agents_and_the_beads() {
+    let world = World::new();
+    world.mkdir("p");
+    for (body, code, reason) in [
+        // An older guest.
+        (
+            "exit 2",
+            Some(2),
+            "`bdm course summary --json` had exit code 2",
+        ),
+        (
+            "kill -9 $$",
+            None,
+            "`bdm course summary --json` stopped with an error",
+        ),
+    ] {
+        world.bdm(&format!(
+            "if [ \"$1\" != course ]; then echo \"$1\"; exit; fi\necho secret; {body}"
+        ));
+        for kind in KINDS {
+            let reply = world.reply_in(kind, "~/p", LIMIT).await.unwrap();
+            assert_eq!(reply.agents, b"ls\n");
+            assert_eq!(reply.beads, Ok(b"beads\n".to_vec()));
+            let reason = reason.to_owned();
+            assert_eq!(
+                reply.voyages,
+                Err(StatusError::CommandFailed { code, reason }),
+                "{kind}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_commands_have_one_limit_of_time_and_of_output() {
     for kind in KINDS {
         let world = World::new();
         world.mkdir("p");
@@ -337,6 +375,7 @@ async fn the_two_commands_have_one_limit_of_time_and_of_output() {
         let reply = world.reply_in(kind, "~/p", limit).await.unwrap();
         assert_eq!(reply.agents, b"[]\n");
         assert_eq!(reply.beads, Err(StatusError::TimedOut));
+        assert_eq!(reply.voyages, Err(StatusError::TimedOut));
         assert_no_child(&world).await;
 
         // Each output is below the limit of 4096 bytes, but not the sum.

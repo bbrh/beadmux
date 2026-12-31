@@ -20,6 +20,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 const LS: &str = include_str!("fixtures/ls.json");
 const BEADS: &str = include_str!("fixtures/beads.json");
+const VOYAGES: &str = include_str!("fixtures/voyages.json");
 const CAPACITY: &str = include_str!("fixtures/capacity.json");
 const RESOURCES: &str = include_str!("fixtures/resources.json");
 const SECOND: Duration = Duration::from_secs(1);
@@ -38,6 +39,8 @@ struct Log {
     replies: HashMap<String, VecDeque<(Duration, Reply)>>,
     /// The replies for the bead counts. Without one, the reply is good.
     beads: HashMap<String, VecDeque<Reply>>,
+    /// The replies for the voyages. Without one, the reply is good.
+    voyages: HashMap<String, VecDeque<Reply>>,
     started: Vec<String>,
     active: usize,
     max_active: usize,
@@ -94,7 +97,14 @@ impl Transport for Fake {
         let agents = self.request(name.to_owned(), limits).await?;
         let beads = self.log().beads.get_mut(name).and_then(VecDeque::pop_front);
         let beads = beads.unwrap_or_else(|| Ok(BEADS.into()));
-        Ok(StatusReply { agents, beads })
+        let mut log = self.log();
+        let voyages = log.voyages.get_mut(name).and_then(VecDeque::pop_front);
+        let voyages = voyages.unwrap_or_else(|| Ok(VOYAGES.into()));
+        Ok(StatusReply {
+            agents,
+            beads,
+            voyages,
+        })
     }
 
     async fn resources(
@@ -507,6 +517,63 @@ async fn a_failure_of_the_bead_counts_does_not_fail_the_agents() {
     overview.suspend();
     assert!(matches!(overview.rows()[0].beads(), CheckState::Stale(_)));
     assert!(!overview.rows()[0].beads_reading().is_current);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_of_the_voyages_fails_nothing_else() {
+    let (fake, mut overview) = open(&["a"]);
+    let failed = |code| {
+        Err(StatusError::CommandFailed {
+            code: Some(code),
+            reason: format!("`bdm course summary --json` had exit code {code}"),
+        })
+    };
+    let next = |reply: Reply| {
+        fake.reply("a", SECOND, waiting(1));
+        let mut log = fake.log();
+        log.voyages
+            .entry("a".to_owned())
+            .or_default()
+            .push_back(reply);
+    };
+    next(Ok(VOYAGES.into()));
+    overview.changed().await;
+    let row = &overview.rows()[0];
+    let first = row.voyages().last_good().expect("the voyages").clone();
+    assert_eq!(first.value.voyages.len(), 4);
+    // The agents of this reply have no names, so the dialog counts too.
+    assert_eq!(row.voyage_attention(), 2);
+    for (reply, reason) in [
+        (failed(2), "update bdm in the guest"),
+        (failed(1), "the command in the guest failed"),
+        (Err(StatusError::TimedOut), "no reply in the time limit"),
+        (Ok("secret".into()), "the reply is not the JSON"),
+        (
+            Ok(VOYAGES
+                .replacen("\"version\": 1", "\"version\": 2", 1)
+                .into()),
+            "the reply is not the JSON",
+        ),
+    ] {
+        next(reply);
+        overview.changed().await;
+        let row = &overview.rows()[0];
+        assert_eq!(current(&overview, 0), Some(1), "{reason}");
+        assert!(matches!(row.beads(), CheckState::Current(_)));
+        assert_eq!(row.voyages().last_good(), Some(&first));
+        let error = row.voyages_error().expect("a reason").to_string();
+        assert!(error.starts_with(reason), "{error}");
+        assert!(!error.contains("secret"));
+    }
+    // A need or a phase of a later bdm is not an error.
+    let later = VOYAGES.replace("\"decision\", \"navpoint", "\"new-need\", \"navpoint");
+    next(Ok(later.replace("\"running\"", "\"new-phase\"").into()));
+    overview.changed().await;
+    assert_eq!(overview.rows()[0].voyages_error(), None);
+    assert_eq!(overview.rows()[0].voyage_attention(), 2);
+    overview.suspend();
+    assert!(matches!(overview.rows()[0].voyages(), CheckState::Stale(_)));
+    assert_eq!(overview.rows()[0].voyage_attention(), 0);
 }
 
 /// A reply with one sample for each of `disks`, and `kills` OOM kills.

@@ -24,6 +24,7 @@ impl Transport for Fake {
             return Ok(StatusReply {
                 agents: b"[]".to_vec(),
                 beads: Err(StatusError::TimedOut),
+                voyages: Err(StatusError::TimedOut),
             });
         }
         tokio::time::timeout(limits.timeout, std::future::pending())
