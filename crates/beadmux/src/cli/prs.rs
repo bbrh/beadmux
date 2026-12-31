@@ -360,6 +360,7 @@ mod tests {
                 }),
                 branch_review: None,
                 validation: None,
+                reading: None,
                 worktree: branch.map(|branch| Worktree {
                     path: format!("/repo/.bdm/worktrees/{name}").into(),
                     branch: branch.to_owned(),

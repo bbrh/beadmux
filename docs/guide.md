@@ -642,7 +642,9 @@ For files that each task can change, for example `Cargo.lock`, use the setting
 ## Course simulations
 
 In a guest shell, use `bdm course` to check a course or one navpoint.
-A voyage is one run. This version can **only simulate** actions. It uses
+A voyage is one run. This version does real work only for
+[Import from Linear and Read bead](#import-from-linear-and-read-bead). For each
+other action, use `--simulate`. A simulation uses
 the project library and a detached tmux session. It makes no bead, branch,
 worktree or agent session. It runs no tests and contacts neither Linear nor
 GitHub. The issue, commit and evidence references are example inputs. The
@@ -689,7 +691,8 @@ progress.
   a retry or a correction. Give all its inputs at the start. Use
   `--input commit=<full-id>` for `verify-completeness`.
 - Use `--target development` to preview a course that needs a target.
-  Starts that include publication and starts without `--simulate` fail.
+  Starts that include publication fail. A start without `--simulate` fails
+  when the course has an action that is not available yet.
   A simulation gives no permission to publish. A new voyage with
   `--reuse` copies only the definition.
 - Only the operator can start a voyage. While it runs, it reserves its
@@ -701,6 +704,57 @@ progress.
   driver leaves an interrupted voyage. Allow 30 seconds for a driver that
   did not start. You can resume the voyage, or start a new simulation.
   Use `bdm start` as usual for real work.
+
+### Import from Linear and Read bead
+
+These two navpoints do real work without `--simulate`. No other agent starts,
+and nothing goes to Linear.
+
+```sh
+bdm course start --linear ENG-123 --navpoint import-linear   # only the import
+bdm course start --bead app-7 --navpoint read-bead           # only the read
+bdm course start --linear ENG-123 --course 'Check requirements'  # both, with questions
+bdm course start --bead app-7 --course 'Check requirements'      # no Linear setup
+```
+
+**Set up Linear.** Only the import needs this. `bd` reads the values from the
+workspace:
+
+```sh
+bd config set linear.team_id <team id>
+bd config set linear.api_key <key>
+```
+
+`bd` can also use `LINEAR_API_KEY`. The driver runs in the tmux server of `bdm`,
+so the variable must be in the environment that started this server.
+
+**Import from Linear** finds or makes one bead for one issue.
+
+- When a bead has the URL of the issue as its external reference, `bdm` uses
+  this bead and does not change it. It does not read Linear again.
+- When more than one bead can be the issue, `bdm` imports nothing and shows
+  the beads. Give exactly one bead the URL, for example with
+  `bd update <bead> --external-ref <url>`, then retry.
+- After a timeout or a crash, `bdm course resume` first looks for the bead.
+- `bd` gives the same message for a wrong key, a missing issue, wrong
+  credentials and no network. Check all of them.
+
+**Read bead** starts one agent that reads the bead, its open blockers, its
+comments and the code of the base branch. The agent tells what has to be
+delivered and which requirements are missing or conflict. It runs in a small
+sandbox: it cannot read the other beads, use `bd`, or use the network in its
+commands. It needs an agent with a sandbox that `bdm` can check, Claude Code or
+Codex, and `agent.sandbox = true`.
+
+- In a course, an unclear bead becomes a question. Answer it, then resume the
+  voyage. The agent reads the bead again with your answer.
+- Alone, the action ends with the reason and does not ask.
+- When `bd` cannot read the bead, no agent starts. The status shows the bead
+  and the reason. Correct the cause, then run `bdm course resume`.
+- `bdm course status` shows the summary and the session. Remove the session and
+  its worktree with `bdm remove <session>`.
+
+The window `V` of the TUI starts only simulations.
 
 ### Control a voyage
 

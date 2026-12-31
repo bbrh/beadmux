@@ -580,6 +580,7 @@ impl SessionRow {
             (None, Some(review)) => (format!("review {}", review.branch), false),
             (None, None) => match &view.session.validation {
                 Some(validation) => (format!("checks {}", validation.run), false),
+                None if view.session.is_reading() => ("read the bead".to_owned(), false),
                 None => {
                     let started = app.started_text(view);
                     (format!("{} · {started}", view.session.agent), true)

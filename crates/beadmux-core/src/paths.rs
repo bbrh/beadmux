@@ -20,6 +20,9 @@ pub const PROJECT_CONFIG_FILE: &str = ".bdm.toml";
 /// The name of the result file in the result directory of a session
 /// ([`Paths::session_result_dir`]).
 pub const RESULT_FILE_NAME: &str = "result.md";
+/// The name of the result of a reader session in its result directory. The
+/// agent writes it in its sandbox.
+pub const READING_FILE_NAME: &str = "reading.json";
 /// The name of the check list in the result directory of a validation
 /// session. `bdm` writes it at the start, and the session reads it.
 pub const CHECK_REQUEST_FILE_NAME: &str = "checks-request.json";

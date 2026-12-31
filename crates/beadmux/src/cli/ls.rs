@@ -194,8 +194,12 @@ fn paths_cell(view: &SessionView) -> String {
 /// The BEAD cell of a session: the bead id, [`PROJECT_CELL`], `#7` for the
 /// review of a pull request, `review <branch>` for a branch review, or
 /// `checks <run>` for the validation session of a deliver run. A
-/// review with a bead gets the bead id first.
+/// review with a bead gets the bead id first. The reader session of a course
+/// has the bead id and `read`.
 fn bead_cell(session: &AgentSession) -> String {
+    if session.is_reading() {
+        return format!("{} read", session.bead_id);
+    }
     let review = match (&session.review, &session.branch_review) {
         (Some(review), _) => format!("#{}", review.number),
         (None, Some(review)) => format!("review {}", review.branch),
@@ -335,6 +339,7 @@ mod tests {
                 review: None,
                 branch_review: None,
                 validation: None,
+                reading: None,
                 worktree: None,
                 wrapper: Some(Vec::new()),
                 sandbox: None,

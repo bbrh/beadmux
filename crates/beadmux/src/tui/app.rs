@@ -2037,7 +2037,9 @@ impl App {
     /// so it does not count for `P`.
     fn has_live_session(&self, id: &BeadId) -> bool {
         self.sessions.iter().any(|s| {
-            let own = !s.session.is_branch_review() && !s.session.is_validation();
+            let own = !s.session.is_branch_review()
+                && !s.session.is_validation()
+                && !s.session.is_reading();
             has_row_key(&s.session, id) && own && s.is_live()
         })
     }

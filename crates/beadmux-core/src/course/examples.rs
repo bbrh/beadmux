@@ -11,7 +11,12 @@ const REMOTE_RETRIES: u32 = 3;
 
 /// All examples.
 pub fn all() -> Vec<Course> {
-    vec![local(), ci_before_pr(), draft_pr_before_ci()]
+    vec![
+        local(),
+        ci_before_pr(),
+        draft_pr_before_ci(),
+        requirements(),
+    ]
 }
 
 /// Implements and verifies on the machine. It publishes nothing.
@@ -40,6 +45,14 @@ pub fn draft_pr_before_ci() -> Course {
     add(&mut course, "open-draft-pr", remote(Response::Ask));
     add(&mut course, "check-ci", remote(correct(&implement)));
     add(&mut course, "mark-ready", remote(Response::Ask));
+    course
+}
+
+/// Reads the bead and asks the operator until its requirements are clear. It
+/// starts no worker.
+pub fn requirements() -> Course {
+    let mut course = Course::new("Check requirements", [Fact::Bead]);
+    add(&mut course, "read-bead", FailureRules::default());
     course
 }
 

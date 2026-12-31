@@ -160,7 +160,9 @@ bdm recommend --type <type> --complexity <routine|complex>  # recommend one of y
 bdm resources [--json]       # show the memory, swap, CPU and disk of the machine and the past OOM kills
 bdm beads [--json]           # show the number of beads of each status
 bdm usage                    # show which features you use: local counts, off by default
-bdm course list              # list courses and navpoints for local simulations
+bdm course list              # list courses and navpoints
+bdm course start --linear <key> --navpoint import-linear  # import one Linear issue as one bead
+bdm course start --bead <bead> --course 'Check requirements'  # an agent reads the bead and asks when it is not clear
 bdm course pause <voyage>    # start no new action (also: resume, retry, answer, take-over)
 bdm delegate plan --epic <epic>       # opt-in: a project agent proposes beads, and you accept them
 bdm delegate implement --epic <epic>  # opt-in: a project agent starts agents on the beads and checks their results

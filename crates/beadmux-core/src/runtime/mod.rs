@@ -96,7 +96,8 @@ use crate::agent::launch::{
     check_sandbox, check_validation, start_effort, start_model,
 };
 use crate::agent::prompt::{
-    BeadBrief, ChecksBrief, ReviewBrief, ReviewTarget, check_prompt, check_send_prompt,
+    BeadBrief, ChecksBrief, ReadingBrief, ReviewBrief, ReviewTarget, check_prompt,
+    check_send_prompt,
 };
 use crate::agent::root_lock::{
     LockInput, LockProgram, LockState, RootLock, check_operator, root_is_writable,
@@ -119,7 +120,7 @@ use crate::promoter::{self, BeadFacts, Evaluator, Place, Release, Report, Work};
 use crate::pull_request::{PullRequestError, SystemRunner};
 use crate::root_changes::{self, RootChanges, RootStart};
 use crate::root_pull::RootPullFiles;
-use crate::session::model::{BranchReview, Review, Validation};
+use crate::session::model::{BranchReview, Reading, Review, Validation};
 use crate::slots::{self, Full, Room, Slots, StartSlot};
 use crate::terminal::{self, TerminalView, WindowMode};
 use crate::worktree_copy::{self, CopyWarning};
@@ -127,7 +128,8 @@ use crate::{
     AgentRegistry, AgentSession, AgentStatus, Config, Paths, ProjectGit, Result, RootState,
     SessionStore, StatusTracker, Worktree, WorktreeState, is_valid_session_name, project_git,
     session_name_for_bead, session_name_for_branch_review, session_name_for_project,
-    session_name_for_review, session_name_for_validation, tmux_conf, worktree,
+    session_name_for_reading, session_name_for_review, session_name_for_validation, tmux_conf,
+    worktree,
 };
 
 /// The user option that holds the agent session id. A second `bdm` process
@@ -377,6 +379,12 @@ fn validation_key(run: &str) -> String {
     format!("#checks/{run}")
 }
 
+/// The key of a reader session in the name locks and in the name test:
+/// `#read/<operation>`. The rules of [`review_key`] apply.
+fn reading_key(operation: Uuid) -> String {
+    format!("#read/{operation}")
+}
+
 /// The key of a new session in the name locks: the review key of a review
 /// session, else the bead id.
 fn target_key(bead_id: &str, review: Option<ReviewTarget<'_>>) -> String {
@@ -384,12 +392,16 @@ fn target_key(bead_id: &str, review: Option<ReviewTarget<'_>>) -> String {
         Some(ReviewTarget::PullRequest(review)) => review_key(review.number),
         Some(ReviewTarget::Branch(review)) => branch_review_key(&review.branch),
         Some(ReviewTarget::Checks(brief)) => validation_key(&brief.run),
+        Some(ReviewTarget::Reading(brief)) => reading_key(brief.operation),
         None => bead_id.to_owned(),
     }
 }
 
 /// The key of the session `session` in the name locks ([`target_key`]).
 fn name_key(session: &AgentSession) -> String {
+    if let Some(reading) = &session.reading {
+        return reading_key(reading.operation);
+    }
     match (&session.review, &session.branch_review, &session.validation) {
         (Some(review), _, _) => review_key(review.number),
         (None, Some(review), _) => branch_review_key(&review.branch),
@@ -1312,6 +1324,42 @@ impl Runtime {
             .await
     }
 
+    /// Starts a reader session (ARCHITECTURE 8.40): an agent that reads the
+    /// text of the bead `bead_id` in the prompt of `brief`, in a new detached
+    /// worktree at the commit `brief.head_oid`. The sandbox opens only that
+    /// worktree and the result directory of the session.
+    ///
+    /// As for [`Runtime::start_validation`], an agent whose launch plan
+    /// forces no sandbox gives an error: [`CoreError::ReadingSandbox`].
+    pub async fn start_reading(
+        &self,
+        bead_id: &str,
+        brief: &ReadingBrief,
+        options: StartOptions,
+    ) -> Result<Started> {
+        let config = &self.inner.config;
+        let agent = options.agent.as_deref().unwrap_or(&config.agent.default);
+        let def = self.inner.agents.require(agent)?;
+        check_validation(def, &config.agent_config(agent), config.agent.sandbox)
+            .map_err(reading_sandbox)?;
+        let target = Target {
+            bead_id,
+            review: Some(ReviewTarget::Reading(brief)),
+            branch: None,
+            earlier: None,
+        };
+        let (bead, base) = (BeadBrief::default(), session_name_for_reading(bead_id));
+        self.start(target, &bead, base, WorktreeMode::Required, &options)
+            .await
+    }
+
+    /// The commit that a reader session gets: the head of the base branch.
+    pub async fn reading_commit(&self) -> Result<String> {
+        let base = self.base_branch(None).await?;
+        let head = worktree::base_head(&self.inner.options.project_root, &base).await?;
+        Ok(head.commit)
+    }
+
     /// The head commit and the number of changed tracked files of the
     /// worktree of the session `name` now ([`worktree::tree_state`]).
     pub async fn worktree_head(&self, name: &str) -> Result<(String, u32)> {
@@ -1401,9 +1449,16 @@ impl Runtime {
         // because its worktree can stay.
         let key = target_key(bead_id, review);
         let allow_more = options.allow_more || review.is_some();
+        let reading = match review {
+            Some(ReviewTarget::Reading(brief)) => Some(brief),
+            _ => None,
+        };
         if sandboxed {
             check_sandbox(def, &agent_config)?;
-            self.check_bd_server(def)?;
+            // A reader session does not use `bd`.
+            if reading.is_none() {
+                self.check_bd_server(def)?;
+            }
         }
         // Outside a worktree, the git directories do not depend on the name.
         let mut git_dirs = None;
@@ -1478,6 +1533,7 @@ impl Runtime {
                     };
                     self.prepare_branch_review(&name, &proposal).await
                 }
+                Some(ReviewTarget::Reading(brief)) => self.prepare_reading(&name, brief).await,
                 None => {
                     let promotion = promotion.as_mut();
                     self.prepare_worktree(&name, bead_id, branch, earlier, promotion)
@@ -1550,11 +1606,15 @@ impl Runtime {
             Some(ReviewTarget::Checks(brief)) => Some(brief),
             _ => None,
         };
-        let has_result = owner.is_some() || checks.is_some();
+        let access = match (reading, owner.is_some() || checks.is_some()) {
+            (Some(_), _) => Access::Reading,
+            (None, true) => Access::Result,
+            (None, false) => Access::Work,
+        };
         let rules = if sandboxed {
             let (tree, git) = (worktree.as_ref(), git_dirs.as_ref());
             Some(
-                self.sandbox_rules(def, &name, &workdir, tree, git, has_result)
+                self.sandbox_rules(def, &name, &workdir, tree, git, access)
                     .await?,
             )
         } else {
@@ -1603,9 +1663,19 @@ impl Runtime {
             }),
             None => None,
         };
+        if reading.is_some() {
+            validation_sandbox(&agent, &plan).map_err(reading_sandbox)?;
+        }
         let request = checks.map(|brief| CheckRequest::new(brief, &workdir));
         let plan = self
-            .write_launch_files(plan, def, &name, LaunchMode::Start, has_result, request)
+            .write_launch_files(
+                plan,
+                def,
+                &name,
+                LaunchMode::Start,
+                access.has_result(),
+                request,
+            )
             .await?;
 
         let record = AgentSession {
@@ -1632,6 +1702,10 @@ impl Runtime {
                 _ => None,
             },
             validation,
+            reading: reading.map(|brief| Reading {
+                operation: brief.operation,
+                head_oid: brief.head_oid.clone(),
+            }),
             worktree,
             wrapper: Some(wrapper),
             sandbox: Some(rules.is_some()),
@@ -1883,7 +1957,13 @@ impl Runtime {
             record.agent_session_id = Some(id);
         }
         let agent_config = inner.config.agent_config(&record.agent);
-        let has_result = record.owner.is_some() || record.is_validation();
+        let access = if record.is_reading() {
+            Access::Reading
+        } else if record.owner.is_some() || record.is_validation() {
+            Access::Result
+        } else {
+            Access::Work
+        };
         let rules = if self.sandboxed(&record) {
             let git = match sandbox_git {
                 Some(git) => git,
@@ -1895,7 +1975,7 @@ impl Runtime {
             let tree = record.worktree.as_ref();
             let workdir = &record.workdir;
             Some(
-                self.sandbox_rules(def, name, workdir, tree, git.as_ref(), has_result)
+                self.sandbox_rules(def, name, workdir, tree, git.as_ref(), access)
                     .await?,
             )
         } else {
@@ -1920,7 +2000,13 @@ impl Runtime {
             head_oid: validation.head_oid.clone(),
             checks: Vec::new(),
         });
+        let reading = record.reading.as_ref().map(|reading| ReadingBrief {
+            operation: reading.operation,
+            head_oid: reading.head_oid.clone(),
+            prompt: String::new(),
+        });
         let review = match (&pull_request, &record.branch_review, &checks) {
+            _ if reading.is_some() => reading.as_ref().map(ReviewTarget::Reading),
             (Some(review), _, _) => Some(ReviewTarget::PullRequest(review)),
             (None, Some(review), _) => Some(ReviewTarget::Branch(review)),
             (None, None, Some(brief)) => Some(ReviewTarget::Checks(brief)),
@@ -1957,9 +2043,19 @@ impl Runtime {
         if record.is_validation() {
             validation_sandbox(&record.agent, &plan)?;
         }
+        if record.is_reading() {
+            validation_sandbox(&record.agent, &plan).map_err(reading_sandbox)?;
+        }
         self.clear_dead_session(&state, name).await?;
         let plan = self
-            .write_launch_files(plan, def, name, LaunchMode::Resume, has_result, None)
+            .write_launch_files(
+                plan,
+                def,
+                name,
+                LaunchMode::Resume,
+                access.has_result(),
+                None,
+            )
             .await?;
 
         record.resumed_at = Some(Utc::now());
@@ -2882,6 +2978,27 @@ impl Runtime {
         .await
     }
 
+    /// Makes the detached worktree of a reader session, with the locks of
+    /// [`Runtime::prepare_branch_review`].
+    async fn prepare_reading(
+        &self,
+        name: &str,
+        brief: &ReadingBrief,
+    ) -> Result<worktree::Prepared> {
+        let inner = &self.inner;
+        let _git = inner.git.lock().await;
+        let path = inner.worktree_lock.clone();
+        let _lock = blocking(move || locks::lock(&path)).await?;
+        worktree::prepare_reading(
+            &inner.options.project_root,
+            &inner.config.agent.worktree_dir,
+            name,
+            &brief.head_oid,
+            &inner.options.workspace,
+        )
+        .await
+    }
+
     /// Makes the worktree of a new session. The worktree lock of the project
     /// stays only during the git work, not while the agent starts. A new
     /// branch starts at the base branch of `promotion`, and `promotion` gets
@@ -2958,13 +3075,15 @@ impl Runtime {
         workdir: &Path,
         tree: Option<&Worktree>,
         git: Option<&worktree::GitDirs>,
-        has_result: bool,
+        access: Access,
     ) -> Result<SandboxRules> {
         let inner = &self.inner;
         let branch = tree
             .filter(|tree| tree.chosen)
             .map(|tree| tree.branch.as_str());
-        let result_dir = has_result.then(|| inner.paths.session_result_dir(name));
+        let result_dir = access
+            .has_result()
+            .then(|| inner.paths.session_result_dir(name));
         if let (Some(_), Some(git)) = (tree, git) {
             let (common, branch) = (git.common.clone(), branch.map(str::to_owned));
             blocking(move || make_branch_dirs(&common, branch.as_deref())).await?;
@@ -2990,6 +3109,10 @@ impl Runtime {
             agent_domains,
             bd_server: BdServer::of_workspace(&inner.options.workspace).as_ref(),
         })?;
+        if let (Access::Reading, Some(dir)) = (access, &result_dir) {
+            let common = git.map(|git| git.common.as_path());
+            rules.restrict_to_reading(&inner.options.workspace, common, dir)?;
+        }
         let command = inner.config.agent_config(&def.id).command;
         let command = command.unwrap_or_else(|| def.command.clone());
         let bd_path = inner.config.beads.bd_path.clone();
@@ -3201,6 +3324,34 @@ struct Held {
     review_tree: Option<PathBuf>,
 }
 
+/// What the sandbox of a session opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// The paths for the work on a bead.
+    Work,
+    /// Also the result directory.
+    Result,
+    /// Only the result directory and the worktree.
+    Reading,
+}
+
+impl Access {
+    fn has_result(self) -> bool {
+        self != Self::Work
+    }
+}
+
+/// The error of a reader session for an error of [`check_validation`] or of
+/// [`validation_sandbox`].
+fn reading_sandbox(error: CoreError) -> CoreError {
+    match error {
+        CoreError::ValidationSandbox { agent, reason } => {
+            CoreError::ReadingSandbox { agent, reason }
+        }
+        other => other,
+    }
+}
+
 /// The sandbox of the plan of a validation session. A plan without one stops
 /// the start ([`LaunchPlan::enforced_sandbox`]).
 fn validation_sandbox(agent: &str, plan: &LaunchPlan) -> Result<String> {
@@ -3366,6 +3517,7 @@ mod tests {
             review: None,
             branch_review: None,
             validation: None,
+            reading: None,
             worktree: None,
             wrapper,
             sandbox: None,

@@ -189,6 +189,7 @@ pub fn session(bead_id: &str, status: AgentStatus) -> SessionView {
             review: None,
             branch_review: None,
             validation: None,
+            reading: None,
             worktree: None,
             wrapper: Some(Vec::new()),
             sandbox: Some(!bead_id.is_empty()),

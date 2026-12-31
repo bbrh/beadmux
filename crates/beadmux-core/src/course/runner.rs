@@ -15,7 +15,7 @@ use super::check::is_value;
 use super::control::{Hold, HoldKind};
 use super::question::{self, Cause, Choice, Place, Question, Reply, Revision, Taken};
 use super::{
-    Action, CheckedStart, CourseError, CourseStore, Executor, Exhausted, Fact, FailureKind,
+    Action, CheckedStart, Course, CourseError, CourseStore, Executor, Exhausted, Fact, FailureKind,
     Navpoint, Response, Result, StartInputs, StartSnapshot,
 };
 use crate::decisions::{Backend, Decisions};
@@ -588,11 +588,34 @@ impl<'a, B: Backend> Runner<'a, B> {
         }
     }
 
+    /// Records the start of a simulation.
     pub async fn begin(
         &self,
         caller: &StepCaller,
         operator: String,
+        start: CheckedStart,
+    ) -> Result<Voyage> {
+        self.create(caller, operator, start, true).await
+    }
+
+    /// Records the start of a voyage with real actions. An action without a
+    /// real adapter refuses the course before `bdm` writes something.
+    pub async fn begin_real(
+        &self,
+        caller: &StepCaller,
+        operator: String,
+        start: CheckedStart,
+    ) -> Result<Voyage> {
+        check_available(&start.course)?;
+        self.create(caller, operator, start, false).await
+    }
+
+    async fn create(
+        &self,
+        caller: &StepCaller,
+        operator: String,
         mut start: CheckedStart,
+        simulation: bool,
     ) -> Result<Voyage> {
         caller.check_operator("start a course")?;
         if start.course.publishes() {
@@ -632,7 +655,7 @@ impl<'a, B: Backend> Runner<'a, B> {
                     id: start.id.clone(),
                     operator,
                     branch,
-                    simulation: true,
+                    simulation,
                     limits_minutes: start
                         .course
                         .navpoints
@@ -712,8 +735,10 @@ enum Entry {
 impl<B: Backend> Driver<'_, B> {
     async fn run(&self, mut voyage: Voyage, actions: &mut impl Actions) -> Result<Voyage> {
         let id = voyage.start.id.clone();
-        if !voyage.progress.simulation
-            || voyage.start.course.publishes()
+        if !voyage.progress.simulation {
+            check_available(&voyage.start.course)?;
+        }
+        if voyage.start.course.publishes()
             || !voyage.start.course.problems().is_empty()
             || (voyage.progress.state == State::Starting
                 && (voyage.progress.attempt != 1
@@ -1291,6 +1316,15 @@ impl<B: Backend> Driver<'_, B> {
         self.persist(voyage).await?;
         drop(selection);
         Ok(())
+    }
+}
+
+/// Refuses a course with an action that `bdm` can only simulate.
+pub fn check_available(course: &Course) -> Result<()> {
+    let mut actions = course.navpoints.iter().filter_map(|step| step.def.action());
+    match actions.find(|action| !action.is_available()) {
+        Some(action) => Err(CourseError::Unavailable(action.id)),
+        None => Ok(()),
     }
 }
 

@@ -36,6 +36,7 @@ async-trait = { workspace = true }
 beadmux-beads = { workspace = true, features = ["fake"] }
 beadmux-testutil = { workspace = true }
 insta = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 
 [features]
 # Exposes `beadmux_core::decisions::memory`, an in-memory backend of the decision records for tests of other crates.

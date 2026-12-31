@@ -19,8 +19,10 @@ use crate::model::{
     WhereInfo,
 };
 
+mod linear;
 mod record;
 
+pub use linear::{ExternalBead, LinearPull};
 pub use record::{Guard, Guarded, MetaBead, NewRecord, RecordUpdate};
 
 const LIST_ARGS: [&str; 5] = ["list", "--all", "--limit", "0", "--json"];

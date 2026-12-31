@@ -361,6 +361,7 @@ fn record(name: &str, bead: &str, root: &Path) -> AgentSession {
         review: None,
         branch_review: None,
         validation: None,
+        reading: None,
         worktree: None,
         wrapper: Some(Vec::new()),
         sandbox: None,
@@ -5077,4 +5078,119 @@ async fn an_agent_uses_its_slot_until_its_pane_is_silent() {
     })
     .await;
     assert_eq!((room.used(), room.project_used()), (1, 0));
+}
+
+#[tokio::test]
+async fn a_reader_session_gets_one_bead_and_only_its_worktree_and_result_directory() {
+    // The test reads the files of the start, so no agent has to run.
+    let mut env = TestEnv::new(AGENT);
+    env.tmux = Tmux::new(env.socket.clone()).with_binary(beadmux_testutil::fake_tmux(
+        env.root.parent().expect("base"),
+    ));
+    // A repository can track all issues.
+    std::fs::write(env.workspace.join("issues.jsonl"), "other issues\n").expect("issues");
+    git(&env.root, &["init", "-q", "-b", "main"]);
+    git(&env.root, &["add", ".beads/issues.jsonl"]);
+    env.git_init_at(&env.root);
+    let head = git(&env.root, &["rev-parse", "HEAD"]).trim().to_owned();
+    let task = beadmux_core::ReadingBrief {
+        operation: Uuid::new_v4(),
+        head_oid: head.clone(),
+        prompt: "Read this: {path}".to_owned(),
+    };
+    let runtime = env.open_with(env.config(), Duration::from_secs(1)).await;
+    let refused = runtime
+        .start_reading("t.1", &task, options(None, false))
+        .await
+        .expect_err("a reader without a sandbox");
+    assert!(
+        matches!(refused, CoreError::ReadingSandbox { .. }),
+        "{refused:?}"
+    );
+    assert!(runtime.sessions().borrow().is_empty());
+
+    let mut config = env.config();
+    config.agent.sandbox = true;
+    config.agent.sandbox_env = vec!["LINEAR_API_KEY".to_owned(), "MY_KEY".to_owned()];
+    config.agent.sandbox_domains = vec!["api.linear.app".to_owned()];
+    let runtime = open_sandboxed(&env, config).await;
+    assert_eq!(runtime.reading_commit().await.expect("commit"), head);
+    let view = runtime
+        .start_reading("t.1", &task, options(None, false))
+        .await
+        .expect("start")
+        .view;
+    let session = &view.session;
+    assert_eq!(session.name, "bdm-read-t_1");
+    assert_eq!(
+        session.reading.as_ref().map(|reading| reading.operation),
+        Some(task.operation)
+    );
+    assert!(session.is_reading() && !session.is_project());
+    let tree = session.worktree.clone().expect("worktree");
+    assert_eq!(tree.branch, "");
+    assert!(tree.path.join("README.md").exists());
+    assert!(!tree.path.join(".beads").exists());
+    assert_eq!(git(&tree.path, &["status", "--porcelain"]), "");
+
+    let dir = env.paths.data_dir().join("sessions/bdm-read-t_1");
+    let plan = read_json(&dir.join("plan.json"));
+    assert_eq!(strings(&plan["pass"]), ["MY_KEY"]);
+    let names: Vec<_> = plan["env"]
+        .as_array()
+        .expect("env")
+        .iter()
+        .map(|item| item[0].as_str().expect("name").to_owned())
+        .collect();
+    assert!(
+        !names
+            .iter()
+            .any(|name| name == "BEADS_DIR" || name == "DOLT_ROOT_PATH")
+    );
+    let argv = strings(&plan["argv"]);
+    let prompt = argv.last().expect("prompt");
+    let file = env
+        .paths
+        .session_result_dir(&session.name)
+        .join("reading.json");
+    assert!(prompt.starts_with("Read this: {path}\n"), "{prompt}");
+    assert!(prompt.contains(&path_text(&file)), "{prompt}");
+    assert!(prompt.contains(&task.operation.to_string()), "{prompt}");
+    assert!(!prompt.contains("Heavy commands"), "{prompt}");
+    assert!(argv.iter().any(|arg| arg.starts_with("You read one issue")));
+
+    let settings = read_json(&dir.join("settings.json"));
+    let sandbox = &settings["sandbox"];
+    let paths = |name: &str| strings(&sandbox["filesystem"][name]);
+    assert_eq!(paths("allowWrite"), [path_text(&dir.join("result"))]);
+    for hidden in [&env.workspace, &env.root.join(".git")] {
+        assert!(paths("denyRead").contains(&path_text(hidden)), "{hidden:?}");
+    }
+    for path in paths("allowRead") {
+        let path = Path::new(&path);
+        assert!(!env.workspace.starts_with(path), "{path:?}");
+        assert!(!env.root.join(".git").starts_with(path), "{path:?}");
+    }
+    assert!(strings(&sandbox["network"]["allowedDomains"]).is_empty());
+
+    // A reader does not work on the bead, so a worker can start.
+    runtime
+        .start_agent_with("t.1", &brief("One"), options(Some(true), false))
+        .await
+        .expect("a worker next to the reader");
+
+    // A resume has the same limits.
+    let pane = env.agent.with_file_name("bdm-read-t_1.pane");
+    std::fs::remove_file(pane).expect("end the session");
+    std::fs::remove_file(dir.join("settings.json")).expect("remove settings");
+    let resumed = runtime
+        .resume_agent("bdm-read-t_1", (80, 24), None)
+        .await
+        .expect("resume");
+    assert_eq!(resumed.session.reading, view.session.reading);
+    let settings = read_json(&dir.join("settings.json"));
+    assert_eq!(
+        strings(&settings["sandbox"]["filesystem"]["allowWrite"]),
+        [path_text(&dir.join("result"))]
+    );
 }

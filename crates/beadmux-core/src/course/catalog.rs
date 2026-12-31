@@ -165,6 +165,11 @@ pub struct Action {
 }
 
 impl Action {
+    /// True when `bdm` can run the action outside a simulation.
+    pub fn is_available(&self) -> bool {
+        matches!(self.kind, ActionKind::ImportLinear | ActionKind::ReadBead)
+    }
+
     /// The facts after a success: the new ones, without the facts that are
     /// stale now.
     pub fn after_success(&self, before: &BTreeSet<Fact>) -> BTreeSet<Fact> {
