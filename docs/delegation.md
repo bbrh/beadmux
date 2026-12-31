@@ -526,7 +526,9 @@ names the fact, and nothing changes.
 A branch can get a commit after the check of the coordinator. Thus
 `--checks passed` needs `--commit` with the full id of the examined commit.
 `bdm delegate status --json` gives the head commit of a complete result in
-the field `head` of its bead.
+the field `head` of its bead. For a result that is older than the last start or
+prompt, the field `outcome` is `old_result`. It is `undated_result` when `bdm` does
+not know the time of the result.
 
 `--checks failed` gives the state `failed`. When the worker closed the
 bead, `bdm` sets the status `in_progress` again, so `bd` does not show a
@@ -1606,10 +1608,6 @@ a sandbox. See [sandbox.md](sandbox.md).
 - For a process that is not below the pane of an agent session, the caller
   checks go by `BDM_SESSION` (see above). Such a process with the name of the
   current coordinator is the coordinator for `bdm`.
-- `bdm delegate status` does not compare the time of a result with the last
-  prompt. Thus it can show `ready_for_check` for an old result.
-  `bdm delegate verify` refuses this result, and `bdm delegate recover` shows
-  `stale_result`.
 - `bd` has no condition for a prompt. `retry` reads the bead as its last step
   before it records and sends the prompt. When another person takes the bead after
   this read, the worker still gets the prompt.

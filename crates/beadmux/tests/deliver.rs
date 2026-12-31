@@ -1670,7 +1670,7 @@ mod live {
             "delegate", "verify", "t-e.1", "--checks", "passed", "--commit", &head,
         ];
         let output = fx.bdm_from(caller, &verify);
-        assert_refused(&output, "no new result file after the fix");
+        assert_refused(&output, "no new result file after its last prompt");
         fx.work("bdm-t-e_1", &format!("echo 'Fixed.' > {RESULT}"));
         fx.verify(caller, "t-e.1");
         let report = fx.json_of(caller, &["integrate"]);

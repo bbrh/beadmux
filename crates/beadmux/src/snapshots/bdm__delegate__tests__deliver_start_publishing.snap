@@ -8,7 +8,7 @@ Delegated run (deliver)
   Scope:       the beads bdtest-hkd.1, bdtest-hkd.2
   Coordinator: agent claude, model of the settings, effort of the settings. A project session in the project root.
   Reviews:     agent claude, model of the settings, effort of the settings. Also for the checks. Each session in a new git worktree.
-  Limit:       1 fixes for each bead
+  Limit:       1 fix for each bead
   Source run:  run-0000000a
   Base:        main at aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   Beads:       2, in this order

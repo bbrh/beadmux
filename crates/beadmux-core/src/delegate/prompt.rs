@@ -20,6 +20,7 @@ use super::handoff::one_line;
 use super::proposal::{MAX_PROPOSED_BEADS, PROPOSAL_EXAMPLE, PROPOSED_TYPES};
 use super::route::policy_lines;
 use super::run::{BeadState, RunMode, RunRecord, RunScope, RunStore};
+use super::text::{counted, limits_text};
 use super::{DelegateError, Result};
 use crate::agent::prompt::PROMPT_LIMIT;
 use crate::fsutil::{atomic_write, blocking};
@@ -92,19 +93,15 @@ pub fn first_prompt(run: &RunRecord, brief: &Path) -> Result<String> {
         scope_text(&run.scope)
     );
     if run.mode == RunMode::Implement {
-        let _ = writeln!(
-            text,
-            "Limits: {} workers at the same time, {} attempts for each bead.",
-            run.limits.max_workers, run.limits.max_attempts
-        );
+        let _ = writeln!(text, "Limits: {}.", limits_text(run.limits));
     }
     if run.mode == RunMode::Deliver {
         let source = run.source_run.as_deref().unwrap_or("not known");
         let _ = writeln!(
             text,
             "Source: the verified beads of the delegated run {source}.\n\
-             Limit: {} fixes for each bead.",
-            run.limits.max_attempts
+             Limit: {} for each bead.",
+            counted(run.limits.max_attempts, "fix", "fixes")
         );
     }
     if is_continued(run) {
@@ -254,7 +251,7 @@ and the workers of the beads do the fixes. You arrange this work, and you report
 
 Scope: {scope}.
 Source: the delegated run {source}.
-Limit: {attempts} fixes for each bead.
+Limit: {fixes} for each bead.
 
 ## Rules
 
@@ -362,7 +359,7 @@ The operator merges, releases, or rejects the proposal.
         id = run.id,
         scope = scope_text(&run.scope),
         source = run.source_run.as_deref().unwrap_or("not known"),
-        attempts = run.limits.max_attempts,
+        fixes = counted(run.limits.max_attempts, "fix", "fixes"),
     )
 }
 
@@ -486,7 +483,7 @@ A worker is an agent session of bdm on one bead, in its own git worktree.
 You start the workers, wait for them, check their results, and report to the operator.
 
 Scope: {scope}.
-Limits: {workers} workers at the same time, {attempts} attempts for each bead.
+Limits: {limits}.
 
 ## Rules
 
@@ -554,8 +551,7 @@ The operator examines the branches and integrates them.
 ",
         id = run.id,
         scope = scope_text(&run.scope),
-        workers = run.limits.max_workers,
-        attempts = run.limits.max_attempts,
+        limits = limits_text(run.limits),
     )
 }
 

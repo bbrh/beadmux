@@ -16,6 +16,7 @@ use beadmux_beads::BeadStatus;
 use chrono::{DateTime, Utc};
 
 use super::run::SessionIdentity;
+use super::text::counted;
 use crate::session::model::AgentStatus;
 use crate::worktree::WorktreeCounts;
 
@@ -118,8 +119,11 @@ pub enum WorkerOutcome {
     EmptyResult,
     /// The entry at the place of the result file is not a regular file.
     UnsafeResult,
-    /// The worker wrote no new result file after it got a fix.
+    /// The worker wrote no new result file after its last prompt, or after
+    /// the fix in a deliver run.
     OldResult,
+    /// The time of the result file is not known.
+    UndatedResult,
     /// The worker did not close its bead.
     BeadNotClosed {
         /// The status of the bead in `bd`.
@@ -161,6 +165,7 @@ impl WorkerOutcome {
             Self::EmptyResult => "empty_result",
             Self::UnsafeResult => "unsafe_result",
             Self::OldResult => "old_result",
+            Self::UndatedResult => "undated_result",
             Self::BeadNotClosed { .. } => "bead_not_closed",
             Self::UnknownWorktree => "unknown_worktree",
             Self::Uncommitted { .. } => "uncommitted",
@@ -186,7 +191,11 @@ impl fmt::Display for WorkerOutcome {
             Self::MissingResult => write!(f, "the worker wrote no result file"),
             Self::EmptyResult => write!(f, "the result file of the worker is empty"),
             Self::UnsafeResult => write!(f, "the result file of the worker is not a regular file"),
-            Self::OldResult => write!(f, "the worker wrote no new result file after the fix"),
+            Self::OldResult => write!(
+                f,
+                "the worker wrote no new result file after its last prompt"
+            ),
+            Self::UndatedResult => write!(f, "the time of the result file is not known"),
             Self::BeadNotClosed { status } => write!(
                 f,
                 "the worker did not close the bead (status {})",
@@ -195,7 +204,8 @@ impl fmt::Display for WorkerOutcome {
             Self::UnknownWorktree => write!(f, "the git state of the worktree is not known"),
             Self::Uncommitted { files } => write!(
                 f,
-                "the worktree has {files} files with changes that are not committed"
+                "the worktree has {} with changes that are not committed",
+                counted(*files, "file", "files")
             ),
             Self::NoCommits => write!(f, "the session branch has no new commit"),
             Self::ReadyForCheck { commit } => {

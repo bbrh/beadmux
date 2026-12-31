@@ -2,7 +2,7 @@
 source: crates/beadmux/src/cli/delegate.rs
 expression: dispatch_text(&report)
 ---
-Started 1 workers.
+Started 1 worker.
   x.1: session bdm-x_1, attempt 1, profile deep (agent claude, model model-a, effort high) for fix (complex), preferred: the first profile of the list has capacity
 These beads do not start now:
   x.2: no approved profile qualifies now for fix (routine); no reset is known; not quick: the last read of the usage limits failed: the agent program did not answer in time, limit codex, 5-hour window: nothing is left, resets at 2026-12-30T12:00:30Z, limit codex, 7-day window: the last value is too old, resets at 2027-01-03T14:30:00Z, limit codex_small: the provider said that it is reached, limit codex_small, 4-hour window: the last value is too old

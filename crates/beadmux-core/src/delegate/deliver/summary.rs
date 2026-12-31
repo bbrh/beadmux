@@ -15,6 +15,7 @@ use super::public::Cleaner;
 use super::record::{CheckResult, Finding, FindingState, ReviewState};
 use super::verdict::{Verdict, current_check};
 use crate::config::CheckConfig;
+use crate::delegate::text::counted;
 
 /// The file of the summary in the run directory.
 pub const SUMMARY_FILE: &str = "summary.md";
@@ -111,7 +112,7 @@ impl Text<'_> {
         let first = text.trim().lines().next().unwrap_or_default();
         let title = self.c.plain(first, TITLE_LIMIT);
         if title.is_empty() {
-            format!("Deliver {} beads", beads.len())
+            format!("Deliver {}", counted(beads.len(), "bead", "beads"))
         } else {
             title
         }
@@ -393,7 +394,10 @@ impl Text<'_> {
             }
             let more = bead.commits.len().saturating_sub(COMMIT_LIMIT);
             if more > 0 {
-                lines.push(format!("  - and {more} more commits"));
+                lines.push(format!(
+                    "  - and {}",
+                    counted(more, "more commit", "more commits")
+                ));
             }
             if bead.commits.is_empty() {
                 lines.push("  - no commit of its own".to_owned());

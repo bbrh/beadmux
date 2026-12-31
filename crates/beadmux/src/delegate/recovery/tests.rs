@@ -229,7 +229,7 @@ fn an_action_that_is_not_possible_gives_the_reason() {
     let text = blocked(|found| found.run.state = RunState::Paused);
     assert!(text.contains("the run is paused"), "{text}");
     let text = blocked(|found| found.run.limits.max_attempts = 1);
-    assert!(text.contains("had all 1 attempts"), "{text}");
+    assert!(text.contains("had the only attempt"), "{text}");
     let text = blocked(|found| {
         report(found, LOST).worker.as_mut().unwrap().in_tmux = true;
         report(found, LOST).worker.as_mut().unwrap().status = AgentStatus::Idle;

@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context as _, bail};
+use beadmux_beads::BeadStatus;
 use beadmux_core::agent::prompt::check_send_prompt;
 use beadmux_core::decisions::{escape_json, printable};
 use beadmux_core::delegate::deliver::{
@@ -30,7 +31,8 @@ use beadmux_core::delegate::deliver::{
 };
 use beadmux_core::delegate::{
     ApplyReport, BeadState, Checks, Classification, DispatchReport, GOAL_LIMIT, MAX_PROPOSAL_BYTES,
-    RetryReport, RunAgent, RunMode, RunStore, StepCaller, Steps, Tasks, one_line, propose, report,
+    RetryReport, RunAgent, RunMode, RunRecord, RunStore, StepCaller, Steps, Tasks, VerifyReport,
+    counted, one_line, propose, report,
 };
 use beadmux_core::show_hidden;
 use beadmux_core::usage::Feature;
@@ -1179,9 +1181,10 @@ fn fix_text(bead: &str, max_attempts: u8, report: &FixReport) -> String {
         ),
         FixReport::Escalated { attempts, reason } => format!(
             "The bead {bead} now needs the operator: {} The worker got no prompt. The bead had \
-             {attempts} of {max_attempts} attempts.\n\
+             {attempts} of {}.\n\
              Tell the operator in your terminal.\n",
-            one_line(&printable(reason), REASON_CHARS)
+            one_line(&printable(reason), REASON_CHARS),
+            counted(max_attempts, "attempt", "attempts")
         ),
     }
 }
@@ -1458,7 +1461,7 @@ async fn accept(delegation: &Delegation<'_>, yes: bool) -> anyhow::Result<bool> 
 
 /// The result of an accept as text.
 fn apply_text(report: &ApplyReport) -> String {
-    let mut text = format!("Made {} beads.\n", report.created.len());
+    let mut text = format!("Made {}.\n", counted(report.created.len(), "bead", "beads"));
     for (key, id) in &report.created {
         text.push_str(&format!("  {id} (key {key})\n"));
     }
@@ -1478,8 +1481,8 @@ fn apply_text(report: &ApplyReport) -> String {
     }
     if !report.questions.is_empty() {
         text.push_str(&format!(
-            "The proposal has {} questions without an answer.\n",
-            report.questions.len()
+            "The proposal has {} without an answer.\n",
+            counted(report.questions.len(), "question", "questions")
         ));
     }
     text.push_str("The accept started no session. End the plan run with `bdm delegate handoff`.\n");
@@ -1501,18 +1504,52 @@ async fn verify(
                 println!("Bring it to the proposal with `bdm delegate integrate`.");
             }
         }
-        _ if run.mode == RunMode::Deliver => println!(
-            "The check of the bead {bead} failed, and bd shows the bead as in progress.\n\
-             Send the problem to the worker again with `bdm delegate fix {bead}` and its \
-             `--finding`, `--check` or `--hold`, or give the bead to the operator with `bdm delegate escalate`."
-        ),
-        _ => println!(
-            "The check of the bead {bead} failed, and bd shows the bead as in progress.\n\
-             Send the worker what to correct with `bdm delegate retry {bead} --file <file>`, \
-             or give the bead to the operator with `bdm delegate escalate`."
-        ),
+        _ => println!("{}", failed_check_text(&run, &report)),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The result of a failed check as text: what `bd` shows now, and the next
+/// step.
+fn failed_check_text(run: &RunRecord, report: &VerifyReport) -> String {
+    let bead = &report.bead;
+    let status = report.bead_status.as_str();
+    let assignee = report.assignee.as_deref().filter(|a| !a.trim().is_empty());
+    // A failed check of a deliver run does not look at the assignee.
+    let is_deliver = run.mode == RunMode::Deliver;
+    let other = assignee.filter(|a| !is_deliver && *a != run.claimant);
+    let result = match other {
+        Some(other) => format!(
+            ". {} has the bead, so bdm changed nothing in bd (status {status}).",
+            one_line(&printable(other), REASON_CHARS)
+        ),
+        None if report.bead_status == BeadStatus::InProgress => {
+            ", and bd shows the bead as in progress.".to_owned()
+        }
+        None => format!(". bd shows the bead with the status {status}."),
+    };
+    let next = if is_deliver {
+        format!(
+            "Send the problem to the worker again with `bdm delegate fix {bead}` and its \
+             `--finding`, `--check` or `--hold`, or give"
+        )
+    } else if other.is_some() {
+        "The run sends no prompt for this bead. Give".to_owned()
+    } else if assignee.is_none() {
+        format!(
+            "The bead has no assignee, so a retry is not possible. Assign it to {}, or give",
+            run.claimant
+        )
+    } else {
+        format!(
+            "Send the worker what to correct with `bdm delegate retry {bead} --file <file>`, or \
+             give"
+        )
+    };
+    format!(
+        "The check of the bead {bead} failed{result}\n\
+         {next} the bead to the operator with `bdm delegate escalate`."
+    )
 }
 
 /// `bdm delegate retry`.
@@ -1528,8 +1565,9 @@ async fn retry(delegation: &Delegation<'_>, bead: &str, text: &str) -> anyhow::R
             run.limits.max_attempts
         ),
         RetryReport::Escalated { attempts } => println!(
-            "The bead {bead} had all {attempts} attempts of the run. The worker got no prompt.\n\
-             The bead now needs the operator. Tell the operator in your terminal."
+            "The bead {bead} had {attempts} of {}. The worker got no prompt.\n\
+             The bead now needs the operator. Tell the operator in your terminal.",
+            counted(run.limits.max_attempts, "attempt", "attempts")
         ),
     }
     Ok(ExitCode::SUCCESS)
@@ -1538,7 +1576,10 @@ async fn retry(delegation: &Delegation<'_>, bead: &str, text: &str) -> anyhow::R
 /// The result of a dispatch as text. A reason has parts from `bd`, from git
 /// and from an agent, so each reason is on one line.
 fn dispatch_text(report: &DispatchReport) -> String {
-    let mut text = format!("Started {} workers.\n", report.started.len());
+    let mut text = format!(
+        "Started {}.\n",
+        counted(report.started.len(), "worker", "workers")
+    );
     for started in &report.started {
         let worker = &started.worker;
         text.push_str(&format!(
@@ -2322,7 +2363,7 @@ mod tests {
             ],
         };
         let expected = "\
-Started 1 workers.
+Started 1 worker.
   x.1: session bdm-x_1, attempt 1, branch bead/x.1, worktree /repo/.bdm/worktrees/bdm-x_1
 A launch failed, and each failure counts one attempt:
   x.2: the worker did not start: no agent
@@ -2486,13 +2527,13 @@ These beads do not start now:
             run: record(),
         };
         let expected = "\
-Made 1 beads.
+Made 1 bead.
   x.7 (key parser)
   x.8 (key docs): an earlier accept made it
   x.2 (key old): a bead with the same title exists. bdm did not change it
 Dependencies: 1
   x.8 waits for x.7
-The proposal has 1 questions without an answer.
+The proposal has 1 question without an answer.
 The accept started no session. End the plan run with `bdm delegate handoff`.
 ";
         assert_eq!(apply_text(&report), expected);

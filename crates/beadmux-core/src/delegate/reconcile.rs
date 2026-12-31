@@ -33,6 +33,7 @@ use super::run::{
     Attempt, AttemptKind, AttemptPhase, BeadEntry, BeadState, CheckOutcome, RunMode, RunRecord,
     RunState, SessionIdentity, StepLock,
 };
+use super::text::counted;
 use super::{DelegateError, Result};
 use crate::decisions::{DeliveryState, Record, State};
 use crate::session::model::{AgentStatus, Worktree};
@@ -335,8 +336,8 @@ impl fmt::Display for Finding {
                 ),
                 VerifiedChange::Files { files } => write!(
                     f,
-                    "the worktree of the verified bead has {files} files with changes that are \
-                     not committed"
+                    "the worktree of the verified bead has {} with changes that are not committed",
+                    counted(*files, "file", "files")
                 ),
             },
             Self::Unknown(fact) => write!(f, "bdm does not know {}", fact.text()),
@@ -408,8 +409,9 @@ impl fmt::Display for Finding {
             },
             Self::ManualEdit { files, commits } => write!(
                 f,
-                "the run did not record who made {commits} new commits and the changes in \
-                 {files} files that are not committed"
+                "the run did not record who made {} and the changes in {} that are not committed",
+                counted(*commits, "new commit", "new commits"),
+                counted(*files, "file", "files")
             ),
             Self::StaleResult => {
                 write!(f, "the result of the worker is older than the last attempt")
@@ -1741,6 +1743,7 @@ mod tests {
     use crate::delegate::run::{
         AttemptCheck, DecisionRef, NewRun, RunAgent, RunLimits, RunScope, RunStore,
     };
+    use crate::delegate::select::HoldReason;
     use crate::delegate::select::{ManualBlockers, Prerequisite, UnmergedBranch};
     use crate::delegate::start_point::{StartPoint, StartPointError};
     use crate::worktree::WorktreeCounts;
@@ -2428,6 +2431,36 @@ mod tests {
             assert_eq!(report.finding, finding, "{name}");
             assert_eq!(report.actions, actions, "{name}");
         }
+    }
+
+    #[test]
+    fn a_text_with_the_number_one_is_singular() {
+        let text = |files, commits| Finding::ManualEdit { files, commits }.to_string();
+        assert_eq!(
+            text(1, 1),
+            "the run did not record who made 1 new commit and the changes in 1 file that are not \
+             committed"
+        );
+        assert_eq!(
+            text(0, 2),
+            "the run did not record who made 2 new commits and the changes in 0 files that are \
+             not committed"
+        );
+        let files = Finding::VerifiedChanged(VerifiedChange::Files { files: 1 });
+        assert_eq!(
+            files.to_string(),
+            "the worktree of the verified bead has 1 file with changes that are not committed"
+        );
+        assert_eq!(
+            WorkerOutcome::Uncommitted { files: 1 }.to_string(),
+            "the worktree has 1 file with changes that are not committed"
+        );
+        let spent = |attempts| HoldReason::AttemptsSpent { attempts }.to_string();
+        assert_eq!(spent(1), "the bead had the only attempt of the run");
+        assert_eq!(spent(2), "the bead had all 2 attempts of the run");
+        let no_slot = |max_workers| HoldReason::NoSlot { max_workers }.to_string();
+        assert_eq!(no_slot(1), "the only worker slot is in use");
+        assert_eq!(no_slot(2), "all 2 worker slots are in use");
     }
 
     #[test]

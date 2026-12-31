@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use beadmux_core::decisions::one_line;
-use beadmux_core::delegate::{RunMode, RunRecord, scope_text};
+use beadmux_core::delegate::{RunMode, RunRecord, counted, scope_text};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::text::{Line, Span};
@@ -295,7 +295,8 @@ fn start_question(view: &StartQuestion, area: Rect, buf: &mut Buffer) {
     let hidden = rows.len().saturating_sub(first + page);
     let mut lines: Vec<Line<'static>> = rows.into_iter().skip(first).take(page).collect();
     if hidden > 0 {
-        let more = format!("… {hidden} more lines. Scroll to the end to start the run.");
+        let lines_left = counted(hidden, "more line", "more lines");
+        let more = format!("… {lines_left}. Scroll to the end to start the run.");
         lines.push(Line::styled(more, theme::accent_bold()));
     } else {
         lines.push(Line::default());
@@ -380,7 +381,10 @@ fn run(window: &DelegateWindow, view: &RunView, area: Rect, buf: &mut Buffer) {
         .collect();
     if first + usize::from(rows) < shown.len() {
         let more = shown.len() - first - usize::from(rows);
-        lines.push(Line::styled(format!("… {more} more lines"), theme::dim()));
+        lines.push(Line::styled(
+            format!("… {}", counted(more, "more line", "more lines")),
+            theme::dim(),
+        ));
     }
     if !footer.is_empty() {
         lines.push(Line::default());

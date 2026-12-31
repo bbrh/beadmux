@@ -683,7 +683,7 @@ fn the_summary_after_a_reboot_shows_the_work_that_is_left_and_changes_nothing() 
     for part in [
         "      the coordinator is gone\n      > give the run a new coordinator: bdm delegate replace-coordinator\n",
         "  t-e.1  running  attempts 1  Title of t-e.1\n      the worker is gone, and its worktree or its branch has work\n",
-        "(1 files with changes that are not committed)\n",
+        "(1 file with changes that are not committed)\n",
         "another session has the name bdm-t-e_2 now, and it is not the worker\n",
         "Taken over:        t-e.3\n",
         "  t-e.3: you took the bead over\n",
@@ -1101,7 +1101,7 @@ fn the_operator_reads_and_accepts_a_proposal_of_a_plan_run() {
         "{applied}"
     );
     assert!(
-        applied.contains("The proposal has 1 questions without an answer.\n"),
+        applied.contains("The proposal has 1 question without an answer.\n"),
         "{applied}"
     );
     assert!(
@@ -1958,4 +1958,31 @@ fn an_agent_that_changes_bdm_session_is_not_the_operator() {
         assert_refused(&output, "This command runs in the agent session bdm-t-9");
     }
     assert_eq!(fx.writes(), writes);
+}
+
+#[test]
+fn a_failed_check_says_what_bd_shows() {
+    let fx = Fixture::without_server();
+    let id = run_record(&fx, RunMode::Implement);
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let store = RunStore::for_workspace(&paths, &fx.project.join(".beads"));
+    let running = store.update(&id, Utc::now(), |run| {
+        for bead in ["t-e.1", "t-e.3"] {
+            let entry = BeadEntry::new(BeadState::Running, Utc::now());
+            run.beads.insert(bead.to_owned(), entry);
+        }
+        Ok(())
+    });
+    running.expect("running beads");
+    // Another person has the bead.
+    let text = fx.bdm_ok(&["delegate", "verify", "t-e.3", "--checks", "failed"]);
+    let first = "The check of the bead t-e.3 failed. alice has the bead, so bdm changed nothing \
+                 in bd (status in_progress).\n";
+    assert!(text.starts_with(first), "{text}");
+    assert!(!text.contains("bdm delegate retry"), "{text}");
+    // Nobody has the bead, and it is open.
+    let text = fx.bdm_ok(&["delegate", "verify", "t-e.1", "--checks", "failed"]);
+    let first = "The check of the bead t-e.1 failed. bd shows the bead with the status open.\n";
+    assert!(text.starts_with(first), "{text}");
+    assert!(fx.writes().is_empty());
 }

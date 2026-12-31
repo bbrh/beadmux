@@ -8,6 +8,9 @@
 //! it writes the text ([`clean_line`], [`clean_block`]). The summary of a
 //! plan shows a hidden character that is left as an escape ([`printable`]).
 
+use std::fmt::Display;
+
+use super::run::RunLimits;
 use crate::hidden::{filter_hidden, is_line_separator};
 
 /// The text of one line, for example a title: without hidden characters
@@ -70,9 +73,38 @@ pub(super) fn printable(text: &str) -> String {
     filter_hidden(&plain, |out, c| out.extend(c.escape_unicode()))
 }
 
+/// `number` with its noun: `one` for the number 1, else `many`.
+pub fn counted<N: Display + PartialEq + From<u8>>(number: N, one: &str, many: &str) -> String {
+    let noun = if number == N::from(1) { one } else { many };
+    format!("{number} {noun}")
+}
+
+/// The text of the limits of an implement run.
+pub fn limits_text(limits: RunLimits) -> String {
+    format!(
+        "{} at the same time, {} for each bead",
+        counted(limits.max_workers, "worker", "workers"),
+        counted(limits.max_attempts, "attempt", "attempts")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_noun_is_singular_only_for_the_number_one() {
+        let texts = [0_u32, 1, 2].map(|n| counted(n, "fix", "fixes"));
+        assert_eq!(texts, ["0 fixes", "1 fix", "2 fixes"]);
+        let limits = RunLimits {
+            max_workers: 1,
+            max_attempts: 2,
+        };
+        assert_eq!(
+            limits_text(limits),
+            "1 worker at the same time, 2 attempts for each bead"
+        );
+    }
 
     /// `text` as tag characters: an agent can read them as ASCII text.
     fn tags(text: &str) -> String {

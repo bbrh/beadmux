@@ -93,6 +93,7 @@ pub use start_point::{
     HostMerges, StartPoint, StartPointError, all_unknown, check_adopted_start, check_worker_start,
     prepare_start_point, unmerged_branches,
 };
+pub use text::{counted, limits_text};
 
 /// An error of a delegated run.
 #[derive(Debug, thiserror::Error)]

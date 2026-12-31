@@ -614,7 +614,7 @@ fn the_accept_of_a_proposal_shows_what_it_writes_and_asks_first() {
     delegate(&mut app, preview);
     let apply = DelegateCmd::Apply(text);
     assert_eq!(sent(press(&mut app, 'y')), apply);
-    done(&mut app, "The accept made 1 beads.", Some(plan_status()));
+    done(&mut app, "The accept made 1 bead.", Some(plan_status()));
     assert_eq!(run_view(&app).ask, None);
     assert!(!run_view(&app).busy);
 }
