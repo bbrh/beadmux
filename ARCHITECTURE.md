@@ -233,7 +233,7 @@ beadmux/
 │   │       ├── capacity/       # the usage limits of the providers (8.35): the types and the snapshot (mod.rs), the files (cache.rs), the status line input of Claude Code (claude.rs) and its setting (status_line.rs), the app server of Codex (codex.rs), the snapshot with the agents that work (report.rs)
 │   │       ├── usage/          # the local usage counts of the features: the catalog (catalog.rs), the recorder (recorder.rs), the file (store.rs) (8.34)
 │   │       ├── deployments.rs  # the deployment model: Deployment, DeploymentState, Environment (8.24)
-│   │       ├── vercel.rs       # the Vercel source of the deployments: the link file, the private directory and `vercel list` (8.24)
+│   │       ├── vercel.rs       # the Vercel source of the deployments: the link file, the private directory, `vercel list` and `vercel environments list` (8.24)
 │   │       ├── notify.rs       # desktop notifications: the notification program and the OSC 9 sequence (8.11)
 │   │       ├── history/        # the conversation history: provider readers, project scope, search, excerpt and share (8.23)
 │   │       ├── config.rs
@@ -294,7 +294,8 @@ beadmux/
 Each crate keeps its test fixtures in `crates/<crate>/tests/fixtures/`: `bd`
 JSON output and journal records in `beadmux-beads`, and in `beadmux-core` the
 pane captures of Claude Code, Codex and OpenCode, the Claude Code hook
-input and the output of `vercel list --json` (8.24).
+input and the output of `vercel list --json` and of
+`vercel environments list --json` (8.24).
 
 ### Main dependencies
 
@@ -6447,8 +6448,9 @@ is the only source of this data.
 **The model and the source.** The module `deployments` in `beadmux-core`
 has the model: `Deployment`, `DeploymentState` and `Environment`. The
 model names no hosting service. The module `vercel` is the Vercel source:
-`vercel::detect` finds the link of the project root, and `vercel::list`
-gives the deployments. A second source can use the same model. `bdm` has
+`vercel::detect` finds the link of the project root, `vercel::list`
+gives the deployments, and `vercel::custom_environments` gives the names
+of the custom environments. A second source can use the same model. `bdm` has
 no plugin system for the sources.
 
 **The link.** The Vercel CLI keeps the link of a directory to a Vercel
@@ -6483,9 +6485,9 @@ link file of the project root and gives a `VercelLink`: `project_id`,
   the project has no link file when git ignores the directory `.vercel`.
 
 The TUI uses the link as the condition of the row `▲ Deployments`, and
-`project_name` for the panel title (9.16). `vercel::list` calls
-`vercel::detect` again for each call of the Vercel CLI (see the private
-directory below).
+`project_name` for the panel title (9.16). `vercel::list` and
+`vercel::custom_environments` call `vercel::detect` again for each call of
+the Vercel CLI (see the private directory below).
 
 **The setting.** `ui.deployments` (11) has two values:
 
@@ -6502,21 +6504,55 @@ global file always wins, and a repository cannot start the calls of
 `vercel::detect` one time, at the start of the TUI. Thus a new link file
 gives the row only at the next start of the TUI.
 
-**The command.** `vercel::list` runs `vercel list --json --limit 50` in a
-private directory, not in the project root (see below). The Vercel CLI
-reads the link file of the private directory and gives only the
-deployments of the linked project. The first call comes at the start of
+**The commands.** `bdm` runs each command in a private directory, not in
+the project root (see below). The Vercel CLI reads the link file of the
+private directory and gives only the data of the linked project.
+
+| Function | Command | Result |
+| --- | --- | --- |
+| `vercel::list` without an environment | `vercel list --json --limit 50` | The newest deployments of all environments. |
+| `vercel::list` with a `ListEnvironment` | `vercel list --json --limit 10 --environment <name>` | The newest deployments of one environment. `<name>` is `production` or the name of a custom environment. |
+| `vercel::custom_environments` | `vercel environments list --json` | The names of the custom environments, in the order of the output. |
+
+The TUI uses only the first command. Its first call comes at the start of
 the TUI, without a question to the user (the loads of 9.16).
 
-- The call uses the `Runner` of 8.15 with `Program::Vercel`: argv
+- Each call uses the `Runner` of 8.15 with `Program::Vercel`: argv
   elements, never a shell, stdin from `/dev/null` and a time limit of 60
   seconds. `SystemRunner` starts the program `vercel` from the `PATH`.
-- The limit of 50 deployments is `vercel::LIST_LIMIT`. The Vercel CLI has
-  a default of 20 and a maximum of 100.
-- On success, the exit status is 0 and stdout is one JSON object. Its key
-  `deployments` has one element for each deployment.
+- The limit of 50 deployments is `vercel::LIST_LIMIT`, and the limit of 10
+  deployments is `vercel::ENVIRONMENT_LIST_LIMIT`. The Vercel CLI has a
+  default of 20 and a maximum of 100.
+- On success, the exit status is 0 and stdout is one JSON object. For
+  `vercel list`, its key `deployments` has one element for each
+  deployment. For `vercel environments list`, its key `targets` has one
+  element for each environment.
 - The Vercel CLI must have the option `--json` of `vercel list`. Version
   69.8.0 has this option. Version 48.12.1 does not have it.
+- The option `--environment production` is recorded with Vercel CLI
+  69.8.0. The option with the name of a custom environment comes from the
+  Vercel documentation. The output of `vercel environments list --json` is
+  recorded, but not the version of that Vercel CLI, and not a call in a
+  private directory.
+
+**The names of the custom environments.** `vercel::custom_environments`
+reads the keys `id` and `slug` of each element of `targets`, and ignores
+the other keys.
+
+- An element with the `id` `production`, `preview` or `development` is a
+  standard environment and gives no name. The `slug` of each other element
+  is the name of a custom environment.
+- The output is untrusted text, and a name becomes an argv element of the
+  Vercel CLI. A valid name has 1 to 64 characters
+  (`ENVIRONMENT_NAME_LIMIT`). Each character is an ASCII letter, an ASCII
+  digit, `_` or `-`, and the first character is a letter or a digit. Thus
+  the Vercel CLI cannot read a name as an option.
+- An element with a name that is not valid gives no name, and one warning
+  in the log.
+- `vercel::list` checks the name of a custom environment with the same
+  rule before the call. A name that is not valid starts no program and
+  gives `VercelError::EnvironmentName`. The name can come from a
+  deployment, and `bdm` does not check the name there.
 
 **The private directory.** A repository controls the files of the project
 root, and the Vercel CLI runs with the Vercel login of the user. Thus the
@@ -6532,7 +6568,9 @@ facts are recorded with Vercel CLI 69.8.0:
   `vercel list --json --limit 1` gives the exit status 0 and the usual
   JSON object.
 
-Thus each call of `vercel::list` does these steps:
+Thus each call of `vercel::list` and of `vercel::custom_environments` does
+these steps. The rules below that name `vercel::list` apply to the two
+functions:
 
 1. It reads the link file of the project root with `vercel::detect`.
    Without a valid link, it starts no program and returns
@@ -6633,13 +6671,15 @@ Only `createdAt` is necessary. `bdm` ignores the other keys of an element.
 | `buildingAt` | `building_at` | The start of the build, in milliseconds since the Unix epoch. A build that did not start has no value. |
 | `ready` | `ready_at` | The time when the deployment became ready, in milliseconds since the Unix epoch. |
 | `meta.githubCommitRef` | `branch` | The git branch of the commit. |
+| `meta.branchAlias` | `branch_url` | The URL of the branch. It always shows the newest deployment of the branch. The Vercel CLI gives the host name, and `bdm` makes the URL as for `url`. |
 | `meta.githubCommitSha` | `commit` | The full id of the git commit. |
 | `meta.githubCommitMessage` | `commit_subject` | The first line of the commit message. |
 | `meta.githubPrId` | `pull_request` | The number of the pull request. The Vercel CLI gives the number as text. |
 | `creator.username` | `creator` | The panel does not show this field. |
 
-`vercel::list` reads only these four keys of `meta`. A deployment without
-them has no branch, no commit, no commit message and no pull request.
+`vercel::list` reads only these five keys of `meta`. A deployment without
+them has no branch, no URL of the branch, no commit, no commit message and
+no pull request.
 Empty text gives no value. A row without `createdAt`, or with a
 `createdAt` that is not a number, makes the full list fail with
 `VercelError::Output`.
@@ -6674,16 +6714,18 @@ documentation.
 2. `customEnvironment.slug` is not empty: `Custom(<slug>)`.
 3. Else: `Preview`.
 
-**The errors.** `vercel::list` returns a `VercelError`:
+**The errors.** `vercel::list` and `vercel::custom_environments` return a
+`VercelError`:
 
 | Error | Cause |
 | --- | --- |
 | `NotInstalled` | The program `vercel` is not on the `PATH`. |
-| `NoJson` | The call failed, and its stderr has the text `unknown or unexpected option: --json`. The Vercel CLI is too old. |
+| `NoJson` | A call of `vercel list` failed, and its stderr has the text `unknown or unexpected option: --json`. The Vercel CLI is too old. For `vercel environments list`, the same stderr gives `Failed`, because this Vercel CLI can still have `vercel list --json`. |
+| `EnvironmentName` | The name of the custom environment for `vercel::list` is not valid. No program starts. |
 | `NoLink` | The project root has no valid link file at the time of the call. No program starts. |
 | `PrivateDir` | `bdm` cannot make the directory `<data>/vercel` or the private directory, or cannot write the link file, or `<data>/vercel` is in the project root. No program starts. The text names the directory `<data>/vercel` and has no random name. For a directory in the project root, the text tells the user to set `BDM_DATA_DIR` to a directory outside the project. |
 | `Failed` | The exit status is not 0. When stdout is a JSON object with the keys `status` and `message`, the message of the error is the value of `message`. Else the message is the stderr, or `the exit status is not 0` for an empty stderr. |
-| `Output` | The exit status is 0, but stdout is not a JSON object with the key `deployments`, or an element is not valid. |
+| `Output` | The exit status is 0, but stdout is not a JSON object with the key `deployments` (for `vercel environments list`, the key `targets`), or an element is not valid. |
 | `Timeout` | The call did not end in 60 seconds. |
 | `Run` | The program did not start, for a cause other than a missing program. |
 
@@ -6692,7 +6734,7 @@ cannot list the deployments until the user changes the Vercel CLI. Then
 the row shows `not available`, the panel shows the reason, and the loads
 stop until `R` (9.16). After each other error, the TUI keeps the last
 list and the loads continue. `vercel::is_unavailable` is false for
-`NoLink` and `PrivateDir`: the cause is not the Vercel CLI, and a later
+`NoLink`, `PrivateDir` and `EnvironmentName`: the cause is not the Vercel CLI, and a later
 load can be a success without `R`. Examples are a new link file, and a
 disk that has room again. The text of a `PrivateDir` error has no random
 name, so the status bar shows the same failure one time (9.16).
@@ -6709,8 +6751,8 @@ Limits:
 - `bdm` shows only the Vercel project that the link file of the project
   root names. `bdm` does not read a repository link (`.vercel/repo.json`),
   and it does not find a Vercel project in a subdirectory.
-- The list has at most 50 deployments, the newest first. `bdm` loads no
-  second page.
+- The list has at most 50 deployments, and the list of one environment has
+  at most 10, the newest first. `bdm` loads no second page.
 - `bdm` shows no build logs.
 - `bdm` has no action on a deployment: no redeploy, no promote and no
   cancel. `bdm` does not open a deployment in a browser.
@@ -9941,9 +9983,10 @@ one-panel layout, the panel is not on the screen while the screen shows
 the tree panel. One load runs at a time. A project without the row starts
 no load.
 
-The executor runs `vercel::list` (8.24) with `SystemRunner` in a
-background task, and sends the result as `Msg::Deployments`. The executor
-gives `vercel::list` the directory `<data>/vercel` (`Paths::vercel_dir`).
+The executor runs `vercel::list` (8.24) without an environment, with
+`SystemRunner` in a background task, and sends the result as
+`Msg::Deployments`. The executor gives `vercel::list` the directory
+`<data>/vercel` (`Paths::vercel_dir`).
 `DeploymentsState::on_result` uses the result:
 
 - A list replaces the last list and clears the error.
@@ -10399,7 +10442,7 @@ escape applies to the system prompt of a project session.
 | Unit | `bdm prs` (8.16): the scope, the JSON keys, the order, the links to the beads and the sessions, the table, and the errors of `gh` and `bd`. | A fake runner, the fake beads client and session records. CLI tests run the binary with a fake `gh`, a fake `bd` and session records in the store, and with a `PATH` without `gh`. |
 | Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
-| Unit | The Vercel source of the deployments (8.24): the link file, the rules of its values, the call, the fields, the states, the environments, the control characters, the order and the errors. The private directory: its place in the given directory of `bdm`, its content, its modes, its removal and the variable `PWD`. The old private directories: the removal, a newer private directory that stays, and a symbolic link that the removal does not follow. A directory of `bdm` that is in the project root. The setting `ui.deployments`: each pair of the global value and the project value, the warning, and a value that is not valid in each file. | A fake runner that reads the working directory of each call, a fake `vercel` script that writes its working directory to a log, `env` as the program for the variable `PWD`, link files in a temporary directory and the fixture `tests/fixtures/vercel/list.json`. The fixture is the cleaned output of Vercel CLI 69.8.0, with example names and ids. The tests make the rows of the states `QUEUED`, `INITIALIZING`, `BUILDING`, `ERROR` and `CANCELED` by hand, because no build ran during the recording. The tests never run the real `vercel`. |
+| Unit | The Vercel source of the deployments (8.24): the link file, the rules of its values, the call, the fields, the states, the environments, the URL of the branch, the control characters, the order and the errors. The list of one environment, the names of the custom environments and the rule of the names. The private directory: its place in the given directory of `bdm`, its content, its modes, its removal and the variable `PWD`. The old private directories: the removal, a newer private directory that stays, and a symbolic link that the removal does not follow. A directory of `bdm` that is in the project root. The setting `ui.deployments`: each pair of the global value and the project value, the warning, and a value that is not valid in each file. | A fake runner that reads the working directory of each call, a fake `vercel` script that writes its working directory to a log, `env` as the program for the variable `PWD`, link files in a temporary directory and the fixtures `list.json` and `environments.json` in `tests/fixtures/vercel/`. `environments.json` is a recorded output with an example id and example times. `list.json` is the cleaned output of Vercel CLI 69.8.0, with example names and ids. The tests make the rows of the states `QUEUED`, `INITIALIZING`, `BUILDING`, `ERROR` and `CANCELED` by hand, because no build ran during the recording. The tests never run the real `vercel`. |
 | Unit | The Deployments row and panel (9.16): the condition of the row, the order of the rows, the summary, the groups, the columns of a narrow panel, the texts, the loads and the errors. The focus: the highlight, the scroll, `Enter` on an item, `y`, `Alt-Tab`, `Tab`, the full-screen key, the hints and the help. | `update` with messages and a clock, the view on a ratatui `TestBackend`, and one snapshot of the panel. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |

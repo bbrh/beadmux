@@ -62,6 +62,9 @@ pub struct Deployment {
     pub ready_at: Option<DateTime<Utc>>,
     /// The git branch of the commit.
     pub branch: Option<String>,
+    /// The URL of the branch, with the scheme. It always shows the newest
+    /// deployment of the branch.
+    pub branch_url: Option<String>,
     /// The full id of the git commit.
     pub commit: Option<String>,
     /// The first line of the commit message.

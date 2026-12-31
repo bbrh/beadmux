@@ -1323,6 +1323,7 @@ fn with_deployment() -> App {
         building_at: None,
         ready_at: None,
         branch: Some("bead/bdtest-hkd.2".to_owned()),
+        branch_url: None,
         commit: None,
         commit_subject: None,
         pull_request: None,

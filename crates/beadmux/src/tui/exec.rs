@@ -877,7 +877,7 @@ impl Executor {
                 let (root, tx) = (self.project_root.clone(), self.tx.clone());
                 let base = self.vercel_dir.clone();
                 tokio::spawn(async move {
-                    let result = vercel::list(&SystemRunner::default(), &root, &base)
+                    let result = vercel::list(&SystemRunner::default(), &root, &base, None)
                         .await
                         .map_err(DeploymentsError::from);
                     let _ = tx.send(Msg::Deployments(result));

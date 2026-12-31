@@ -1,18 +1,19 @@
 //! The Vercel source of the deployments ([`crate::deployments`]).
 //!
 //! [`detect`] reads the link file `.vercel/project.json` of the project
-//! root. It uses no network. [`list`] runs `vercel list --json --limit 50`
-//! with the Vercel login of the user. The Vercel CLI gives only the
-//! deployments of the linked project. `bdm` does not read the token of the
-//! Vercel CLI and does not call the Vercel API.
+//! root. It uses no network. [`list`] runs `vercel list --json`, and
+//! [`custom_environments`] runs `vercel environments list --json`, with
+//! the Vercel login of the user. The Vercel CLI gives only the data of the
+//! linked project. `bdm` does not read the token of the Vercel CLI and
+//! does not call the Vercel API.
 //!
 //! A repository controls the files of the project root, and the Vercel CLI
 //! reads files of its working directory, for example `vercel.json`. So
-//! [`list`] does not run the Vercel CLI in the project root. Each call gets
+//! `bdm` does not run the Vercel CLI in the project root. Each call gets
 //! a new private directory below `<data>/vercel`
 //! ([`crate::Paths::vercel_dir`]). The private directory has only a new
 //! link file with the checked values of the link. Only the user can read
-//! and write the private directory, and [`list`] removes it after the
+//! and write the private directory, and `bdm` removes it after the
 //! call. Thus no state stays between two calls.
 //!
 //! The private directory is not in the temporary directory of the system:
@@ -29,6 +30,8 @@
 //! The link file is in the project root only: a git worktree of the project
 //! has no `.vercel/project.json`. The text of a deployment comes from
 //! Vercel, so it is untrusted text: [`list`] removes the control characters.
+//! The name of a custom environment becomes an argument of the Vercel CLI,
+//! so `bdm` uses only a name that agrees with a strict rule.
 
 use std::fs::{DirBuilder, OpenOptions, Permissions};
 use std::io::{Read, Write};
@@ -38,14 +41,28 @@ use std::time::Duration;
 
 use chrono::serde::{ts_milliseconds, ts_milliseconds_option};
 use chrono::{DateTime, Utc};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
 use crate::deployments::{Deployment, DeploymentState, Environment};
 use crate::pull_request::{Call, Finished, Program, PullRequestError, Runner};
 
-/// The most deployments in the list.
+/// The most deployments in the list of all environments.
 pub const LIST_LIMIT: u32 = 50;
+
+/// The most deployments in the list of one environment.
+pub const ENVIRONMENT_LIST_LIMIT: u32 = 10;
+
+/// The name of the production environment.
+const PRODUCTION: &str = "production";
+
+/// The ids of the standard environments. Each other environment is a
+/// custom environment.
+const STANDARD_ENVIRONMENTS: [&str; 3] = [PRODUCTION, "preview", "development"];
+
+/// The most characters of the name of a custom environment.
+const ENVIRONMENT_NAME_LIMIT: usize = 64;
 
 /// The directory of the link file, from the project root.
 const LINK_DIR: &str = ".vercel";
@@ -94,7 +111,15 @@ pub struct VercelLink {
     pub project_name: Option<String>,
 }
 
-/// An error of [`list`].
+/// The environment of a [`list`] call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListEnvironment<'a> {
+    Production,
+    /// A custom environment, with its name.
+    Custom(&'a str),
+}
+
+/// An error of [`list`] and of [`custom_environments`].
 #[derive(Debug, thiserror::Error)]
 pub enum VercelError {
     /// The Vercel CLI is not on the `PATH`.
@@ -103,6 +128,9 @@ pub enum VercelError {
     /// The Vercel CLI is too old.
     #[error("the Vercel CLI is too old: it has no `vercel list --json`. Update the Vercel CLI")]
     NoJson,
+    /// The name of a custom environment is not valid.
+    #[error("the name of the Vercel environment is not valid: {0:?}")]
+    EnvironmentName(String),
     /// The project root has no valid link file at the time of the call.
     #[error("the project root has no valid link file `.vercel/project.json`")]
     NoLink,
@@ -218,26 +246,85 @@ fn is_word(text: &str, limit: usize, marks: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || marks.contains(c))
 }
 
+/// True when `name` can be the name of a custom environment. The first
+/// character is not `-`, so the Vercel CLI cannot read the name as an
+/// option.
+fn is_environment_name(name: &str) -> bool {
+    is_word(name, ENVIRONMENT_NAME_LIMIT, "_-") && name.starts_with(|c: char| c.is_alphanumeric())
+}
+
 /// The deployments of the Vercel project that `project_root` links, the
-/// newest first, at most [`LIST_LIMIT`]. Each call reads the link file
-/// again with [`detect`], and runs the Vercel CLI in a new private
-/// directory, not in the project root. `base` is the directory of `bdm`
-/// for the private directories ([`crate::Paths::vercel_dir`]). [`list`]
-/// makes `base` when it is missing, and gives it the mode 0700. The
-/// sandbox of an agent session must not have a write path that contains
-/// `base`.
+/// newest first. Without an `environment`, the list has the deployments of
+/// all environments, at most [`LIST_LIMIT`]. With an `environment`, it has
+/// at most [`ENVIRONMENT_LIST_LIMIT`] deployments of this environment. A
+/// name that is not valid gives an error and starts no program.
+///
+/// Each call reads the link file again with [`detect`], and runs the
+/// Vercel CLI in a new private directory, not in the project root. `base`
+/// is the directory of `bdm` for the private directories
+/// ([`crate::Paths::vercel_dir`]). [`list`] makes `base` when it is
+/// missing, and gives it the mode 0700. The sandbox of an agent session
+/// must not have a write path that contains `base`.
 pub async fn list<R: Runner>(
     runner: &R,
     project_root: &Path,
     base: &Path,
+    environment: Option<ListEnvironment<'_>>,
 ) -> Result<Vec<Deployment>, VercelError> {
+    let name = match environment {
+        None => None,
+        Some(ListEnvironment::Production) => Some(PRODUCTION),
+        Some(ListEnvironment::Custom(name)) if is_environment_name(name) => Some(name),
+        Some(ListEnvironment::Custom(name)) => {
+            return Err(VercelError::EnvironmentName(name.to_owned()));
+        }
+    };
+    let limit = match name {
+        None => LIST_LIMIT,
+        Some(_) => ENVIRONMENT_LIST_LIMIT,
+    }
+    .to_string();
+    let mut args = vec!["list", "--json", "--limit", &limit];
+    if let Some(name) = name {
+        args.extend(["--environment", name]);
+    }
+    let raw: RawList = run(runner, project_root, base, &args).await?;
+    let mut list: Vec<_> = raw
+        .deployments
+        .into_iter()
+        .map(RawDeployment::into_deployment)
+        .collect();
+    list.sort_by_key(|deployment| std::cmp::Reverse(deployment.created_at));
+    Ok(list)
+}
+
+/// The names of the custom environments of the Vercel project that
+/// `project_root` links, in the order of the Vercel CLI. A name that is
+/// not valid stays out. The call has the rules of [`list`].
+pub async fn custom_environments<R: Runner>(
+    runner: &R,
+    project_root: &Path,
+    base: &Path,
+) -> Result<Vec<String>, VercelError> {
+    let args = ["environments", "list", "--json"];
+    let raw: RawTargets = run(runner, project_root, base, &args).await?;
+    Ok(raw
+        .targets
+        .into_iter()
+        .filter_map(RawTarget::into_custom_name)
+        .collect())
+}
+
+/// Runs the Vercel CLI in a new private directory and reads the JSON of
+/// its stdout.
+async fn run<R: Runner, T: DeserializeOwned>(
+    runner: &R,
+    project_root: &Path,
+    base: &Path,
+    args: &[&str],
+) -> Result<T, VercelError> {
     let dir = new_private_dir(project_root, base).await?;
-    let limit = LIST_LIMIT.to_string();
-    let call = Call::new(
-        Program::Vercel,
-        dir.path(),
-        &["list", "--json", "--limit", &limit],
-    );
+    let call = Call::new(Program::Vercel, dir.path(), args);
     // The private directory stays until the Vercel CLI ends, or until the
     // runner stops the Vercel CLI at the time limit.
     let finished = runner.run(&call).await;
@@ -246,18 +333,10 @@ pub async fn list<R: Runner>(
     if !finished.success {
         return Err(failure(&call, &finished));
     }
-    let raw: RawList =
-        serde_json::from_str(finished.stdout.trim()).map_err(|err| VercelError::Output {
-            command: call.shown(),
-            reason: format!("invalid JSON: {err}"),
-        })?;
-    let mut list: Vec<_> = raw
-        .deployments
-        .into_iter()
-        .map(RawDeployment::into_deployment)
-        .collect();
-    list.sort_by_key(|deployment| std::cmp::Reverse(deployment.created_at));
-    Ok(list)
+    serde_json::from_str(finished.stdout.trim()).map_err(|err| VercelError::Output {
+        command: call.shown(),
+        reason: format!("invalid JSON: {err}"),
+    })
 }
 
 /// Makes the private directory of one call, off the async threads.
@@ -419,7 +498,10 @@ pub fn is_unavailable(err: &VercelError) -> bool {
 
 /// The error of a Vercel CLI that ran and failed.
 fn failure(call: &Call, finished: &Finished) -> VercelError {
-    if finished.stderr.contains(NO_JSON) {
+    // `NoJson` is about `vercel list` only. A Vercel CLI without the JSON
+    // output of another command can still list the deployments.
+    let is_list = call.args.first().is_some_and(|arg| arg == "list");
+    if is_list && finished.stderr.contains(NO_JSON) {
         return VercelError::NoJson;
     }
     let stderr = finished.stderr.trim();
@@ -442,6 +524,41 @@ fn problem_message(stdout: &str) -> Option<String> {
     let object = value.as_object()?;
     object.get("status")?;
     text_of(object.get("message")?.as_str())
+}
+
+/// The output of `vercel environments list --json`.
+#[derive(Deserialize)]
+struct RawTargets {
+    targets: Vec<RawTarget>,
+}
+
+/// One element of `targets`. The values have no fixed type, so that one bad
+/// element does not make the full call fail.
+#[derive(Deserialize)]
+struct RawTarget {
+    #[serde(default)]
+    id: serde_json::Value,
+    /// The name of the environment.
+    #[serde(default)]
+    slug: serde_json::Value,
+}
+
+impl RawTarget {
+    /// The name of a custom environment. A standard environment gives
+    /// `None`, and so does a name that is not valid.
+    fn into_custom_name(self) -> Option<String> {
+        if STANDARD_ENVIRONMENTS.iter().any(|id| self.id == *id) {
+            return None;
+        }
+        let name = self.slug.as_str().filter(|name| is_environment_name(name));
+        if name.is_none() {
+            tracing::warn!(
+                slug = %self.slug,
+                "bdm ignores a custom environment of Vercel: its name is not valid"
+            );
+        }
+        name.map(str::to_owned)
+    }
 }
 
 /// The output of `vercel list --json`.
@@ -510,6 +627,9 @@ struct RawMeta {
     /// The number of the pull request, as text.
     #[serde(default)]
     github_pr_id: Option<String>,
+    /// The host name of the URL of the branch, without a scheme.
+    #[serde(default)]
+    branch_alias: Option<String>,
 }
 
 impl RawDeployment {
@@ -538,6 +658,10 @@ impl RawDeployment {
             building_at: self.building_at,
             ready_at: self.ready,
             branch: text_of(meta.github_commit_ref.as_deref()),
+            branch_url: meta
+                .branch_alias
+                .map(|host| url(&host))
+                .filter(|url| !url.is_empty()),
             commit: text_of(meta.github_commit_sha.as_deref()),
             commit_subject: text_of(subject),
             pull_request: meta
@@ -562,8 +686,8 @@ fn state(text: &str) -> DeploymentState {
     }
 }
 
-/// The URL of a deployment. The Vercel CLI gives the host name without a
-/// scheme.
+/// The URL of a deployment or of a branch. The Vercel CLI gives the host
+/// name without a scheme.
 fn url(host: &str) -> String {
     let host = clean(host);
     let host = host.trim();
@@ -729,7 +853,13 @@ mod tests {
     /// private directory of the call is in a new directory.
     async fn listed<R: Runner>(runner: &R) -> Result<Vec<Deployment>, VercelError> {
         let data = tempfile::tempdir().unwrap();
-        list(runner, project().path(), &data.path().join("vercel")).await
+        list(runner, project().path(), &data.path().join("vercel"), None).await
+    }
+
+    /// The custom environments of a new project root, as [`listed`].
+    async fn environments<R: Runner>(runner: &R) -> Result<Vec<String>, VercelError> {
+        let data = tempfile::tempdir().unwrap();
+        custom_environments(runner, project().path(), &data.path().join("vercel")).await
     }
 
     fn time(millis: i64) -> DateTime<Utc> {
@@ -801,6 +931,7 @@ mod tests {
                 building_at: Some(time(1_797_700_443_963)),
                 ready_at: Some(time(1_797_700_495_246)),
                 branch: Some("main".to_owned()),
+                branch_url: Some("https://webapp-git-example-example-team.vercel.app".to_owned()),
                 commit: Some("1111111111111111111111111111111111111111".to_owned()),
                 commit_subject: Some("Example commit 1".to_owned()),
                 pull_request: None,
@@ -820,6 +951,8 @@ mod tests {
         let custom = &deployments[0];
         assert_eq!(custom.environment, Environment::Custom("dev".to_owned()));
         assert_eq!(custom.branch.as_deref(), Some("dev"));
+        // The row has no key `branchAlias`.
+        assert_eq!(custom.branch_url, None);
         assert_eq!(custom.pull_request, None);
         assert_eq!(custom.commit_subject.as_deref(), Some("Example commit 3"));
 
@@ -878,12 +1011,13 @@ mod tests {
              "creator": {"uid": "u", "username": "al\rice"},
              "meta": {"githubCommitMessage": "Fix\u001b[31m it\r\nBody",
                       "githubCommitRef": "feat/\u0000x", "githubCommitSha": "abc\u007f",
-                      "githubPrId": " 12 ", "otherKey": {"a": 1}}},
+                      "githubPrId": " 12 ", "branchAlias": "web\u001bapp.vercel.app",
+                      "otherKey": {"a": 1}}},
             {"id": "dpl_2", "url": "https://c.vercel.app", "createdAt": 1,
              "customEnvironment": {"id": "env_2", "slug": "\u0000"},
              "creator": {"uid": "u"},
              "meta": {"githubCommitMessage": "\nBody", "githubCommitRef": "",
-                      "githubPrId": "x"}},
+                      "githubPrId": "x", "branchAlias": "\u0000"}},
             {"createdAt": 0, "meta": null}
         ]}"#;
         let list = parsed(stdout).await;
@@ -898,6 +1032,10 @@ mod tests {
         assert_eq!(first.creator.as_deref(), Some("al ice"));
         assert_eq!(first.commit_subject.as_deref(), Some("Fix [31m it"));
         assert_eq!(first.branch.as_deref(), Some("feat/ x"));
+        assert_eq!(
+            first.branch_url.as_deref(),
+            Some("https://web app.vercel.app")
+        );
         assert_eq!(first.commit.as_deref(), Some("abc"));
         assert_eq!(first.pull_request, Some(12));
 
@@ -908,6 +1046,7 @@ mod tests {
         assert_eq!(second.creator, None);
         assert_eq!(second.commit_subject, None);
         assert_eq!(second.branch, None);
+        assert_eq!(second.branch_url, None);
         assert_eq!(second.pull_request, None);
 
         // A row with only the creation time.
@@ -918,6 +1057,187 @@ mod tests {
         assert!(!third.current);
 
         assert!(parsed(r#"{"deployments": []}"#).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_list_of_one_environment_names_the_environment() {
+        let data = tempfile::tempdir().unwrap();
+        let base = data.path().join("vercel");
+        let root = project();
+        let fake = Fake::new(true, &fixture("list.json"), "");
+        let longest = "a".repeat(ENVIRONMENT_NAME_LIMIT);
+        for (environment, args) in [
+            (None, "--limit 50".to_owned()),
+            (
+                Some(ListEnvironment::Production),
+                "--limit 10 --environment production".to_owned(),
+            ),
+            (
+                Some(ListEnvironment::Custom("dev")),
+                "--limit 10 --environment dev".to_owned(),
+            ),
+            (
+                Some(ListEnvironment::Custom("2_qa-EU")),
+                "--limit 10 --environment 2_qa-EU".to_owned(),
+            ),
+            (
+                Some(ListEnvironment::Custom(&longest)),
+                format!("--limit 10 --environment {longest}"),
+            ),
+        ] {
+            let deployments = list(&fake, root.path(), &base, environment).await.unwrap();
+            assert_eq!(deployments.len(), 4);
+            let call = fake.calls.lock().unwrap().last().unwrap().clone();
+            assert_eq!(call.shown(), format!("vercel list --json {args}"));
+            // The name is one argv element.
+            assert_eq!(call.args.len(), args.split(' ').count() + 2);
+        }
+        for seen in fake.seen() {
+            assert_eq!(seen.link, PRIVATE_LINK_TEXT);
+            assert!(!seen.dir.exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_environment_name_that_is_not_valid_starts_no_program() {
+        let data = tempfile::tempdir().unwrap();
+        let base = data.path().join("vercel");
+        let root = project();
+        let fake = Fake::new(true, &fixture("list.json"), "");
+        let too_long = "a".repeat(ENVIRONMENT_NAME_LIMIT + 1);
+        for name in ["", "-dev", "--prod", "_dev", "a b", "a=b", "dév", &too_long] {
+            let environment = Some(ListEnvironment::Custom(name));
+            let err = list(&fake, root.path(), &base, environment)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, VercelError::EnvironmentName(found) if found == name),
+                "{name}: {err:?}"
+            );
+            assert!(!is_unavailable(&err));
+        }
+        // The text of the error has no control characters.
+        let environment = Some(ListEnvironment::Custom("a\u{1b}b"));
+        let err = list(&fake, root.path(), &base, environment)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"the name of the Vercel environment is not valid: "a\u{1b}b""#
+        );
+        assert!(fake.calls.lock().unwrap().is_empty());
+        assert!(!base.exists());
+    }
+
+    /// The fixture is the output of a linked project, recorded on
+    /// 2026-12-31. The id and the times of the custom environment are
+    /// examples.
+    #[tokio::test]
+    async fn the_recorded_environments_give_the_custom_environment() {
+        let data = tempfile::tempdir().unwrap();
+        let base = data.path().canonicalize().unwrap().join("vercel");
+        let fake = Fake::new(true, &fixture("environments.json"), "");
+        let names = custom_environments(&fake, project().path(), &base)
+            .await
+            .unwrap();
+        assert_eq!(names, ["dev"]);
+
+        let calls = fake.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].program, Program::Vercel);
+        assert_eq!(calls[0].args, ["environments", "list", "--json"]);
+        let seen = &fake.seen()[0];
+        assert_eq!(calls[0].dir, seen.dir);
+        assert_eq!(seen.dir.parent(), Some(base.as_path()));
+        assert_eq!(seen.mode, 0o700);
+        assert_eq!(
+            seen.files,
+            [
+                (".vercel".to_owned(), 0o700),
+                (".vercel/project.json".to_owned(), 0o600)
+            ]
+        );
+        assert_eq!(seen.link, PRIVATE_LINK_TEXT);
+        assert!(!seen.dir.exists());
+    }
+
+    /// These elements are made by hand.
+    #[tokio::test]
+    async fn an_environment_with_a_name_that_is_not_valid_gives_no_name() {
+        let longest = "a".repeat(ENVIRONMENT_NAME_LIMIT);
+        let targets = serde_json::json!({
+            "otherKey": 1,
+            "targets": [
+                {"id": "env_1", "slug": "staging", "otherKey": {"a": 1}},
+                {"id": "env_2", "slug": "--prod"},
+                {"id": "env_3", "slug": "_qa"},
+                {"id": "env_4", "slug": ""},
+                {"id": "env_5", "slug": "a b"},
+                {"id": "env_6", "slug": "a\u{1b}b"},
+                {"id": "env_7", "slug": "d\u{e9}v"},
+                {"id": "env_8", "slug": format!("{longest}a")},
+                {"id": "env_9", "slug": 7},
+                {"id": "env_10"},
+                {"id": "production", "slug": "live"},
+                {"id": "env_11", "slug": longest},
+                {"id": "env_12", "slug": "2_qa-EU"}
+            ]
+        });
+        let fake = Fake::new(true, &targets.to_string(), "");
+        assert_eq!(
+            environments(&fake).await.unwrap(),
+            ["staging", longest.as_str(), "2_qa-EU"]
+        );
+
+        let none = Fake::new(true, r#"{"targets": []}"#, "");
+        assert!(environments(&none).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_for_the_environments_gives_an_error() {
+        let command = "vercel environments list --json";
+        // Also for a missing option `--json`: this Vercel CLI can still
+        // have `vercel list --json`, so the loads of the list do not stop.
+        for stderr in [
+            "Error: No existing credentials found.",
+            "Error: unknown or unexpected option: --json",
+        ] {
+            let fake = Fake::new(false, "", stderr);
+            let err = environments(&fake).await.unwrap_err();
+            assert_eq!(err.to_string(), format!("`{command}` failed: {stderr}"));
+            assert!(!is_unavailable(&err));
+            assert!(!fake.seen()[0].dir.exists());
+        }
+
+        for stdout in ["", "[]", "{}", r#"{"targets": {}}"#] {
+            let fake = Fake::new(true, stdout, "");
+            let err = environments(&fake).await.unwrap_err();
+            assert!(
+                matches!(&err, VercelError::Output { command: found, .. } if found == command),
+                "{stdout}: {err:?}"
+            );
+        }
+
+        let missing = Broken::new(|| PullRequestError::NotInstalled("vercel"));
+        let err = environments(&missing).await.unwrap_err();
+        assert!(matches!(err, VercelError::NotInstalled), "{err:?}");
+
+        let slow = Broken::new(|| PullRequestError::Timeout {
+            command: "vercel environments list --json".to_owned(),
+            secs: 60,
+        });
+        let err = environments(&slow).await.unwrap_err();
+        assert!(matches!(err, VercelError::Timeout { .. }), "{err:?}");
+
+        // No link file: no call.
+        let unlinked = tempfile::tempdir().unwrap();
+        let fake = Fake::new(true, &fixture("environments.json"), "");
+        let base = unlinked.path().join("vercel");
+        let err = custom_environments(&fake, unlinked.path(), &base)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, VercelError::NoLink), "{err:?}");
+        assert!(fake.calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1080,14 +1400,14 @@ fi
         let vercel_dir = base.join("data").join("vercel");
 
         // The exit status 1 with a JSON object on stdout.
-        let err = list(&runner, &root, &vercel_dir).await.unwrap_err();
+        let err = list(&runner, &root, &vercel_dir, None).await.unwrap_err();
         assert!(
             matches!(&err, VercelError::Failed { message, .. } if message == "Example message."),
             "{err:?}"
         );
 
         std::fs::write(base.join("answer"), fixture("list.json")).unwrap();
-        let deployments = list(&runner, &root, &vercel_dir).await.unwrap();
+        let deployments = list(&runner, &root, &vercel_dir, None).await.unwrap();
         assert_eq!(deployments.len(), 4);
         assert_eq!(deployments[0].id, "dpl_Example3");
 
@@ -1112,7 +1432,7 @@ fi
         assert_ne!(lines[0][1], lines[1][1]);
 
         let missing = SystemRunner::with_vercel(base.join("no-vercel"));
-        let err = list(&missing, &root, &vercel_dir).await.unwrap_err();
+        let err = list(&missing, &root, &vercel_dir, None).await.unwrap_err();
         assert!(matches!(err, VercelError::NotInstalled), "{err:?}");
         assert!(is_unavailable(&err));
     }
@@ -1158,8 +1478,8 @@ fi
         let base = data.path().canonicalize().unwrap().join("vercel");
 
         let fake = Fake::new(true, r#"{"deployments": []}"#, "");
-        assert!(list(&fake, &root, &base).await.unwrap().is_empty());
-        assert!(list(&fake, &root, &base).await.unwrap().is_empty());
+        assert!(list(&fake, &root, &base, None).await.unwrap().is_empty());
+        assert!(list(&fake, &root, &base, None).await.unwrap().is_empty());
         let calls = fake.calls.lock().unwrap().clone();
         let seen = fake.seen();
         assert_eq!(seen.len(), 2);
@@ -1204,7 +1524,7 @@ fi
             &root,
             r#"{"projectId": "prj_Other", "orgId": "user-1", "projectName": "web app"}"#,
         );
-        list(&fake, &root, &base).await.unwrap();
+        list(&fake, &root, &base, None).await.unwrap();
         assert_eq!(
             fake.seen()[2].link,
             r#"{"projectId":"prj_Other","orgId":"user-1"}"#
@@ -1236,7 +1556,7 @@ fi
             if let Some(text) = text {
                 link_file(dir.path(), text);
             }
-            let err = list(&fake, dir.path(), &base).await.unwrap_err();
+            let err = list(&fake, dir.path(), &base, None).await.unwrap_err();
             assert!(matches!(err, VercelError::NoLink), "{text:?}: {err:?}");
             assert!(!is_unavailable(&err));
             assert_eq!(
@@ -1287,7 +1607,7 @@ fi
         std::os::unix::fs::symlink(&outside, &link).unwrap();
 
         let fake = Fake::new(true, r#"{"deployments": []}"#, "");
-        list(&fake, project().path(), &base).await.unwrap();
+        list(&fake, project().path(), &base, None).await.unwrap();
         assert!(!old.exists());
         assert_eq!(Seen::of(&new).link, PRIVATE_LINK_TEXT);
         let kept = |paths: &[&Path]| {
