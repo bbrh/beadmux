@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use beadmux_beads::fake::{FakeBeadsClient, bead};
-use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient};
+use beadmux_beads::{Bead, BeadEdit, BeadId, BeadStatus, BeadsClient};
 use chrono::{DateTime, TimeZone, Utc};
 
 use super::*;
@@ -15,6 +15,7 @@ use crate::delegate::caller::StepCaller;
 use crate::delegate::dispatch::{
     AdoptRequest, Checks, Launched, RestartError, RestartRequest, Steps, WorkerHost, WorkerRequest,
 };
+use crate::delegate::fixture::{Bd, Machine, Point, Stop};
 use crate::delegate::git_facts::{GitFacts, GitQuery};
 use crate::delegate::outcome::{ResultState, SessionFacts, WorkerOutcome};
 use crate::delegate::reconcile::SeenSession;
@@ -264,7 +265,9 @@ impl ValidationHost for FakeHost {
 struct World {
     _dir: tempfile::TempDir,
     runs: RunStore,
-    beads: FakeBeadsClient,
+    beads: Bd,
+    /// The stop points of `beads`.
+    machine: Arc<Machine>,
     host: FakeHost,
     source: RunRecord,
     run: String,
@@ -283,7 +286,9 @@ impl World {
         let mut decision = bead("d-1", "Which API?");
         decision.issue_type = "decision".to_owned();
         decision.labels = vec!["bdm-decision".to_owned()];
-        let beads = FakeBeadsClient::with_beads(vec![one, two, decision]);
+        let fake = FakeBeadsClient::with_beads(vec![one, two, decision]);
+        let machine = Machine::new();
+        let beads = Bd::new(Arc::new(fake), machine.clone());
 
         let new = |mode, source_run| NewRun {
             mode,
@@ -356,6 +361,7 @@ impl World {
             _dir: dir,
             runs,
             beads,
+            machine,
             host,
             source,
             run: run.id,
@@ -409,6 +415,22 @@ impl World {
 
     async fn close(&self, id: &str) {
         self.beads.close(&BeadId::new(id), "Done").await.unwrap();
+    }
+
+    async fn assign(&self, id: &str, assignee: &str) {
+        let edit = BeadEdit {
+            assignee: Some(assignee.to_owned()),
+            ..BeadEdit::default()
+        };
+        self.beads.edit(&BeadId::new(id), &edit).await.unwrap();
+    }
+
+    /// The two records without the time of their last write.
+    fn records(&self) -> (ProposalRecord, RunRecord) {
+        let mut records = (self.proposal(), self.runs.load(&self.run).unwrap());
+        records.0.updated_at = at(0);
+        records.1.updated_at = at(0);
+        records
     }
 
     fn limit(&self, change: impl FnOnce(&mut RunRecord)) {
@@ -1005,6 +1027,131 @@ async fn a_fix_that_the_worker_did_not_get_changes_nothing() {
     let refused = world.verify("x.1", passed('1')).await;
     assert!(matches!(refused, Err(DelegateError::WrongState { .. })));
     assert!(world.host.sent().is_empty());
+}
+
+fn has_the_bead<T: std::fmt::Debug>(result: &Result<T>, person: &str) {
+    let text = format!("{person} has the bead");
+    assert!(
+        matches!(result, Err(DelegateError::Refused { reason, .. }) if *reason == text),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_check_and_a_fix_refuse_the_bead_of_another_person() {
+    let world = World::new();
+    world.with_finding().await;
+    world.assign("x.1", "alice").await;
+    let before = world.records();
+    for status in [BeadStatus::Closed, BeadStatus::InProgress, BeadStatus::Open] {
+        if status != BeadStatus::Closed {
+            let id = BeadId::new("x.1");
+            world.beads.set_status(&id, status).await.unwrap();
+        }
+        let bead = world.bead("x.1").await;
+        has_the_bead(&world.verify("x.1", Checks::Failed).await, "alice");
+        has_the_bead(&world.fix("x.1", &[1]).await, "alice");
+        assert_eq!(world.bead("x.1").await, bead);
+        assert_eq!(world.records(), before);
+    }
+
+    // An escalation is also a change of the run record.
+    world.limit(|run| run.limits.max_attempts = 0);
+    let before = world.records();
+    has_the_bead(&world.fix("x.1", &[1]).await, "alice");
+    world.host.status("bdm-x.1", None);
+    has_the_bead(&world.fix("x.1", &[1]).await, "alice");
+    assert_eq!(world.records(), before);
+    assert!(world.host.sent().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_check_and_a_fix_refuse_a_bead_that_another_person_takes_before_the_write() {
+    let world = World::new();
+    world.with_finding().await;
+    let before = world.records();
+    let stop = Stop::Before(Point::SetStatus);
+    let id = BeadId::new("x.1");
+
+    world.assign("x.1", "Operator").await;
+    let taken = world.assign("x.1", "alice");
+    let step = world.verify("x.1", Checks::Failed);
+    has_the_bead(&world.machine.during(stop, step, taken).await, "alice");
+    assert_eq!(world.bead("x.1").await.status, BeadStatus::Closed);
+    assert_eq!(world.records(), before);
+
+    world.assign("x.1", "Operator").await;
+    let taken = world.assign("x.1", "alice");
+    let step = world.fix("x.1", &[1]);
+    has_the_bead(&world.machine.during(stop, step, taken).await, "alice");
+    assert_eq!(world.bead("x.1").await.status, BeadStatus::Closed);
+    assert_eq!(world.records(), before);
+
+    // Another person claims an open bead.
+    world.assign("x.1", "").await;
+    world.beads.reopen(&id).await.unwrap();
+    let taken = async {
+        assert!(world.beads.claim_unassigned(&id, "alice").await.unwrap());
+    };
+    let step = world.fix("x.1", &[1]);
+    has_the_bead(&world.machine.during(stop, step, taken).await, "alice");
+    let bead = world.bead("x.1").await;
+    assert_eq!(bead.status, BeadStatus::InProgress);
+    assert_eq!(bead.assignee.as_deref(), Some("alice"));
+    assert_eq!(world.records(), before);
+
+    // The same person reopens the bead: no other person has it.
+    world.assign("x.1", "Operator").await;
+    world.close("x.1").await;
+    let changed = async { world.beads.reopen(&id).await.unwrap() };
+    let step = world.fix("x.1", &[1]);
+    let refused = world.machine.during(stop, step, changed).await;
+    assert!(
+        matches!(&refused, Err(DelegateError::Refused { reason, .. })
+            if reason.starts_with("it changed in bd")),
+        "{refused:?}"
+    );
+    assert_eq!(world.bead("x.1").await.status, BeadStatus::Open);
+    assert_eq!(world.records(), before);
+    assert!(world.host.sent().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_fix_does_not_close_the_bead_of_another_person() {
+    let world = World::new();
+    world.with_finding().await;
+    let before = world.records();
+    world.host.change(|state| state.fail_send = true);
+    world.assign("x.1", "Operator").await;
+    let taken = world.assign("x.1", "alice");
+    let step = world.fix("x.1", &[1]);
+    let stop = Stop::After(Point::SetStatus);
+    let failed = world.machine.during(stop, step, taken).await;
+    assert!(
+        matches!(failed, Err(DelegateError::Send { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(world.bead("x.1").await.status, BeadStatus::InProgress);
+    assert_eq!(world.records(), before);
+}
+
+#[tokio::test]
+async fn the_claimants_of_the_two_runs_can_have_the_bead() {
+    for claimant in ["Operator", "Deliverer"] {
+        let world = World::new();
+        world.with_finding().await;
+        // The source run keeps the claimant `Operator`.
+        world.limit(|run| run.claimant = "Deliverer".to_owned());
+        world.assign("x.1", claimant).await;
+        world.verify("x.1", Checks::Failed).await.unwrap();
+        assert_eq!(world.bead("x.1").await.status, BeadStatus::InProgress);
+        world.close("x.1").await;
+        let sent = world.fix("x.1", &[1]).await.unwrap();
+        assert!(matches!(sent, FixReport::Sent { .. }), "{sent:?}");
+        let bead = world.bead("x.1").await;
+        assert_eq!(bead.status, BeadStatus::InProgress);
+        assert_eq!(bead.assignee.as_deref(), Some(claimant));
+    }
 }
 
 #[tokio::test]

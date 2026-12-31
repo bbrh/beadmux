@@ -853,6 +853,15 @@ the fix counts one attempt.
    proposal has the reason `fix_not_verified`.
 4. The coordinator integrates, and gets a new review and new check results.
 
+`bdm` does not change a bead that another person has. The claimant of the
+deliver run and the claimant of its source run can have the bead, and a bead
+without an assignee is also usable. For the bead of another person,
+`bdm delegate fix` and `bdm delegate verify <bead> --checks failed` exit with the
+status 1 and name this person. `bd` and the run record do not change, and the
+worker gets no prompt. The result is the same when the person takes the bead
+between the read and the write of its status, because the write has a condition.
+Ask this person, or take the bead over with `bdm delegate takeover <bead>`.
+
 When the worker shows a dialog, `bdm` sends nothing. When the bead had
 `max_attempts` fixes, or its worker does not run any more, the worker gets no
 prompt and the bead gets the state `escalated`.
@@ -1662,7 +1671,11 @@ a sandbox. See [sandbox.md](sandbox.md).
   current coordinator is the coordinator for `bdm`.
 - `bd` has no condition for a prompt. `retry` reads the bead as its last step
   before it records and sends the prompt. When another person takes the bead after
-  this read, the worker still gets the prompt.
+  this read, the worker still gets the prompt. `fix` has the same limit for a
+  bead that is already in progress, because it does not write the status then.
+- `bd close` has no condition. When a fix does not get to the worker, `bdm`
+  closes the bead again. It reads the bead directly before, and does not see a
+  change between the two.
 - With `beads.backend = "http"`, `bd serve` has no conditional write. Then
-  `verify --checks failed` reads the bead directly before the write, and does
-  not see a change between the two.
+  `verify --checks failed` and `fix` read the bead directly before the write, and
+  do not see a change between the two.

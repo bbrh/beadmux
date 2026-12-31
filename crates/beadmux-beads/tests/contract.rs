@@ -577,12 +577,16 @@ async fn real_bd_claim_unassigned_takes_only_a_free_bead() {
     assert!(assignee.is_none_or(|assignee| assignee.is_empty()));
     assert_eq!(client.claim_unassigned(&dash, "alice").await, Ok(true));
 
-    // Only a closed bead with the given assignee is in progress again.
+    // Only a bead with the given status and the given assignee changes.
     let ended = ws.create(&["Ended", "--assignee", "bob"]);
     ws.bd(&["--actor", "bob", "close", "--", ended.as_str()]);
     let reopen = |id: &BeadId, assignee: Option<&'static str>| {
         let (client, id) = (&client, id.clone());
-        async move { client.reopen_in_progress(&id, assignee).await }
+        async move {
+            client
+                .set_in_progress(&id, BeadStatus::Closed, assignee)
+                .await
+        }
     };
     assert_eq!(reopen(&ended, Some("alice")).await, Ok(false));
     assert_eq!(reopen(&ended, None).await, Ok(false));
@@ -590,6 +594,13 @@ async fn real_bd_claim_unassigned_takes_only_a_free_bead() {
     assert_eq!(reopen(&ended, Some("bob")).await, Ok(true));
     assert_eq!(state(&ended).await, (BeadStatus::InProgress, some("bob")));
     assert_eq!(reopen(&ended, Some("bob")).await, Ok(false));
+    assert_eq!(reopen(&assigned, Some("bob")).await, Ok(false));
+    let started = client.set_in_progress(&assigned, BeadStatus::Open, Some("bob"));
+    assert_eq!(started.await, Ok(true));
+    assert_eq!(
+        state(&assigned).await,
+        (BeadStatus::InProgress, some("bob"))
+    );
     assert_eq!(reopen(&closed, None).await, Ok(true));
     let (status, assignee) = state(&closed).await;
     assert_eq!(status, BeadStatus::InProgress);

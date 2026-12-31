@@ -114,14 +114,14 @@ case "$command" in
     echo ']'
     ;;
   update)
-    unset want free new who meta
+    unset want has new who meta
     while [ $# -gt 0 ]; do
       case "$1" in
         --claim) new=in_progress ;;
         --if-status) want="$2"; shift ;;
         --if-status=*) want="${1#*=}" ;;
-        --if-assignee) free=1; shift ;;
-        --if-assignee=) free=1 ;;
+        --if-assignee) has="$2"; shift ;;
+        --if-assignee=*) has="${1#*=}" ;;
         --status) new="$2"; shift ;;
         --status=*) new="${1#*=}" ;;
         --assignee) who="$2"; shift ;;
@@ -134,7 +134,7 @@ case "$command" in
       shift
     done
     if [ -n "$want" ] && [ "$want" != "$(cat "$dir/$id/status")" ]; then exit 13; fi
-    if [ -n "$free" ] && [ -s "$dir/$id/assignee" ]; then exit 13; fi
+    if [ -n "${has+set}" ] && [ "$has" != "$(cat "$dir/$id/assignee" 2>/dev/null)" ]; then exit 13; fi
     if [ -n "$new" ]; then echo "$new" > "$dir/$id/status"; fi
     if [ -n "${who+set}" ]; then printf '%s' "$who" > "$dir/$id/assignee"; fi
     if [ -n "$meta" ]; then printf '{"bdm_decision": %s}' "$meta" > "$dir/$id/metadata"; fi
@@ -1023,6 +1023,25 @@ fn a_finding_needs_a_new_commit_and_a_new_review() {
     let finding = &fx.status()["deliver"]["proposal"]["findings"][0];
     assert_eq!(finding["fix_review"], "bdm-review-b", "{finding}");
     assert_eq!(finding["fix_commit"], new, "{finding}");
+}
+
+#[test]
+fn a_failed_check_names_the_other_person_who_has_the_bead() {
+    let fx = Fixture::prepared(TWO_FILES, false);
+    fx.set_bead("t-e.1", "closed");
+    let assignee = fx.bead_file("t-e.1", "assignee");
+    let verify = ["delegate", "verify", "t-e.1", "--checks", "failed"];
+
+    std::fs::write(&assignee, "alice").expect("assignee");
+    let before = fx.status();
+    let output = fx.bdm_from(COORDINATOR, &verify);
+    assert_refused(&output, "cannot verify the bead t-e.1: alice has the bead");
+    assert_eq!(fx.bead_status("t-e.1"), "closed");
+    assert_eq!(fx.status(), before);
+
+    std::fs::write(&assignee, ACTOR).expect("assignee");
+    fx.step(&verify[1..]);
+    assert_eq!(fx.bead_status("t-e.1"), "in_progress");
 }
 
 #[test]
