@@ -19,7 +19,8 @@ const WAIT: Duration = Duration::from_secs(90);
 const COURSE: [&str; 2] = ["--course", "Check requirements"];
 
 /// Runs the command of a new session in the background, next to the records of
-/// `fake_tmux`. `kill-session` removes the record.
+/// `fake_tmux`. `kill-session` removes the record. With the file `at-once`, an
+/// agent runs to its end before the new session returns.
 const TMUX: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
 "$dir/records/tmux" "$@" || exit 1
@@ -40,6 +41,14 @@ case "$*" in
     at=$((at + 1)); [ "$at" -le "$count" ] && set -- "$@" "$arg"
   done
   shift "$total"
+  case "$*" in
+  *agent-exec*)
+    if [ -f "$dir/records/at-once" ]; then
+      "$@" </dev/null >>"$dir/records/log" 2>&1
+      echo 1 > "$dir/records/$BDM_SESSION.dead"
+      exit 0
+    fi ;;
+  esac
   "$@" </dev/null >>"$dir/records/log" 2>&1 &
   ;;
 esac
@@ -50,7 +59,8 @@ exit 0
 /// only with an answer of the operator, and the second criterion is met only when
 /// the diff has rows. It stays until its session ends. For checks, it runs
 /// `bdm run-checks` and exits. Without its plan file, it looks like a process in
-/// a sandbox.
+/// a sandbox. The file `at-once` has what it leaves when it exits immediately: a
+/// `valid` result, `nothing`, a `broken` file or the result of an `old` operation.
 const AGENT: &str = r####"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "9.9.9 (Fake Agent)"; exit 0; fi
 for prompt; do :; done
@@ -61,10 +71,20 @@ env > "$BDM_DATA_DIR/$BDM_SESSION.env"
 printf '%s' "$prompt" > "$BDM_DATA_DIR/$BDM_SESSION.prompt"
 own="$BDM_DATA_DIR/sessions/$BDM_SESSION"
 file=reading.json
+mode=$(cat "@DIR@/at-once" 2>/dev/null)
+[ "$mode" = nothing ] && exit 0
+[ -n "$mode" ] && result='"clear": true, "summary": "An export"'
+[ "$mode" = old ] && operation=00000000-0000-4000-8000-000000000000
 case "$prompt" in
 *"run-checks"*)
   rm "$own/plan.json"
   "@BDM@" run-checks
+  report="$own/result/checks.json"
+  case "$mode" in
+  broken) echo '{' > "$report" ;;
+  old) sed 's/"run": *"[^"]*"/"run": "old"/' "$report" > "$own/old" && cat "$own/old" > "$report" ;;
+  esac
+  [ -n "$mode" ] && exit 0
   sleep 1
   rm "@DIR@/$BDM_SESSION.pane"
   exit 0 ;;
@@ -76,6 +96,8 @@ case "$prompt" in
   result="$result, {\"criterion\": 2, $rows}]" ;;
 esac
 printf '{"operation": "%s", %s}' "$operation" "$result" > "$own/result/$file"
+[ "$mode" = broken ] && echo '{' > "$own/result/$file"
+[ -n "$mode" ] && exit 0
 while [ -f "@DIR@/$BDM_SESSION.pane" ]; do sleep 0.1; done
 "####;
 
@@ -358,4 +380,54 @@ fn a_finished_branch_gets_a_review_and_tests_without_a_worker() {
     assert_eq!(shown[0]["status"], "open");
     let head = project.run("git", &["rev-parse", &branch]);
     assert_eq!(head.trim(), third);
+}
+
+#[test]
+fn a_session_that_exits_at_once_counts_only_with_its_valid_result() {
+    if !enabled() {
+        return;
+    }
+    let project = Project::new();
+    let criteria = "--acceptance=- The export has a header\n- The export has rows";
+    let made = project.run("bd", &["create", "--title", "Export", criteria, "--json"]);
+    let made: Value = serde_json::from_str(&made).expect("JSON");
+    let bead = made["id"].as_str().expect("id");
+    project.run("git", &["checkout", "-q", "-b", &format!("bead/{bead}")]);
+    std::fs::write(project.root.join("export.txt"), "header\nrows\n").expect("file");
+    project.run("git", &["add", "export.txt"]);
+    project.run("git", &["commit", "-q", "-m", "work"]);
+    let head = project.run("git", &["rev-parse", "HEAD"]);
+    project.run("git", &["checkout", "-q", "main"]);
+    let input = format!("commit={}", head.trim());
+    let review = ["--navpoint", "verify-completeness", "--input", &input];
+    let tests = ["--navpoint", "run-tests", "--input", &input];
+    let actions = [&["--navpoint", "read-bead"][..], &review, &tests];
+
+    // The text of the reason for each action, or a pass.
+    let cases = [
+        ("valid", None),
+        ("nothing", Some(["exited at once"; 3])),
+        (
+            "broken",
+            Some(["no valid result", "no valid result", "is not valid"]),
+        ),
+        (
+            "old",
+            Some(["another operation", "another operation", "another run"]),
+        ),
+    ];
+    for (left, reasons) in cases {
+        std::fs::write(project.base.join("bin/records/at-once"), left).expect("mode");
+        for (at, action) in actions.iter().enumerate() {
+            let done = project.play(&[action, &["--bead", bead][..]].concat());
+            let text = reason(&done);
+            match reasons {
+                None => assert_eq!(done.state, State::Completed, "{action:?}: {text}"),
+                Some(reasons) => {
+                    assert_eq!(done.state, State::Failed, "{left} {action:?}");
+                    assert!(text.contains(reasons[at]), "{left} {action:?}: {text}");
+                }
+            }
+        }
+    }
 }

@@ -8663,7 +8663,9 @@ another operation id, without a summary, or with `clear` = `false` and no
 problem is not valid. A clear file gives `<session>/reading.json` as the fact.
 Each problem makes the result a defect, and the navpoint asks (`unclear`).
 A session that ends, or that is idle for 60 seconds, without a valid file is
-trouble. `bdm` stops the session after its result. Its worktree stays until
+trouble. An agent can write its result and exit before `bdm` looks at the new session.
+Then `bdm` judges the file as usual. An immediate exit without a file is a failed
+start. `bdm` stops the session after its result. Its worktree stays until
 `bdm remove`.
 
 **Credentials.** `Intake` replaces the values of the `LINEAR_*` keys of its
@@ -8802,7 +8804,7 @@ entry for each criterion.
 `bdm run-checks`, which takes the heavy slot (8.31) for each check. The selection needs
 at least one required check. `ChecksBrief::voyage` makes the sandbox smaller
 (`SandboxRules::restrict_to_checks`): the commands cannot read the workspace, write the
-git directory or get a `LINEAR_*` variable. The judgment of each check is that of a
+git directory or get a `LINEAR_*` variable. An immediate exit has the rule of 8.40. The judgment of each check is that of a
 deliver run. A failed assertion is a defect, also when another check could not run. A
 missing program, a time limit, a restriction of the sandbox and a changed worktree are
 trouble. Trouble never uses a correction of the worker.
