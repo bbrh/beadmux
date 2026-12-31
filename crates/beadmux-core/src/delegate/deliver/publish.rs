@@ -560,7 +560,7 @@ fn without_login(url: &str) -> String {
 }
 
 /// The pull request that decides.
-pub(crate) enum Found<'a> {
+enum Found<'a> {
     Open(PullRequestRef),
     /// Somebody closed or merged it, and none is open.
     Ended(&'a Pull),
@@ -569,7 +569,7 @@ pub(crate) enum Found<'a> {
 
 /// Selects the pull request of the proposal from `pulls`, the newest first.
 /// `known` is the pull request in the record.
-pub(crate) fn select<'a>(
+fn select<'a>(
     pulls: &'a [Pull],
     known: Option<&PullRequestRef>,
     target: &str,

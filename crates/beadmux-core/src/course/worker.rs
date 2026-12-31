@@ -442,7 +442,7 @@ impl CourseStore {
         Ok(read_versioned(&self.voyage_dir(id)?.join(RECORD), VERSION)?)
     }
 
-    fn save_worker(&self, id: &str, record: &WorkerRecord) -> Result<()> {
+    pub(super) fn save_worker(&self, id: &str, record: &WorkerRecord) -> Result<()> {
         let path = self.voyage_dir(id)?.join(RECORD);
         let version = VERSION;
         let record = WorkerRecord {

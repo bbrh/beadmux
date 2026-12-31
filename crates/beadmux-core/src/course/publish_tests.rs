@@ -10,10 +10,12 @@ use tokio::sync::Notify;
 use super::*;
 use crate::course::dispatch::Adapters;
 use crate::course::publish::{
-    Claim, Evidence, Files, Grant, NoEvidence, Permission, Proof, Publisher, permit,
+    Claim, Evidence, Files, Grant, HostRules, NoEvidence, Permission, Proof, Publisher, Rules,
+    permit,
 };
 use crate::course::question::{Cause, Revision};
 use crate::course::runner::{Actions, Observed, Outcome, Progress, Report, Runner, State, Voyage};
+use crate::course::worker::WorkerRecord;
 use crate::decisions::memory::MemoryBackend;
 use crate::delegate::deliver::publish::fake::{Fake, FakePull, git, script};
 use crate::expected::SessionPaths;
@@ -31,10 +33,18 @@ struct Programs {
     fake: Fake,
     stop: Mutex<Option<&'static str>>,
     stopped: Notify,
+    /// When this file exists, somebody edits the pull request before the next
+    /// call of `gh`.
+    edit: Mutex<Option<PathBuf>>,
 }
 
 impl pull_request::Runner for Programs {
     async fn run(&self, call: &Call) -> std::result::Result<Finished, PullRequestError> {
+        let is_edit = self.edit.lock().unwrap().take_if(|file| file.exists());
+        if is_edit.is_some() {
+            let pulls = &mut self.fake.github.lock().unwrap().pulls;
+            pulls[0].body.push_str("By hand");
+        }
         let done = self.fake.run(call).await;
         let line = call.shown();
         let is_stop = self
@@ -60,11 +70,16 @@ struct Proofs {
     asked: Arc<Mutex<Vec<Fact>>>,
     /// Runs one time, at the second look at the completeness.
     late: Arc<Mutex<Option<Late>>>,
+    /// Runs one time, at the first question.
+    first: Arc<Mutex<Option<Late>>>,
 }
 
 impl Evidence for Proofs {
     async fn check(&self, claim: Claim<'_>) -> Proof {
         assert_eq!(claim.bead, BEAD);
+        if let Some(run) = self.first.lock().unwrap().take() {
+            run();
+        }
         let mut asked = self.asked.lock().unwrap();
         asked.push(claim.fact);
         if asked.iter().filter(|fact| **fact == claim.fact).count() == 2
@@ -80,6 +95,17 @@ impl Evidence for Proofs {
         } else {
             Proof::Valid("passed for @octocat".into())
         }
+    }
+}
+
+/// The rules of the project. An error is a file that nobody can read.
+#[derive(Clone)]
+struct Shared(Arc<Mutex<std::result::Result<Rules, String>>>);
+
+impl HostRules for Shared {
+    async fn rules(&self, bead: &BeadId) -> std::result::Result<Rules, String> {
+        assert_eq!(bead.as_str(), BEAD);
+        self.0.lock().unwrap().clone()
     }
 }
 
@@ -114,6 +140,7 @@ struct Quay {
     beads: MemoryBackend,
     programs: Programs,
     proofs: Proofs,
+    rules: Shared,
 }
 
 impl Quay {
@@ -164,6 +191,7 @@ impl Quay {
                 fake: Fake::new(ssh, remote.clone()),
                 stop: Mutex::default(),
                 stopped: Notify::new(),
+                edit: Mutex::default(),
             },
             dir,
             root,
@@ -171,6 +199,7 @@ impl Quay {
             remote,
             beads,
             proofs: Proofs::default(),
+            rules: Shared(Arc::new(Mutex::new(Ok(Rules::default())))),
         };
         quay.commit("src/one.txt");
         quay
@@ -240,8 +269,20 @@ impl Quay {
         begun.await.unwrap()
     }
 
+    /// The voyage has a worker that started at `main`, so its later commits
+    /// have a known bead.
+    fn add_worker(&self, id: &str) {
+        let record = WorkerRecord {
+            version: 1,
+            branch: Some(BRANCH.into()),
+            start_commit: Some(git(&self.root, &["rev-parse", "main"])),
+            ..WorkerRecord::default()
+        };
+        self.store.save_worker(id, &record).unwrap();
+    }
+
     /// The adapter of a new process.
-    fn publisher(&self) -> Publisher<'_, Programs, MemoryBackend, Proofs> {
+    fn publisher(&self) -> Publisher<'_, Programs, MemoryBackend, Proofs, Shared> {
         let (root, proofs) = (self.root.clone(), self.proofs.clone());
         Publisher::new(
             self.store.clone(),
@@ -249,6 +290,7 @@ impl Quay {
             &self.programs,
             &self.beads,
             proofs,
+            self.rules.clone(),
         )
         .without_waits()
     }
@@ -301,6 +343,7 @@ fn grant(course: &Course) -> Grant {
     Grant {
         remote: "origin".into(),
         draft: drafts,
+        accept_commits: true,
         ..Grant::default()
     }
 }
@@ -376,13 +419,10 @@ async fn a_push_and_a_pull_request_are_separate_actions() {
     assert_eq!(done.state, State::Completed, "{:?}", done.reason);
     assert!(!quay.pulls()[0].draft);
     assert!(quay.pulls()[0].body.contains("- CI: passed"));
-    // The same action in another voyage uses the same pull request.
-    let again = quay.go(&alone("open-pr")).await;
-    assert_eq!(
-        again.facts[&Fact::PullRequest],
-        done.facts[&Fact::PullRequest]
-    );
-    assert_eq!(quay.pulls().len(), 1);
+    // Another voyage cannot prove that the pull request is its own.
+    let before = quay.pulls();
+    assert!(held(&quay.go(&alone("open-pr")).await).contains("did not open"));
+    assert_eq!(quay.pulls(), before);
 }
 
 #[tokio::test]
@@ -570,7 +610,14 @@ async fn missing_or_old_evidence_holds_each_action() {
     let voyage = quay.begin(&course, "main", grant(&course)).await;
     let runner = Runner::for_tests(quay.store.clone());
     let (store, root) = (quay.store.clone(), quay.root.clone());
-    let mut publisher = Publisher::new(store, root, &quay.programs, &quay.beads, NoEvidence);
+    let mut publisher = Publisher::new(
+        store,
+        root,
+        &quay.programs,
+        &quay.beads,
+        NoEvidence,
+        quay.rules.clone(),
+    );
     let driven = runner.drive(&OPERATOR, &voyage.start.id, &mut publisher);
     assert!(held(&driven.await.unwrap().progress).contains("cannot verify"));
     assert!(quay.is_local());
@@ -727,7 +774,9 @@ async fn a_new_driver_finds_the_push_and_the_pull_request() {
         let record = quay.store.publication(&done.id).unwrap().unwrap();
         // One push and one pull request.
         assert_eq!(record.intents.len(), 2, "{word}");
-        assert_eq!(record.described, Some(quay.head()));
+        // The text on GitHub has the id that bdm wrote before the call.
+        let key = record.key.unwrap().to_string();
+        assert!(quay.pulls()[0].body.contains(&key), "{word}");
     }
     // The answer of `gh` is lost, and the voyage tries again by itself.
     let quay = Quay::new();
@@ -787,6 +836,7 @@ async fn a_correction_updates_the_same_pull_request_only_with_a_permission() {
         let voyage = quay.begin(&course, "main", grant).await;
         let id = &voyage.start.id;
         assert_eq!(quay.drive(id).await.state, State::Completed);
+        quay.add_worker(id);
         let first = quay.head();
         let second = quay.commit("src/two.txt");
         let mut voyage = quay.store.status(id).unwrap();
@@ -839,7 +889,8 @@ async fn a_pull_request_that_does_not_match_holds() {
         (pull("development", "OPEN", false), "not to main"),
         (pull("main", "CLOSED", false), "no second one"),
         (pull("main", "MERGED", false), "no second one"),
-        (pull("main", "OPEN", true), "is a draft"),
+        (pull("main", "OPEN", false), "did not open"),
+        (pull("main", "OPEN", true), "did not open"),
     ];
     for (found, text) in cases {
         let quay = Quay::new();
@@ -849,13 +900,275 @@ async fn a_pull_request_that_does_not_match_holds() {
         assert!(held(&quay.go(&alone("open-pr")).await).contains(text));
         assert_eq!(quay.pulls(), [found]);
     }
-    // One of another author that matches keeps its text.
+}
+
+/// An action of one voyage again, as in a later step or a changed plan.
+async fn again(quay: &Quay, id: &str, action: &str) -> Outcome {
+    let mut voyage = quay.store.status(id).unwrap();
+    voyage.progress.outstanding = Some(uuid::Uuid::new_v4());
+    let facts = &mut voyage.progress.facts;
+    for fact in [Fact::Completeness, Fact::Tests, Fact::Ci] {
+        facts.insert(fact, value(fact));
+    }
+    for fact in [Fact::Commit, Fact::PushedCommit] {
+        facts.insert(fact, quay.head());
+    }
+    let action = catalog::find(action).unwrap();
+    quay.publisher().launch(&voyage, action, None).await.outcome
+}
+
+fn why(outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Held(why) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_failed_create_never_adopts_the_pull_request_of_another_person() {
     let quay = Quay::new();
-    assert_eq!(quay.go(&alone("push-branch")).await.state, State::Completed);
-    let found = pull("main", "OPEN", false);
+    let course = push_then_draft();
+    let grant = Grant {
+        update: true,
+        ..grant(&course)
+    };
+    quay.programs.fake.github.lock().unwrap().fail = Some("pr create");
+    let voyage = quay.begin(&course, "main", grant).await;
+    let id = &voyage.start.id;
+    // The create fails. The next look finds the pull request of another person,
+    // with the same branches, commit, draft state and title.
+    *quay.programs.stop.lock().unwrap() = Some("pr create");
+    tokio::select! {
+        done = quay.drive(id) => panic!("{:?}", done.reason),
+        () = quay.programs.stopped.notified() => {}
+    }
+    assert!(quay.pulls().is_empty());
+    let record = quay.store.publication(id).unwrap().unwrap();
+    let intended = record.intents.last().unwrap().text.clone().unwrap();
+    let other = FakePull {
+        number: 1,
+        state: "OPEN",
+        base: "main".into(),
+        head: BRANCH.into(),
+        title: intended.title,
+        body: "Mine".into(),
+        draft: true,
+    };
     let github = &quay.programs.fake.github;
-    github.lock().unwrap().pulls.push(found.clone());
-    let done = quay.go(&alone("open-pr")).await;
-    assert_eq!(done.state, State::Completed, "{:?}", done.reason);
-    assert_eq!(quay.pulls(), [found]);
+    github.lock().unwrap().pulls.push(other.clone());
+    let runner = Runner::for_tests(quay.store.clone());
+    runner.resume(&OPERATOR, id).await.unwrap();
+    assert!(held(&quay.drive(id).await).contains("did not open"));
+    // A later commit with the permission for updates changes nothing there.
+    quay.add_worker(id);
+    quay.commit("src/two.txt");
+    let remote = quay.remote_head(BRANCH);
+    for action in ["push-branch", "open-draft-pr"] {
+        let found = why(again(&quay, id, action).await);
+        let is_expected = found.contains("did not open") || found.contains("not at the commit");
+        assert!(is_expected, "{action}: {found}");
+    }
+    assert_eq!(quay.pulls(), [other]);
+    assert_eq!(quay.remote_head(BRANCH), remote);
+}
+
+#[tokio::test]
+async fn a_changed_or_ambiguous_pull_request_holds_with_a_permission_for_updates() {
+    type Change = fn(&mut Vec<FakePull>);
+    let cases: [(Change, &str); 8] = [
+        (|p| p[0].body.push_str("\nMy note"), "somebody changed"),
+        (|p| p[0].title.push('!'), "somebody changed"),
+        (|p| p[0].body = "Mine".into(), "replaced its text"),
+        (|p| p[0].base = "development".into(), "goes to development"),
+        (|p| p[0].state = "CLOSED", "no second one"),
+        (|p| p.clear(), "GitHub does not have"),
+        (
+            |p| {
+                p[0].state = "CLOSED";
+                let other = FakePull {
+                    number: 2,
+                    state: "OPEN",
+                    ..p[0].clone()
+                };
+                p.push(other);
+            },
+            "more than one",
+        ),
+        (
+            |p| {
+                let other = FakePull {
+                    number: 2,
+                    body: "Mine".into(),
+                    base: "development".into(),
+                    ..p[0].clone()
+                };
+                p.push(other);
+            },
+            "more than one open",
+        ),
+    ];
+    for (change, text) in cases {
+        let quay = Quay::new();
+        let course = push_then_draft();
+        let grant = Grant {
+            update: true,
+            ..grant(&course)
+        };
+        let id = quay.begin(&course, "main", grant).await.start.id;
+        assert_eq!(quay.drive(&id).await.state, State::Completed);
+        quay.add_worker(&id);
+        // GitHub can change the line ends. That is not an edit.
+        {
+            let pulls = &mut quay.programs.fake.github.lock().unwrap().pulls;
+            pulls[0].body = pulls[0].body.replace('\n', "\r\n");
+        }
+        let same = again(&quay, &id, "open-draft-pr").await;
+        assert!(matches!(same, Outcome::Passed(_)), "{same:?}");
+        change(&mut quay.programs.fake.github.lock().unwrap().pulls);
+        let (before, remote) = (quay.pulls(), quay.remote_head(BRANCH));
+        quay.commit("src/two.txt");
+        // Neither the push nor the text gets to the pull request.
+        assert!(
+            why(again(&quay, &id, "push-branch").await).contains(text),
+            "{text}"
+        );
+        assert_eq!(quay.remote_head(BRANCH), remote);
+        let refspec = format!("{BRANCH}:{BRANCH}");
+        git(
+            &quay.root,
+            &["push", "-q", quay.remote.to_str().unwrap(), &refspec],
+        );
+        assert!(
+            why(again(&quay, &id, "open-draft-pr").await).contains(text),
+            "{text}"
+        );
+        assert_eq!(quay.pulls(), before, "{text}");
+    }
+}
+
+/// Somebody edits the pull request between the checks and the write.
+#[tokio::test]
+async fn an_edit_during_the_checks_is_not_overwritten() {
+    let quay = Quay::new();
+    let course = push_then_draft();
+    let grant = Grant {
+        update: true,
+        ..grant(&course)
+    };
+    let id = quay.begin(&course, "main", grant).await.start.id;
+    assert_eq!(quay.drive(&id).await.state, State::Completed);
+    quay.add_worker(&id);
+    quay.commit("src/two.txt");
+    let pushed = again(&quay, &id, "push-branch").await;
+    assert!(matches!(pushed, Outcome::Passed(_)), "{pushed:?}");
+    // The second look at the evidence comes after the first look at GitHub.
+    quay.proofs.asked.lock().unwrap().clear();
+    *quay.proofs.late.lock().unwrap() = Some(Box::new({
+        let edit = quay.remote.with_file_name("edit");
+        move || std::fs::write(edit, "").unwrap()
+    }));
+    *quay.programs.edit.lock().unwrap() = Some(quay.remote.with_file_name("edit"));
+    let stopped = again(&quay, &id, "open-draft-pr").await;
+    assert!(why(stopped).contains("somebody changed"));
+    assert!(quay.pulls()[0].body.ends_with("By hand"));
+}
+
+#[tokio::test]
+async fn a_configured_hold_of_the_promotion_stops_before_any_effect() {
+    type Change = fn(&mut std::result::Result<Rules, String>);
+    let cases: [(Change, &str); 5] = [
+        (
+            |rules| rules.as_mut().unwrap().promote.evaluator.enabled = true,
+            "cannot ask the evaluator",
+        ),
+        (|rules| *rules = Err("bad file".into()), "bad file"),
+        (
+            |rules| rules.as_mut().unwrap().working.push("bdm-x-1".into()),
+            "bdm-x-1",
+        ),
+        (
+            |rules| {
+                rules.as_mut().unwrap().promote.stages = vec![Stage {
+                    name: "dev".into(),
+                    branch: "development".into(),
+                    via: Via::Pr,
+                }];
+            },
+            "not a branch of the stages",
+        ),
+        (
+            |rules| {
+                rules.as_mut().unwrap().values.promotion = Some(SessionPromotion {
+                    base: "development".into(),
+                    to: "review".into(),
+                    route: Vec::new(),
+                });
+            },
+            "does not go to main",
+        ),
+    ];
+    for (change, text) in cases {
+        for action in ["push-branch", "open-pr", "open-draft-pr"] {
+            let quay = Quay::new();
+            change(&mut quay.rules.0.lock().unwrap());
+            let found = held(&quay.go(&alone(action)).await);
+            assert!(found.contains(text), "{action}: {found}");
+            assert!(quay.is_local());
+            assert_eq!(quay.calls(), 0);
+            assert!(quay.proofs.asked.lock().unwrap().is_empty());
+        }
+        // A rule that comes during the checks also holds.
+        let quay = Quay::new();
+        let rules = quay.rules.0.clone();
+        let late = move || change(&mut rules.lock().unwrap());
+        // The evidence of the second look is after its rules, so use the first.
+        *quay.proofs.first.lock().unwrap() = Some(Box::new(late));
+        assert!(held(&quay.go(&alone("push-branch")).await).contains(text));
+        assert!(quay.is_local());
+    }
+}
+
+#[tokio::test]
+async fn commits_without_a_known_bead_need_an_acceptance() {
+    let quay = Quay::new();
+    let course = alone("push-branch");
+    let grant = Grant {
+        accept_commits: false,
+        ..grant(&course)
+    };
+    let id = quay.begin(&course, "main", grant).await.start.id;
+    assert!(held(&quay.drive(&id).await).contains("--accept-commits"));
+    assert!(quay.is_local());
+    assert_eq!(quay.calls(), 0);
+
+    // The work of a worker is known, but not a commit that came with a merge.
+    let main = git(&quay.root, &["rev-parse", "main"]);
+    quay.add_worker(&id);
+    let pushed = again(&quay, &id, "push-branch").await;
+    assert!(matches!(pushed, Outcome::Passed(_)), "{pushed:?}");
+    git(&quay.root, &["branch", "other", "main"]);
+    let tree = format!("{main}^{{tree}}");
+    let other = git(
+        &quay.tree,
+        &["commit-tree", &tree, "-p", &main, "-m", "other"],
+    );
+    git(&quay.tree, &["merge", "-q", "--no-edit", &other]);
+    quay.prove("main");
+    assert!(why(again(&quay, &id, "push-branch").await).contains("for sure"));
+    assert_ne!(quay.remote_head(BRANCH), quay.head());
+}
+
+/// A plan that changed after the start gets no more than the permission.
+#[tokio::test]
+async fn an_action_that_the_permission_does_not_have_holds() {
+    let quay = Quay::new();
+    let id = quay
+        .begin(&alone("push-branch"), "main", grant(&alone("push-branch")))
+        .await;
+    let id = &id.start.id;
+    assert_eq!(quay.drive(id).await.state, State::Completed);
+    for action in ["open-pr", "open-draft-pr"] {
+        assert!(why(again(&quay, id, action).await).contains("did not permit open"));
+    }
+    assert!(quay.pulls().is_empty());
 }

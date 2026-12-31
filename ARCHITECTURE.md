@@ -8867,14 +8867,16 @@ publishes without this file. Only the operator can start and drive a voyage.
 
 1. Local checks (`ready`), without a remote call: the permission has the action, the
    target and the source; the branch is at the commit of the voyage; the bead is
-   closed; the worktree is clean; git pushes to the permitted URL; and `Evidence`
-   confirms each result that the action needs.
+   closed; the worktree is clean; git pushes to the permitted URL; the rules of the
+   promotion permit it (see below); and `Evidence` confirms each result that the
+   action needs.
 2. The content against the head of the target on the remote: only commits of this
    voyage, no work of another session branch, only permitted files, no change below
    `.github` that the permission does not name, and no conflict.
 3. The remote branch and the pull requests of the branch.
 4. For a push: a hook on the host holds it, as for a promotion.
-5. The intent goes to `publication.json`. Then the local checks run again.
+5. The intent goes to `publication.json`, with the exact text for a pull request.
+   Then the local checks and the look at the pull request run again.
 6. One write: the push of the exact commit to the URL without force, or `gh`.
 
 **The evidence.** A fact on the voyage is only a reference. `Evidence::check` gets a
@@ -8882,6 +8884,28 @@ publishes without this file. Only the operator can start and drive a voyage.
 `Valid`, `Missing` or `Unreadable`. The program uses `NoEvidence` until the review
 and the checks have real adapters. It refuses each claim, so this version publishes
 nothing.
+
+**The holds of the promotion.** `HostRules::rules` reads the settings, the bead and
+the sessions again at each local check. A failed read holds. These rules can only
+stop an action, so a changed bead or setting never permits more:
+
+| Hold of 8.27 | In a voyage |
+| --- | --- |
+| Evaluator (8.28) | A voyage cannot ask it. With `promote.evaluator.enabled`, each action holds before its first remote call, and the start shows a warning. |
+| Stage | The target must be a stage or the base of the bead now. When the bead has a stage, its route must also have the target. |
+| The agent works | Each session of the bead must be idle or have ended, except a review. |
+| Unknown commits, beads that refuse | With a worker of the voyage, only the first-parent commits after its start count. Each other commit holds, also one from a merge. Without a worker, the operator accepts one exact commit with its history at the start (`Permission::accepted`). |
+| Checks on GitHub | `open-pr` needs the CI evidence. A draft does not, and needs its own permission. |
+| Bead, worktree, files, workflows, hooks, conflict | As in the list above. The operator cannot release them in a voyage. |
+| Target checked out | It does not apply: a voyage never changes a local branch. |
+
+**The pull request of the voyage.** Before the first create, `bdm` writes a random id
+of the voyage (`Publication::key`) and the complete title and text to
+`publication.json`. The id is also in the text. A pull request is the one of the
+voyage only when its text is exactly one that an intent has, and its number and URL are
+those of the record, when the record has them. Only line ends and the space at the end
+can differ. `bdm` neither uses nor changes another pull request, also with the
+permission for updates. A push holds too, because it would change that pull request.
 
 **The recovery.** An action looks at the remote before it writes, so a new try is
 safe. `observe` gives a stored result, else the runner launches the operation again.
@@ -8891,16 +8915,19 @@ safe. `observe` gives a stored result, else the runner launches the operation ag
 | The commit | No push. |
 | An older commit of the work | A push, only with the permission for updates. |
 | Another commit, or no branch after a push of this voyage | Hold. |
-| One open pull request from the branch to the target, at the commit | Use it. |
+| One open pull request of this voyage to the target, at the commit | Use it. |
+| A pull request of another person or voyage, or one with a changed text | Hold. |
+| Two open ones, or two with the id of the voyage | Hold. |
 | An open pull request at an older commit | Wait until GitHub shows the commit. |
 | An open pull request to another target, or in the wrong draft state | Hold. |
 | A pull request that is closed or merged | Hold. |
 
-`bdm` changes the text of a pull request only when this voyage opened it. The intent
-tells this after a crash. The text has the bead, the commits and the checks, through
-the `Cleaner` of the deliver runs. The bead gets the comment `PR: <url>` one time.
+The text has the bead, the commits, the checks and the id, through the `Cleaner` of the
+deliver runs. GitHub has no compare-and-set for the text: an edit in the moment between
+the last look and the write of `bdm` can be lost. The bead gets the comment `PR: <url>` one time.
 
-The LLM evaluator (8.28) and the ledger of the promotion do not apply here.
+The ledger of the promotion gets no entry, so a later `bdm promote` of this work can
+hold for unknown commits.
 
 ## 9. TUI
 
@@ -11070,7 +11097,7 @@ escape applies to the system prompt of a project session.
 | Unit | Implement (8.41, `worker_tests.rs`): a correction for the same worker, a racing claim, a failed start, an idle turn, a lost worker, a changed branch, a dirty worktree, an old branch and a new driver. `dispatch_tests.rs`: the import, the read and the worker in one voyage, and a course with an action that is not available. | A real git repository, `FakeBeadsClient`, fake readers and a fake worker. |
 | Unit | Verify completeness and Run tests (8.43, `verify_tests.rs`): passing tests with a missing criterion, a failed and an unavailable check, a pass, the author as the reviewer, a change of the head, the base, the bead or the checks during and after the work, the correction loop with its budget, each action alone, a change of the steps, and a new driver. | A real git repository and diff, `FakeBeadsClient`, and fake examining sessions. |
 | Integration | Both actions alone (8.43, `crates/beadmux/tests/intake.rs`): passing tests with a missing criterion, a failed check, an old commit and a pass, without a change of the bead or the branch. | The binary with the real `bd` (`BDM_CONTRACT_TESTS=1`) and `bdm run-checks`, a fake `tmux` and a fake agent. |
-| Unit | Push branch and Open PR (8.44, `publish_tests.rs`): a local voyage, each scope, a changed target, missing and old evidence, a change during the checks, a moved head, the holds, a hook, a crash after the push and after the pull request, a remote with other work and a correction. | A real git repository with a local bare remote behind a fake `ssh`, a fake `gh`, `MemoryBackend` and fake evidence. |
+| Unit | Push branch and Open PR (8.44, `publish_tests.rs`): a local voyage, each scope, a changed target, missing and old evidence, a change during the checks, a moved head, the holds, a hook, a crash after the push and after the pull request, a remote with other work, a correction, the pull request of another person after a failed create, a changed or ambiguous pull request, an edit during the checks, each rule of the promotion and commits without a known bead. | A real git repository with a local bare remote behind a fake `ssh`, a fake `gh`, `MemoryBackend` and fake evidence. |
 | Contract | `bd linear pull` in `beadmux-beads`, and both actions with the binary (`beadmux/tests/intake.rs`). | The real `bd` in a temporary workspace, a fake Linear server, a fake agent and a fake `tmux`. |
 | Unit | The voyages (8.42, 9.18): a return, a pause, a question, a dialog, a finished pull request, a change of the steps with and without more scope, a stale change, and a read that changes no file. | The fake actions of the runner tests, and `update` with records of the test. |
 | Unit | The window Chart a course (9.17): a course from the empty one, a repeated check, a save, a changed copy, another issue, one action alone, a Linear key, a bead that goes away, a wrong order, a changed return, a cancel, a late answer, a long name and a small terminal. | `update` with a `CourseStore` in a temporary directory. No driver, no agent and no `bd`. |

@@ -3220,7 +3220,13 @@ fn course_start_needs_a_permission_to_publish_and_holds_without_evidence() {
         args.extend(more);
         fx.bdm(&args)
     };
-    let remote = ["--publish-remote", "origin", "--publish-path", "src"];
+    let remote = [
+        "--publish-remote",
+        "origin",
+        "--publish-path",
+        "src",
+        "--accept-commits",
+    ];
     for (more, text) in [
         (vec![], "--publish-remote"),
         (vec!["--yes"], "--publish-remote"),
@@ -3268,6 +3274,27 @@ fn course_start_needs_a_permission_to_publish_and_holds_without_evidence() {
             .contains("Permitted by")
     );
     assert!(!fx.base.join("bin/gh-calls.log").exists());
+
+    // The driver reads the evaluator setting again at a retry.
+    let file = fx.base.join("config/config.toml");
+    let config = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        format!("{config}[promote.evaluator]\nenabled = true\n"),
+    )
+    .unwrap();
+    let preview = String::from_utf8(run("preview", &remote).stdout).unwrap();
+    assert!(preview.contains("promote.evaluator is on"), "{preview}");
+    fx.bdm_ok(&["course", "retry", id, "push-branch"]);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let question = store.status(id).unwrap().progress.question;
+        if question.is_some_and(|q| q.text.contains("promote.evaluator is on")) {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn wait_for_course(
