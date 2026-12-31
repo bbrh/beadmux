@@ -12,6 +12,7 @@ use beadmux_beads::{
     NewBead, ReloadReason, WatchConfig, WorkspaceWatcher, bd_actor,
 };
 use beadmux_core::decisions::Decisions;
+use beadmux_core::deployments::Environment;
 use beadmux_core::diff::{self, DiffSource, FileDiff, FilterError};
 use beadmux_core::merged::Merged;
 use beadmux_core::pr_list;
@@ -26,7 +27,7 @@ use beadmux_core::runtime::{
 use beadmux_core::slots::StartSlot;
 use beadmux_core::terminal::{self, TerminalDir, TerminalView};
 use beadmux_core::usage::Feature;
-use beadmux_core::vercel;
+use beadmux_core::vercel::{self, ListEnvironment};
 use beadmux_core::worktree;
 use beadmux_core::{
     Config, CoreError, JournalMarkFile, Paths, ProjectGit, RootState, UiStateFile, project_git,
@@ -881,6 +882,40 @@ impl Executor {
                         .await
                         .map_err(DeploymentsError::from);
                     let _ = tx.send(Msg::Deployments(result));
+                });
+            }
+            Cmd::LoadCustomEnvironments => {
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                let base = self.vercel_dir.clone();
+                tokio::spawn(async move {
+                    let result =
+                        vercel::custom_environments(&SystemRunner::default(), &root, &base)
+                            .await
+                            .map_err(|e| e.to_string());
+                    if let Err(error) = &result {
+                        tracing::warn!(%error, "cannot list the custom environments of Vercel");
+                    }
+                    let _ = tx.send(Msg::CustomEnvironments(result));
+                });
+            }
+            Cmd::LoadEnvironmentDeployments(environment) => {
+                let (root, tx) = (self.project_root.clone(), self.tx.clone());
+                let base = self.vercel_dir.clone();
+                tokio::spawn(async move {
+                    let asked = match &environment {
+                        Environment::Production => Some(ListEnvironment::Production),
+                        Environment::Custom(name) => Some(ListEnvironment::Custom(name)),
+                        // The TUI does not ask for it: `Preview` uses only
+                        // the main list.
+                        Environment::Preview => None,
+                    };
+                    let result = vercel::list(&SystemRunner::default(), &root, &base, asked)
+                        .await
+                        .map_err(DeploymentsError::from);
+                    let _ = tx.send(Msg::EnvironmentDeployments {
+                        environment,
+                        result,
+                    });
                 });
             }
             Cmd::LoadDiff {

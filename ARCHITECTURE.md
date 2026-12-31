@@ -6514,8 +6514,8 @@ private directory and gives only the data of the linked project.
 | `vercel::list` with a `ListEnvironment` | `vercel list --json --limit 10 --environment <name>` | The newest deployments of one environment. `<name>` is `production` or the name of a custom environment. |
 | `vercel::custom_environments` | `vercel environments list --json` | The names of the custom environments, in the order of the output. |
 
-The TUI uses only the first command. Its first call comes at the start of
-the TUI, without a question to the user (the loads of 9.16).
+The TUI uses the three commands. The first calls come at the start of the
+TUI, without a question to the user (the loads of 9.16).
 
 - Each call uses the `Runner` of 8.15 with `Program::Vercel`: argv
   elements, never a shell, stdin from `/dev/null` and a time limit of 60
@@ -6730,12 +6730,12 @@ documentation.
 | `Run` | The program did not start, for a cause other than a missing program. |
 
 `vercel::is_unavailable` is true for `NotInstalled` and `NoJson`: `bdm`
-cannot list the deployments until the user changes the Vercel CLI. Then
-the row shows `not available`, the panel shows the reason, and the loads
+cannot list the deployments until the user changes the Vercel CLI. After
+such an error of the main list (9.16), the row shows `not available`, the panel shows the reason, and the loads
 stop until `R` (9.16). After each other error, the TUI keeps the last
 list and the loads continue. `vercel::is_unavailable` is false for
-`NoLink`, `PrivateDir` and `EnvironmentName`: the cause is not the Vercel CLI, and a later
-load can be a success without `R`. Examples are a new link file, and a
+`NoLink`, `PrivateDir` and `EnvironmentName`: the cause is not the Vercel
+CLI, and a later load can be a success without `R`. Examples are a new link file, and a
 disk that has room again. The text of a `PrivateDir` error has no random
 name, so the status bar shows the same failure one time (9.16).
 
@@ -8498,6 +8498,8 @@ pub enum Msg {
     PullRequests { scope: PrScope, result: Result<Vec<OpenPullRequest>, PrListError> },
     MergedPrs { scope: PrScope, result: Result<Vec<MergedPullRequest>, String> }, // Activity (9.15)
     Deployments(Result<Vec<Deployment>, DeploymentsError>), // the deployments of the project (9.16)
+    CustomEnvironments(Result<Vec<String>, String>), // the names of the custom environments (9.16)
+    EnvironmentDeployments { environment: Environment, result: Result<Vec<Deployment>, DeploymentsError> }, // the deployments of one environment (9.16)
     DiffLoaded { target: DiffTarget, head: String, result: Result<Vec<FileDiff>, String> },
     DiffRendered { target: DiffTarget, head: String, width: u16, result: Result<RenderedFiles, String> },
     DecisionsLoaded(Result<Vec<Inspection>, String>),
@@ -8534,6 +8536,8 @@ enum Cmd {                               // extract
     LoadMergedPrs { scope: PrScope, since: NaiveDate }, // Activity (9.15)
     Queue(crate::tui::queue::Request),   // a count of the slots, or a change of the queue (8.30)
     LoadDeployments,                     // runs `vercel list` in a private directory (8.24, 9.16)
+    LoadCustomEnvironments,              // runs `vercel environments list` (8.24, 9.16)
+    LoadEnvironmentDeployments(Environment), // runs `vercel list` for one environment (8.24, 9.16)
 }
 
 fn update(app: &mut App, msg: Msg) -> Vec<Cmd>;
@@ -9873,16 +9877,16 @@ gives the summary:
 
 | Condition | Summary |
 | --- | --- |
-| The list is not available (see the loads). | `not available`, dim. |
-| `bdm` has no list, and the last load failed. | `error`, red. |
-| `bdm` has no list, and no load failed. | `loading…`, faint. |
-| One deployment or more is in progress. | `◌ <n> building`, amber. `<n>` is the number of deployments in progress, of all environments. |
-| The newest production deployment has the state `Error`. | `✕ failed`, red. |
-| A production deployment is the current one. | `✓ <age>`: the age of the current production deployment, in the units of 9.8. |
+| The main list is not available (see the loads). | `not available`, dim. |
+| `bdm` has no main list and no deployment, and a load failed. | `error`, red. |
+| `bdm` has no main list and no deployment, and no load failed. | `loading…`, faint. |
+| One deployment or more is in progress. | `◌ <n> building`, amber. `<n>` is the number of deployments in progress, of all lists. Each deployment counts one time. |
+| The newest deployment of the section `Production` has the state `Error`. | `✕ failed`, red. |
+| The section `Production` has a current deployment. | `✓ <age>`: the age of the current production deployment, in the units of 9.8. |
 | No condition applies, for example for an empty list. | No summary. |
 
 **The sections.** The function `sections` makes one section for each
-environment that has a deployment in the list. The sections are in this
+environment that has a deployment in the lists (see the lists). The sections are in this
 order:
 
 1. `Production`: the deployments of the production environment.
@@ -9929,10 +9933,10 @@ deployment in progress, the title shows no number.
 - The project name is the `project_name` of the link (8.24), else the
   project name of the newest deployment. The title shows the name only
   when it has room for the name.
-- After an error, the state of the last load is `stale` when `bdm` has a
-  list, else `error`. When the list is not available, the state is
-  `not available`. After a load without an error, the title shows no
-  state.
+- While a list has an error, the state of the last load is `stale` when
+  `bdm` has a main list or a deployment, else `error`. When the main list is
+  not available, the state is `not available`. Without an error, the title
+  shows no state.
 
 **The deployments.** A deployment has one line. The left part shows the
 state glyph, the branch, the number of the pull request and the first line
@@ -9992,10 +9996,38 @@ Before the first result, the panel shows `Loading the deployments…`. An
 empty list shows `The project has no deployments.`. When the panel has
 more lines than its height, the bottom border shows `↓ <n> more`.
 
-**The loads.** `App::sync_deployments` sends `Cmd::LoadDeployments` at the
-start of the TUI. The time from a result to the next load has two values:
+**The lists.** `bdm` loads three kinds of data with the Vercel CLI (8.24):
 
-- 10 seconds (`ACTIVE_INTERVAL`) while a deployment of the list is in
+| Data | Command | Call |
+| --- | --- | --- |
+| The main list: the 50 newest deployments of all environments. | `Cmd::LoadDeployments` | `vercel::list` without an environment |
+| The names of the custom environments. | `Cmd::LoadCustomEnvironments` | `vercel::custom_environments` |
+| The list of an environment: its 10 newest deployments. | `Cmd::LoadEnvironmentDeployments` | `vercel::list` with the environment |
+
+The agents push many branches, and each push makes a preview deployment.
+Thus the main list can have no production deployment. `bdm` keeps one list
+for the production environment and one list for each custom environment
+(`DeploymentsState::environments`). A custom environment comes from the
+names or from a deployment of the main list. It stays until a result of
+the names comes, and neither the names nor the main list have it. The
+preview environment has no list: `Preview` uses only the main list.
+
+`DeploymentsState::merge` makes one list from all lists. The summary, the
+sections and the title use this list. A deployment is in it one time. When
+two lists have the same deployment, the deployment of the newer result is
+in it. A deployment that is not of the asked environment does not go into
+the list of an environment.
+
+**The loads.** `App::sync_deployments` starts the loads. One call of the
+Vercel CLI runs at a time. `DeploymentsState::next_load` gives the next
+call. The main list goes first, then the names, then the lists of the
+environments: production, then the custom environments in the order of
+their names. A project without the row starts no load.
+
+The main list loads at the start of the TUI. The time from a result of the
+main list to its next load has two values:
+
+- 10 seconds (`ACTIVE_INTERVAL`) while a deployment of a list is in
   progress, or while the panel is on the screen.
 - 60 seconds (`IDLE_INTERVAL`) at other times.
 
@@ -10003,33 +10035,54 @@ A build can take less than 60 seconds, so the 60-second cycle alone can
 miss a full build. The panel is on the screen when the row is selected and
 the screen shows the right panel (`App::deployments_visible`). In a
 one-panel layout, the panel is not on the screen while the screen shows
-the tree panel. One load runs at a time. A project without the row starts
-no load.
+the tree panel. When another call runs at the end of this time, the main
+list loads after this call.
 
-The executor runs `vercel::list` (8.24) without an environment, with
-`SystemRunner` in a background task, and sends the result as
-`Msg::Deployments`. The executor gives `vercel::list` the directory
-`<data>/vercel` (`Paths::vercel_dir`).
-`DeploymentsState::on_result` uses the result:
+The names load at the start of the TUI and on `R`. An error keeps the last
+names. `bdm` writes one warning to the log and shows no message, because a
+Vercel CLI can be without this command.
 
-- A list replaces the last list and clears the error.
+The list of an environment loads in these cases:
+
+- At the start of the TUI, for a new custom environment, and on `R`.
+- A result of the main list has a deployment of the environment that is
+  newer than each deployment of the list (`Source::is_old`). For a list
+  without deployments, this is each deployment of the environment.
+- A result of the main list has a deployment of the list with another state
+  or another value of `current`.
+- 5 minutes (`ENVIRONMENT_INTERVAL`) after the last result of the list, also
+  after an error. A promotion or a rollback on Vercel changes the current
+  deployment without a new deployment.
+
+The executor makes each call with `SystemRunner` in a background task, and
+gives it the directory `<data>/vercel` (`Paths::vercel_dir`). The results
+are `Msg::Deployments`, `Msg::CustomEnvironments` and
+`Msg::EnvironmentDeployments`. The results of the lists have these rules:
+
+- A list replaces the last list of the same call and clears the error of
+  this call.
 - An error keeps the last list, and the loads continue. The title shows
   `stale`, and the panel shows `Cannot list the deployments: <error>` in
-  red above the sections. Without a list, the title shows `error`, and the
-  panel shows only this text. The status bar shows the same text one time.
-  A load that fails with the error text of the load before gives no second
-  message.
-- An error of `vercel::is_unavailable` (8.24) removes the list and stops
-  the loads. The panel shows `The deployments are not available:
-  <reason>.` and `Press R to load the deployments again.`. The status bar
-  shows no message.
+  red above the sections. The errors of two lists show on their own lines,
+  and the same text shows one time. When `bdm` has no main list and no
+  deployment, the title shows `error`, and the panel shows only the errors.
+  The status bar shows the text of an error one time. A load that fails
+  with the error text of the load before, or with the error text of another
+  list, gives no second message.
+- An error of `vercel::is_unavailable` (8.24) for the main list removes all
+  lists and stops all loads. The panel shows `The deployments are not
+  available: <reason>.` and `Press R to load the deployments again.`. The
+  status bar shows no message. For the list of an environment, such an
+  error is as each other error. The next load of the main list then finds
+  the cause.
 - The text of an error can be the stderr of the Vercel CLI. Thus `bdm`
   makes one line of it, without control characters and with at most 240
   columns (`MAX_ERROR`).
 
-`R` loads the list again, also when the list is not available. An `R`
-while a load runs loads the list again after the result. A tick draws the
-screen again only when a time on the row or in the panel changed.
+`R` loads the main list, the names and the lists of the environments again,
+also when the main list is not available. An `R` while a load runs starts
+this load again after the result. A tick draws the screen again only when a
+time on the row or in the panel changed.
 
 **The focus.** `Enter` on the row or a click in the panel gives the focus
 to the panel (`DeploymentsState::focus`). In a one-panel layout, `Enter`
@@ -10478,7 +10531,7 @@ escape applies to the system prompt of a project session.
 | Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
 | Unit | The Vercel source of the deployments (8.24): the link file, the rules of its values, the call, the fields, the states, the environments, the URL of the branch, the control characters, the order and the errors. The list of one environment, the names of the custom environments and the rule of the names. The private directory: its place in the given directory of `bdm`, its content, its modes, its removal and the variable `PWD`. The old private directories: the removal, a newer private directory that stays, and a symbolic link that the removal does not follow. A directory of `bdm` that is in the project root. The setting `ui.deployments`: each pair of the global value and the project value, the warning, and a value that is not valid in each file. | A fake runner that reads the working directory of each call, a fake `vercel` script that writes its working directory to a log, `env` as the program for the variable `PWD`, link files in a temporary directory and the fixtures `list.json` and `environments.json` in `tests/fixtures/vercel/`. `environments.json` is a recorded output with an example id and example times. `list.json` is the cleaned output of Vercel CLI 69.8.0, with example names and ids. The tests make the rows of the states `QUEUED`, `INITIALIZING`, `BUILDING`, `ERROR` and `CANCELED` by hand, because no build ran during the recording. The tests never run the real `vercel`. |
-| Unit | The Deployments row and panel (9.16): the condition of the row, the order of the rows, the summary, the sections, their closed and open rows, the columns of a narrow panel, the texts, the loads and the errors. The focus: the highlight, the scroll, the keys and the click that open or close a section, `Enter` on an item, `y`, `Y`, `Alt-Tab`, `Tab`, the full-screen key, the hints and the help. | `update` with messages and a clock, the view on a ratatui `TestBackend`, and one snapshot of the panel. |
+| Unit | The Deployments row and panel (9.16): the condition of the row, the order of the rows, the summary, the sections, their closed and open rows, the columns of a narrow panel, the texts, the order and the conditions of the loads, the rows from the main list and the lists of the environments, and the errors. The focus: the highlight, the scroll, the keys and the click that open or close a section, `Enter` on an item, `y`, `Y`, `Alt-Tab`, `Tab`, the full-screen key, the hints and the help. | `update` with messages and a clock, the view on a ratatui `TestBackend`, and one snapshot of the panel. |
 | Integration | A sandboxed start and resume: the pane runs `agent-exec`, and the plan and the settings have the narrow write paths. A sandboxed Codex start: the plan has the permission profile with the paths of the real worktree. | Real tmux and git, with the fake agent as `bdm_exe`. |
 | Integration | The environment of a sandboxed agent. | The real `bdm agent-exec` starts a fake agent on a private tmux socket. A variable of the tmux server does not reach the agent, and a name of `agent.sandbox_env` does. |
 | Unit | The conversation history (8.23): the readers, the project scope, the links, the search, the excerpt, the checks of a share, the CLI output and the browser. | Synthetic conversation files from `beadmux-testutil/fixtures/history/`, written into temporary provider directories: an old and a current form, worktrees, two projects, ambiguous ids, malformed and cut lines, and terminal escape sequences. A fake sender stands for the runtime. The browser tests use `update` and a test buffer. |
