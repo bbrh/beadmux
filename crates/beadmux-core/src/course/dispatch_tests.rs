@@ -1,18 +1,20 @@
 //! Import from Linear, Read bead and Implement in one real voyage, with fake
 //! readers and the fake worker of the parent module.
 
-use beadmux_beads::{BeadDetail, Comment, ExternalBead, LinearPull};
+use beadmux_beads::{
+    BeadDetail, Comment, ExternalBead, Guarded, LinearPull, MetaBead, NewRecord, RecordUpdate,
+};
 use uuid::Uuid;
 
 use super::*;
 use crate::course::catalog::ACTIONS;
 use crate::course::dispatch::Adapters;
 use crate::course::intake::{Intake, IssueSource, Reader, ReaderStatus, Readers, Secrets};
-use crate::course::publish::{HostRules, NoEvidence, Publisher, Rules};
+use crate::course::publish::{HostRules, Publisher, Rules};
 use crate::course::runner::Found;
 use crate::course::verify::Verifier;
-use crate::decisions::memory::MemoryBackend;
-use crate::pull_request::SystemRunner;
+use crate::decisions::Backend;
+use crate::delegate::deliver::publish::fake::Fake;
 
 #[derive(Default)]
 struct Desk {
@@ -94,21 +96,63 @@ impl Readers for Office {
     async fn stop(&mut self, _session: &str) {}
 }
 
-/// A harbor with a real voyage.
-struct NoRules;
+/// The rules of the project.
+#[derive(Clone, Default)]
+struct Board(Arc<Mutex<Rules>>);
 
-impl HostRules for NoRules {
-    async fn rules(&self, _: &beadmux_beads::BeadId) -> std::result::Result<Rules, String> {
-        Err("no rules".into())
+impl HostRules for Board {
+    async fn rules(&self, _bead: &BeadId) -> Result<Rules, String> {
+        Ok(self.0.lock().unwrap().clone())
     }
 }
 
+/// The beads of the crew for the publisher.
+struct Tracker {
+    crew: Crew,
+    comments: Mutex<Vec<String>>,
+}
+
+impl Backend for Tracker {
+    async fn records(&self) -> Result<Vec<MetaBead>, BeadsError> {
+        Err(BeadsError::Closed)
+    }
+
+    async fn beads(&self, ids: &[BeadId]) -> Result<Vec<MetaBead>, BeadsError> {
+        let found = self.crew.beads.list_some(ids).await?.into_iter();
+        let meta = |bead| MetaBead {
+            bead,
+            metadata: None,
+        };
+        Ok(found.map(meta).collect())
+    }
+
+    async fn create(&self, _record: &NewRecord) -> Result<BeadId, BeadsError> {
+        Err(BeadsError::Closed)
+    }
+
+    async fn update(&self, _id: &BeadId, _update: &RecordUpdate) -> Result<Guarded, BeadsError> {
+        Err(BeadsError::Closed)
+    }
+
+    async fn comment(&self, _id: &BeadId, text: &str) -> Result<(), BeadsError> {
+        self.comments.lock().unwrap().push(text.to_owned());
+        Ok(())
+    }
+
+    async fn comments(&self, _id: &BeadId) -> Result<Vec<Comment>, BeadsError> {
+        Ok(Vec::new())
+    }
+}
+
+/// A harbor with a real voyage.
 struct Port {
     harbor: Harbor,
     office: Office,
     panel: verify_tests::Panel,
-    programs: SystemRunner,
-    memory: MemoryBackend,
+    /// A fake `gh`, and git with a local remote.
+    programs: Fake,
+    tracker: Tracker,
+    board: Board,
 }
 
 impl Port {
@@ -123,12 +167,18 @@ impl Port {
             desk: Arc::default(),
         };
         let panel = verify_tests::Panel::new(harbor.crew.clone());
+        let place = harbor.crew.repo.parent().unwrap();
+        let tracker = Tracker {
+            crew: harbor.crew.clone(),
+            comments: Mutex::default(),
+        };
         Self {
+            programs: Fake::new(place.join("ssh"), place.join("remotes/acme/app.git")),
             harbor,
             office,
             panel,
-            programs: SystemRunner::default(),
-            memory: MemoryBackend::new(),
+            tracker,
+            board: Board::default(),
         }
     }
 
@@ -163,15 +213,21 @@ impl Port {
             intake: Intake::new(office.clone(), office.clone(), Secrets::default()),
             worker: worker.without_waits(),
             verifier: self.verifier(),
-            publisher: Publisher::new(
-                harbor.store.clone(),
-                harbor.crew.repo.clone(),
-                &self.programs,
-                &self.memory,
-                NoEvidence,
-                NoRules,
-            ),
+            publisher: self.publisher(),
         }
+    }
+
+    fn publisher(&self) -> Publisher<'_, Fake, Tracker, Verifier<'_, verify_tests::Panel>, Board> {
+        let harbor = &self.harbor;
+        let publisher = Publisher::new(
+            harbor.store.clone(),
+            harbor.crew.repo.clone(),
+            &self.programs,
+            &self.tracker,
+            self.verifier(),
+            self.board.clone(),
+        );
+        publisher.without_waits()
     }
 
     fn verifier(&self) -> Verifier<'_, verify_tests::Panel> {

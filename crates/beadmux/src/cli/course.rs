@@ -13,9 +13,7 @@ use beadmux_core::course::catalog::Adapter;
 use beadmux_core::course::control::{Decided, HoldKind, Woken};
 use beadmux_core::course::dispatch::Adapters;
 use beadmux_core::course::plan::{CheckedPlan, ScopeChange};
-use beadmux_core::course::publish::{
-    Files, Grant, NoEvidence, Permission, Publication, Publisher, permit,
-};
+use beadmux_core::course::publish::{Files, Grant, Permission, Publication, Publisher, permit};
 use beadmux_core::course::question::{Choice, Place, Question, Revision};
 use beadmux_core::course::runner::{
     Actions, Found, Observed, Outcome, Report, Runner, State, Voyage, check_available,
@@ -565,7 +563,7 @@ fn adapters<'a>(
             runtime.options().project_root.clone(),
             programs,
             beads,
-            NoEvidence,
+            verify::adapter(runtime, store, beads),
             ProjectRules {
                 runtime,
                 overrides: overrides.clone(),

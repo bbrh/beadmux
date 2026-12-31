@@ -778,7 +778,8 @@ impl<B: Backend> Driver<'_, B> {
             }
             let key = id.clone();
             let permission = self.runner.store.run(move |store| store.permission(&key));
-            permission.await?.ok_or(CourseError::NotPermitted)?;
+            let permission = permission.await?.ok_or(CourseError::NotPermitted)?;
+            permission.covers(voyage.course(), &voyage.start.inputs)?;
         }
         if !voyage.course().problems().is_empty()
             || (voyage.progress.state == State::Starting

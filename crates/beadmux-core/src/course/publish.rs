@@ -23,6 +23,7 @@ use uuid::Uuid;
 use super::catalog::Effect;
 use super::question::Revision;
 use super::runner::{Actions, Found, Observed, Outcome, Report, Voyage};
+use super::verify::{Bench, Unverified, Verifier};
 use super::{
     Action, ActionKind, CheckedStart, Course, CourseError, CourseStore, Fact, FailureKind, Result,
     StartInputs,
@@ -208,23 +209,34 @@ pub async fn permit<R: Runner>(
 }
 
 impl Permission {
-    /// Compares the permission with a course and the values of its start.
+    /// Compares the permission with the course and the values of a start. It
+    /// must not permit more than the course does.
     pub(super) fn check(&self, course: &Course, inputs: &StartInputs) -> Result<()> {
         let refused = |reason: &str| Err(CourseError::Permission(reason.into()));
         if !course.publishes() {
             return refused("the course does not publish, so it takes no permission");
         }
+        self.covers(course, inputs)?;
+        let has_draft = publishing(course).any(|a| a.kind == ActionKind::OpenDraftPullRequest);
+        if self.draft && !has_draft {
+            return refused("the course opens no draft pull request");
+        }
+        Ok(())
+    }
+
+    /// Refuses a course that publishes more than the operator permitted. The
+    /// steps of a voyage can change after its start.
+    pub(super) fn covers(&self, course: &Course, inputs: &StartInputs) -> Result<()> {
+        let refused = |reason: &str| Err(CourseError::Permission(reason.into()));
         if let Some(action) = publishing(course).find(|a| !self.actions.contains(a.id)) {
             return refused(&format!("it does not permit {}", action.id));
         }
         let has_draft = publishing(course).any(|a| a.kind == ActionKind::OpenDraftPullRequest);
-        if has_draft != self.draft {
-            return refused(match has_draft {
-                true => {
-                    "the course opens a draft pull request before the CI result, and this needs a permission"
-                }
-                false => "the course opens no draft pull request",
-            });
+        if has_draft && !self.draft {
+            return refused(
+                "the course opens a draft pull request before the CI result, and this needs a \
+                 permission",
+            );
         }
         let source = inputs.get(&Fact::Bead).map(|bead| default_branch(bead));
         if inputs.get(&Fact::Target) != Some(&self.authority.target) || source != self.source {
@@ -326,26 +338,33 @@ impl CourseStore {
     }
 }
 
-/// One prerequisite of a publication.
+/// The work that a publication needs evidence for.
 #[derive(Clone, Copy, Debug)]
 pub struct Claim<'a> {
     pub voyage: &'a Voyage,
-    /// [`Fact::Completeness`], [`Fact::Tests`] or [`Fact::Ci`].
-    pub fact: Fact,
-    /// The value of the fact on the voyage. It proves nothing.
-    pub reference: &'a str,
+    /// Which of [`Fact::Completeness`], [`Fact::Tests`] and [`Fact::Ci`]. Their
+    /// values on the voyage prove nothing.
+    pub facts: &'a [Fact],
     pub bead: &'a str,
+    pub branch: &'a str,
     /// The full id of the commit that `bdm` publishes.
     pub commit: &'a str,
-    pub target: &'a str,
+}
+
+/// What the evidence of a [`Claim`] is about.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Proven {
+    /// The commit where the examined change starts.
+    pub base: String,
+    /// A short summary of each fact, for the pull request.
+    pub summaries: Vec<(Fact, String)>,
 }
 
 /// The answer to a [`Claim`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Proof {
-    /// The evidence is for exactly this claim. The text is a short summary for
-    /// the pull request.
-    Valid(String),
+    /// The evidence is for exactly this claim.
+    Valid(Proven),
     /// The evidence is absent, stale or for other work.
     Missing(String),
     /// The evidence cannot be read now. A retry can help.
@@ -358,16 +377,32 @@ pub trait Evidence: Send + Sync {
     fn check(&self, claim: Claim<'_>) -> impl Future<Output = Proof> + Send;
 }
 
-/// Refuses each claim, because nothing can prove it yet.
-#[derive(Clone, Copy, Debug)]
-pub struct NoEvidence;
-
-impl Evidence for NoEvidence {
+impl<B: Bench> Evidence for Verifier<'_, B> {
     async fn check(&self, claim: Claim<'_>) -> Proof {
-        Proof::Missing(format!(
-            "this version of bdm cannot verify {} yet",
-            claim.fact
-        ))
+        if claim.facts.contains(&Fact::Ci) {
+            return Proof::Missing("this version of bdm cannot verify the CI result yet".into());
+        }
+        let verified = match self.current(claim.voyage).await {
+            Ok(verified) => verified,
+            Err(Unverified::Rejected(why)) => return Proof::Missing(why),
+            Err(Unverified::Unknown(why)) => return Proof::Unreadable(why),
+        };
+        let entries = [&verified.completeness, &verified.tests];
+        let is_same = verified.bead == claim.bead
+            && verified.head == claim.commit
+            && entries
+                .iter()
+                .all(|entry| entry.branch == claim.branch && entry.base == verified.base);
+        if !is_same {
+            return Proof::Missing("it is for another bead, branch, commit or base".into());
+        }
+        Proof::Valid(Proven {
+            summaries: vec![
+                (Fact::Completeness, verified.completeness.summary()),
+                (Fact::Tests, verified.tests.summary()),
+            ],
+            base: verified.base,
+        })
     }
 }
 
@@ -430,7 +465,7 @@ struct Ready {
     commit: String,
     /// The head of the branch before the first worker of the voyage.
     start: Option<String>,
-    proofs: Vec<(Fact, String)>,
+    proven: Proven,
 }
 
 /// An open pull request that this voyage opened.
@@ -538,6 +573,17 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         if !permission.actions.contains(action.id) || (is_draft && !permission.draft) {
             return hold(format!("the operator did not permit {}", action.id));
         }
+        // The operator can change the steps of a paused voyage. `voyage` can be
+        // an old read, and a changed course never makes the permission larger.
+        let stored = self.load(voyage, |store, id| store.status(id)).await?;
+        if stored.course() != voyage.course() {
+            return hold("the steps of the voyage changed");
+        }
+        if !publishing(stored.course()).any(|own| own.id == action.id) {
+            return hold(format!("the voyage has no step {} now", action.id));
+        }
+        let covered = permission.covers(stored.course(), &stored.start.inputs);
+        covered.map_err(|error| Stop::Hold(error.to_string()))?;
         let target = &permission.authority.target;
         if facts.get(&Fact::Target) != Some(target) {
             return hold(format!("the operator permitted only the target {target}"));
@@ -584,32 +630,23 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         }
         self.check_tree(&branch).await?;
         let repository = check_remote(&self.repo(), &permission.authority, &branch).await?;
-        let mut proofs = Vec::new();
-        for &fact in action.needs {
-            if !matches!(fact, Fact::Completeness | Fact::Tests | Fact::Ci) {
-                continue;
-            }
-            let Some(reference) = facts.get(&fact) else {
-                return hold(format!("the voyage does not have {fact}"));
-            };
-            let claim = Claim {
-                voyage,
-                fact,
-                reference,
-                bead,
-                commit: &commit,
-                target,
-            };
-            match self.evidence.check(claim).await {
-                Proof::Valid(summary) => proofs.push((fact, summary)),
-                Proof::Missing(why) => {
-                    return hold(format!("no valid evidence of {fact} for {commit}: {why}"));
-                }
-                Proof::Unreadable(why) => {
-                    return Err(Stop::Trouble(format!("cannot read {fact}: {why}")));
-                }
-            }
+        let is_proof = |fact: &Fact| matches!(fact, Fact::Completeness | Fact::Tests | Fact::Ci);
+        let needs: Vec<Fact> = action.needs.iter().copied().filter(is_proof).collect();
+        if let Some(fact) = needs.iter().find(|fact| !facts.contains_key(fact)) {
+            return hold(format!("the voyage does not have {fact}"));
         }
+        let claim = Claim {
+            voyage,
+            facts: &needs,
+            bead,
+            branch: &branch,
+            commit: &commit,
+        };
+        let proven = match self.evidence.check(claim).await {
+            Proof::Valid(proven) => proven,
+            Proof::Missing(why) => return hold(format!("no valid evidence for {commit}: {why}")),
+            Proof::Unreadable(why) => return Err(Stop::Trouble(why)),
+        };
         Ok(Ready {
             permission,
             repository,
@@ -617,7 +654,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
             branch,
             commit,
             start,
-            proofs,
+            proven,
         })
     }
 
@@ -694,6 +731,17 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         let commits = repo.range(&base, commit).await?;
         if commits.is_empty() {
             return hold(format!("{target} has all commits of {branch} already"));
+        }
+        // The evidence is for one change. Against another base, the pull request
+        // would show a change that nobody examined.
+        let examined = &ready.proven.base;
+        let start = repo.merge_base(&base, commit).await?;
+        if start.as_ref() != Some(examined) {
+            return hold(format!(
+                "the review and the tests are for the change from {examined}, but the change for \
+                 {target} starts at {}",
+                start.as_deref().unwrap_or("no commit")
+            ));
         }
         if let Some(start) = &ready.start {
             if !(repo.has_commit(start).await? && repo.is_ancestor(start, commit).await?) {
@@ -833,8 +881,11 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         self.save(voyage, record).await?;
         let checked = async {
             let fresh = self.ready(voyage, action).await?;
-            if fresh.permission != ready.permission || fresh.commit != ready.commit {
-                return hold("the permission or the commit changed during the checks");
+            if fresh.permission != ready.permission
+                || fresh.commit != ready.commit
+                || fresh.proven.base != ready.proven.base
+            {
+                return hold("the permission, the commit or its base changed during the checks");
             }
             if self.pull(ready, record).await?.as_ref() != seen {
                 return hold("the pull request changed during the checks");
@@ -1000,7 +1051,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
             body.push_str(&format!("- and {} more\n", more + 1));
         }
         body.push_str(&format!("\nChecks of the commit `{}`:\n\n", ready.commit));
-        for (fact, summary) in &ready.proofs {
+        for (fact, summary) in &ready.proven.summaries {
             let name = match fact {
                 Fact::Completeness => "Completeness",
                 Fact::Tests => "Tests",
@@ -1009,7 +1060,8 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
             let summary = cleaner.inline(summary, LINE_LIMIT);
             body.push_str(&format!("- {name}: {summary}\n"));
         }
-        if ready.proofs.iter().all(|(fact, _)| *fact != Fact::Ci) {
+        let summaries = &ready.proven.summaries;
+        if summaries.iter().all(|(fact, _)| *fact != Fact::Ci) {
             body.push_str("- CI: no result yet\n");
         }
         body.push_str(&format!("\nbdm voyage id: `{key}`\n"));

@@ -867,8 +867,9 @@ The voyage stays paused until you resume it.
 
 When the new steps do more outside the machine, for example with an agent of another
 provider, the question names each new item. Only `A` permits them, for this voyage
-only. Steps with a publication are refused in this version. There is no CLI command
-for this change.
+only. You cannot add a step that publishes: only the start of a voyage can
+[permit it](#push-a-branch-and-open-a-pull-request). Such a step of the start can stay,
+move or go away. There is no CLI command for this change.
 
 **The summary.** `bdm course summary` lists the running and the waiting voyages.
 `bdm-bridge` reads `bdm course summary --json`:
@@ -889,9 +890,8 @@ A voyage stays on your computer until you permit it to publish. You give this
 permission at the start, for one voyage. A saved course, a reused voyage, a bead or
 an agent cannot give it.
 
-> This version cannot verify the review, the tests and the CI yet. Thus each of
-> these actions stops with a question before its first remote call. You can preview
-> and check a permission now.
+> This version cannot verify the CI result yet. Thus `open-pr` always stops with a
+> question before its first remote call. Use `push-branch` and `open-draft-pr`.
 
 ```sh
 bdm course preview --navpoint push-branch --bead app-12 --target development \
@@ -901,6 +901,10 @@ bdm course start --navpoint push-branch --bead app-12 --target development \
   --input commit=<full-id> --input completeness=<reference> --input tests=<reference> \
   --publish-remote origin --accept-commits
 ```
+
+A `<reference>` is `<voyage>/<operation>`: the first evidence of a passed
+`verify-completeness` or `run-tests` in `bdm course status`. In a course with these
+steps, `bdm` fills it in.
 
 The start shows the actions, the source branch, the remote with its URL, the target
 branch and the files. Then it asks. `--yes` answers the question.
@@ -924,6 +928,10 @@ branch and the files. Then it asks. `--yes` answers the question.
 - Before each write, `bdm` compares the permission, the branch, the commit, the
   files, the evidence and the remote again. The bead must be closed and its worktree
   clean. Each difference stops the voyage with a question, and `bdm` writes nothing.
+- The review and the tests must still count for this commit. A changed bead, check,
+  reviewer or base stops the voyage. The change must also start at the same commit for
+  the target as for the review. If not, merge the base branch into the work, or
+  use the target that the bead started from, and check the work again.
 - A git hook that a push would run also stops the voyage. Push the commit yourself
   with the command of the message, then run `bdm course retry`.
 - After an interruption, `bdm course resume` looks at the remote first. It uses the
