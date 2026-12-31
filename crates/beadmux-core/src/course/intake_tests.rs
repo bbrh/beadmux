@@ -716,14 +716,3 @@ async fn a_dialog_waits_for_the_operator_and_an_idle_reader_does_not_wait_foreve
     ));
     assert_eq!(project.world.set(|facts| facts.stopped.len()), 1);
 }
-
-#[tokio::test]
-async fn a_course_with_another_action_cannot_start_for_real() {
-    let project = Project::new(Remote::Has);
-    let course = Course::standalone(NavpointDef::plain("check-ci")).for_bead();
-    let checked = Machine::new().start(&course).unwrap();
-    let runner = Runner::for_tests(project.store.clone());
-    let refused = runner.begin_real(&OPERATOR, "Alice".into(), checked).await;
-    assert!(matches!(refused, Err(CourseError::Unavailable(action)) if action == "check-ci"));
-    assert!(project.store.snapshots().unwrap().is_empty());
-}

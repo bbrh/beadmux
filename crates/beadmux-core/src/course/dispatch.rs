@@ -6,27 +6,16 @@
 use super::Action;
 use super::catalog::Adapter;
 use super::question::Revision;
-use super::runner::{Actions, Found, Observed, Outcome, Report, Voyage};
+use super::runner::{Actions, Observed, Report, Voyage};
 use crate::slots::StartSlot;
 
 /// The adapters of a real voyage.
-pub struct Adapters<I, W, V, P> {
+pub struct Adapters<I, W, V, C, P> {
     pub intake: I,
     pub worker: W,
     pub verifier: V,
+    pub watcher: C,
     pub publisher: P,
-}
-
-fn unavailable(action: &Action) -> String {
-    format!("the action {} is not available", action.id)
-}
-
-fn refused(action: &Action) -> Report {
-    Report {
-        outcome: Outcome::Held(unavailable(action)),
-        evidence: Vec::new(),
-        session: None,
-    }
 }
 
 /// True from the first attempt of a navpoint of `adapter` on.
@@ -36,15 +25,16 @@ fn began(voyage: &Voyage, adapter: Adapter) -> bool {
     began.chain([&progress.current]).any(|id| {
         let step = voyage.step(id);
         let action = step.and_then(|step| step.def.action());
-        action.and_then(Action::adapter) == Some(adapter)
+        action.map(Action::adapter) == Some(adapter)
     })
 }
 
-impl<I, W, V, P> Actions for Adapters<I, W, V, P>
+impl<I, W, V, C, P> Actions for Adapters<I, W, V, C, P>
 where
     I: Actions + Send,
     W: Actions + Send,
     V: Actions + Send,
+    C: Actions + Send,
     P: Actions + Send,
 {
     async fn launch(
@@ -54,35 +44,31 @@ where
         slot: Option<StartSlot>,
     ) -> Report {
         match action.adapter() {
-            Some(Adapter::Intake) => self.intake.launch(voyage, action, slot).await,
-            Some(Adapter::Worker) => self.worker.launch(voyage, action, slot).await,
-            Some(Adapter::Verifier) => self.verifier.launch(voyage, action, slot).await,
-            Some(Adapter::Publisher) => self.publisher.launch(voyage, action, slot).await,
-            None => refused(action),
+            Adapter::Intake => self.intake.launch(voyage, action, slot).await,
+            Adapter::Worker => self.worker.launch(voyage, action, slot).await,
+            Adapter::Verifier => self.verifier.launch(voyage, action, slot).await,
+            Adapter::Watcher => self.watcher.launch(voyage, action, slot).await,
+            Adapter::Publisher => self.publisher.launch(voyage, action, slot).await,
         }
     }
 
     async fn poll(&mut self, voyage: &Voyage, action: &Action) -> Report {
         match action.adapter() {
-            Some(Adapter::Intake) => self.intake.poll(voyage, action).await,
-            Some(Adapter::Worker) => self.worker.poll(voyage, action).await,
-            Some(Adapter::Verifier) => self.verifier.poll(voyage, action).await,
-            Some(Adapter::Publisher) => self.publisher.poll(voyage, action).await,
-            None => refused(action),
+            Adapter::Intake => self.intake.poll(voyage, action).await,
+            Adapter::Worker => self.worker.poll(voyage, action).await,
+            Adapter::Verifier => self.verifier.poll(voyage, action).await,
+            Adapter::Watcher => self.watcher.poll(voyage, action).await,
+            Adapter::Publisher => self.publisher.poll(voyage, action).await,
         }
     }
 
     async fn observe(&mut self, voyage: &Voyage, action: &Action) -> Observed {
         match action.adapter() {
-            Some(Adapter::Intake) => self.intake.observe(voyage, action).await,
-            Some(Adapter::Worker) => self.worker.observe(voyage, action).await,
-            Some(Adapter::Verifier) => self.verifier.observe(voyage, action).await,
-            Some(Adapter::Publisher) => self.publisher.observe(voyage, action).await,
-            None => Observed {
-                session: Found::No,
-                effect: Found::Unknown(unavailable(action)),
-                result: None,
-            },
+            Adapter::Intake => self.intake.observe(voyage, action).await,
+            Adapter::Worker => self.worker.observe(voyage, action).await,
+            Adapter::Verifier => self.verifier.observe(voyage, action).await,
+            Adapter::Watcher => self.watcher.observe(voyage, action).await,
+            Adapter::Publisher => self.publisher.observe(voyage, action).await,
         }
     }
 
@@ -91,7 +77,7 @@ where
         // accepts that. Before the first check, no branch has to exist.
         if began(voyage, Adapter::Worker) {
             self.worker.revision(voyage).await
-        } else if began(voyage, Adapter::Publisher) {
+        } else if began(voyage, Adapter::Publisher) || began(voyage, Adapter::Watcher) {
             self.publisher.revision(voyage).await
         } else if began(voyage, Adapter::Verifier) {
             self.verifier.revision(voyage).await

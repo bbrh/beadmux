@@ -353,6 +353,10 @@ impl<'a, B: Bench> Verifier<'a, B> {
         }
     }
 
+    pub(super) fn store(&self) -> &CourseStore {
+        &self.store
+    }
+
     /// Checks the completeness and the tests of `voyage` against the present
     /// state. Each step that publishes must call it immediately before its
     /// effect. The value of a fact alone proves nothing.
@@ -397,11 +401,8 @@ impl<'a, B: Bench> Verifier<'a, B> {
         let rejected = |why: &str| Unverified::Rejected(format!("{fact}: {why}"));
         let value = voyage.progress.facts.get(&fact);
         let value = value.ok_or_else(|| rejected("the voyage has none"))?;
-        let reference = value
-            .split_once('/')
-            .and_then(|(id, operation)| Some((id.to_owned(), Uuid::parse_str(operation).ok()?)));
-        let (id, operation) =
-            reference.ok_or_else(|| rejected("it is not a reference to evidence of bdm"))?;
+        let (id, operation) = reference_of(value)
+            .ok_or_else(|| rejected("it is not a reference to evidence of bdm"))?;
         let read = self
             .store
             .run(move |store| Ok((store.status(&id)?, store.evidence(&id)?)));
@@ -958,6 +959,12 @@ impl<'a, B: Bench> Verifier<'a, B> {
         };
         Ok(Some(self.settle(voyage, entry, next).await))
     }
+}
+
+/// The voyage and the operation of a reference `<voyage>/<operation>`.
+pub(super) fn reference_of(value: &str) -> Option<(String, Uuid)> {
+    let (id, operation) = value.split_once('/')?;
+    Some((id.to_owned(), Uuid::parse_str(operation).ok()?))
 }
 
 /// Why the present course of the voyage of `entry` does not match it.

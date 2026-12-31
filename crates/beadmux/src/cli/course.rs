@@ -10,6 +10,7 @@ use beadmux_core::ConfigOverrides;
 use beadmux_core::agent::hook::SESSION_ENV;
 use beadmux_core::agent::launch::BD_ENV;
 use beadmux_core::course::catalog::Adapter;
+use beadmux_core::course::ci::{CiEntry, Watcher};
 use beadmux_core::course::control::{Decided, HoldKind, Woken};
 use beadmux_core::course::dispatch::Adapters;
 use beadmux_core::course::plan::{CheckedPlan, ScopeChange};
@@ -57,12 +58,9 @@ pub(super) enum CourseCommand {
         #[command(flatten)]
         publish: Publish,
     },
-    /// Start a detached voyage. Only import-linear, read-bead, implement,
-    /// verify-completeness, run-tests, push-branch, open-pr and open-draft-pr do
-    /// real work. Implement claims the bead and starts a sandboxed worker. The
-    /// two checks change no bead and no branch. An action that publishes needs
-    /// --publish-remote and your answer. Use --simulate for a course with other
-    /// actions.
+    /// Start a detached voyage. Implement claims the bead and starts a sandboxed
+    /// worker. The checks of a commit and of its CI change no bead and no branch.
+    /// An action that publishes needs --publish-remote and your answer.
     Start {
         #[command(flatten)]
         plan: Plan,
@@ -548,6 +546,7 @@ fn adapters<'a>(
     impl Actions + Send + 'a,
     impl Actions + Send + 'a,
     impl Actions + Send + 'a,
+    impl Actions + Send + 'a,
 > {
     let host = VoyageHost {
         runtime,
@@ -558,6 +557,12 @@ fn adapters<'a>(
         intake: intake::adapter(runtime, beads.clone()),
         worker: Worker::new(store.clone(), beads, host),
         verifier: verify::adapter(runtime, store, beads),
+        watcher: Watcher::new(
+            store.clone(),
+            runtime.options().project_root.clone(),
+            programs,
+            intake::secrets(),
+        ),
         publisher: Publisher::new(
             store.clone(),
             runtime.options().project_root.clone(),
@@ -797,7 +802,6 @@ pub(crate) fn response(rule: &Response) -> String {
 fn preview(checked: &CheckedStart, scope: Option<&Scope>, json: bool) -> anyhow::Result<()> {
     let course = checked.course();
     let inputs = checked.inputs();
-    let simulation_only = check_available(course).is_err();
     let branch = inputs
         .get(&Fact::Bead)
         .map(|id| worktree::default_branch(id));
@@ -805,7 +809,8 @@ fn preview(checked: &CheckedStart, scope: Option<&Scope>, json: bool) -> anyhow:
         println!(
             "{}",
             json!({"course": course, "inputs": inputs, "branch": branch,
-            "publishes": course.publishes(), "simulation_only": simulation_only,
+            "publishes": course.publishes(),
+            "ci_order": course.ci_order().map(|order| order.steps),
             "permission": scope.map(|scope| &scope.permission)})
         );
     } else {
@@ -829,13 +834,14 @@ fn preview(checked: &CheckedStart, scope: Option<&Scope>, json: bool) -> anyhow:
                 step.on_failure.exhausted
             );
         }
-        if simulation_only {
-            println!("Simulation only: an action is not available yet.");
-        } else if course.publishes() && scope.is_none() {
+        if let Some(order) = course.ci_order() {
+            println!("CI order: {order}\n   {}", order.needs());
+        }
+        if course.publishes() && scope.is_none() {
             println!("This course publishes, so its start needs --publish-remote.");
         } else {
             println!("This course can run without --simulate.");
-            let adapter = |step: &Navpoint| step.def.action().and_then(Action::adapter);
+            let adapter = |step: &Navpoint| step.def.action().map(Action::adapter);
             if course
                 .navpoints
                 .iter()
@@ -850,6 +856,13 @@ fn preview(checked: &CheckedStart, scope: Option<&Scope>, json: bool) -> anyhow:
             {
                 println!("It checks the commit in sandboxed sessions, which change no branch.");
             }
+            if course
+                .navpoints
+                .iter()
+                .any(|step| adapter(step) == Some(Adapter::Watcher))
+            {
+                println!("It reads the CI of the commit. The wait uses no agent slot.");
+            }
         }
         if let Some(scope) = scope {
             print!("{}", scope.text());
@@ -863,6 +876,7 @@ fn preview(checked: &CheckedStart, scope: Option<&Scope>, json: bool) -> anyhow:
 struct Records {
     worker: Option<WorkerRecord>,
     evidence: Evidence,
+    ci: Vec<CiEntry>,
     permission: Option<Permission>,
     publication: Option<Publication>,
 }
@@ -872,6 +886,7 @@ impl Records {
         Ok(Self {
             worker: store.worker(id)?,
             evidence: store.evidence(id)?,
+            ci: store.ci(id)?.entries,
             permission: store.permission(id)?,
             publication: store.publication(id)?,
         })
@@ -890,6 +905,9 @@ fn show(voyage: &Voyage, records: &Records, json: bool, detail: bool) {
         }
         if !records.evidence.entries.is_empty() {
             value["evidence"] = json!(records.evidence.entries);
+        }
+        if !records.ci.is_empty() {
+            value["ci"] = json!(records.ci);
         }
         if let Some(permission) = &records.permission {
             value["permission"] = json!(permission);
@@ -972,6 +990,7 @@ fn show(voyage: &Voyage, records: &Records, json: bool, detail: bool) {
             show_worker(worker);
         }
         records.evidence.entries.iter().for_each(show_evidence);
+        records.ci.iter().for_each(show_ci);
         if let Some(permission) = &records.permission {
             show_publication(permission, records.publication.as_ref());
         }
@@ -1073,6 +1092,20 @@ fn show_evidence(entry: &Entry) {
     println!("{}", one_line(&line, 600));
     for line in entry.lines() {
         println!("  {}", one_line(&line, 600));
+    }
+}
+
+/// The revision and the checks of the last look.
+fn show_ci(entry: &CiEntry) {
+    let line = format!(
+        "CI {} #{}  {}",
+        entry.navpoint,
+        entry.attempt,
+        entry.revision()
+    );
+    println!("{}", one_line(&line, 600));
+    for check in &entry.found.checks {
+        println!("  {}", one_line(&check.to_string(), 600));
     }
 }
 

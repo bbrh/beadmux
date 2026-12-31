@@ -478,6 +478,12 @@ fn settings(navpoint: &Navpoint) -> String {
 
 /// What can leave the machine.
 fn leaves(page: &mut Page, course: &Course, simulates: bool) {
+    if let Some(order) = course.ci_order() {
+        page.heading("Order of the CI and the pull request");
+        page.push(vec![Span::raw(format!("  {order}"))], 4);
+        let needs = format!("  {}", order.needs());
+        page.push(vec![Span::styled(needs, theme::dim())], 4);
+    }
     page.heading("What may leave the machine");
     let mut agents = Vec::new();
     for navpoint in &course.navpoints {

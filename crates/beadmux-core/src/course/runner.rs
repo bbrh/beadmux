@@ -608,8 +608,8 @@ impl<'a, B: Backend> Runner<'a, B> {
         self.create(caller, operator, start, None, true).await
     }
 
-    /// Records the start of a voyage with real actions. An action without a
-    /// real adapter refuses the course before `bdm` writes something.
+    /// Records the start of a voyage with real actions. An unknown action
+    /// refuses the course before `bdm` writes something.
     pub async fn begin_real(
         &self,
         caller: &StepCaller,
@@ -1368,11 +1368,10 @@ impl<B: Backend> Driver<'_, B> {
     }
 }
 
-/// Refuses a course with an action that `bdm` can only simulate, or does not
-/// know.
+/// Refuses a course with an action that this `bdm` does not know.
 pub fn check_available(course: &Course) -> Result<()> {
-    let is_real = |step: &&Navpoint| step.def.action().is_some_and(Action::is_available);
-    match course.navpoints.iter().find(|step| !is_real(step)) {
+    let mut steps = course.navpoints.iter();
+    match steps.find(|step| step.def.action().is_none()) {
         Some(step) => Err(CourseError::Unavailable(step.def.action.clone())),
         None => Ok(()),
     }

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::catalog::{self, Action, Effect, Fact};
+use super::catalog::{self, Action, ActionKind, Effect, Fact};
 use super::check::{FailureKind, is_navpoint_id, responses, target};
 
 /// The agent of an action. `None` uses the setting of the operator.
@@ -188,6 +188,32 @@ pub struct Route {
     /// The ids from `to` to `from`, in their order. Empty: `to` is not
     /// earlier, so the return is not valid.
     pub repeats: Vec<String>,
+}
+
+/// The order of the CI and the pull request ([`Course::ci_order`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiOrder {
+    /// The draft pull request comes before the CI.
+    pub has_draft: bool,
+    pub steps: Vec<&'static str>,
+}
+
+impl CiOrder {
+    /// What the workflows of the project must do for this order.
+    pub fn needs(&self) -> &'static str {
+        if self.has_draft {
+            "The project needs a workflow that runs for a pull request."
+        } else {
+            "The project needs a workflow that runs for a push of the branch. If its CI runs only \
+             for pull requests, use the course \"Draft PR before CI\"."
+        }
+    }
+}
+
+impl std::fmt::Display for CiOrder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.steps.join(" → "))
+    }
 }
 
 /// An ordered list of navpoints for one bead.
@@ -372,6 +398,26 @@ impl Course {
     pub fn publishes(&self) -> bool {
         let mut actions = self.navpoints.iter().filter_map(|n| n.def.action());
         actions.any(|action| action.effect == Effect::Publishes)
+    }
+
+    /// The remote steps in their order, when the course waits for the CI.
+    pub fn ci_order(&self) -> Option<CiOrder> {
+        let kind = |step: &Navpoint| step.def.action().map(|action| action.kind);
+        let kinds: Vec<ActionKind> = self.navpoints.iter().filter_map(kind).collect();
+        let at = |kind| kinds.iter().position(|&own| own == kind);
+        let ci = at(ActionKind::CheckCi)?;
+        let has_draft = at(ActionKind::OpenDraftPullRequest).is_some_and(|draft| draft < ci);
+        let word = |kind: ActionKind| match kind {
+            ActionKind::PushBranch => Some("push the branch"),
+            ActionKind::OpenDraftPullRequest => Some("open the draft PR"),
+            ActionKind::CheckCi if has_draft => Some("wait for the CI of the PR"),
+            ActionKind::CheckCi => Some("wait for the CI of the branch"),
+            ActionKind::OpenPullRequest => Some("open the PR"),
+            ActionKind::MarkReady => Some("mark the same PR ready"),
+            _ => None,
+        };
+        let steps: Vec<&'static str> = kinds.into_iter().filter_map(word).collect();
+        (steps.len() > 1).then_some(CiOrder { has_draft, steps })
     }
 
     fn free_id(&self, action: &str) -> String {

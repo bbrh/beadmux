@@ -817,7 +817,7 @@ async fn a_new_driver_makes_no_second_worker_and_no_second_prompt() {
 }
 
 #[tokio::test]
-async fn a_real_voyage_runs_only_actions_with_an_adapter() {
+async fn only_the_operator_starts_a_real_voyage() {
     let harbor = Harbor::new(examples::local(), &[Turn::Finish("one.txt")]).await;
     let runner = Runner::for_tests(harbor.store.clone());
     let start = |course: &Course, bead: &str| {
@@ -825,12 +825,6 @@ async fn a_real_voyage_runs_only_actions_with_an_adapter() {
         values.insert(Fact::Bead, bead.to_owned());
         Machine::new().start_with(course, values).unwrap()
     };
-    let ci = Course::standalone(NavpointDef::plain("check-ci")).for_bead();
-    let refused = runner.begin_real(&OPERATOR, "Alice".into(), start(&ci, "x-9"));
-    assert!(matches!(
-        refused.await,
-        Err(CourseError::Unavailable(action)) if action == "check-ci"
-    ));
     let agent = StepCaller::Unknown("agent".into());
     let refused = runner.begin_real(&agent, "Alice".into(), start(&implement(), "x-9"));
     assert!(refused.await.is_err());

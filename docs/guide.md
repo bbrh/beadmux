@@ -642,12 +642,13 @@ For files that each task can change, for example `Cargo.lock`, use the setting
 ## Courses
 
 In a guest shell, use `bdm course` to check a course or one navpoint.
-A voyage is one run. This version does real work for these navpoints:
+A voyage is one run. Each navpoint does real work:
 [Import from Linear and Read bead](#import-from-linear-and-read-bead),
 [Implement](#implement-a-bead),
-[Verify completeness and Run tests](#verify-completeness-and-run-tests), and
-[Push branch, Open PR and Open draft PR](#push-a-branch-and-open-a-pull-request).
-A course can combine them. For each other action,
+[Verify completeness and Run tests](#verify-completeness-and-run-tests),
+[Push branch, Open PR, Open draft PR and Mark PR ready](#push-a-branch-and-open-a-pull-request),
+and [Check CI](#wait-for-the-ci).
+A course can combine them. To try a course first,
 use `--simulate`. A simulation uses the project library and a detached tmux
 session. It makes no bead, branch, worktree or agent session. It runs no tests and
 contacts neither Linear nor GitHub. The issue, commit and evidence references are
@@ -695,9 +696,7 @@ See [Watch the voyages](#watch-the-voyages).
   a retry or a correction. Give all its inputs at the start. Use
   `--input commit=<full-id>` for `verify-completeness` and `run-tests`.
 - Use `--target development` to preview a course that needs a target.
-  A simulation of a course that publishes fails. A start without `--simulate` fails
-  before it does something when the course has an action that is not available
-  yet, for example `check-ci`.
+  A simulation of a course that publishes fails.
   A simulation gives no permission to publish. A new voyage with
   `--reuse` copies only the definition, never a permission.
 - Only the operator can start a voyage. While it runs, it reserves its
@@ -890,9 +889,6 @@ A voyage stays on your computer until you permit it to publish. You give this
 permission at the start, for one voyage. A saved course, a reused voyage, a bead or
 an agent cannot give it.
 
-> This version cannot verify the CI result yet. Thus `open-pr` always stops with a
-> question before its first remote call. Use `push-branch` and `open-draft-pr`.
-
 ```sh
 bdm course preview --navpoint push-branch --bead app-12 --target development \
   --input commit=<full-id> --input completeness=<reference> --input tests=<reference> \
@@ -918,11 +914,14 @@ branch and the files. Then it asks. `--yes` answers the question.
 | `--allow-updates` | Permit later commits, for example a correction, to update the remote branch and the same pull request. |
 | `--accept-commits` | Accept each commit of the start commit that the target does not have. Necessary without `implement` in the course, because `bdm` then does not know the beads of the commits. |
 
-- `push-branch`, `open-pr` and `open-draft-pr` are separate steps, so a course can
-  wait between them. With `promote.evaluator` on, each of them stops with a question,
+- `push-branch`, `open-pr`, `open-draft-pr` and `mark-ready` are separate steps, so a
+  course can wait between them. With `promote.evaluator` on, each of them stops with a question,
   because a voyage cannot ask the evaluator. Use `bdm promote` for this work.
 - An agent of the bead that still works, and a stage of the bead without the target,
-  also stop the voyage. `open-pr` needs a CI result. `open-draft-pr` does not.
+  also stop the voyage. `open-pr` and `mark-ready` need a [CI result](#wait-for-the-ci).
+  `open-draft-pr` does not.
+- `mark-ready` changes the draft of the voyage into a pull request that is ready for
+  review. It never merges. The merge is your work.
 - With `[[promote.stages]]`, the target must be the branch of a stage or the base
   branch of the bead. Without stages, it can be each branch of the remote.
 - Before each write, `bdm` compares the permission, the branch, the commit, the
@@ -944,6 +943,44 @@ branch and the files. Then it asks. `--yes` answers the question.
 - An answer cannot make the permission larger. Take the voyage over and start a new
   one with other options.
 - `bdm course status` shows the permission, the pushed commit and the pull request.
+
+### Wait for the CI
+
+`check-ci` reads the checks of the pushed commit on GitHub until they end. It only
+reads, so it needs no permission, and its wait uses no agent slot. Two courses of the
+library use it. Choose the one that fits the workflows of your project:
+
+| Course | Order | Necessary |
+| --- | --- | --- |
+| `Branch CI before PR` | push, CI of the branch, pull request | A workflow that runs for a push of the branch. |
+| `Draft PR before CI` | push, draft pull request, CI of the pull request, the same pull request gets ready | A workflow that runs for `pull_request`. Start with `--allow-draft`. |
+
+`bdm course preview` and the window of `V` show the order. To make your choice the
+course of the project, save a copy of it under your own name.
+
+```sh
+bdm course preview --course 'Draft PR before CI' --bead app-12 --target main
+bdm course start --navpoint check-ci --bead app-12 --input pushed-commit=<full-id>
+```
+
+The second command examines one commit and changes nothing. The branch of the bead on
+the remote must be at this commit.
+
+- The required checks of the target branch decide. When the project has none, or the
+  target is not known, all checks of the commit must pass, in two looks.
+- A failed check sends the work back to `implement` with the names, the links and the
+  ends of the logs. The same branch and the same pull request get the correction. This
+  needs `--allow-updates`. The course limits the number of corrections.
+- A check that was canceled, ran out of time or gave no clear result stops the voyage
+  with a question.
+- After three minutes without a check, the voyage tells that no workflow was triggered.
+- After five looks without an answer from GitHub, the attempt fails and starts again
+  within its budget. The branch is not pushed again.
+- A result counts only for its exact commit. `bdm` compares the branch and the pull
+  request before and after a pass, and reads the CI again before `open-pr` and
+  `mark-ready` write.
+
+`bdm course status` shows the checks of the last look, and `--json` has them in `ci`.
 
 ### Control a voyage
 

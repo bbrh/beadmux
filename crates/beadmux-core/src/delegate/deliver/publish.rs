@@ -159,7 +159,7 @@ pub async fn authorize<R: Runner>(
 }
 
 /// The push URL of the remote `remote`, when `bdm` can publish to it.
-async fn publish_url<R: Runner>(repo: &Repo<'_, R>, remote: &str) -> Result<String> {
+pub(crate) async fn publish_url<R: Runner>(repo: &Repo<'_, R>, remote: &str) -> Result<String> {
     let refused = |reason: &str| DelegateError::PublishTarget {
         remote: remote.to_owned(),
         reason: reason.to_owned(),
