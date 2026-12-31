@@ -1213,9 +1213,12 @@ success, and `bdm` does not do it again by itself.
   prove that one session is its worker. The finding ends with
   `, and its worker is the session <session>`. `bdm` does the checks of a start and
   records the session as the worker. It starts and stops no session. When a check
-  fails, nothing changes: take the bead over.
+  fails, nothing changes: stop the session with `bdm stop <session>`, then use
+  `settle`. Or take the bead over.
 - **`settle`** (`s`, `bdm delegate settle <bead>`): the finding ends with
-  `, and no worker exists`, or the prompt of a retry stopped. `bdm` gives the
+  `, and no worker exists`, or the prompt of a retry stopped, or `adopt` refused
+  the worker and its session does not run now. `settle` does the checks of `adopt`
+  again, and refuses a worker that passes them. `bdm` gives the
   bead a clear state. It starts no session, sends no prompt, and changes no
   worktree and no branch.
 - **Neither**: the finding ends with
@@ -1230,7 +1233,7 @@ The result of `settle`:
 | A start without a worker or an abandoned claim, and `bdm` can prove the claim of the run | `failed`. The claim is released, and a dispatch can start the bead again |
 | A start without a worker, and nobody has the claim | `failed`. A dispatch can start the bead again |
 | A start without a worker or an abandoned claim, and `bdm` cannot prove the claim | `escalated`. The claim stays |
-| A restart without a worker | `failed`. The claim, the worktree and the branch stay. `restart` is possible again |
+| A restart without a worker | `failed`. The claim, the worktree and the branch stay. `restart` is possible again. |
 | A prompt of a retry | `running`. The prompt counts as sent, because the worker possibly has it. An older result does not count |
 | Another person has the bead | `escalated`. `bdm` does not change the bead in `bd` |
 | The bead was `escalated` | `escalated`, with its reason and its claim |

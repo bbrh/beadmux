@@ -1262,6 +1262,10 @@ fn bead_actions(
         Finding::Interrupted { phase, worker } => match worker {
             InterruptedWorker::Certain(_) if *phase == AttemptPhase::Launching => {
                 actions.push(Action::Adopt);
+                // `settle` refuses a worker that lives or that `adopt` accepts.
+                if !is_live {
+                    actions.push(Action::Settle);
+                }
             }
             InterruptedWorker::Uncertain(_) => actions.push(Action::Inspect),
             InterruptedWorker::Certain(_) | InterruptedWorker::None => {
