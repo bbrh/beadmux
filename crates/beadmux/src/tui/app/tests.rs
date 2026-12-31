@@ -305,6 +305,7 @@ fn start_produces_a_command_with_the_pane_size() {
             promotion: None,
             stage_confirmed: false,
             paths: None,
+            no_earlier_work: false,
             unlock: false,
             slot: None,
         },
@@ -2873,6 +2874,7 @@ fn a_second_agent_needs_a_confirmation() {
         promotion: None,
         stage_confirmed: false,
         paths: None,
+        no_earlier_work: false,
         unlock: false,
         slot: None,
     };
@@ -5141,6 +5143,7 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
         promotion: None,
         stage_confirmed: false,
         paths: None,
+        no_earlier_work: false,
         unlock: false,
         slot: None,
     };
@@ -5721,6 +5724,7 @@ fn t_with_picked_beads_starts_an_agent_on_each_picked_bead() {
         promotion: None,
         stage_confirmed: false,
         paths: None,
+        no_earlier_work: false,
         unlock: false,
         slot: None,
     };

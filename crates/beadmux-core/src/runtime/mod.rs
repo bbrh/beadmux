@@ -248,6 +248,10 @@ pub struct StartOptions {
     /// record keeps the folders, and the prompt gives them to the agent. Only
     /// a bead session with a worktree uses them.
     pub paths: Option<SessionPaths>,
+    /// The session branch has no work of the bead. Thus the record gets its
+    /// head as the start commit, also in the worktree of an earlier start:
+    /// the branch possibly moved to the present base.
+    pub no_earlier_work: bool,
     /// Start a project session without the lock of the project root
     /// (ARCHITECTURE 8.29). Only the operator can do this
     /// ([`check_operator`]). Other sessions ignore it.
@@ -1503,7 +1507,8 @@ impl Runtime {
                 && let Ok(prepared) = &prepared
             {
                 let old = self.view(&name).map(|view| view.session);
-                start_commit = self.start_commit(prepared, bead_id, old.as_ref()).await?;
+                let kept = old.as_ref().filter(|_| !options.no_earlier_work);
+                start_commit = self.start_commit(prepared, bead_id, kept).await?;
                 if let Some(earlier) = earlier
                     && !old.is_some_and(|old| same_worktree(&old, prepared, bead_id))
                 {

@@ -447,6 +447,7 @@ their id.
 | `unverified` | The run worked on a blocker and did not verify it |
 | `unmerged` | You took a blocker over, and its branch has commits that are not in the base branch. See [The hold of a dependent bead](#the-hold-of-a-dependent-bead) |
 | `separate_blockers` | No start commit has the work of all blockers. See [Two blockers of one bead](#two-blockers-of-one-bead) |
+| `old_branch` | The bead has a session branch from before, and `bdm` cannot use it without a loss. See [An old session branch](#an-old-session-branch) |
 | `not_ready` | `bd ready` does not list the bead |
 | `attempts_spent` | The bead had all attempts of the run |
 | `plan_mode`, `deliver_mode`, `run_paused`, `run_ended` | The run starts no worker now |
@@ -487,9 +488,8 @@ Such a bead keeps the state `running`, and it is not a success. See
   of the project root, or the verified commit of a blocker. An agent in a sandbox
   can write the branches `bead/<id>`. Thus `bdm` examines the branch
   `bead/<id>` of the bead before the start.
-- When the branch has commits that the run does not know, `bdm` holds the
-  bead and gives it the state `escalated`. `bdm` does not change the
-  branch. Take the bead over, or integrate or remove the branch.
+- When the branch exists before the start, `bdm` moves it to the present start
+  commit or holds the bead. See [An old session branch](#an-old-session-branch).
 - `bdm` examines the worktree again after the start. When the worktree has
   commits that the run does not know, `bdm` stops the worker. This counts
   one attempt.
@@ -501,6 +501,48 @@ Such a bead keeps the state `running`, and it is not a success. See
 - The number of beads in the state `running` is never more than
   `max_workers`. A bead keeps the state `running` until its verify, also
   when its worker is idle.
+
+#### An old session branch
+
+A launch that failed leaves the branch `bead/<id>` and its worktree. The next start of
+the bead uses them again. In the meantime, the base branch can get commits, for example
+the work of a blocker that you merged. Thus `bdm` examines the branch before the claim:
+
+| The old branch | What `bdm` does |
+| --- | --- |
+| Is at the present start commit | Starts the worker there |
+| Has no commit of its own, and its worktree has no changes | Moves the branch and the worktree to the present start commit, then starts the worker |
+| Has commits of its own | Holds the bead |
+| Is behind, and its worktree has changes that are not committed or files that git does not track | Holds the bead |
+| Is not at the verified commit of a blocker that the worker needs, and a worktree that is not of this bead has it checked out | Holds the bead |
+
+The start commit is the head of the base branch, or the verified commit of a blocker. A
+commit is of the branch itself when neither of the two has it. This is also the case for
+the commit of a blocker that came into the base branch with a squash merge.
+
+The hold reason is `old_branch`. `bdm` changes nothing: not the branch, not the worktree,
+not the bead in `bd`, and the hold uses no attempt. The text of the hold gives the cause.
+When you corrected it, the next dispatch starts the bead in the same run:
+
+- **Commits that you want.** Merge the branch into the base branch, or take the bead over
+  and continue on the branch.
+- **Commits that you do not want.** Look at them with `git log`. Then remove the worktree
+  and the branch:
+
+  ```sh
+  git worktree remove <worktree>
+  git branch -D bead/<id>
+  ```
+
+- **Changes in the worktree.** Look at them with `git status` in the worktree. Save them in
+  another place, or remove them.
+
+A file that git ignores does not hold the bead, and it stays in the worktree. When the
+base branch now has a file with the same path, git refuses the move, and the launch fails.
+Move the file away.
+
+When the branch gets a commit between this check and the start, the bead gets the state
+`escalated`.
 
 #### Two blockers of one bead
 
@@ -1562,7 +1604,9 @@ without commands that change the run.
 - `bdm` never merges into your base branch, never pushes the target branch,
   never merges a pull request and never makes a release.
 - `bdm` answers no dialog of an agent.
-- `bdm` removes no worktree and no branch, and discards no change.
+- `bdm` removes no worktree and no branch, and discards no commit and no change.
+  It moves [an old session branch](#an-old-session-branch) only when the branch has
+  no commit of its own.
 - `bdm` stops no session of a run. The one exception is a worker that fails the
   check directly after its launch, for example because its worktree has commits
   that the run does not know.

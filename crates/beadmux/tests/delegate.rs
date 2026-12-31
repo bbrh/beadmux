@@ -1222,6 +1222,43 @@ fn a_manual_blocker_holds_its_dependent_until_the_operator_releases_its_branch()
 }
 
 #[test]
+fn an_old_branch_with_a_commit_holds_the_bead_until_the_operator_acts() {
+    let fx = Fixture::without_server();
+    beadmux_testutil::write_executable(fx.base.join("bin/tmux"), NO_TMUX);
+    run_record(&fx, RunMode::Implement);
+    let free = bead("t-e.1", "task", Some("t-e"), None);
+    let file = fx.base.join("bead-t-e.1.json");
+    std::fs::write(file, free.to_string()).expect("bead file");
+    let ready = json!([free]).to_string();
+    std::fs::write(fx.base.join("ready.json"), ready).expect("ready file");
+    // A branch without a commit of its own does not hold.
+    git(&fx.project, &["branch", "bead/t-e.1"]);
+    git(&fx.project, &["commit", "-q", "--allow-empty", "-m", "b"]);
+    let status = fx.json(&["delegate", "status", "--json"]);
+    assert_eq!(status["can_start"][0]["bead"], "t-e.1", "{status}");
+
+    git(&fx.project, &["checkout", "-q", "bead/t-e.1"]);
+    git(&fx.project, &["commit", "-q", "--allow-empty", "-m", "w"]);
+    git(&fx.project, &["checkout", "-q", "main"]);
+    let head = git(&fx.project, &["rev-parse", "bead/t-e.1"]);
+    let status = fx.json(&["delegate", "status", "--json"]);
+    let held = held(&status, "t-e.1");
+    assert_eq!(held["reason"], "old_branch");
+    assert_eq!(held["needs_operator"], true);
+    let text = held["text"].as_str().expect("text");
+    assert!(
+        text.starts_with("the branch bead/t-e.1 exists and has commits that are not in "),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("Take the bead over, or integrate or remove the branch"),
+        "{text}"
+    );
+    assert_eq!(git(&fx.project, &["rev-parse", "bead/t-e.1"]), head);
+    assert!(fx.writes().is_empty());
+}
+
+#[test]
 fn a_merged_blocker_holds_the_dependent_bead_until_the_operator_acts() {
     let fx = Fixture::without_server();
     beadmux_testutil::write_executable(fx.base.join("bin/tmux"), NO_TMUX);

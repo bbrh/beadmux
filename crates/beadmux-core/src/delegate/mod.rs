@@ -89,11 +89,12 @@ pub use blockers::{check_blockers, unknown_blockers};
 pub use select::{
     AREA_PREFIX, BlockerCheck, DependentBead, Held, HoldReason, HostMerge, ManualBlocker,
     ManualBlockers, OpenBlocker, Prerequisite, SelectInput, Selection, SeparateWork, Start,
-    UnmergedBranch, UnmergedWork, VerifiedBlocker, dependent_beads, scope_beads, select,
+    UnmergedBranch, UnmergedWork, VerifiedBlocker, dependent_beads, free_beads, scope_beads,
+    select,
 };
 pub use start_point::{
-    HostMerges, StartPoint, StartPointError, check_adopted_start, check_worker_start,
-    prepare_start_point,
+    HostMerges, StartPoint, StartPointError, check_adopted_start, check_old_branch,
+    check_worker_start, has_session_branch, prepare_start_point,
 };
 pub use text::{counted, limits_text};
 

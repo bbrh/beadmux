@@ -2734,6 +2734,10 @@ mod tests {
             panic!("the blockers of {}", bead.manual.bead)
         }
 
+        async fn check_old_branch(&self, _: &str, _: &[Prerequisite]) -> Option<String> {
+            None
+        }
+
         async fn launch(
             &self,
             request: WorkerRequest<'_>,

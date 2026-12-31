@@ -4115,6 +4115,7 @@ impl App {
             promotion: choice.values.promotion,
             stage_confirmed: choice.stage_confirmed,
             paths: choice.values.paths,
+            no_earlier_work: false,
             unlock: choice.unlock,
             slot: None,
         }

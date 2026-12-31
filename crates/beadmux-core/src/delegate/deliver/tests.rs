@@ -125,6 +125,10 @@ impl WorkerHost for FakeHost {
         panic!("a deliver run starts no worker");
     }
 
+    async fn check_old_branch(&self, _: &str, _: &[Prerequisite]) -> Option<String> {
+        None
+    }
+
     async fn launch(&self, _: WorkerRequest<'_>) -> HostResult<Launched> {
         panic!("a deliver run starts no worker");
     }

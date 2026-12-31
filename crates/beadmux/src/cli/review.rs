@@ -136,6 +136,7 @@ async fn checked_options(
         project_prompt: None,
         model: args.model.clone(),
         effort: args.effort.clone(),
+        no_earlier_work: false,
         unlock: false,
         caller,
         promotion: None,

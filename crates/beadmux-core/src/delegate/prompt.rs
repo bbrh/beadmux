@@ -542,7 +542,8 @@ Limits: {limits}.
   the base branch has the commits of the blocker or the operator releases its branch.
   Tell the operator. You cannot run `bdm delegate release`.
 - A worker starts only at a commit that the run knows. When the branch of a bead has
-  other commits before the start, bdm gives the bead to the operator.
+  other commits before the start, or its old worktree has changes, the bead has the hold
+  reason `old_branch`. Tell the operator the text of the hold. Do not change the branch yourself.
 - Beads with the same label `area:<name>` do not run at the same time.
 - A bead that somebody claimed, or a bead with a live agent session, never starts.
 

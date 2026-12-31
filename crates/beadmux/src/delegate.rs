@@ -35,10 +35,10 @@ use beadmux_core::delegate::{
     RouteFacts, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunState, RunStatus, RunStore,
     SeenSession, SessionFacts, SessionIdentity, StartPoint, StartPointError, StepCaller, Steps,
     VerifyReport, WorkerHost, WorkerOutcome, WorkerRequest, apply, check_adopted_start,
-    check_blockers, check_goal, check_plan_mode, check_worker_start, counted, default_goal,
-    first_prompt, handoff, limits_text, one_line, pause, policy_lines, prepare_start_point,
-    preview, read_git_facts, read_proposal, resume, scope_beads, scope_text, unknown_blockers,
-    write_brief,
+    check_blockers, check_goal, check_old_branch, check_plan_mode, check_worker_start, counted,
+    default_goal, first_prompt, handoff, has_session_branch, limits_text, one_line, pause,
+    policy_lines, prepare_start_point, preview, read_git_facts, read_proposal, resume, scope_beads,
+    scope_text, unknown_blockers, write_brief,
 };
 use beadmux_core::paths::{CHECK_REPORT_FILE_NAME, RESULT_FILE_NAME};
 use beadmux_core::promote::StartValues;
@@ -1860,6 +1860,7 @@ async fn start_coordinator(
         promotion: None,
         stage_confirmed: false,
         paths: None,
+        no_earlier_work: false,
         unlock: false,
         slot: None,
     };
@@ -1922,6 +1923,7 @@ fn worker_options(
         promotion: values.promotion,
         stage_confirmed: false,
         paths: values.paths,
+        no_earlier_work: false,
         unlock: false,
         slot: None,
     }
@@ -2165,7 +2167,8 @@ impl WorkerHost for RuntimeHost<'_> {
         let values = self.start_values(&BeadId::from(bead)).await;
         let values = values.map_err(StartPointError::Read)?;
         let base = values.promotion.as_ref().map(|p| p.base.as_str());
-        prepare_start_point(self.project_root, bead, after, base).await
+        let dir = &self.config.agent.worktree_dir;
+        prepare_start_point(self.project_root, bead, after, base, dir).await
     }
 
     async fn check_blockers(&self, bead: &DependentBead) -> BlockerCheck {
@@ -2178,12 +2181,27 @@ impl WorkerHost for RuntimeHost<'_> {
         check_blockers(self.project_root, bead, base, &self.runtime).await
     }
 
+    async fn check_old_branch(&self, bead: &str, after: &[Prerequisite]) -> Option<String> {
+        // `bd` gets a question only for a bead with a branch.
+        if !has_session_branch(self.project_root, bead).await {
+            return None;
+        }
+        // The start point reports a promotion that bdm cannot read.
+        let values = self.start_values(&BeadId::from(bead)).await.ok()?;
+        let base = values.promotion.as_ref().map(|p| p.base.as_str());
+        let dir = &self.config.agent.worktree_dir;
+        check_old_branch(self.project_root, bead, after, base, dir).await
+    }
+
     async fn launch(&self, request: WorkerRequest<'_>) -> Result<Launched, String> {
         let runtime = self.runtime.ok_or("the agent runtime is not available")?;
         let detail = request.bead;
         let brief = worker_brief(detail, false);
         let values = self.start_values(&detail.id).await?;
-        let options = options_of(runtime, request.run, request.route, self.size, values)?;
+        let options = StartOptions {
+            no_earlier_work: true,
+            ..options_of(runtime, request.run, request.route, self.size, values)?
+        };
         let started = runtime
             .start_agent_with(detail.id.as_str(), &brief, options)
             .await
