@@ -653,6 +653,17 @@ pub fn bead_count(count: usize) -> String {
     format!("{count} {noun}")
 }
 
+/// The message about picked beads that left the list.
+fn dropped_picks_text(count: usize) -> String {
+    let end = if count == 1 {
+        "It is not picked."
+    } else {
+        "They are not picked."
+    };
+    let noun = if count == 1 { "bead" } else { "beads" };
+    format!("The list does not show {count} picked {noun} now. {end}")
+}
+
 /// The sentence about the picked beads that a change skips. A reopen skips
 /// the beads that are not closed. The other changes skip the closed beads.
 fn skipped_text(skipped: usize, reopen: bool) -> String {
@@ -1779,7 +1790,8 @@ impl App {
     }
 
     /// The picked beads in the order of the tree, also those that the
-    /// filter or a collapsed bead hides.
+    /// operator hides with the filter or a collapse. A bead that a different
+    /// change hides is not picked ([`App::drop_hidden_picks`]).
     pub fn picked_beads(&self) -> Vec<&Bead> {
         let Some(tree) = &self.tree else {
             return Vec::new();
@@ -2122,6 +2134,30 @@ impl App {
     fn apply_filter(&mut self) {
         if let Some(tree) = &mut self.tree {
             tree.set_filter(&self.filter);
+        }
+    }
+
+    /// The filter and the picked beads that it shows, or `None` when it
+    /// shows no picked bead.
+    fn shown_picks(&self) -> Option<(TreeFilter, Vec<BeadId>)> {
+        let shown = self.tree_state.picked_shown(self.tree.as_ref()?);
+        (!shown.is_empty()).then(|| (self.filter.clone(), shown))
+    }
+
+    /// Removes the beads that left the list from the picked beads. `filter`
+    /// and `shown` are the result of [`App::shown_picks`] before the message.
+    /// The beads stay picked when the operator changed the filter.
+    ///
+    /// One message can change the beads, the marks and [`TreeFilter::keep`],
+    /// so this compares only the state after all changes.
+    fn drop_hidden_picks(&mut self, filter: &TreeFilter, shown: &[BeadId]) {
+        let Some(tree) = &self.tree else { return };
+        if !self.filter.same_choices(filter) {
+            return;
+        }
+        let count = self.tree_state.drop_hidden(tree, shown);
+        if count > 0 {
+            self.notice(Level::Info, dropped_picks_text(count));
         }
     }
 
@@ -5138,6 +5174,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         app.record_run_visit(&mut cmds);
     }
     let next = matches!(msg, Msg::ReadyLoaded(_));
+    let picks = app.shown_picks();
     match msg {
         Msg::Key(key) if matches!(key.code, KeyCode::Modifier(_)) => changed = app.on_modifier(key),
         Msg::Key(key) => changed = app.on_key(key, &mut cmds),
@@ -5292,6 +5329,9 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::DecisionDone { feature, result } => app.on_decision_done(feature, result, &mut cmds),
         Msg::Capacity(report) => app.on_capacity(*report),
         Msg::CapacityRefreshed => app.on_capacity_refreshed(),
+    }
+    if let Some((filter, shown)) = picks {
+        app.drop_hidden_picks(&filter, &shown);
     }
     app.expect_uses(&cmds, next);
     app.used_recommendation();

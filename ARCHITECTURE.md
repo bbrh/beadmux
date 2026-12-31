@@ -8691,7 +8691,9 @@ terminal too.
   `◧`, the set of picked beads becomes empty, and one `Cmd::StartAgents`
   goes out with the beads, their titles and one `StartOptions` without
   `allow_more`. The message is `Starting <agent> on <n> beads…`, with the
-  number of skipped beads when it is not zero. The start does not change
+  number of skipped beads when it is not zero. When all picked beads left
+  the list (9.6), no start goes out, and the message is
+  `Started 0 agents. No bead is picked.` The start does not change
   the selection and the view of the right panel. The start skips a bead
   with a live agent, as `S` does: a second agent on a bead needs the
   confirmation of the start on its row. `Enter` on the row `+ Start in the
@@ -8735,16 +8737,27 @@ terminal too.
   sessions, the terminals and the pull requests below the bead are not in
   this step. Space on a different row does not change the set, and space on
   the pull request section hides or shows its rows (9.7). A picked bead
-  stays in the set when the filter hides it and when its parent collapses.
-  `TreeState::sync` removes the beads that are not in the tree, thus a bead
-  that leaves the workspace leaves the set. Only `h` and `l` collapse and
-  expand a bead.
+  stays in the set when the operator hides it: with the query, `A` or `a`,
+  or with a collapse of its parent. `TreeState::sync` removes the beads that
+  are not in the tree, thus a bead that leaves the workspace leaves the set.
+  Only `h` and `l` collapse and expand a bead.
+- A picked bead also leaves the set when the tree showed it and a different
+  change hides it: a new snapshot, a change of the agent marks, or a change
+  of `TreeFilter::keep` (also after `M`). The tree shows a bead when the
+  filter does not hide it: a bead below a collapsed parent and a closed bead
+  that shows because of a child count as shown. A bead that changes while
+  the filter hides it stays in the set. One message can change the snapshot,
+  the marks and `keep`. Thus `update` compares the state before the message
+  (`App::shown_picks`) with the state after all changes
+  (`App::drop_hidden_picks`), and does nothing when the operator changed the
+  filter. The status bar shows one message with the number of beads, for
+  example `The list does not show 2 picked beads now. They are not picked.`
 - A picked row shows `▌` in the padding column at the left of the row. The
   selection highlight colors only the background of this column, so the
   marker shows on the selected row. The right side of the status bar shows
   `▌ <n> picked` before the tool health while the set is not empty, also
   during a message, a dialog and the live focus: an action applies to all
-  picked beads, also to those that are not on the screen. The key hints
+  picked beads, also to those that the operator hides. The key hints
   then start with `space pick`, `esc clear` and `t start`.
 - While the set is not empty, `c`, `m`, `C`, `o` and `y` apply to the
   picked beads and not to the selected bead. `BeadTarget` is the target of
@@ -8766,7 +8779,8 @@ terminal too.
   bead of the action again, and shows the number of changed beads, and the
   number of skipped beads when it is not zero. After a failure, some beads
   can have the change (7.5). Thus the TUI also reloads the snapshot, shows
-  the error of `bd`, which names the failed ids, and keeps the set.
+  the error of `bd`, which names the failed ids, and keeps the set. The
+  reload then removes the beads that it hides.
 - `Esc` in the tree does the first of these steps that applies: it sets the
   scroll of the agent view to zero, it sends a scrolled pane to its live
   end, it shows the tree panel in the narrow layout, it empties the set of

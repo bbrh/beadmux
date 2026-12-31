@@ -178,10 +178,17 @@ section `Pull requests`, space hides or shows the rows of the section.
 
 A picked bead has the marker `▌` at the left of its row. The status bar
 shows the number of picked beads at all times, for example `▌ 3 picked`. A
-picked bead stays picked when the filter hides it, when its parent
-collapses, and when the beads load again. A bead that leaves the workspace
-leaves the picked beads. An action applies to all picked beads, also to
-those that the tree does not show.
+picked bead stays picked when you hide it: with a query, with `A` or `a`, or
+with a collapse of its parent. An action applies to all picked beads, also
+to those that you hide in this way.
+
+A picked bead does not stay picked when it leaves the list for a different
+reason. For example, an agent closes the bead and the tree does not show
+closed beads, or the agent of the bead ends while `A` shows only the beads
+with an agent. The status bar then shows the number of these beads:
+`The list does not show 2 picked beads now. They are not picked.` A bead
+that changes while you hide it stays picked. A bead that leaves the
+workspace leaves the picked beads.
 
 While some beads are picked, these keys apply to the picked beads and not
 to the selected bead:

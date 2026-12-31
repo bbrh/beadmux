@@ -717,9 +717,14 @@ impl App {
     /// The picked beads for a start: the beads without a live agent and
     /// without an agent that is starting. The start skips the other picked
     /// beads. When it skips all picked beads, this function shows a message
-    /// and returns `None`.
+    /// and returns `None`. All picked beads can leave the list while the
+    /// start window is open.
     fn picked_start_target(&mut self) -> Option<BeadTarget> {
         let picked = self.picked_beads();
+        if picked.is_empty() {
+            self.flash(Level::Info, "Started 0 agents. No bead is picked.");
+            return None;
+        }
         let ids: Vec<BeadId> = picked
             .iter()
             .filter(|bead| !self.start_skips(&bead.id))

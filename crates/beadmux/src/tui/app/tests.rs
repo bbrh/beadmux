@@ -2197,6 +2197,153 @@ fn picked_beads_stay_after_a_filter_a_collapse_and_a_reload() {
     assert_eq!(app.picked_count(), 2);
 }
 
+/// The snapshot of [`beads`] with the beads `closed` closed.
+fn beads_closed(closed: &[&str]) -> Vec<Bead> {
+    let mut list = beads();
+    for bead in &mut list {
+        if closed.contains(&bead.id.as_str()) {
+            bead.status = BeadStatus::Closed;
+        }
+    }
+    list
+}
+
+const ONE_DROPPED: &str = "The list does not show 1 picked bead now. It is not picked.";
+const TWO_DROPPED: &str = "The list does not show 2 picked beads now. They are not picked.";
+
+#[test]
+fn picked_beads_that_a_snapshot_closes_leave_the_picked_beads() {
+    let mut app = loaded(120, 30);
+    pick(
+        &mut app,
+        &["bdtest-hkd.3", "bdtest-k2m.1", "bdtest-hkd", "bdtest-q7d"],
+    );
+    app.flash = None;
+    let closed = beads_closed(&["bdtest-hkd.3", "bdtest-k2m.1"]);
+    update(&mut app, Msg::BeadsLoaded(Ok(closed.clone())));
+    assert_eq!(flash_text(&app), TWO_DROPPED);
+    assert!(app.notices.is_empty(), "one message");
+    assert_eq!(
+        press(&mut app, 'y'),
+        [copy("bdtest-hkd bdtest-q7d", "the ids of 2 beads")]
+    );
+
+    // The next load of the same beads shows no message, and the closed
+    // beads are not picked when the list shows them again.
+    app.flash = None;
+    update(&mut app, Msg::BeadsLoaded(Ok(closed)));
+    assert_eq!(flash_text(&app), "");
+    press(&mut app, 'a');
+    assert_eq!(picked(&app), ["bdtest-hkd", "bdtest-q7d"]);
+}
+
+#[test]
+fn a_picked_bead_that_a_change_closes_or_removes_leaves_the_picked_beads() {
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-hkd.3", "bdtest-k2m.1", "bdtest-q7d"]);
+    // The parent of `bdtest-hkd.3` is collapsed: the bead counts as shown.
+    select(&mut app, "bdtest-hkd");
+    press(&mut app, 'h');
+    app.flash = None;
+    let mut changed = beads_closed(&["bdtest-hkd.3"]);
+    changed.retain(|b| b.id.as_str() == "bdtest-hkd.3");
+    let changes = BeadChanges {
+        ids: vec![id("bdtest-hkd.3"), id("bdtest-q7d")],
+        beads: changed,
+    };
+    update(&mut app, Msg::BeadsChanged(changes));
+    assert_eq!(flash_text(&app), TWO_DROPPED);
+    assert_eq!(press(&mut app, 'y'), [copy("bdtest-k2m.1", "bdtest-k2m.1")]);
+}
+
+#[test]
+fn a_picked_bead_that_loses_its_agent_leaves_the_picked_beads_with_agents_only() {
+    let mut app = loaded(120, 30);
+    press(&mut app, 'A');
+    pick(&mut app, &["bdtest-hkd.2", "bdtest-hkd.1"]);
+    app.flash = None;
+    let list = vec![session("bdtest-hkd.2", AgentStatus::Running)];
+    update(&mut app, Msg::Sessions(Arc::new(list)));
+    assert_eq!(flash_text(&app), ONE_DROPPED);
+    assert_eq!(press(&mut app, 'y'), [copy("bdtest-hkd.2", "bdtest-hkd.2")]);
+
+    // Without the filter, the end of an agent does not hide its bead.
+    press(&mut app, 'A');
+    update(&mut app, Msg::Sessions(Arc::default()));
+    assert_eq!(picked(&app), ["bdtest-hkd.2"]);
+}
+
+#[test]
+fn picked_beads_that_the_operator_hides_stay_picked() {
+    // The query.
+    let mut app = loaded(120, 30);
+    let all = ["bdtest-hkd.1", "bdtest-hkd.3", "bdtest-q7d"];
+    pick(&mut app, &all);
+    app.flash = None;
+    press(&mut app, '/');
+    type_text(&mut app, "logout");
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(picked(&app), all);
+    assert_eq!(flash_text(&app), "");
+    // A bead that changes while the query hides it stays picked.
+    let changed = beads_closed(&["bdtest-q7d"]);
+    update(&mut app, Msg::BeadsLoaded(Ok(changed)));
+    assert_eq!(picked(&app), all);
+    assert_eq!(flash_text(&app), "");
+
+    // The two toggles.
+    let mut app = with_picked();
+    let all = ["bdtest-hkd.1", "bdtest-k2m.1", "bdtest-a91"];
+    press(&mut app, 'a');
+    assert!(!ids(&app).contains(&"bdtest-a91".to_owned()));
+    assert_eq!(picked(&app), all);
+    press(&mut app, 'A');
+    assert_eq!(ids(&app), ["bdtest-hkd", "bdtest-hkd.2", "bdtest-hkd.1"]);
+    assert_eq!(picked(&app), all);
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    assert_eq!(picked(&app), all, "a load does not remove a hidden bead");
+    assert!(app.notices.is_empty());
+
+    // The parent collapses, then the beads load again.
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-hkd.1"]);
+    select(&mut app, "bdtest-hkd");
+    press(&mut app, 'h');
+    update(&mut app, Msg::BeadsLoaded(Ok(beads())));
+    assert_eq!(picked(&app), ["bdtest-hkd.1"]);
+}
+
+#[test]
+fn a_closed_picked_bead_that_the_list_shows_stays_picked() {
+    // The open child shows its closed parent.
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-k2m"]);
+    app.flash = None;
+    let closed = beads_closed(&["bdtest-k2m"]);
+    update(&mut app, Msg::BeadsLoaded(Ok(closed)));
+    assert_eq!(picked(&app), ["bdtest-k2m"]);
+    assert_eq!(flash_text(&app), "");
+
+    // The list shows the closed beads.
+    let mut app = with_picked();
+    let closed = beads_closed(&["bdtest-k2m.1"]);
+    update(&mut app, Msg::BeadsLoaded(Ok(closed)));
+    assert_eq!(picked(&app), ["bdtest-hkd.1", "bdtest-k2m.1", "bdtest-a91"]);
+    assert_eq!(flash_text(&app), "");
+}
+
+#[test]
+fn enter_starts_nothing_when_all_picked_beads_left_the_list() {
+    let mut app = loaded(120, 30);
+    pick(&mut app, &["bdtest-hkd.3", "bdtest-k2m.1"]);
+    press(&mut app, 't');
+    let closed = beads_closed(&["bdtest-hkd.3", "bdtest-k2m.1"]);
+    update(&mut app, Msg::BeadsLoaded(Ok(closed)));
+    let cmds = update(&mut app, key(KeyCode::Enter));
+    assert!(starts_of(&cmds).is_none());
+    assert_eq!(flash_text(&app), "Started 0 agents. No bead is picked.");
+}
+
 /// Two sessions on `bdtest-hkd.2`: the running first session and a second
 /// session in a worktree.
 fn two_sessions(second: AgentStatus) -> Arc<Vec<SessionView>> {
