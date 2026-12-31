@@ -779,7 +779,10 @@ targets.d = { transport = "orb", machine = "three", directory = "/d" }
 accounts.codex.home.targets = ["a", "c"]
 "#;
     std::fs::write(&path, text).expect("write the file");
-    let targets = beadmux_bridge::config::load(&path).expect("good targets");
+    // The error can have a line of the accounts, so a failure does not print it.
+    let Ok(targets) = beadmux_bridge::config::load(&path) else {
+        panic!("the loader rejected the accounts");
+    };
     let fake = Arc::new(Fake::default());
     let transport = Arc::clone(&fake) as Arc<dyn Transport>;
     (fake, Overview::new(targets, transport, clock::host()))
@@ -940,8 +943,8 @@ async fn the_limits_fail_without_the_resources_and_the_agents() {
         assert_eq!(current(&overview, 0), Some(1));
         // The last values still give the limits of the account.
         let accounts = overview.accounts(Provider::Claude);
-        assert_eq!(accounts.len(), 1);
-        assert_eq!(overview.limits(&accounts[0]).limits.len(), 1);
+        assert!(accounts.len() == 1);
+        assert!(overview.limits(&accounts[0]).limits.len() == 1);
     }
 }
 
