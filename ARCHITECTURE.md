@@ -8998,6 +8998,26 @@ the outcome. The fact is `<voyage>/<operation>`. `ci::recorded` accepts it only 
 attempt passed, the checks still judge as a pass, and the bead and the commit are the same.
 `observe` gives a stored outcome. Without one, the runner launches the same operation again.
 
+### 8.46 The stories of the operator
+
+`crates/beadmux/tests/course_stories.rs` runs complete voyages with the binary, the real `bd`
+and the real git. [docs/courses.md](docs/courses.md) has the same examples for the operator.
+Each test has a scratch project with its own `HOME`, bead database and bare remote, and it
+makes sure that `bd where` names this project before it writes a bead. The scripts in
+`tests/fixtures/course/` replace the other programs:
+
+| Script | What it replaces |
+| --- | --- |
+| `agent.sh` | Each agent. It knows its task from the prompt, and its worker makes a real commit and closes the bead. |
+| `gh.sh` | GitHub, with pull requests, checks and logs. The heads come from the bare remote. |
+| `ssh.sh` | The connection to the remote. Its log counts the pushes. |
+| `tool.sh` | It runs the real `bd` or `git`. |
+| `tmux.sh` | tmux. With `BDM_STORY_TMUX=1`, a private tmux server runs the sessions. |
+
+A test injects a fault with a file. `crash/<word>` stops the driver with `SIGKILL` after the
+effect of a call and before its record. `lose/<word>` drops the reply of GitHub. The fake removes
+the file, and the test makes sure that each fault happened.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -11166,6 +11186,7 @@ escape applies to the system prompt of a project session.
 | Unit | Implement (8.41, `worker_tests.rs`): a correction for the same worker, a racing claim, a failed start, an idle turn, a lost worker, a changed branch, a dirty worktree, an old branch and a new driver. `dispatch_tests.rs`: the import, the read and the worker in one voyage, and a record with an unknown action. | A real git repository, `FakeBeadsClient`, fake readers and a fake worker. |
 | Unit | Verify completeness and Run tests (8.43, `verify_tests.rs`): passing tests with a missing criterion, a failed and an unavailable check, a pass, the author as the reviewer, a change of the head, the base, the bead or the checks during and after the work, the correction loop with its budget, each action alone, a change of the steps, and a new driver. | A real git repository and diff, `FakeBeadsClient`, and fake examining sessions. |
 | Integration | Both actions alone (8.43, `crates/beadmux/tests/intake.rs`): passing tests with a missing criterion, a failed check, an old commit and a pass, without a change of the bead or the branch. | The binary with the real `bd` (`BDM_CONTRACT_TESTS=1`) and `bdm run-checks`, a fake `tmux` and a fake agent. |
+| Contract | The stories of the operator (8.46, `crates/beadmux/tests/course_stories.rs`): a direct agent with one check later, a course from the history, an issue from Linear to checked local work, both CI orders with stopped drivers, lost replies, a failed job and an old result, and a used budget with a takeover. | The real `bd` and git in scratch projects, and scripts for Linear, GitHub, ssh, tmux and the agents. They run only when `BDM_CONTRACT_TESTS=1`. |
 | Unit | Push branch and Open PR (8.44, `publish_tests.rs`): a local voyage, each scope, a changed target, missing and old evidence, a change during the checks, a moved head, the holds, a hook, a crash after the push and after the pull request, a target with another base, a remote with other work, a correction, the pull request of another person after a failed create, a changed or ambiguous pull request, an edit during the checks, each rule of the promotion and commits without a known bead. | A real git repository with a local bare remote behind a fake `ssh`, a fake `gh`, `MemoryBackend` and fake evidence. |
 | Unit | The evidence of a publication (8.43, 8.44, `evidence_tests.rs`): one voyage from the work to a draft, an action alone with the evidence of another voyage, the missing CI, a failed job with a correction of the same draft, the end of the budget, each change after the evidence before the action and between its checks, a value without its evidence, and a change of the steps of a paused voyage. | The real `Verifier` and `Publisher` on a real git repository with a local bare remote. Fake sessions, a fake `ssh` and a fake `gh`. |
 | Unit | Check CI and Mark PR ready (8.45, `ci_tests.rs` and `ci.rs`): a green branch before the pull request, a draft before the CI, delayed, pending, absent, canceled, skipped and required checks, an outage, a late result of an old commit, a push during the look, an interruption, a check alone, each change before the draft gets ready, and the workflow of this repository. | The fakes of `publish_tests.rs`, with scripts of looks for each commit. |

@@ -164,6 +164,7 @@ bdm usage                    # show which features you use: local counts, off by
 bdm course list              # list courses and navpoints
 bdm course start --linear <key> --navpoint import-linear  # import one Linear issue as one bead
 bdm course start --bead <bead> --course 'Check requirements'  # an agent reads the bead and asks when it is not clear
+bdm course start --bead <bead>  # implement, review and test one bead on this machine
 bdm course start --bead <bead> --navpoint implement  # a worker implements the bead, and a voyage watches it
 bdm course start --bead <bead> --navpoint push-branch --target <branch> --publish-remote origin ...  # permit one voyage to push
 bdm course summary          # list the running and the waiting voyages
@@ -263,7 +264,8 @@ worktree_copy = [".env"]
 
 - [docs/guide.md](docs/guide.md): all features, by task.
 - [docs/keys.md](docs/keys.md): all keys, the mouse and the clipboard.
-- [Courses](docs/guide.md#courses) in the guest.
+- [docs/courses.md](docs/courses.md): one issue from the start to a pull request with a
+  course: examples, permissions and recovery.
 - [docs/delegation.md](docs/delegation.md): the manual workflow and the delegated run.
 - [docs/agents.md](docs/agents.md): Claude Code, Codex and OpenCode in `bdm`.
 - [docs/capacity.md](docs/capacity.md): the usage limits of Claude Code and Codex.

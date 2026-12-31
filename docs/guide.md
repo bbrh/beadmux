@@ -641,6 +641,9 @@ For files that each task can change, for example `Cargo.lock`, use the setting
 
 ## Courses
 
+For examples of complete issues, see [Work with courses](courses.md). This section has
+the rules.
+
 In a guest shell, use `bdm course` to check a course or one navpoint.
 A voyage is one run. Each navpoint does real work:
 [Import from Linear and Read bead](#import-from-linear-and-read-bead),
@@ -812,6 +815,7 @@ bdm course status <voyage>
 Both examine one commit, which must be the head of the branch `bead/<id>`. They need
 `agent.sandbox = true` and an agent with a sandbox that `bdm` can check, Claude Code
 or Codex. They do not change the bead or the branch.
+A start refuses a bead with a live agent session. Stop this session first: `bdm stop <bead>`.
 
 **Verify completeness** starts a fresh agent that did not write the change. It gets the
 bead, your answers and the exact diff. It reports for each acceptance criterion if it is
