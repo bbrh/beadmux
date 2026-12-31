@@ -26,11 +26,19 @@ fn target(machine: &str, directory: &str) -> String {
     format!("[targets.a]\ntransport = \"ssh\"\nmachine = {machine:?}\ndirectory = {directory:?}\n")
 }
 
+/// The error for `text`. A failure does not print the targets.
+fn load_error(text: &str) -> ConfigError {
+    match load_text(text) {
+        Err(err) => err,
+        Ok(_) => panic!("the loader accepted {text}"),
+    }
+}
+
 /// The message of a configuration that the loader must reject.
 fn parse_error(text: &str) -> String {
-    match load_text(text) {
-        Err(err @ ConfigError::Parse { .. }) => err.to_string(),
-        other => panic!("no parse error for {text}: {other:?}"),
+    match load_error(text) {
+        err @ ConfigError::Parse { .. } => err.to_string(),
+        err => panic!("not a parse error for {text}: {err}"),
     }
 }
 
@@ -81,7 +89,9 @@ directory = "~/src/two"
 #[test]
 fn an_absent_file_is_missing() {
     let path = PathBuf::from("/nonexistent/bridge.toml");
-    let err = load(&path).unwrap_err();
+    let Err(err) = load(&path) else {
+        panic!("the file is absent");
+    };
     assert!(matches!(&err, ConfigError::Missing(p) if *p == path));
     assert!(err.to_string().contains("/nonexistent/bridge.toml"));
 }
@@ -89,7 +99,7 @@ fn an_absent_file_is_missing() {
 #[test]
 fn a_file_without_targets_is_an_error() {
     for text in ["", "# only a comment\n", "[targets]\n"] {
-        let err = load_text(text).unwrap_err();
+        let err = load_error(text);
         assert!(matches!(err, ConfigError::NoTargets(_)), "{text}: {err}");
     }
 }
@@ -196,8 +206,9 @@ fn an_account_is_for_all_targets_of_its_machines() {
         names.map(|name| name.map(AccountName::as_str)).collect()
     };
     let home = Some("home");
-    assert_eq!(accounts(Provider::Claude), [home, home, home]);
-    assert_eq!(accounts(Provider::Codex), [home, home, None]);
+    // `assert!` does not print the accounts.
+    assert!(accounts(Provider::Claude) == [home, home, home]);
+    assert!(accounts(Provider::Codex) == [home, home, None]);
 }
 
 #[test]
@@ -212,7 +223,7 @@ fn rejects_an_account_that_does_not_agree_with_the_targets() {
             "the machine orb one is in the codex accounts x and y",
         ),
     ] {
-        let err = load_text(&format!("{MACHINES}{accounts}")).unwrap_err();
+        let err = load_error(&format!("{MACHINES}{accounts}"));
         assert!(matches!(err, ConfigError::Account { .. }));
         assert!(err.to_string().contains(message), "{err}");
     }

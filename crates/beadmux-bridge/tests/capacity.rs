@@ -301,13 +301,12 @@ fn only_the_configuration_puts_machines_into_one_account() {
         .iter()
         .map(|account| (account.name, account.machines.clone()))
         .collect();
-    assert_eq!(
-        groups,
-        [
-            (Some(&a), vec![0, 3]),
-            (None, vec![1]),
-            (Some(&b), vec![2]),
-            (None, vec![4]),
-        ]
-    );
+    let wanted = [
+        (Some(&a), vec![0, 3]),
+        (None, vec![1]),
+        (Some(&b), vec![2]),
+        (None, vec![4]),
+    ];
+    // `assert!` does not print the accounts.
+    assert!(groups == wanted);
 }
