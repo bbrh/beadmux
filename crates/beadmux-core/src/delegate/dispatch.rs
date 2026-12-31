@@ -53,8 +53,8 @@ use super::run::{
     CheckOutcome, RunMode, RunRecord, RunState, RunStore, SessionIdentity, StepLock,
 };
 use super::select::{
-    Held, HoldReason, ManualBlockers, Prerequisite, SelectInput, Selection, Start, UnmergedBranch,
-    manual_blockers, manual_branch, scope_beads, select, select_with,
+    BlockerCheck, DependentBead, Held, HoldReason, Prerequisite, SelectInput, Selection, Start,
+    dependent_beads, entry_branch, scope_beads, select, select_with,
 };
 use super::start_point::{StartPoint, StartPointError};
 use super::{DelegateError, Result};
@@ -173,11 +173,9 @@ pub trait WorkerHost: Sync {
         after: &[Prerequisite],
     ) -> impl Future<Output = std::result::Result<StartPoint, StartPointError>> + Send;
 
-    /// The branches of `manual` with commits that the worker of the bead
-    /// would not get ([`super::start_point::unmerged_branches`]). The read
-    /// changes nothing.
-    fn unmerged(&self, manual: &ManualBlockers)
-    -> impl Future<Output = Vec<UnmergedBranch>> + Send;
+    /// Does the worker of `bead` get the work of all blockers
+    /// ([`super::blockers::check_blockers`])? The read changes nothing.
+    fn check_blockers(&self, bead: &DependentBead) -> impl Future<Output = BlockerCheck> + Send;
 
     /// Starts a worker on the bead of `request` in a new worktree, never
     /// in the project root. `Err` gives the reason: the start failed, or
@@ -246,6 +244,9 @@ pub struct Started {
     pub worker: Launched,
     /// The choice of the worker in a routed run.
     pub route: Option<Route>,
+    /// What `bdm` cannot know about the work in the start commit. The note of
+    /// the entry has it too.
+    pub warning: Option<String>,
 }
 
 /// A bead of the selection that got no worker.
@@ -534,7 +535,8 @@ impl<H: WorkerHost> Steps<'_, H> {
                     entry.state = BeadState::Verified;
                     check(entry, CheckOutcome::Passed, Some(stored.clone()));
                     entry.commit = Some(stored);
-                    entry.note = note;
+                    // Without a new note, the warning of the start stays.
+                    entry.note = note.or(entry.note.take());
                 })
                 .await?;
                 Ok(VerifyReport {
@@ -697,11 +699,16 @@ impl<H: WorkerHost> Steps<'_, H> {
             .await
     }
 
-    /// Releases the branch of the bead `bead` of the run `id` that the
-    /// operator took over: its present head does not hold the beads that depend
-    /// on it. The record keeps this head, so a later commit holds again. A bead
-    /// that is not manual gives [`DelegateError::WrongState`]. A second release
-    /// of the same head changes nothing. Only the operator can do this.
+    /// Releases the work of the bead `bead` of the run `id`: the beads that
+    /// depend on it can start without this work. The record keeps the commit.
+    ///
+    /// - A bead that the operator took over: the present head of its branch. A
+    ///   later commit holds again.
+    /// - A verified bead: its verified commit.
+    ///
+    /// A bead in another state gives [`DelegateError::WrongState`]. A second
+    /// release of the same commit changes nothing. Only the operator can do
+    /// this.
     pub async fn release(&self, id: &str, bead: &str, now: DateTime<Utc>) -> Result<BranchRelease> {
         let (_steps, run) = self.begin_operator(id, "release a branch").await?;
         check_implement(&run)?;
@@ -709,28 +716,16 @@ impl<H: WorkerHost> Steps<'_, H> {
         let entry = run.beads.get(bead).ok_or_else(|| DelegateError::NotInRun {
             bead: bead.to_owned(),
         })?;
-        if entry.state != BeadState::Manual {
-            return Err(DelegateError::WrongState {
-                bead: bead.to_owned(),
-                state: entry.state,
-                step: "release",
-            });
-        }
-        let branch = manual_branch(bead, entry);
-        let query = GitQuery {
-            branch: Some(branch.clone()),
-            ..GitQuery::default()
-        };
-        let facts = self.host.git_facts(&[query]).await.into_iter().next();
-        let commit = match facts.map(|facts| facts.branch) {
-            Some(BranchFact::Head { commit, .. }) => commit,
-            Some(BranchFact::Missing) => {
-                return Err(DelegateError::NothingToRelease {
+        let commit = match (entry.state, &entry.commit) {
+            (BeadState::Manual, _) => self.branch_to_release(bead, entry).await?,
+            (BeadState::Verified, Some(commit)) => commit.clone(),
+            (state, _) => {
+                return Err(DelegateError::WrongState {
                     bead: bead.to_owned(),
-                    branch,
+                    state,
+                    step: "release",
                 });
             }
-            _ => return Err(DelegateError::UnreadableBranch(branch)),
         };
         if let Some(released) = entry.released.as_ref().filter(|r| r.commit == commit) {
             return Ok(released.clone());
@@ -740,6 +735,24 @@ impl<H: WorkerHost> Steps<'_, H> {
         self.change_entry(id, bead, now, move |entry| entry.released = Some(stored))
             .await?;
         Ok(release)
+    }
+
+    /// The head of the branch of the manual bead `bead`.
+    async fn branch_to_release(&self, bead: &str, entry: &BeadEntry) -> Result<String> {
+        let branch = entry_branch(bead, entry);
+        let query = GitQuery {
+            branch: Some(branch.clone()),
+            ..GitQuery::default()
+        };
+        let facts = self.host.git_facts(&[query]).await.into_iter().next();
+        match facts.map(|facts| facts.branch) {
+            Some(BranchFact::Head { commit, .. }) => Ok(commit),
+            Some(BranchFact::Missing) => Err(DelegateError::NothingToRelease {
+                bead: bead.to_owned(),
+                branch,
+            }),
+            _ => Err(DelegateError::UnreadableBranch(branch)),
+        }
     }
 
     /// The run `id` with the current state of its work. This step changes
@@ -857,12 +870,12 @@ impl<H: WorkerHost> Steps<'_, H> {
         let mut facts = SelectFacts {
             ready,
             live: self.host.live_sessions().await,
-            unmerged: BTreeMap::new(),
+            checks: BTreeMap::new(),
         };
-        let examine = manual_blockers(&facts.input(run, beads, wanted));
-        for manual in examine {
-            let found = self.host.unmerged(&manual).await;
-            facts.unmerged.insert(manual.bead, found);
+        let examine = dependent_beads(&facts.input(run, beads, wanted));
+        for bead in examine {
+            let check = self.host.check_blockers(&bead).await;
+            facts.checks.insert(bead.manual.bead, check);
         }
         Ok(facts)
     }
@@ -929,9 +942,10 @@ impl<H: WorkerHost> Steps<'_, H> {
                 self.host.now(),
             )
         };
+        let warning = start.warning.clone();
         self.change_entry(&run.id, &start.bead, now, move |entry| {
             entry.state = BeadState::Running;
-            entry.note = None;
+            entry.note = warning;
             entry.history.push(intent);
         })
         .await?;
@@ -1015,6 +1029,7 @@ impl<H: WorkerHost> Steps<'_, H> {
                     attempt,
                     worker,
                     route,
+                    warning: start.warning.clone(),
                 })))
             }
             Err(reason) => {
@@ -1242,7 +1257,7 @@ impl<H: WorkerHost> Steps<'_, H> {
 struct SelectFacts {
     ready: BTreeSet<String>,
     live: BTreeMap<String, String>,
-    unmerged: BTreeMap<String, Vec<UnmergedBranch>>,
+    checks: BTreeMap<String, BlockerCheck>,
 }
 
 impl SelectFacts {
@@ -1258,7 +1273,7 @@ impl SelectFacts {
             ready: &self.ready,
             live: &self.live,
             wanted,
-            unmerged: &self.unmerged,
+            checks: &self.checks,
         }
     }
 }
@@ -1598,8 +1613,11 @@ mod tests {
             })
         }
 
-        async fn unmerged(&self, _: &ManualBlockers) -> Vec<UnmergedBranch> {
-            Vec::new()
+        async fn check_blockers(&self, bead: &DependentBead) -> BlockerCheck {
+            BlockerCheck::Start {
+                after: bead.manual.after.clone(),
+                warning: None,
+            }
         }
 
         async fn launch(

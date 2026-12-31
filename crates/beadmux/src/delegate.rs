@@ -29,15 +29,15 @@ use beadmux_core::delegate::deliver::{
     proposal_branch, publish_hooks, publish_remotes, reject, verified_beads,
 };
 use beadmux_core::delegate::{
-    AdoptRequest, ApplyPlan, ApplyReport, AttemptKind, BeadEntry, BeadState, BranchRelease, Checks,
-    DelegateError, GitFacts, GitQuery, HoldReason, Launched, MAX_SCOPE_BEADS, ManualBlockers,
-    NewRun, Prerequisite, RestartError, RestartRequest, ResultState, Route, RouteFacts, RunAgent,
-    RunLimits, RunMode, RunRecord, RunScope, RunState, RunStatus, RunStore, SeenSession,
-    SessionFacts, SessionIdentity, StartPoint, StartPointError, StepCaller, Steps, UnmergedBranch,
-    VerifyReport, WorkerHost, WorkerOutcome, WorkerRequest, all_unknown, apply,
-    check_adopted_start, check_goal, check_plan_mode, check_worker_start, counted, default_goal,
+    AdoptRequest, ApplyPlan, ApplyReport, AttemptKind, BeadEntry, BeadState, BlockerCheck,
+    BranchRelease, Checks, DelegateError, DependentBead, GitFacts, GitQuery, HoldReason, Launched,
+    MAX_SCOPE_BEADS, NewRun, Prerequisite, RestartError, RestartRequest, ResultState, Route,
+    RouteFacts, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunState, RunStatus, RunStore,
+    SeenSession, SessionFacts, SessionIdentity, StartPoint, StartPointError, StepCaller, Steps,
+    VerifyReport, WorkerHost, WorkerOutcome, WorkerRequest, apply, check_adopted_start,
+    check_blockers, check_goal, check_plan_mode, check_worker_start, counted, default_goal,
     first_prompt, handoff, limits_text, one_line, pause, policy_lines, prepare_start_point,
-    preview, read_git_facts, read_proposal, resume, scope_beads, scope_text, unmerged_branches,
+    preview, read_git_facts, read_proposal, resume, scope_beads, scope_text, unknown_blockers,
     write_brief,
 };
 use beadmux_core::paths::{CHECK_REPORT_FILE_NAME, RESULT_FILE_NAME};
@@ -1427,8 +1427,8 @@ impl<'a> Delegation<'a> {
         Ok(steps.takeover(&run.id, bead, Utc::now()).await?)
     }
 
-    /// Releases the branch of the manual bead `bead` of the run of the project
-    /// at its present head ([`Steps::release`]). Only the operator can do this.
+    /// Releases the work of the manual or verified bead `bead` of the run of the
+    /// project at its present commit ([`Steps::release`]). Only the operator can do this.
     pub async fn release(&self, bead: &str) -> anyhow::Result<BranchRelease> {
         let (store, run) = self.open_run().await?;
         let caller = self.require_operator(&run, "release a branch").await?;
@@ -2168,13 +2168,14 @@ impl WorkerHost for RuntimeHost<'_> {
         prepare_start_point(self.project_root, bead, after, base).await
     }
 
-    async fn unmerged(&self, manual: &ManualBlockers) -> Vec<UnmergedBranch> {
-        let values = match self.start_values(&BeadId::from(manual.bead.as_str())).await {
+    async fn check_blockers(&self, bead: &DependentBead) -> BlockerCheck {
+        let id = BeadId::from(bead.manual.bead.as_str());
+        let values = match self.start_values(&id).await {
             Ok(values) => values,
-            Err(error) => return all_unknown(manual, &error),
+            Err(error) => return unknown_blockers(bead, &error),
         };
         let base = values.promotion.as_ref().map(|p| p.base.as_str());
-        unmerged_branches(self.project_root, manual, base, &self.runtime).await
+        check_blockers(self.project_root, bead, base, &self.runtime).await
     }
 
     async fn launch(&self, request: WorkerRequest<'_>) -> Result<Launched, String> {
@@ -2999,6 +3000,7 @@ pub mod fixtures {
                     title: "Password reset".to_owned(),
                     attempt: 1,
                     after: Vec::new(),
+                    warning: None,
                 }],
                 held: vec![
                     held(
@@ -4462,6 +4464,7 @@ A plan run starts no worker.
                     title: "Title x.2".to_owned(),
                     attempt: 1,
                     after: Vec::new(),
+                    warning: None,
                 }],
                 held: vec![Held {
                     bead: "x.4".to_owned(),

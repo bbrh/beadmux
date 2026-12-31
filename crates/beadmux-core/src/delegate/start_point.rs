@@ -10,7 +10,8 @@
 //!
 //! `bdm` does not merge. When two blockers are on separate branches, no one
 //! commit has both changes, and the bead needs the operator
-//! ([`StartPointError::Hold`]).
+//! ([`StartPointError::Hold`]). [`super::blockers`] finds this before the
+//! claim, so the hold here is only for a change after that check.
 //!
 //! A worker starts only at a commit that the run knows: a commit of its
 //! base, or the verified commit of a blocker. An agent in a sandbox
@@ -64,16 +65,19 @@ pub enum StartPointError {
 }
 
 /// The base of a worker as a revision for git and as a text for a message.
-struct Base {
-    revision: String,
-    text: String,
+pub(super) struct Base {
+    pub revision: String,
+    pub text: String,
 }
 
 /// The base of a worker with the base branch `branch`
 /// ([`crate::promote::SessionPromotion::base`], also from a session record).
 /// `None`: `HEAD` of the project root. A branch that does not exist needs the
 /// operator.
-async fn base_of(project_root: &Path, branch: Option<&str>) -> Result<Base, StartPointError> {
+pub(super) async fn base_of(
+    project_root: &Path,
+    branch: Option<&str>,
+) -> Result<Base, StartPointError> {
     let Some(branch) = branch else {
         return Ok(Base {
             revision: "HEAD".to_owned(),
@@ -265,7 +269,7 @@ async fn unmerged_work(
             }
             HostMerge::NotInBase
         }
-        Err(reason) => HostMerge::Unknown(one_line(&reason, HOST_REASON_CHARS)),
+        Err(reason) => HostMerge::Unknown(host_reason(&reason)),
     };
     Ok(Some(UnmergedWork::Commits {
         count,
@@ -276,6 +280,11 @@ async fn unmerged_work(
 
 /// The most characters of an error of the git host in a hold reason.
 const HOST_REASON_CHARS: usize = 200;
+
+/// The error `reason` of the git host for a hold reason.
+pub(super) fn host_reason(reason: &str) -> String {
+    one_line(reason, HOST_REASON_CHARS)
+}
 
 /// Each blocker of `manual` with the reason why `bdm` cannot examine it.
 pub fn all_unknown(manual: &ManualBlockers, reason: &str) -> Vec<UnmergedBranch> {
@@ -411,7 +420,7 @@ async fn top_commit<'a>(
 }
 
 /// True when the repository has the commit `oid`.
-async fn has_commit(project_root: &Path, oid: &str) -> bool {
+pub(super) async fn has_commit(project_root: &Path, oid: &str) -> bool {
     let object = format!("{oid}^{{commit}}");
     let args: Vec<OsString> = vec!["cat-file".into(), "-e".into(), object.into()];
     run_git(project_root, &args, STATE_TIMEOUT).await.is_ok()
@@ -419,7 +428,7 @@ async fn has_commit(project_root: &Path, oid: &str) -> bool {
 
 /// True when `commit` is `descendant` or one of its ancestors: no commit is
 /// in `commit` and not in `descendant`.
-async fn is_ancestor(
+pub(super) async fn is_ancestor(
     project_root: &Path,
     commit: &str,
     descendant: &str,
@@ -436,7 +445,10 @@ async fn is_ancestor(
 }
 
 /// The head commit of the local branch `branch`. `None` without the branch.
-async fn branch_head(project_root: &Path, branch: &str) -> Result<Option<String>, CoreError> {
+pub(super) async fn branch_head(
+    project_root: &Path,
+    branch: &str,
+) -> Result<Option<String>, CoreError> {
     let args: Vec<OsString> = vec![
         "for-each-ref".into(),
         "--format=%(objectname)".into(),

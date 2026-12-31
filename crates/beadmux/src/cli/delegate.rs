@@ -394,11 +394,12 @@ pub enum DelegateCommand {
         /// The bead id.
         bead: String,
     },
-    /// Release the branch of a bead that you took over. The beads that depend
-    /// on it do not wait for the present commits of the branch, and their
-    /// worktrees start without them. A later commit on the branch holds again.
+    /// Release the branch of a bead that you took over, or the commit of a
+    /// verified bead. The beads that depend on it do not wait for its present
+    /// commits, and their worktrees can start without them. A later commit on
+    /// the branch of a bead that you took over holds again.
     Release {
-        /// The bead id of the bead that you took over.
+        /// The bead id of a bead that you took over or that the run verified.
         bead: String,
     },
     /// End the run and print its report. bdm stops no session, removes no
@@ -671,8 +672,9 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
         DelegateCommand::Release { bead } => {
             let commit = delegation.release(&bead).await?.commit;
             println!(
-                "The branch of the bead {bead} is released at the commit {commit}. It does not \
-                 hold the beads that depend on it until it gets a new commit."
+                "The branch of the bead {bead} is released at the commit {commit}. This commit \
+                 does not hold the beads that depend on the bead, and they can start without it. \
+                 A later commit on the branch of a bead that you took over holds again."
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -1597,6 +1599,10 @@ fn dispatch_text(report: &DispatchReport) -> String {
             text.push_str(&format!(", {route}"));
         }
         text.push('\n');
+        if let Some(warning) = &started.warning {
+            let warning = one_line(warning, 3 * REASON_CHARS);
+            text.push_str(&format!("      Warning: {warning}\n"));
+        }
     }
     if !report.failed.is_empty() {
         text.push_str("A launch failed, and each failure counts one attempt:\n");
@@ -1668,6 +1674,9 @@ fn dispatch_json(report: &DispatchReport) -> serde_json::Value {
             });
             if let Some(route) = &started.route {
                 value["route"] = json!(route);
+            }
+            if let Some(warning) = &started.warning {
+                value["warning"] = json!(warning);
             }
             value
         })
@@ -2341,6 +2350,7 @@ mod tests {
                     choice: None,
                 },
                 route: None,
+                warning: None,
             }],
             failed: vec![not_started("x.2", "the worker did not start: no agent")],
             skipped: vec![not_started(
@@ -2415,6 +2425,7 @@ These beads do not start now:
                     choice: None,
                 },
                 route: Some(crate::delegate::fixtures::route()),
+                warning: Some("bdm cannot know\nthe work".to_owned()),
             }],
             failed: Vec::new(),
             skipped: Vec::new(),

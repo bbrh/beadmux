@@ -1,18 +1,22 @@
-use beadmux_beads::{BeadId, BeadStatus, BeadsClient};
+use beadmux_beads::fake::dependency;
+use beadmux_beads::{BeadId, BeadStatus, BeadsClient, DepKind};
 use chrono::TimeDelta;
 
 use super::*;
 use crate::capacity::ProviderCapacity;
 use crate::delegate::caller::StepCaller;
 use crate::delegate::dispatch::{Checks, DispatchReport, pause, resume};
-use crate::delegate::fixture::{BEAD, CLAIMANT, COORDINATOR, Point, Stop, WORKER, World, session};
+use crate::delegate::fixture::{
+    BEAD, CLAIMANT, COORDINATOR, Point, Stop, WORKER, World, git, session,
+};
 use crate::delegate::reconcile::{Finding, InterruptedWorker};
-use crate::delegate::run::{AttemptKind, AttemptPhase, BeadState, ROUTED_RUN_VERSION};
+use crate::delegate::run::{AttemptKind, AttemptPhase, BeadEntry, BeadState, ROUTED_RUN_VERSION};
 use crate::delegate::{DelegateError, Result, brief, report as run_report};
 use crate::routing::samples::{claude, codex, names, profile, report, routing};
 use crate::session::model::AgentStatus;
 
 const SECOND: &str = "x-2";
+const DEPENDENT: &str = "x-3";
 
 /// The settings of the operator. The type `codex` has only one profile.
 fn settings() -> RoutingConfig {
@@ -506,4 +510,46 @@ async fn a_settled_restart_keeps_the_recorded_choice_for_the_next_restart() {
     assert_eq!(done.route, first);
     let large = Some(profile("claude", "large"));
     assert_eq!(choices(&world).last().unwrap().1, large);
+}
+
+#[tokio::test]
+async fn separate_blockers_hold_before_the_profile_is_selected() {
+    let world = routed(2, 2).await;
+    let repo = &world.host.repo;
+    let mut beads = world.beads.list_all().await.unwrap();
+    let on_second = dependency(DEPENDENT, SECOND, DepKind::Blocks);
+    beads[2].dependencies.as_mut().unwrap().push(on_second);
+    world.beads.set_beads(beads);
+    for bead in [BEAD, SECOND] {
+        let branch = format!("bead/{bead}");
+        git(repo, &["checkout", "-q", "-b", &branch, "main"]);
+        std::fs::write(repo.join(bead), "work").unwrap();
+        git(repo, &["add", bead]);
+        git(repo, &["commit", "-q", "-m", bead]);
+        let mut entry = BeadEntry::new(BeadState::Verified, world.host.machine.now());
+        entry.commit = Some(git(repo, &["rev-parse", "HEAD"]));
+        entry.branch = Some(branch);
+        world.update(|run| {
+            run.beads.insert(bead.to_owned(), entry);
+        });
+        world.beads.close(&BeadId::new(bead), "done").await.unwrap();
+    }
+    git(repo, &["checkout", "-q", "main"]);
+
+    // With and without a task, the hold is the same, and nobody reads the
+    // usage limits.
+    let task = [(DEPENDENT, "fix", "complex")];
+    for given in [&[][..], &task[..]] {
+        let report = dispatch(&world, given).await;
+        assert!(report.started.is_empty());
+        assert!(matches!(held(&report, DEPENDENT), HoldReason::Separate(_)));
+        assert_untouched(&world, DEPENDENT).await;
+        assert_eq!(reads(&world), 0);
+    }
+    for bead in [BEAD, SECOND] {
+        let branch = format!("bead/{bead}");
+        git(repo, &["merge", "-q", "--no-ff", "-m", "merge", &branch]);
+    }
+    let report = dispatch(&world, &task).await;
+    assert_eq!(started(&report), [(DEPENDENT, "deep", "claude")]);
 }

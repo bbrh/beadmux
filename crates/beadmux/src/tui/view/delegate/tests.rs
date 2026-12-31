@@ -3,7 +3,8 @@ use beadmux_core::delegate::deliver::{
     CheckResult, Finding, FindingState, ProposalDecision, PullRequestRef, Severity,
 };
 use beadmux_core::delegate::{
-    HoldReason, HostMerge, ManualBlocker, RunStatus, UnmergedBranch, UnmergedWork,
+    HoldReason, HostMerge, ManualBlocker, OpenBlocker, RunStatus, SeparateWork, UnmergedBranch,
+    UnmergedWork,
 };
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
@@ -150,6 +151,25 @@ fn a_run_with_a_bead_that_an_unmerged_manual_blocker_holds() {
     let mut app = loaded(120, 44);
     open(&mut app, "bdtest-hkd.2", Some(status));
     assert_snapshot!("implement_run_unmerged_blocker", draw(&app));
+}
+
+#[test]
+fn a_run_with_a_bead_that_separate_blockers_hold() {
+    let mut status = implement_status();
+    status.selection.held.truncate(1);
+    status.selection.held[0].reason = HoldReason::Separate(SeparateWork::Blockers {
+        base: "the base branch main".to_owned(),
+        missing: vec!["bdtest-hkd.7".to_owned()],
+        open: vec![OpenBlocker {
+            bead: "bdtest-hkd.1".to_owned(),
+            branch: "bead/bdtest-hkd.1".to_owned(),
+            commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            host: HostMerge::NotMerged,
+        }],
+    });
+    let mut app = loaded(120, 44);
+    open(&mut app, "bdtest-hkd.2", Some(status));
+    assert_snapshot!("implement_run_separate_blockers", draw(&app));
 }
 
 #[test]

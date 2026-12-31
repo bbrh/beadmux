@@ -376,6 +376,7 @@ impl<H: WorkerHost> Steps<'_, H> {
                     attempt,
                     worker,
                     route: route.cloned(),
+                    warning: None,
                 })
             }
             Err(error) => {
