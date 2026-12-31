@@ -58,9 +58,9 @@ exit 0
 /// Reads the operation in its prompt and writes its result. The bead is clear
 /// only with an answer of the operator, and the second criterion is met only when
 /// the diff has rows. It stays until its session ends. For checks, it runs
-/// `bdm run-checks` and exits. Without its plan file, it looks like a process in
-/// a sandbox. The file `at-once` has what it leaves when it exits immediately: a
-/// `valid` result, `nothing`, a `broken` file or the result of an `old` operation.
+/// `fake_validator` and exits. The file `at-once` has what it leaves when it exits
+/// immediately: a `valid` result, `nothing`, a `broken` file or the result of an
+/// `old` operation.
 const AGENT: &str = r####"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "9.9.9 (Fake Agent)"; exit 0; fi
 for prompt; do :; done
@@ -77,8 +77,7 @@ mode=$(cat "@DIR@/at-once" 2>/dev/null)
 [ "$mode" = old ] && operation=00000000-0000-4000-8000-000000000000
 case "$prompt" in
 *"run-checks"*)
-  rm "$own/plan.json"
-  "@BDM@" run-checks
+  "@VALIDATOR@" "$own/result"
   report="$own/result/checks.json"
   case "$mode" in
   broken) echo '{' > "$report" ;;
@@ -118,15 +117,15 @@ impl Project {
         beadmux_testutil::fake_tmux(&records);
         beadmux_testutil::write_executable(base.join("bin/tmux"), TMUX);
         let agent = AGENT.replace("@DIR@", &records.display().to_string());
-        let agent = agent.replace("@BDM@", BDM);
+        let validator = beadmux_testutil::fake_validator(&base);
+        let agent = agent.replace("@VALIDATOR@", &validator.display().to_string());
         beadmux_testutil::write_executable(base.join("agent.sh"), &agent);
         std::fs::write(
             base.join("config/config.toml"),
             format!(
-                "[agents.claude]\ncommand = \"{}\"\n[queue]\nneed_mib = 0\n[heavy]\nneed_mib = 0\n\
-                 [[delegate.checks]]\nname = \"test\"\n\
-                 command = [\"grep\", \"-q\", \"header\", \"export.txt\"]\n",
-                base.join("agent.sh").display()
+                "[agents.claude]\ncommand = \"{}\"\n[queue]\nneed_mib = 0\n[heavy]\nneed_mib = 0\n{}",
+                base.join("agent.sh").display(),
+                beadmux_testutil::HEADER_CHECK
             ),
         )
         .expect("config");

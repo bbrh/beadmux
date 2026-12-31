@@ -21,6 +21,17 @@ all keys.
 A voyage reserves its issue. `bdm start` and a second voyage refuse this issue until
 the voyage ends. The queue and the other beads do not change.
 
+## Try it without an effect
+
+Copy these lines in a project with a Beads workspace. The bead `demo-1` does not have to
+exist. A simulation starts no agent, changes no bead and no branch, and uses no network.
+
+```sh
+bdm course preview --bead demo-1 --navpoint read-bead
+bdm course start --simulate --bead demo-1 --navpoint read-bead
+bdm course history
+```
+
 ## Before the first course
 
 Do this one time for each project, in a shell of the guest.
@@ -247,16 +258,23 @@ GitHub, ssh and the agents are fake. They need `bd` and git, and no login.
 BDM_CONTRACT_TESTS=1 cargo test -p beadmux --test course_stories --locked
 ```
 
+With a private tmux server, not the script that replaces tmux by default:
+
+```sh
+BDM_CONTRACT_TESTS=1 BDM_STORY_TMUX=1 cargo test -p beadmux --test course_stories --locked
+```
+
 | Test | What it shows |
 | --- | --- |
+| `a_simulation_needs_no_bead_and_changes_nothing` | The commands of [Try it without an effect](#try-it-without-an-effect) |
 | `a_direct_agent_then_one_check_and_an_edited_course_on_a_second_issue` | Example 1, a changed course and `--reuse`. The queue does not change |
 | `a_linear_issue_becomes_checked_local_work` | Example 2, with a crash in the import, a question, and an omission that the tests do not find |
 | `a_branch_with_a_failed_ci_job_becomes_one_pull_request` | Example 3, with a crash after the push, a lost reply of GitHub, a failed job and an old result |
 | `a_draft_with_a_failed_ci_job_becomes_the_same_ready_pull_request` | Example 4, with a crash after the draft opened and a failed job |
 | `a_correction_without_success_ends_in_a_takeover` | A used budget, the question and the takeover |
 
-By default, a script replaces tmux. To use a private tmux server, also set
-`BDM_STORY_TMUX=1`. To look at a course without a test, use `bdm course start --simulate`.
+A script also replaces `bdm run-checks`, because it runs only in a sandbox. Thus the tests
+do not show that your checks work there: see the second check by hand.
 
 ### Checks by hand
 

@@ -83,6 +83,7 @@ impl Story {
         };
         let none = Path::new("");
         script("agent.sh", include_str!("fixtures/course/agent.sh"), none);
+        beadmux_testutil::fake_validator(&base);
         script("ssh.sh", include_str!("fixtures/course/ssh.sh"), none);
         script("bin/gh", include_str!("fixtures/course/gh.sh"), none);
         let tool = include_str!("fixtures/course/tool.sh");
@@ -100,10 +101,9 @@ impl Story {
         let name = socket.as_deref().unwrap_or("bdm-test-fake");
         let config = format!(
             "[agents.claude]\ncommand = \"{}\"\n[tmux]\nsocket = \"{name}\"\n\
-             [queue]\nmax_agents = 4\nneed_mib = 0\n[heavy]\nneed_mib = 0\n\
-             [[delegate.checks]]\nname = \"test\"\n\
-             command = [\"grep\", \"-q\", \"header\", \"export.txt\"]\n",
-            base.join("agent.sh").display()
+             [queue]\nmax_agents = 4\nneed_mib = 0\n[heavy]\nneed_mib = 0\n{}",
+            base.join("agent.sh").display(),
+            beadmux_testutil::HEADER_CHECK
         );
         std::fs::write(base.join("config/config.toml"), config).expect("config");
         for (file, text) in [
@@ -413,6 +413,28 @@ fn commits(progress: &Progress) -> Vec<String> {
         _ => None,
     });
     commits.collect()
+}
+
+/// The first commands of docs/courses.md.
+#[test]
+fn a_simulation_needs_no_bead_and_changes_nothing() {
+    if !enabled() {
+        return;
+    }
+    let story = Story::new("complete");
+    let step = ["--bead", "demo-1", "--navpoint", "read-bead"];
+    let preview = story.run(BDM, &[&["course", "preview"], &step[..]].concat());
+    assert!(preview.contains("read-bead"), "{preview}");
+    assert!(story.store().history().expect("history").is_empty());
+    let start = [&["course", "start", "--simulate"], &step[..]].concat();
+    let started = story.json(BDM, &start);
+    let done = story.wait(started["start"]["id"].as_str().expect("id"));
+    assert_done(&done);
+    assert!(done.simulation);
+    assert!(story.run(BDM, &["course", "history"]).contains(&done.id));
+    assert_eq!(story.json("bd", &["list", "--all"]), serde_json::json!([]));
+    assert_eq!(story.json(BDM, &["ls"]), serde_json::json!([]));
+    story.assert_nothing_left_the_machine();
 }
 
 #[test]
