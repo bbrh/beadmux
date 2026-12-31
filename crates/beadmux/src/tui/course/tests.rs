@@ -672,7 +672,10 @@ fn a_course_from_actions_has_no_retry_and_no_value() {
     let course = library["courses"][0].to_string();
     assert!(course.contains("From actions"));
     for secret in [BEAD, "a1a1", "secret-operator", "voyage-"] {
-        assert!(!course.contains(secret), "{secret} in {course}");
+        assert!(
+            !course.contains(secret),
+            "the saved course has a value of a run"
+        );
     }
 
     // Another issue has other actions.
