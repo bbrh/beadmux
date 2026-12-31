@@ -109,7 +109,7 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
                     vec![note],
                 ]
             }
-            StartField::Promote => promotion(&form.values, form.promote, field),
+            StartField::Promote => promotion(&form.values, form.promote, field, field),
             StartField::Prompt => {
                 let first = match form.row() {
                     StartRow::Review => "Review prompt",
@@ -372,14 +372,16 @@ fn efforts(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
 /// The choices of the promote field: `none` and the stage of the bead. Below,
 /// a line gives the route of the stage, a line the base branch, and a line the
 /// expected paths. Values that are not valid give only the error, and the
-/// window does not start the agent.
+/// window does not start the agent. `most` cuts these lines, but not the
+/// choices.
 pub(super) fn promotion(
     values: &Result<StartValues, String>,
     promote: bool,
     field: usize,
+    most: usize,
 ) -> Vec<Vec<Span<'static>>> {
     let line = |text: &str, style| {
-        let text = text::truncate(text, field);
+        let text = text::truncate(text, most);
         vec![Span::styled(text, style)]
     };
     let values = match values {

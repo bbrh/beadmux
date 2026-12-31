@@ -117,7 +117,7 @@ keys of the tree do not work while the window is open.
 | --- | --- | --- |
 | `j` `k` or `↓` `↑`, `g` `G` or `Home` `End` | Select a bead of the queue | |
 | `+` | Add the bead that is selected in the tree, or the picked beads. The form has the agent and the promotion stage | `bdm queue add` |
-| `a` | Approve the entry of an agent. The form has the promotion stage | `bdm queue approve` |
+| `a` | Approve the entry of an agent. The form has the agent and the promotion stage | `bdm queue approve` |
 | `J` `K` or `Shift-↓` `Shift-↑` | Move the bead one place down or up | `bdm queue move` |
 | `x` | Remove the bead from the queue after a confirmation (`y` or `Enter`) | `bdm queue remove` |
 | `p` | Pause the queue, or continue it | `bdm queue pause`, `bdm queue resume` |
@@ -127,10 +127,14 @@ keys of the tree do not work while the window is open.
 
 In the form, `Tab` and `↑` `↓` select a field, and `←` `→` or space change its
 value. `Enter` adds or approves the bead. `Esc` or `q` closes the form without
-a change.
+a change. Long text continues in the next row. When the form is higher than the
+screen, it shows the active field, and `PgUp` `PgDn` show the other rows.
 
 - The field `Promote` starts at `none`, as in the start window. Below it, the
   form shows the route of the stage, the base branch and the expected paths.
+- In the form of an approval, the field `Agent` starts at the agent of the
+  entry. The approval writes the agent that you select. The active field at the
+  start is `Promote`.
 - With picked beads, the form comes for each bead, for example `1 of 3`,
   because each bead has its own stage. `bdm` adds the beads after the last
   form. `Esc` in one of the forms adds none of them. `bdm` skips a picked bead

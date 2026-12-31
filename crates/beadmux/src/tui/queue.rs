@@ -65,6 +65,8 @@ pub enum Change {
     Approve {
         /// The entry that the operator saw.
         seen: Box<QueueEntry>,
+        /// The agent that the operator chose. `None`: the default agent.
+        agent: Option<String>,
         confirmed: Option<ConfirmedStage>,
     },
     Move {
@@ -118,13 +120,14 @@ pub async fn run_change(ops: &QueueOps<'_>, change: Change) -> Outcome {
     let mut warnings = Vec::new();
     let result = match change {
         Change::Add(beads) => return add_all(ops, beads).await,
-        Change::Approve { seen, confirmed } => {
+        Change::Approve {
+            seen,
+            agent,
+            confirmed,
+        } => {
             let bead = seen.bead.clone();
             let confirmed = usable_stage(ops, &bead, confirmed, &mut warnings).await;
-            let approved = match ops.check_approve().await {
-                Ok(caller) => ops.approve(caller, *seen, confirmed).await,
-                Err(error) => Err(error),
-            };
+            let approved = approve(ops, *seen, agent, confirmed).await;
             approved.map(|()| format!("Approved {bead}."))
         }
         Change::Move { bead, position } => {
@@ -157,6 +160,21 @@ pub async fn run_change(ops: &QueueOps<'_>, change: Change) -> Outcome {
         }
     };
     Outcome { level, text, used }
+}
+
+/// Approves the entry `seen`. A new agent gets the check of
+/// `bdm queue approve --agent`.
+async fn approve(
+    ops: &QueueOps<'_>,
+    seen: QueueEntry,
+    agent: Option<String>,
+    confirmed: Option<ConfirmedStage>,
+) -> anyhow::Result<()> {
+    let caller = ops.check_approve().await?;
+    if let Some(agent) = agent.as_ref().filter(|_| agent != seen.agent) {
+        ops.check_agent(agent)?;
+    }
+    ops.approve(caller, seen, agent, confirmed).await
 }
 
 /// Adds each bead. A bead that `bdm` cannot add does not stop the others. All
@@ -327,7 +345,7 @@ impl QueueWindow {
 /// A field of the form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueField {
-    /// The agent of a new entry. Not in an approval.
+    /// The agent of the entry.
     Agent,
     /// The promotion stage, as in the start window.
     Promote,
@@ -367,19 +385,24 @@ pub struct QueueForm {
     /// The operator chose the stage of the bead. An agent can write it, so the
     /// form does not choose it.
     pub promote: bool,
+    /// The first row on the screen after `PgUp` or `PgDn`, when the form is
+    /// higher than the screen. `None`: the active field decides.
+    pub scroll: Option<usize>,
 }
 
 impl QueueForm {
-    /// The other field. An approval has only one.
+    /// The other field.
     pub fn next_field(&mut self) {
-        self.field = match (&self.kind, self.field) {
-            (FormKind::Add { .. }, QueueField::Promote) => QueueField::Agent,
-            _ => QueueField::Promote,
+        self.scroll = None;
+        self.field = match self.field {
+            QueueField::Promote => QueueField::Agent,
+            QueueField::Agent => QueueField::Promote,
         };
     }
 
     /// Selects the next or the previous value of the field.
     pub fn change(&mut self, forward: bool) {
+        self.scroll = None;
         match self.field {
             QueueField::Agent => {
                 let count = self.agents.len() + 1;
@@ -390,7 +413,7 @@ impl QueueForm {
         }
     }
 
-    /// The agent of a new entry.
+    /// The agent that the form shows. `None`: the default agent.
     pub fn agent_id(&self) -> Option<String> {
         let index = self.agent.checked_sub(1)?;
         self.agents.get(index).map(|(id, _)| id.clone())

@@ -520,6 +520,31 @@ fn an_approval_of_several_beads_approves_each_one_that_it_can() {
 }
 
 #[test]
+fn an_approval_changes_the_agent_and_keeps_the_position() {
+    let fx = Fixture::new();
+    for id in ["t-1", "t-2", "t-3"] {
+        fx.ok(Some(ROOT), &["add", id, "--agent", "claude"]);
+    }
+    let before = fx.record().entries;
+    fx.refused(None, &["approve", "t-1", "--agent", "nope"], "nope");
+    let agent = ["approve", "t-1", "--agent", "codex"];
+    fx.refused(Some(ROOT), &agent, "only the operator can");
+
+    let (out, _) = fx.ok(None, &agent);
+    assert!(out.contains("agent claude") && out.contains("agent codex"));
+    // Without the option, the entry keeps its agent.
+    fx.ok(None, &["approve", "t-2"]);
+    let after = fx.record().entries;
+    assert_eq!(fx.order(), ["t-1", "t-2", "t-3"]);
+    let agents: Vec<_> = after.iter().map(|entry| entry.agent.as_deref()).collect();
+    assert_eq!(agents, [Some("codex"), Some("claude"), Some("claude")]);
+    assert_eq!(after[0].added_by, before[0].added_by);
+    assert_eq!(after[0].added_at, before[0].added_at);
+    assert!(after[0].approved_at.is_some());
+    assert_eq!(after[2], before[2]);
+}
+
+#[test]
 fn a_full_machine_shows_in_the_list_and_warns_at_a_start_that_continues() {
     let fx = Fixture::new();
     beadmux_testutil::fake_tmux(&fx.base.join("bin"));
