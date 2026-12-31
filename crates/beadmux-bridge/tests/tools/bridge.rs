@@ -97,6 +97,22 @@ impl Setup {
         Self { world }
     }
 
+    /// Waits until the log of the guest has each of `runs`. The limits have
+    /// their own connection, so the other values on the screen do not tell that
+    /// they were read. An open target stops a read that did not end.
+    async fn wait_runs(&self, runs: &[String]) {
+        let start = Instant::now();
+        loop {
+            let log = fs::read_to_string(self.world.path("guest/log")).unwrap_or_default();
+            if runs.iter().all(|run| log.lines().any(|line| line == run)) {
+                return;
+            }
+            let time = start.elapsed();
+            assert!(time < Duration::from_secs(60), "no {runs:?}:\n{log}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     fn start(&self) -> Bridge<'_> {
         let pty = Pty::open();
         let [stdin, stdout, stderr] = pty.stdio();
@@ -353,6 +369,8 @@ async fn healthy_targets_work_next_to_unavailable_ones() {
     let guest = |name| world.path("guest/home").join(name).display().to_string();
     let (alpha, beta) = (guest("alpha"), guest("it's"));
     bridge.overview("alpha").await;
+    let limits = [&alpha, &beta].map(|path| format!("/|capacity --json --cached -C {path}"));
+    setup.wait_runs(&limits).await;
     bridge.pty.send("t");
     bridge.pty.wait_text("opening a shell").await;
     bridge.pty.send("pwd > ../shell; exit\n");
@@ -654,17 +672,8 @@ async fn the_limits_of_a_shared_account_show_one_time() {
         .await;
     // Codex gets a question only in this view: one for each account.
     let guest = |name: &str| world.path("guest/home").join(name).display().to_string();
-    let asked = |name| format!("/|capacity --json -C {}", guest(name));
-    let start = Instant::now();
-    loop {
-        let log = fs::read_to_string(world.path("guest/log")).unwrap();
-        let count = |line: &str| log.lines().filter(|found| *found == line).count();
-        if count(&asked("alpha")) == 1 && count(&asked("it's")) == 1 {
-            break;
-        }
-        assert!(start.elapsed() < Duration::from_secs(60), "{log}");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let asked = ["alpha", "it's"].map(|name| format!("/|capacity --json -C {}", guest(name)));
+    setup.wait_runs(&asked).await;
     // No key opens a target from here, and q goes back to the same row.
     bridge.pty.send("\rtq");
     bridge.overview("beta").await;

@@ -807,6 +807,36 @@ async fn the_list_reads_the_limits_each_5_minutes_and_asks_nobody() {
     assert_eq!(reads(&fake, "ask"), [0, 0, 0]);
 }
 
+/// The operator opens targets again and again, and each time before the read of
+/// the limits ends.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_read_of_the_limits_starts_again_at_each_return() {
+    let (fake, mut overview) = open_accounts();
+    for _ in 0..6 {
+        fake.reply("limits orb one", 2 * SECOND, Ok(CAPACITY.into()));
+    }
+    for stops in 1..=5 {
+        run(&mut overview, SECOND).await;
+        // It starts at once, and not at the next usual time.
+        assert_eq!(fake.started("limits orb one"), stops);
+        overview.suspend();
+        run(&mut overview, 3 * SECOND).await;
+        overview.resume();
+    }
+    let state = |overview: &Overview| overview.machines()[0].capacity().clone();
+    assert!(matches!(state(&overview), CheckState::NotChecked));
+    // The first return with sufficient time gives the limits.
+    run(&mut overview, 2 * SECOND + SECOND / 2).await;
+    assert!(matches!(state(&overview), CheckState::Current(_)));
+
+    // The same is true after a good read: the next one is not 5 minutes later.
+    overview.suspend();
+    overview.resume();
+    let before = fake.started("limits orb one");
+    run(&mut overview, SECOND).await;
+    assert_eq!(fake.started("limits orb one"), before + 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_view_reads_at_once_and_asks_one_machine_of_each_account() {
     let (fake, mut overview) = open_accounts();
