@@ -1,0 +1,65 @@
+//! The course model: the actions, the navpoints, the courses and the project
+//! library (ARCHITECTURE 8.39).
+//!
+//! The CLI, the TUI and the runner use the same types and the same checks.
+//! Nothing here starts an agent, runs a command or calls a remote service.
+//!
+//! - [`catalog`]: the fixed list of the actions.
+//! - [`model`]: a course and its navpoints.
+//! - [`check`]: the checks of a course and of a start.
+//! - [`examples`]: the courses that `bdm` has.
+//! - [`store`]: the library and the snapshots of a project.
+
+pub mod catalog;
+pub mod check;
+pub mod examples;
+pub mod model;
+pub mod store;
+
+pub use catalog::{Action, ActionKind, Effect, Executor, Fact, Role};
+pub use check::{CheckedStart, Environment, FailureKind, Problem, StartInputs};
+pub use model::{
+    AgentChoice, Course, Exhausted, FailureRules, Navpoint, NavpointDef, Response, Settings,
+};
+pub use store::{CourseStore, Library, RecentCourse, StartSnapshot};
+
+use crate::delegate::DelegateError;
+
+/// An error of the course library or of a start.
+#[derive(Debug, thiserror::Error)]
+pub enum CourseError {
+    /// A record cannot be read or written, or the caller cannot do the change.
+    #[error(transparent)]
+    Record(#[from] DelegateError),
+    /// The definition or the start is not valid. `bdm` wrote nothing.
+    #[error("{what} is not valid: {}", join(problems))]
+    Invalid {
+        /// For example `the course "Local"`.
+        what: String,
+        /// All problems, in the order of the navpoints.
+        problems: Vec<Problem>,
+    },
+    /// Another entry has the name. `bdm` wrote nothing.
+    #[error("the name {0:?} is in use: choose another name")]
+    NameTaken(String),
+    /// The entry is not the one that the caller saw. `bdm` wrote nothing.
+    #[error("{0:?} changed or is gone since you opened it: load it again")]
+    Changed(String),
+    /// The text is not the id of a voyage.
+    #[error("invalid voyage id {0:?}")]
+    InvalidVoyageId(String),
+    /// The project has no snapshot with this id.
+    #[error("no voyage {0} in this project")]
+    UnknownVoyage(String),
+}
+
+/// The result of a course operation.
+pub type Result<T, E = CourseError> = std::result::Result<T, E>;
+
+fn join(problems: &[Problem]) -> String {
+    let texts: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    texts.join("; ")
+}
+
+#[cfg(test)]
+mod tests;
