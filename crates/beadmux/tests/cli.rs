@@ -3383,6 +3383,11 @@ fn a_real_course_start_waits_for_a_slot_before_the_claim() {
         .open(paths.config_file())
         .unwrap();
     writeln!(config, "\n[queue]\nmax_agents = 1\nneed_mib = 0").unwrap();
+    writeln!(
+        config,
+        "\n[[delegate.checks]]\nname = \"test\"\ncommand = [\"true\"]"
+    )
+    .unwrap();
     std::fs::create_dir_all(paths.slots_dir()).unwrap();
     let slot = std::fs::File::create(paths.slots_dir().join("another-project-0")).unwrap();
     slot.lock().unwrap();
@@ -3407,35 +3412,49 @@ fn a_real_course_start_waits_for_a_slot_before_the_claim() {
             "course",
             "start",
             "--navpoint",
-            "verify-completeness",
+            "check-ci",
             "--bead",
             "t-1",
             "--input",
-            &format!("commit={}", "a".repeat(40)),
+            &format!("pushed-commit={}", "a".repeat(40)),
         ]),
         "is not available",
     );
-    // A step that is not available stops the whole course.
-    let mut course = Course::new("Read and implement", [Fact::Bead]);
-    for (at, action) in ["read-bead", "implement", "verify-completeness"]
-        .iter()
-        .enumerate()
-    {
-        course.insert(at, NavpointDef::plain(action), FailureRules::default());
+    // A check of a commit runs code of an agent, so it needs the sandbox.
+    for action in ["verify-completeness", "run-tests"] {
+        let commit = format!("commit={}", "a".repeat(40));
+        let start = ["course", "start", "--navpoint", action, "--bead", "t-1"];
+        let start = [&["--no-sandbox"], &start[..], &["--input", &commit]].concat();
+        refused(fx.bdm(&start), "only in the sandbox");
     }
-    let known = Course {
-        name: "Read then implement".to_owned(),
-        navpoints: course.navpoints[..2].to_vec(),
-        ..course.clone()
+    // A step that is not available stops the whole course.
+    let mut known = Course::new("Read then implement", [Fact::Bead]);
+    for (at, action) in ["read-bead", "implement"].iter().enumerate() {
+        known.insert(at, NavpointDef::plain(action), FailureRules::default());
+    }
+    let mut course = Course {
+        name: "Read and implement".to_owned(),
+        starts_with: [Fact::Bead, Fact::PushedCommit].into(),
+        ..known.clone()
     };
+    course.insert(1, NavpointDef::plain("check-ci"), FailureRules::default());
     for course in [&course, &known] {
         store
             .save_course(&StepCaller::Operator, course, None)
             .unwrap();
     }
-    let custom = |command, name| fx.bdm(&["course", command, "--course", name, "--bead", "t-1"]);
-    refused(custom("start", &course.name), "is not available");
-    let preview = custom("preview", &known.name);
+    let pushed = format!("pushed-commit={}", "a".repeat(40));
+    let start = ["course", "start", "--course", &course.name, "--bead", "t-1"];
+    let start = [&start[..], &["--input", &pushed]].concat();
+    refused(fx.bdm(&start), "is not available");
+    let preview = fx.bdm(&[
+        "course",
+        "preview",
+        "--course",
+        &known.name,
+        "--bead",
+        "t-1",
+    ]);
     let preview = String::from_utf8_lossy(&preview.stdout).into_owned();
     assert!(preview.contains("can run without --simulate"));
     assert!(preview.contains("starts a worker"));

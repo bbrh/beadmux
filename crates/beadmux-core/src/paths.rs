@@ -23,6 +23,12 @@ pub const RESULT_FILE_NAME: &str = "result.md";
 /// The name of the result of a reader session in its result directory. The
 /// agent writes it in its sandbox.
 pub const READING_FILE_NAME: &str = "reading.json";
+/// The result file of the reviewer of a course (ARCHITECTURE 8.43), in its
+/// result directory.
+pub const COMPLETENESS_FILE_NAME: &str = "completeness.json";
+/// The change that the reviewer of a course examines, in its result
+/// directory. `bdm` writes it at the start.
+pub const CHANGE_FILE_NAME: &str = "change.diff";
 /// The name of the check list in the result directory of a validation
 /// session. `bdm` writes it at the start, and the session reads it.
 pub const CHECK_REQUEST_FILE_NAME: &str = "checks-request.json";

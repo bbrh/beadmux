@@ -225,7 +225,7 @@ beadmux/
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons, the begin and the end of a start (8.30)
 │   │       ├── flock.rs        # the guard of an `flock` lock: its drop unlocks the file
 │   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
-│   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs), the driver (runner.rs), the commands of the operator (control.rs), the questions (question.rs), the way to the real adapters (dispatch.rs), the import and the read (intake.rs, 8.40), the worker (worker.rs, 8.41), the change of the remaining steps (plan.rs) and the status for the operator (status.rs, 8.42)
+│   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs), the driver (runner.rs), the commands of the operator (control.rs), the questions (question.rs), the way to the real adapters (dispatch.rs), the import and the read (intake.rs, 8.40), the worker (worker.rs, 8.41), the review and the tests of a commit (verify.rs, 8.43), the change of the remaining steps (plan.rs) and the status for the operator (status.rs, 8.42)
 │   │       ├── routing.rs      # the named profiles: the names of a project, the check, the choices of a start (8.36); the recommendation for a task in routing/recommend.rs (8.37)
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
@@ -3053,8 +3053,8 @@ worktree and `bd` need. `worktree::git_dirs` gets the git directories with
 | In a worktree | `<common>/objects`, `<common>/refs/heads/bead`, `<common>/logs/refs/heads/bead`, `<common>/packed-refs.lock`, the administrative directory `<common>/worktrees/<dir>`; for a chosen branch (8.9), the directory of its ref, for example `<common>/refs/heads/bug` and `<common>/logs/refs/heads/bug` for `bug/abc-123` | `commondir`, `gitdir`, `config.worktree` and `modules` of the administrative directory, and the `.git` file of the worktree |
 | In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>`; the worktree directory of all sessions; `.claude` and `.mcp.json` of the project root and the git top level |
 | A helper session (8.20) | The result directory `<data>/sessions/<name>/result`, after the Dolt root | - |
-| A validation session (8.21) | The result directory, as a helper session. The agent runs `bdm run-checks` | - |
-| A reader session (8.40) | Only the result directory. The other rows and `agent.sandbox_write` do not apply | - |
+| A validation session (8.21) | The result directory, as a helper session. The agent runs `bdm run-checks`. The checks of a voyage (8.43) get only the worktree, the result directory and `agent.sandbox_write` | - |
+| A reader session (8.40, 8.43) | Only the result directory. The other rows and `agent.sandbox_write` do not apply | - |
 
 `agent.sandbox_write` comes after these paths. A helper session can write
 only the result directory of its session directory
@@ -8513,12 +8513,13 @@ an unknown one.
 operator starts one detached driver on the guest runtime's tmux server.
 The driver has no agent options and exits with its program. It needs no
 TUI or bridge process. A simulation has fake actions. In a real voyage,
-`Action::adapter` tells which module does the work of an action: `intake` (8.40)
-or `worker` (8.41). `check_available` refuses a course with another action before
+`Action::adapter` tells which module does the work of an action: `intake` (8.40),
+`worker` (8.41) or `verify` (8.43). `check_available` refuses a course with another action before
 `bdm` writes something, at the start and in each new driver. `dispatch::Adapters`
 gives each launch, poll and observation to the adapter of the action. The revision
 comes from the worker from the step `implement` on, because the worker closes the
-bead and moves the branch, and from the intake before that. A new adapter needs a variant of
+bead and moves the branch. Without a worker, it comes from the verifier from its first
+step on, and from the intake before that. A new adapter needs a variant of
 `Adapter` and a field of `Adapters`. The driver
 passes an agent slot to each agent action. It releases the slot before a
 poll. An action can report a result, evidence or a wait. Only the runner
@@ -8765,6 +8766,77 @@ and only `Runner::revise` stores one (`course/plan.rs`).
   record keeps the permission.
 - `revise` compares the course with the one that the operator changed. It holds the
   control lock and the driver lock, so no driver can start a step in between.
+
+### 8.43 Verify completeness and Run tests
+
+`course/verify.rs` has the real adapter of `verify-completeness` and `run-tests`:
+`Verifier`. Its trait `Bench` gives git, the present configuration and the sessions
+(`cli/verify.rs` in `beadmux`). Both actions examine one commit and change neither
+the bead nor the branch. A session only reports, and `bdm` judges the report.
+
+**The commit.** The value `commit` must be the head of the branch of the bead. The
+change starts at the merge base of this head and the base branch, which `bdm` finds as
+for a branch review (8.17).
+
+**The review.** A fresh reader session (8.40) with `ReadingTask::Completeness` gets a
+detached worktree at the commit. The operator selects its agent, model and effort in
+the navpoint, independently of the worker. The prompt has the bead, its comments, the
+numbered acceptance criteria and the answers of the operator in all voyages of the
+bead. It tells that notes, comments and test names are claims of the author. The
+session cannot read git, so `bdm` writes the exact diff to `change.diff` in the result
+directory. The diff has no file of the workspace. `bdm` does not cut the bead (32 KiB)
+or the diff (4 MiB): a larger one is trouble.
+
+The reviewer writes `completeness.json`: the operation id, a summary and at least one
+entry for each criterion.
+
+| Entry | Result |
+| --- | --- |
+| `met`, with a place in the change | The criterion is met. |
+| `met` without evidence | `bdm` changes it to `unverified`. |
+| `missing` | A defect. The reason has each open criterion. |
+| `unverified` | No pass. In a course, the voyage asks (`Outcome::Held`). An action alone ends with trouble. |
+| A criterion without an entry, another operation id | The file is not valid. When the session ended or is idle for 60 seconds, it is trouble. |
+
+**The tests.** A validation session (8.21) runs the selected `[[delegate.checks]]` with
+`bdm run-checks`, which takes the heavy slot (8.31) for each check. The selection needs
+at least one required check. `ChecksBrief::voyage` makes the sandbox smaller
+(`SandboxRules::restrict_to_checks`): the commands cannot read the workspace, write the
+git directory or get a `LINEAR_*` variable. The judgment of each check is that of a
+deliver run. A failed assertion is a defect, also when another check could not run. A
+missing program, a time limit, a restriction of the sandbox and a changed worktree are
+trouble. Trouble never uses a correction of the worker.
+
+**The evidence.** `voyages/<id>/evidence.json` has one `Entry` for each attempt: the
+operation, the bead and its fingerprint, the branch, the base, the head, the session
+with its agent, model and sandbox, the settings of the navpoint, the criteria or the configuration of the checks, the
+results and the outcome. `bdm` writes the entry before the start of the session, so a
+new driver finds the session and starts no second one. The fact is only the reference
+`<voyage>/<operation>`.
+
+**What rejects a result.** Before a result counts, `Verifier` compares it with the
+present state. It rejects the result (trouble) when one of these changed: the head, the
+base, the bead or the configuration of the selected checks. It also rejects a session
+that worked on the bead, from the sessions of the machine, the worker record and the
+attempts of `implement`. In a course, the runner asks when the bead or the head changed.
+
+**A change of the steps (8.42).** A new check uses the present course (`Voyage::course`).
+An older result counts only while the present course of its voyage has its navpoint with
+the same action and the same settings: the instructions, the agent and the selected
+checks. It must also be the last attempt of the navpoint. The authors come from all
+courses of the voyage (`Voyage::step`), so a removed `implement` still counts.
+
+**Before a publication.** `Verifier::current(&Voyage)` is the one method that tells if the
+evidence of a voyage counts now. Each step that publishes must call it immediately before
+its effect. It reads the entries of both facts, judges the results again and does all
+comparisons above. `Unverified::Rejected` and `Unverified::Unknown` both forbid the step.
+
+**A correction.** The runner sends a defect back to `implement` within the budget of the
+course. The worker gets the findings as quoted text. The runner then drops both facts, so
+the new head gets a new reviewer and new tests. An action alone has no correction.
+
+**Limits.** The reviewer is an agent and can be wrong. The results of the checks are a
+report of a sandboxed session, not a proof. The worktrees stay until `bdm remove`.
 
 ## 9. TUI
 
@@ -10932,6 +11004,8 @@ escape applies to the system prompt of a project session.
 | Unit | The controls of a voyage (8.39, `control_tests.rs`): a driver that stops before a launch, after an action and before the record, a live and an idle session, uncertain effects, a pause, a takeover, a dialog, an inbox question, a question without a bead, old answers and old results, a retry and the callers. | A world of actions that stays when a driver stops, and `MemoryBackend`. |
 | Unit | Import from Linear and Read bead (8.40, `intake_tests.rs`): a new and an existing issue, a duplicate start, an interrupted import, an ambiguous match, missing credentials, an unreadable bead, a question and its answer, the prompt, results that are not valid, a dialog, an idle reader and a new driver. | A fake Linear, fake beads and fake readers that stay when a driver stops. |
 | Unit | Implement (8.41, `worker_tests.rs`): a correction for the same worker, a racing claim, a failed start, an idle turn, a lost worker, a changed branch, a dirty worktree, an old branch and a new driver. `dispatch_tests.rs`: the import, the read and the worker in one voyage, and a course with an action that is not available. | A real git repository, `FakeBeadsClient`, fake readers and a fake worker. |
+| Unit | Verify completeness and Run tests (8.43, `verify_tests.rs`): passing tests with a missing criterion, a failed and an unavailable check, a pass, the author as the reviewer, a change of the head, the base, the bead or the checks during and after the work, the correction loop with its budget, each action alone, a change of the steps, and a new driver. | A real git repository and diff, `FakeBeadsClient`, and fake examining sessions. |
+| Integration | Both actions alone (8.43, `crates/beadmux/tests/intake.rs`): passing tests with a missing criterion, a failed check, an old commit and a pass, without a change of the bead or the branch. | The binary with the real `bd` (`BDM_CONTRACT_TESTS=1`) and `bdm run-checks`, a fake `tmux` and a fake agent. |
 | Contract | `bd linear pull` in `beadmux-beads`, and both actions with the binary (`beadmux/tests/intake.rs`). | The real `bd` in a temporary workspace, a fake Linear server, a fake agent and a fake `tmux`. |
 | Unit | The voyages (8.42, 9.18): a return, a pause, a question, a dialog, a finished pull request, a change of the steps with and without more scope, a stale change, and a read that changes no file. | The fake actions of the runner tests, and `update` with records of the test. |
 | Unit | The window Chart a course (9.17): a course from the empty one, a repeated check, a save, a changed copy, another issue, one action alone, a Linear key, a bead that goes away, a wrong order, a changed return, a cancel, a late answer, a long name and a small terminal. | `update` with a `CourseStore` in a temporary directory. No driver, no agent and no `bd`. |

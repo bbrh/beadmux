@@ -195,10 +195,10 @@ fn paths_cell(view: &SessionView) -> String {
 /// review of a pull request, `review <branch>` for a branch review, or
 /// `checks <run>` for the validation session of a deliver run. A
 /// review with a bead gets the bead id first. The reader session of a course
-/// has the bead id and `read`.
+/// has the bead id and its task, for example `read`.
 fn bead_cell(session: &AgentSession) -> String {
-    if session.is_reading() {
-        return format!("{} read", session.bead_id);
+    if let Some(reading) = &session.reading {
+        return format!("{} {}", session.bead_id, reading.task.label());
     }
     let review = match (&session.review, &session.branch_review) {
         (Some(review), _) => format!("#{}", review.number),
@@ -516,6 +516,7 @@ x.1        bdm-x_1        Running  4m
             run: "run-1".to_owned(),
             head_oid: "c".repeat(40),
             sandbox: "bubblewrap".to_owned(),
+            voyage: false,
         });
         assert_eq!(bead_cell(&checks.session), "checks run-1");
         let row = serde_json::to_value(JsonRow::of(&checks, now())).unwrap();

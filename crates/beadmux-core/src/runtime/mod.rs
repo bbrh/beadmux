@@ -114,7 +114,7 @@ use crate::expected::{self, PathState, Permitted, SessionPaths};
 use crate::fsutil::{blocking, create_private_dir};
 use crate::history::CLAUDE_DIR_ENV;
 use crate::merged::{MergeCommits, MergedHeads};
-use crate::paths::{canonical_path, workspace_hash};
+use crate::paths::{CHANGE_FILE_NAME, canonical_path, workspace_hash};
 use crate::promote::SessionPromotion;
 use crate::promoter::{self, BeadFacts, Evaluator, Place, Release, Report, Work};
 use crate::pull_request::{PullRequestError, SystemRunner};
@@ -1351,7 +1351,10 @@ impl Runtime {
             branch: None,
             earlier: None,
         };
-        let (bead, base) = (BeadBrief::default(), session_name_for_reading(bead_id));
+        let (bead, base) = (
+            BeadBrief::default(),
+            session_name_for_reading(bead_id, brief.task),
+        );
         self.start(target, &bead, base, WorktreeMode::Required, &options)
             .await
     }
@@ -1612,6 +1615,7 @@ impl Runtime {
         };
         let access = match (reading, owner.is_some() || checks.is_some()) {
             (Some(_), _) => Access::Reading,
+            _ if checks.is_some_and(|brief| brief.voyage) => Access::Checks,
             (None, true) => Access::Result,
             (None, false) => Access::Work,
         };
@@ -1663,6 +1667,7 @@ impl Runtime {
             Some(brief) => Some(Validation {
                 run: brief.run.clone(),
                 head_oid: brief.head_oid.clone(),
+                voyage: brief.voyage,
                 sandbox: validation_sandbox(&agent, &plan)?,
             }),
             None => None,
@@ -1670,7 +1675,11 @@ impl Runtime {
         if reading.is_some() {
             validation_sandbox(&agent, &plan).map_err(reading_sandbox)?;
         }
-        let request = checks.map(|brief| CheckRequest::new(brief, &workdir));
+        let input = match (checks, reading.and_then(|brief| brief.diff.clone())) {
+            (Some(brief), _) => LaunchInput::Checks(CheckRequest::new(brief, &workdir)),
+            (None, Some(diff)) => LaunchInput::Change(diff),
+            (None, None) => LaunchInput::None,
+        };
         let plan = self
             .write_launch_files(
                 plan,
@@ -1678,7 +1687,7 @@ impl Runtime {
                 &name,
                 LaunchMode::Start,
                 access.has_result(),
-                request,
+                input,
             )
             .await?;
 
@@ -1709,6 +1718,7 @@ impl Runtime {
             reading: reading.map(|brief| Reading {
                 operation: brief.operation,
                 head_oid: brief.head_oid.clone(),
+                task: brief.task,
             }),
             worktree,
             wrapper: Some(wrapper),
@@ -1963,6 +1973,12 @@ impl Runtime {
         let agent_config = inner.config.agent_config(&record.agent);
         let access = if record.is_reading() {
             Access::Reading
+        } else if record
+            .validation
+            .as_ref()
+            .is_some_and(|checks| checks.voyage)
+        {
+            Access::Checks
         } else if record.owner.is_some() || record.is_validation() {
             Access::Result
         } else {
@@ -2003,11 +2019,14 @@ impl Runtime {
             run: validation.run.clone(),
             head_oid: validation.head_oid.clone(),
             checks: Vec::new(),
+            voyage: validation.voyage,
         });
         let reading = record.reading.as_ref().map(|reading| ReadingBrief {
             operation: reading.operation,
             head_oid: reading.head_oid.clone(),
+            task: reading.task,
             prompt: String::new(),
+            diff: None,
         });
         let review = match (&pull_request, &record.branch_review, &checks) {
             _ if reading.is_some() => reading.as_ref().map(ReviewTarget::Reading),
@@ -2058,7 +2077,7 @@ impl Runtime {
                 name,
                 LaunchMode::Resume,
                 access.has_result(),
-                None,
+                LaunchInput::None,
             )
             .await?;
 
@@ -3125,6 +3144,12 @@ impl Runtime {
             let common = git.map(|git| git.common.as_path());
             rules.restrict_to_reading(&inner.options.workspace, common, dir)?;
         }
+        if access == Access::Checks {
+            let mut roots = vec![inner.options.project_root.as_path()];
+            roots.extend(git.map(|git| git.toplevel.as_path()));
+            let common = git.map(|git| git.common.as_path());
+            rules.restrict_to_checks(&inner.options.workspace, &roots, common)?;
+        }
         let command = inner.config.agent_config(&def.id).command;
         let command = command.unwrap_or_else(|| def.command.clone());
         let bd_path = inner.config.beads.bd_path.clone();
@@ -3175,8 +3200,8 @@ impl Runtime {
     /// Writes the hook settings of a launch plan and deletes the old hook
     /// record of the session, on a blocking thread. A sandboxed session also
     /// gets its Dolt root: bubblewrap cannot bind a path that does not exist.
-    /// The result directory follows [`prepare_result_dir`]. `request` goes
-    /// into it for a validation session. A Claude Code session also gets the
+    /// The result directory follows [`prepare_result_dir`], and `input` goes
+    /// into it. A Claude Code session also gets the
     /// recorder of the usage limits ([`status_line`]).
     async fn write_launch_files(
         &self,
@@ -3185,7 +3210,7 @@ impl Runtime {
         name: &str,
         mode: LaunchMode,
         helper: bool,
-        request: Option<CheckRequest>,
+        input: LaunchInput,
     ) -> Result<LaunchPlan> {
         let inner = self.inner.clone();
         let (paths, name) = (inner.paths.clone(), name.to_owned());
@@ -3214,8 +3239,13 @@ impl Runtime {
             }
             let result_dir = paths.session_result_dir(&name);
             prepare_result_dir(&result_dir, mode, helper)?;
-            if let Some(request) = request {
-                request.write(&result_dir)?;
+            match input {
+                LaunchInput::None => {}
+                LaunchInput::Checks(request) => request.write(&result_dir)?,
+                LaunchInput::Change(diff) => {
+                    let path = result_dir.join(CHANGE_FILE_NAME);
+                    std::fs::write(&path, diff).map_err(io_err("write", path))?;
+                }
             }
             delete_hook_record(&paths, &name)?;
             Ok(plan)
@@ -3336,6 +3366,15 @@ struct Held {
     review_tree: Option<PathBuf>,
 }
 
+/// What `bdm` puts into the result directory of a new session.
+enum LaunchInput {
+    None,
+    /// The list for `bdm run-checks`.
+    Checks(CheckRequest),
+    /// The diff for the reviewer of a course.
+    Change(String),
+}
+
 /// What the sandbox of a session opens.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
@@ -3345,6 +3384,8 @@ enum Access {
     Result,
     /// Only the result directory and the worktree.
     Reading,
+    /// The checks of a voyage.
+    Checks,
 }
 
 impl Access {

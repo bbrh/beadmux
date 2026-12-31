@@ -2,11 +2,11 @@
 //! course (ARCHITECTURE 8.40): `bd`, and the reader sessions of the runtime.
 
 use beadmux_beads::{BdCli, BeadId};
-use beadmux_core::course::intake::{Intake, Reader, ReaderStatus, Readers};
+use beadmux_core::course::intake::{Intake, Reader, ReaderStatus, Readers, Secrets};
 use beadmux_core::paths::READING_FILE_NAME;
 use beadmux_core::runtime::{Runtime, StartOptions};
 use beadmux_core::slots::StartSlot;
-use beadmux_core::{AgentStatus, ReadingBrief};
+use beadmux_core::{AgentStatus, ReadingBrief, ReadingTask};
 use uuid::Uuid;
 
 use super::result::{ResultError, read_untrusted_file};
@@ -16,10 +16,15 @@ use crate::delegate::exited_at_once;
 const SIZE: (u16, u16) = (120, 40);
 
 pub(super) fn adapter(runtime: &Runtime, bd: BdCli) -> Intake<BdCli, Sessions<'_>> {
+    Intake::new(bd, Sessions { runtime }, secrets())
+}
+
+/// The credentials of Linear in the environment of the driver.
+pub(super) fn secrets() -> Secrets {
     // A name or a value that is not UTF-8 is not a Linear key.
     let env = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
-    Intake::new(bd, Sessions { runtime }, env)
+    Secrets::new(env)
 }
 
 /// The reader sessions of the project.
@@ -39,7 +44,9 @@ impl Readers for Sessions<'_> {
         let brief = ReadingBrief {
             operation,
             head_oid: head_oid.map_err(|error| error.to_string())?,
+            task: ReadingTask::Bead,
             prompt,
+            diff: None,
         };
         let options = StartOptions {
             size: SIZE,

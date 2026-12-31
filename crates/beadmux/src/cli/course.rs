@@ -17,6 +17,7 @@ use beadmux_core::course::runner::{
     Actions, Found, Observed, Outcome, Report, Runner, State, Voyage, check_available,
 };
 use beadmux_core::course::status::{Status, Summary};
+use beadmux_core::course::verify::{Entry, Evidence};
 use beadmux_core::course::worker::{Worker, WorkerRecord};
 use beadmux_core::course::{
     Action, CheckedStart, Course, CourseStore, Environment, Fact, Navpoint, NavpointDef, Response,
@@ -34,7 +35,7 @@ use clap::{Args, Subcommand};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::intake;
+use super::{intake, verify};
 use crate::context::{LoadOptions, discover, project_root_of, workspace_bd};
 use crate::course_worker::{self, VoyageHost};
 
@@ -44,9 +45,10 @@ pub(super) enum CourseCommand {
     List,
     /// Check inputs and show the steps without starting anything.
     Preview(Plan),
-    /// Start a detached voyage. Only import-linear, read-bead and implement do
-    /// real work: implement claims the bead and starts a sandboxed worker. Use
-    /// --simulate for a course with other actions.
+    /// Start a detached voyage. Only import-linear, read-bead, implement,
+    /// verify-completeness and run-tests do real work. Implement claims the
+    /// bead and starts a sandboxed worker. The two checks change no bead and no
+    /// branch. Use --simulate for a course with other actions.
     Start {
         #[command(flatten)]
         plan: Plan,
@@ -237,7 +239,12 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
     let (job, config, agents) = match command {
         CourseCommand::List => return list(&store, json),
         CourseCommand::Status { id } => {
-            show(&store.status(&id)?, store.worker(&id)?.as_ref(), json, true);
+            show(
+                &store.status(&id)?,
+                &Records::load(&store, &id)?,
+                json,
+                true,
+            );
             return Ok(());
         }
         CourseCommand::History => {
@@ -248,7 +255,7 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
                 println!("No voyages");
             } else {
                 for voyage in voyages {
-                    show(&voyage, None, false, false);
+                    show(&voyage, &Records::default(), false, false);
                 }
             }
             return Ok(());
@@ -329,7 +336,7 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             } else {
                 start_voyage(&runtime, start, false).await?
             };
-            show(&voyage, None, json, false);
+            show(&voyage, &Records::default(), json, false);
         }
         Job::Drive(id) => {
             let caller = caller(&runtime).await?;
@@ -348,7 +355,7 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             if let Some(warning) = warning {
                 eprintln!("bdm: warning: {}", one_line(&warning, 600));
             }
-            show(&voyage, store.worker(&id)?.as_ref(), json, true);
+            show(&voyage, &Records::load(&store, &id)?, json, true);
         }
     }
     Ok(())
@@ -360,7 +367,7 @@ fn adapters<'a>(
     config: &'a Config,
     store: &CourseStore,
     beads: &'a BdCli,
-) -> Adapters<impl Actions + Send + 'a, impl Actions + Send + 'a> {
+) -> Adapters<impl Actions + Send + 'a, impl Actions + Send + 'a, impl Actions + Send + 'a> {
     let host = VoyageHost {
         runtime,
         config,
@@ -369,6 +376,7 @@ fn adapters<'a>(
     Adapters {
         intake: intake::adapter(runtime, beads.clone()),
         worker: Worker::new(store.clone(), beads, host),
+        verifier: verify::adapter(runtime, store, beads),
     }
 }
 
@@ -626,20 +634,46 @@ fn preview(checked: &CheckedStart, json: bool) -> anyhow::Result<()> {
             {
                 println!("It claims the bead and starts a worker.");
             }
+            if course
+                .navpoints
+                .iter()
+                .any(|step| adapter(step) == Some(Adapter::Verifier))
+            {
+                println!("It checks the commit in sandboxed sessions, which change no branch.");
+            }
         }
     }
     Ok(())
 }
 
-fn show(voyage: &Voyage, worker: Option<&WorkerRecord>, json: bool, detail: bool) {
+/// What the adapters recorded next to the progress of a voyage.
+#[derive(Default)]
+struct Records {
+    worker: Option<WorkerRecord>,
+    evidence: Evidence,
+}
+
+impl Records {
+    fn load(store: &CourseStore, id: &str) -> anyhow::Result<Self> {
+        Ok(Self {
+            worker: store.worker(id)?,
+            evidence: store.evidence(id)?,
+        })
+    }
+}
+
+fn show(voyage: &Voyage, records: &Records, json: bool, detail: bool) {
     if json {
         let mut value = json!(voyage);
         value["status"] = json!(voyage.status());
         if detail {
             value["steps"] = json!(voyage.steps());
         }
-        if let Some(worker) = worker {
+        if let Some(worker) = &records.worker {
             value["worker"] = json!(worker);
+        }
+        if !records.evidence.entries.is_empty() {
+            value["evidence"] = json!(records.evidence.entries);
         }
         println!("{value}");
         return;
@@ -712,9 +746,10 @@ fn show(voyage: &Voyage, worker: Option<&WorkerRecord>, json: bool, detail: bool
             );
             println!("  {}", one_line(&line, 600));
         }
-        if let Some(worker) = worker {
+        if let Some(worker) = &records.worker {
             show_worker(worker);
         }
+        records.evidence.entries.iter().for_each(show_evidence);
         if let Some(question) = &p.question {
             ask(&p.id, question);
         }
@@ -795,6 +830,24 @@ fn show_worker(worker: &WorkerRecord) {
     );
     if let Some(paths) = &worker.expected_paths {
         println!("  expected paths {}", one_line(&paths.join(", "), 600));
+    }
+}
+
+/// Who examined which commit, and one line for each criterion or check.
+fn show_evidence(entry: &Entry) {
+    let examiner = entry.examiner.as_ref();
+    let line = format!(
+        "Evidence {} #{}  {}  {}  commit {}  base {}",
+        entry.navpoint,
+        entry.attempt,
+        examiner.map_or("no session", |e| e.session.name.as_str()),
+        examiner.map_or("-", |e| e.agent.as_str()),
+        entry.head,
+        entry.base
+    );
+    println!("{}", one_line(&line, 600));
+    for line in entry.lines() {
+        println!("  {}", one_line(&line, 600));
     }
 }
 

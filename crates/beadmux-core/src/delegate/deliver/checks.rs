@@ -352,6 +352,7 @@ impl<H: DeliverHost> Steps<'_, H> {
             run: run.id.clone(),
             head_oid: head.clone(),
             checks,
+            voyage: false,
         };
         let request = ValidationRequest {
             run: &run,
@@ -497,10 +498,10 @@ fn recorded(
     proposal.checks.iter().filter(own).cloned().collect()
 }
 
-type Report = std::result::Result<Option<CheckReport>, String>;
+pub(crate) type Report = std::result::Result<Option<CheckReport>, String>;
 
 /// The state of the work from the status of the session and its file.
-fn outcome(facts: &SessionFacts, report: &Report) -> ValidationOutcome {
+pub(crate) fn outcome(facts: &SessionFacts, report: &Report) -> ValidationOutcome {
     let ended = match report {
         Ok(Some(report)) => report.complete,
         Ok(None) => false,
@@ -519,7 +520,7 @@ fn outcome(facts: &SessionFacts, report: &Report) -> ValidationOutcome {
 
 /// Reads the untrusted results file `text`. `Err` gives the reason why it is
 /// not a report about `validation`.
-fn parse(
+pub(crate) fn parse(
     text: &str,
     run: &str,
     validation: &ValidationRun,
@@ -550,7 +551,7 @@ fn parse(
 
 /// The evidence for each check of `validation`. Only an exit code 0 of the
 /// right command in a worktree without a change gives a passed check.
-fn evaluate(
+pub(crate) fn evaluate(
     validation: &ValidationRun,
     report: &std::result::Result<CheckReport, String>,
     tree: &std::result::Result<TreeState, String>,
@@ -686,6 +687,7 @@ mod tests {
                 timeout_secs: 60,
                 project: None,
             }],
+            voyage: false,
         };
         let mut request = CheckRequest::new(&brief, Path::new("/tree"));
         request.write(dir.path()).unwrap();

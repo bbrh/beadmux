@@ -1,5 +1,6 @@
-//! Import from Linear and Read bead with the binary, the real `bd`, a fake
-//! Linear server and a fake agent (ARCHITECTURE 8.40). The tests run only when
+//! Import from Linear, Read bead, Verify completeness and Run tests with the
+//! binary, the real `bd`, a fake Linear server and a fake agent (ARCHITECTURE
+//! 8.40, 8.43). The tests run only when
 //! `BDM_CONTRACT_TESTS=1`. A fake `tmux` runs the driver and the agent, so
 //! they also work in a sandbox without Unix sockets.
 
@@ -46,7 +47,10 @@ exit 0
 "#;
 
 /// Reads the operation in its prompt and writes its result. The bead is clear
-/// only with an answer of the operator. It stays until its session ends.
+/// only with an answer of the operator, and the second criterion is met only when
+/// the diff has rows. It stays until its session ends. For checks, it runs
+/// `bdm run-checks` and exits. Without its plan file, it looks like a process in
+/// a sandbox.
 const AGENT: &str = r####"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "9.9.9 (Fake Agent)"; exit 0; fi
 for prompt; do :; done
@@ -55,8 +59,23 @@ result='"clear": false, "summary": "An export", "problems": ["CSV or JSON?"]'
 case "$prompt" in *"### Answer"*"Only CSV"*) result='"clear": true, "summary": "A CSV export"' ;; esac
 env > "$BDM_DATA_DIR/$BDM_SESSION.env"
 printf '%s' "$prompt" > "$BDM_DATA_DIR/$BDM_SESSION.prompt"
-printf '{"operation": "%s", %s}' "$operation" "$result" \
-  > "$BDM_DATA_DIR/sessions/$BDM_SESSION/result/reading.json"
+own="$BDM_DATA_DIR/sessions/$BDM_SESSION"
+file=reading.json
+case "$prompt" in
+*"run-checks"*)
+  rm "$own/plan.json"
+  "@BDM@" run-checks
+  sleep 1
+  rm "@DIR@/$BDM_SESSION.pane"
+  exit 0 ;;
+*"Check if one change"*)
+  file=completeness.json
+  rows='"state": "missing", "detail": "Add the rows"'
+  grep -q '^+rows' "$own/result/change.diff" && rows='"state": "met", "evidence": ["export.txt:2"]'
+  result='"summary": "Seen", "criteria": [{"criterion": 1, "state": "met", "evidence": ["export.txt:1"]}'
+  result="$result, {\"criterion\": 2, $rows}]" ;;
+esac
+printf '{"operation": "%s", %s}' "$operation" "$result" > "$own/result/$file"
 while [ -f "@DIR@/$BDM_SESSION.pane" ]; do sleep 0.1; done
 "####;
 
@@ -77,11 +96,14 @@ impl Project {
         beadmux_testutil::fake_tmux(&records);
         beadmux_testutil::write_executable(base.join("bin/tmux"), TMUX);
         let agent = AGENT.replace("@DIR@", &records.display().to_string());
+        let agent = agent.replace("@BDM@", BDM);
         beadmux_testutil::write_executable(base.join("agent.sh"), &agent);
         std::fs::write(
             base.join("config/config.toml"),
             format!(
-                "[agents.claude]\ncommand = \"{}\"\n[queue]\nneed_mib = 0\n",
+                "[agents.claude]\ncommand = \"{}\"\n[queue]\nneed_mib = 0\n[heavy]\nneed_mib = 0\n\
+                 [[delegate.checks]]\nname = \"test\"\n\
+                 command = [\"grep\", \"-q\", \"header\", \"export.txt\"]\n",
                 base.join("agent.sh").display()
             ),
         )
@@ -254,7 +276,7 @@ fn one_linear_issue_becomes_one_clear_bead() {
 }
 
 #[test]
-fn a_bead_that_bd_cannot_read_stops_before_an_agent_and_a_check_cannot_start() {
+fn a_bead_that_bd_cannot_read_stops_before_an_agent_and_a_ci_check_cannot_start() {
     if !enabled() {
         return;
     }
@@ -264,10 +286,76 @@ fn a_bead_that_bd_cannot_read_stops_before_an_agent_and_a_check_cannot_start() {
     assert!(reason(&stopped).contains("none-1"));
     assert!(project.readers().is_empty());
 
-    let commit = format!("commit={}", "a".repeat(40));
-    let step = ["--navpoint", "verify-completeness", "--input", &commit];
+    let commit = format!("pushed-commit={}", "a".repeat(40));
+    let step = ["--navpoint", "check-ci", "--input", &commit];
     let refused = project.start(&[&["--bead", "none-2"], &step[..]].concat());
     assert!(!refused.status.success());
     let text = String::from_utf8_lossy(&refused.stdout);
-    assert!(text.contains("verify-completeness is not available"));
+    assert!(text.contains("check-ci is not available"));
+}
+
+#[test]
+fn a_finished_branch_gets_a_review_and_tests_without_a_worker() {
+    if !enabled() {
+        return;
+    }
+    let project = Project::new();
+    let criteria = "--acceptance=- The export has a header\n- The export has rows";
+    let made = project.run("bd", &["create", "--title", "Export", criteria, "--json"]);
+    let made: Value = serde_json::from_str(&made).expect("JSON");
+    let bead = made["id"].as_str().expect("id").to_owned();
+    let branch = format!("bead/{bead}");
+    project.run("git", &["branch", &branch]);
+    // The project root stays on the base branch between the commits.
+    let commit = |text: &str| {
+        project.run("git", &["checkout", "-q", &branch]);
+        std::fs::write(project.root.join("export.txt"), text).expect("file");
+        project.run("git", &["add", "export.txt"]);
+        project.run("git", &["commit", "-q", "-m", "work"]);
+        project.run("git", &["checkout", "-q", "main"]);
+        project
+            .run("git", &["rev-parse", &branch])
+            .trim()
+            .to_owned()
+    };
+    let play = |action: &str, commit: &str| {
+        let input = format!("commit={commit}");
+        let args = ["--navpoint", action, "--bead", &bead, "--input", &input];
+        project.play(&args)
+    };
+
+    // The tests pass, and a criterion is missing.
+    let first = commit("header\n");
+    let tested = play("run-tests", &first);
+    assert_eq!(tested.state, State::Completed, "{}", reason(&tested));
+    let reviewed = play("verify-completeness", &first);
+    assert_eq!(reviewed.state, State::Failed);
+    let missing = "criterion 2 missing: The export has rows. Add the rows";
+    assert!(reason(&reviewed).contains(missing), "{}", reason(&reviewed));
+    let status = project.run(BDM, &["course", "status", &reviewed.id]);
+    assert!(status.contains("criterion 1 met") && status.contains(missing));
+
+    // A test fails, and the review of the old commit starts nothing.
+    let second = commit("rows\n");
+    let failed = play("run-tests", &second);
+    assert_eq!(failed.state, State::Failed);
+    assert!(reason(&failed).contains("the check test failed: exit code 1"));
+    let sessions = project.readers().len();
+    assert_eq!(play("verify-completeness", &first).state, State::Failed);
+    assert_eq!(project.readers().len(), sessions);
+
+    let third = commit("header\nrows\n");
+    for action in ["verify-completeness", "run-tests"] {
+        let done = play(action, &third);
+        assert_eq!(done.state, State::Completed, "{}", reason(&done));
+        let status = project.run(BDM, &["course", "status", &done.id, "--json"]);
+        let status: Value = serde_json::from_str(&status).expect("JSON");
+        assert_eq!(status["evidence"][0]["head"], third.as_str());
+    }
+    // Nobody corrected the work or changed the bead.
+    let shown: Value =
+        serde_json::from_str(&project.run("bd", &["show", &bead, "--json"])).expect("JSON");
+    assert_eq!(shown[0]["status"], "open");
+    let head = project.run("git", &["rev-parse", &branch]);
+    assert_eq!(head.trim(), third);
 }

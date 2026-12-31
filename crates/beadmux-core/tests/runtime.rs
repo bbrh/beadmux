@@ -4996,6 +4996,7 @@ async fn a_validation_session_has_its_own_worktree_the_check_list_and_a_sandbox(
         run: "run-0000000b".to_owned(),
         head_oid: head.clone(),
         checks: vec![check],
+        voyage: false,
     };
     // With the sandbox off, the start makes no session and no worktree.
     let mut off = env.config();
@@ -5097,7 +5098,9 @@ async fn a_reader_session_gets_one_bead_and_only_its_worktree_and_result_directo
     let task = beadmux_core::ReadingBrief {
         operation: Uuid::new_v4(),
         head_oid: head.clone(),
+        task: beadmux_core::ReadingTask::Bead,
         prompt: "Read this: {path}".to_owned(),
+        diff: None,
     };
     let runtime = env.open_with(env.config(), Duration::from_secs(1)).await;
     let refused = runtime
@@ -5193,5 +5196,87 @@ async fn a_reader_session_gets_one_bead_and_only_its_worktree_and_result_directo
     assert_eq!(
         strings(&settings["sandbox"]["filesystem"]["allowWrite"]),
         [path_text(&dir.join("result"))]
+    );
+}
+
+/// The checks of a voyage run code of an agent, so the commands get less than
+/// the checks of a deliver run. The reviewer gets the diff as a file.
+#[tokio::test]
+async fn the_sessions_that_check_a_commit_of_a_voyage_cannot_reach_the_workspace() {
+    let mut env = TestEnv::new(AGENT);
+    env.tmux = Tmux::new(env.socket.clone()).with_binary(beadmux_testutil::fake_tmux(
+        env.root.parent().expect("base"),
+    ));
+    git(&env.root, &["init", "-q", "-b", "main"]);
+    env.git_init_at(&env.root);
+    let head = git(&env.root, &["rev-parse", "HEAD"]).trim().to_owned();
+    let mut config = env.config();
+    config.agent.sandbox = true;
+    config.agent.sandbox_env = vec!["LINEAR_API_KEY".to_owned(), "MY_KEY".to_owned()];
+    let runtime = open_sandboxed(&env, config).await;
+    let brief = |voyage| beadmux_core::ChecksBrief {
+        run: format!("run-{voyage}"),
+        head_oid: head.clone(),
+        checks: Vec::new(),
+        voyage,
+    };
+    let filesystem = |name: &str| {
+        let dir = env.paths.data_dir().join("sessions").join(name);
+        let settings = read_json(&dir.join("settings.json"));
+        let paths = settings["sandbox"]["filesystem"].clone();
+        (paths, read_json(&dir.join("plan.json")))
+    };
+    let common = env.root.join(".git");
+    for voyage in [false, true] {
+        let brief = brief(voyage);
+        let started = runtime.start_validation(&brief, options(None, false));
+        let session = started.await.expect("start").view.session;
+        assert_eq!(session.validation.as_ref().map(|v| v.voyage), Some(voyage));
+        let (paths, plan) = filesystem(&session.name);
+        let write = strings(&paths["allowWrite"]);
+        let opens = |dir: &Path| write.iter().any(|path| Path::new(path).starts_with(dir));
+        assert_eq!(opens(&env.workspace), !voyage);
+        assert_eq!(opens(&common), !voyage);
+        assert!(write.contains(&path_text(&env.paths.session_result_dir(&session.name))));
+        let hidden = strings(&paths["denyRead"]).contains(&path_text(&env.workspace));
+        assert_eq!(hidden, voyage);
+        let has_key = strings(&plan["pass"]).contains(&"LINEAR_API_KEY".to_owned());
+        assert_eq!(has_key, !voyage);
+        if voyage {
+            let prompt = strings(&plan["argv"]).pop().expect("prompt");
+            assert!(
+                prompt.contains("the change of the voyage run-true"),
+                "{prompt}"
+            );
+        }
+    }
+
+    let task = beadmux_core::ReadingBrief {
+        operation: Uuid::new_v4(),
+        head_oid: head.clone(),
+        task: beadmux_core::ReadingTask::Completeness,
+        prompt: "Review this".to_owned(),
+        diff: Some("the diff\n".to_owned()),
+    };
+    let started = runtime.start_reading("t.1", &task, options(None, false));
+    let session = started.await.expect("start").view.session;
+    assert_eq!(session.name, "bdm-verify-t_1");
+    let dir = env.paths.session_result_dir(&session.name);
+    let change = dir.join("change.diff");
+    assert_eq!(
+        std::fs::read_to_string(&change).expect("diff"),
+        "the diff\n"
+    );
+    let (paths, plan) = filesystem(&session.name);
+    assert_eq!(strings(&paths["allowWrite"]), [path_text(&dir)]);
+    let argv = strings(&plan["argv"]);
+    let prompt = argv.last().expect("prompt");
+    for part in [&change, &dir.join("completeness.json")] {
+        assert!(prompt.contains(&path_text(part)), "{prompt}");
+    }
+    assert!(prompt.contains(&task.operation.to_string()));
+    assert!(
+        argv.iter()
+            .any(|arg| arg.starts_with("You review one change"))
     );
 }
