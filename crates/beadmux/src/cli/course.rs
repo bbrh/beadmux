@@ -5,13 +5,18 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, bail, ensure};
-use beadmux_beads::bd_actor;
+use beadmux_beads::{BdCli, bd_actor};
 use beadmux_core::agent::hook::SESSION_ENV;
-use beadmux_core::course::runner::{Actions, Outcome, Report, Runner, Voyage};
+use beadmux_core::course::control::{Decided, HoldKind, Woken};
+use beadmux_core::course::question::{Choice, Place, Question, Revision};
+use beadmux_core::course::runner::{
+    Actions, Found, Observed, Outcome, Report, Runner, State, Voyage,
+};
 use beadmux_core::course::{
     Action, CheckedStart, Course, CourseStore, Environment, Fact, NavpointDef, Response,
     StartInputs, catalog, examples,
 };
+use beadmux_core::decisions::{Backend, Decisions};
 use beadmux_core::delegate::{StepCaller, one_line};
 use beadmux_core::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV};
 use beadmux_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, RuntimeOptions};
@@ -20,8 +25,9 @@ use beadmux_core::{AgentRegistry, Config, Paths, worktree};
 use beadmux_tmux::NewSession;
 use clap::{Args, Subcommand};
 use serde_json::json;
+use uuid::Uuid;
 
-use crate::context::{LoadOptions, discover, project_root_of};
+use crate::context::{LoadOptions, discover, project_root_of, workspace_bd};
 
 #[derive(Debug, Subcommand)]
 pub(super) enum CourseCommand {
@@ -37,8 +43,41 @@ pub(super) enum CourseCommand {
         #[arg(long)]
         simulate: bool,
     },
-    /// Read a voyage and its attempts.
+    /// Read a voyage, its attempts and its open question.
     Status { id: String },
+    /// Start no new action. An action that runs continues.
+    Pause {
+        id: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// End a pause, take the answer of the inbox, or reconcile an
+    /// interrupted operation.
+    Resume { id: String },
+    /// Run the action that failed last one more time.
+    Retry {
+        id: String,
+        /// The navpoint of the failed attempt, for example run-tests.
+        navpoint: String,
+    },
+    /// Answer a question that is on the voyage and not in the inbox.
+    Answer {
+        id: String,
+        /// The id of the question, from the status.
+        question: String,
+        /// retry, take-over or stop.
+        #[arg(long)]
+        option: String,
+        /// A note for the next attempt.
+        #[arg(long)]
+        text: Option<String>,
+    },
+    /// Take the remaining work. The session, the branch and the worktree stay.
+    TakeOver {
+        id: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// List voyages, newest first.
     History,
     #[command(hide = true)]
@@ -68,6 +107,15 @@ pub(super) struct Plan {
     /// An additional fact, for example commit=<full-id>. Repeat as needed.
     #[arg(long, value_name = "FACT=VALUE")]
     input: Vec<String>,
+}
+
+/// A command of the operator on one voyage.
+enum Control {
+    Pause { reason: Option<String> },
+    Resume,
+    Retry { navpoint: String },
+    Answer(Decided),
+    TakeOver { reason: Option<String> },
 }
 
 impl Plan {
@@ -164,7 +212,12 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
     enum Job {
         Start(CheckedStart),
         Drive(String),
+        Control(String, Control),
     }
+    let controls = |id, control| -> anyhow::Result<_> {
+        let (config, agents) = load()?;
+        Ok((Job::Control(id, control), config, agents))
+    };
     let (job, config, agents) = match command {
         CourseCommand::List => return list(&store, json),
         CourseCommand::Status { id } => {
@@ -212,7 +265,26 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             let (config, agents) = load()?;
             (Job::Drive(id), config, agents)
         }
+        CourseCommand::Pause { id, reason } => controls(id, Control::Pause { reason })?,
+        CourseCommand::Resume { id } => controls(id, Control::Resume)?,
+        CourseCommand::Retry { id, navpoint } => controls(id, Control::Retry { navpoint })?,
+        CourseCommand::Answer {
+            id,
+            question,
+            option,
+            text,
+        } => {
+            let choice = Choice::parse(&option).context("use --option retry, take-over or stop")?;
+            let decided = Decided {
+                question: Uuid::parse_str(&question).context("invalid question id")?,
+                choice,
+                text,
+            };
+            controls(id, Control::Answer(decided))?
+        }
+        CourseCommand::TakeOver { id, reason } => controls(id, Control::TakeOver { reason })?,
     };
+    let bd = workspace_bd(&config, &workspace);
     let settings = RuntimeOptions {
         tmux_socket: config.tmux.socket.clone(),
         bd: options.bd.clone(),
@@ -233,18 +305,89 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             caller.check_operator("start a course")?;
             let operator = bd_actor(&runtime.options().project_root).await;
             let voyage = runner.begin(&caller, operator, start).await?;
-            let id = &voyage.start.id;
-            runtime
-                .start_driver(&driver(&runtime, id)?)
-                .await
-                .with_context(|| format!("could not start the driver of {id}"))?;
+            launch_driver(&runtime, &voyage).await?;
             show(&voyage, json, false);
         }
         Job::Drive(id) => {
-            runner.drive(&caller, &id, &mut Simulation).await?;
+            if store.status(&id)?.progress.simulation {
+                runner.drive(&caller, &id, &mut Simulation).await?;
+            } else {
+                let runner = runner.with_inbox(inbox(&runtime, bd).await);
+                runner.drive(&caller, &id, &mut Simulation).await?;
+            }
+        }
+        Job::Control(id, command) => {
+            caller.check_operator("control a course")?;
+            let operator = bd_actor(&runtime.options().project_root).await;
+            // A simulation writes no bead, so its questions stay on the
+            // voyage.
+            let voyage = if store.status(&id)?.progress.simulation {
+                control(&runtime, &runner, &caller, &id, operator, command).await?
+            } else {
+                let runner = runner.with_inbox(inbox(&runtime, bd).await);
+                control(&runtime, &runner, &caller, &id, operator, command).await?
+            };
+            show(&voyage, json, true);
         }
     }
     Ok(())
+}
+
+async fn inbox(runtime: &Runtime, bd: BdCli) -> Decisions<BdCli> {
+    Decisions::new(bd, bd_actor(&runtime.options().project_root).await)
+}
+
+async fn control<B: Backend>(
+    runtime: &Runtime,
+    runner: &Runner<'_, B>,
+    caller: &StepCaller,
+    id: &str,
+    operator: String,
+    command: Control,
+) -> anyhow::Result<Voyage> {
+    let woken = match command {
+        Control::Pause { reason } => {
+            return Ok(runner.pause(caller, id, operator, reason).await?);
+        }
+        Control::TakeOver { reason } => {
+            let (voyage, warning) = runner.take_over(caller, id, operator, reason).await?;
+            if let Some(warning) = warning {
+                eprintln!("bdm: warning: {}", one_line(&warning, 600));
+            }
+            return Ok(voyage);
+        }
+        Control::Resume => runner.resume(caller, id).await?,
+        Control::Retry { navpoint } => {
+            runner
+                .retry(caller, id, &navpoint, operator, &mut Simulation)
+                .await?
+        }
+        Control::Answer(decided) => {
+            runner
+                .answer(caller, id, decided, operator, &mut Simulation)
+                .await?
+        }
+    };
+    let Woken {
+        voyage,
+        needs_driver,
+    } = woken;
+    if needs_driver {
+        launch_driver(runtime, &voyage).await?;
+    }
+    Ok(voyage)
+}
+
+async fn launch_driver(runtime: &Runtime, voyage: &Voyage) -> anyhow::Result<()> {
+    let id = &voyage.start.id;
+    runtime
+        .start_driver(&driver(runtime, voyage)?)
+        .await
+        .with_context(|| {
+            format!(
+                "could not start the driver of {id}. After 30 seconds, run: bdm course resume {id}"
+            )
+        })
 }
 
 fn list(store: &CourseStore, json: bool) -> anyhow::Result<()> {
@@ -287,13 +430,19 @@ fn list(store: &CourseStore, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn driver(runtime: &Runtime, id: &str) -> anyhow::Result<NewSession> {
+fn driver(runtime: &Runtime, voyage: &Voyage) -> anyhow::Result<NewSession> {
     fn text(path: &Path) -> anyhow::Result<String> {
         Ok(path.to_str().context("driver path is not UTF-8")?.into())
     }
     let options = runtime.options();
+    let id = &voyage.start.id;
+    // The session of the last driver can still end, so each one has its name.
+    let name = match voyage.progress.state {
+        State::Starting => id.clone(),
+        _ => format!("{id}-{}", voyage.progress.updated_at.timestamp_millis()),
+    };
     Ok(NewSession {
-        name: id.into(),
+        name,
         cwd: options.project_root.clone(),
         width: 80,
         height: 24,
@@ -380,7 +529,7 @@ fn show(voyage: &Voyage, json: bool, detail: bool) {
         "{}",
         one_line(
             &format!(
-                "{}  simulation  {}  {}  {:?}  {} attempt {}  next {:?}  {}",
+                "{}  simulation  {}  {}  {}  {} attempt {}  next {:?}  {}",
                 p.id,
                 issue.map_or("?", String::as_str),
                 voyage.start.course.name,
@@ -399,8 +548,25 @@ fn show(voyage: &Voyage, json: bool, detail: bool) {
             one_line(&p.operator, 100),
             one_line(p.branch.as_deref().unwrap_or("-"), 120)
         );
+        if let Some(hold) = &voyage.hold {
+            let what = match hold.kind {
+                HoldKind::Pause => "Pause",
+                HoldKind::HandOff => "Handoff",
+            };
+            let reason = hold.reason.as_deref().unwrap_or("no reason");
+            println!(
+                "{}",
+                one_line(&format!("{what} by {}: {reason}", hold.by), 600)
+            );
+        }
         if let Some(operation) = p.outstanding {
-            println!("Outstanding operation {operation}");
+            let is_running = matches!(p.state, State::Running | State::Waiting);
+            let text = if is_running {
+                "runs"
+            } else {
+                "has no certain result"
+            };
+            println!("Outstanding operation {operation} {text}");
         }
         for a in &p.attempts {
             let result = match &a.outcome {
@@ -408,15 +574,50 @@ fn show(voyage: &Voyage, json: bool, detail: bool) {
                 Some(Outcome::Passed(_)) => "passed".into(),
                 Some(Outcome::Waiting(reason)) => format!("waiting for {reason}"),
                 Some(Outcome::Failed(kind, reason)) => format!("{kind}  {reason}"),
+                Some(Outcome::Dialog(session)) => format!("dialog in {session}"),
+                Some(Outcome::Rejected(reason)) => format!("rejected  {reason}"),
             };
             let line = format!(
-                "{} #{}  {result}  {}",
+                "{} #{}  {result}  {}  {}",
                 a.navpoint,
                 a.number,
+                a.session.as_deref().unwrap_or_default(),
                 a.evidence.join(", ")
             );
             println!("  {}", one_line(&line, 600));
         }
+        if let Some(question) = &p.question {
+            ask(&p.id, question);
+        }
+    }
+}
+
+fn ask(id: &str, question: &Question) {
+    println!(
+        "Question {}  {}",
+        question.id,
+        one_line(&question.text, 600)
+    );
+    for item in &question.evidence {
+        println!("  evidence  {}", one_line(item, 600));
+    }
+    for choice in Choice::ALL {
+        println!(
+            "  {}  {}. {}.",
+            choice.id(),
+            choice.label(),
+            choice.consequence()
+        );
+    }
+    match &question.place {
+        Place::Inbox(record) => println!(
+            "Answer with: bdm decisions answer {}\nThen run: bdm course resume {id}",
+            one_line(record, 100)
+        ),
+        Place::Pending | Place::Voyage => println!(
+            "Answer with: bdm course answer {id} {} --option <option>",
+            question.id
+        ),
     }
 }
 
@@ -434,6 +635,7 @@ impl Actions for Simulation {
             return Report {
                 outcome: Outcome::Waiting("simulated CI".into()),
                 evidence: vec![],
+                session: None,
             };
         }
         self.poll(voyage, action).await
@@ -460,6 +662,29 @@ impl Actions for Simulation {
         Report {
             outcome: Outcome::Passed(values),
             evidence: vec![reference],
+            session: None,
         }
+    }
+
+    /// A simulated action has no effect. Only a wait goes on.
+    async fn observe(&mut self, voyage: &Voyage, _action: &Action) -> Observed {
+        let last = voyage.progress.attempts.last();
+        let wait = last
+            .and_then(|attempt| attempt.outcome.clone())
+            .filter(|outcome| matches!(outcome, Outcome::Waiting(_)));
+        Observed {
+            session: Found::No,
+            effect: Found::No,
+            result: wait.map(|outcome| Report {
+                outcome,
+                evidence: vec![],
+                session: None,
+            }),
+        }
+    }
+
+    /// The issue and the commit are only examples.
+    async fn revision(&mut self, _voyage: &Voyage) -> Result<Revision, String> {
+        Ok(Revision::default())
     }
 }

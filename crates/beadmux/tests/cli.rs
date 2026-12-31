@@ -3265,3 +3265,97 @@ command = ["false"]"#
     assert!(!fx.base.join("bd-updates.log").exists());
     assert!(!fx.base.join("data/argv").exists());
 }
+
+#[test]
+fn course_controls_pause_answer_and_hand_off_a_detached_voyage() {
+    use beadmux_core::course::runner::State;
+    let fx = course_fixture();
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let store =
+        beadmux_core::course::CourseStore::for_workspace(&paths, &fx.project.join(".beads"));
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(paths.config_file())
+        .unwrap();
+    writeln!(config, "\n[queue]\nmax_agents = 1\nneed_mib = 0").unwrap();
+    // The voyage waits for the slot of another project.
+    std::fs::create_dir_all(paths.slots_dir()).unwrap();
+    let slot = std::fs::File::create(paths.slots_dir().join("another-project-0")).unwrap();
+    slot.lock().unwrap();
+    let start = |bead| {
+        let args = [
+            "course",
+            "start",
+            "--simulate",
+            "--navpoint",
+            "read-bead",
+            "--bead",
+            bead,
+            "--json",
+        ];
+        let started: serde_json::Value = serde_json::from_str(&fx.bdm_ok(&args)).unwrap();
+        started["start"]["id"].as_str().unwrap().to_owned()
+    };
+    let id = start("t-1");
+    wait_for_course(&store, &id, State::Waiting);
+    let agent = fx
+        .command(&["course", "pause", &id])
+        .env("BDM_SESSION", "bdm-unknown")
+        .output()
+        .unwrap();
+    assert!(!agent.status.success());
+    assert_eq!(store.status(&id).unwrap().hold, None);
+    let paused = fx.bdm_ok(&["course", "pause", &id, "--reason", "wait for me"]);
+    assert!(paused.contains("wait for me"), "{paused}");
+    let p = wait_for_course(&store, &id, State::Paused);
+    assert!(p.attempts.is_empty());
+    assert_eq!(store.owners().unwrap()["t-1"], id);
+
+    // A question on the voyage, as after a failure of a real action.
+    let file = store.voyage_dir(&id).unwrap().join("progress.json");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let question = "00000000-0000-4000-8000-000000000001";
+    record["state"] = "decision".into();
+    record["question"] = serde_json::json!({
+        "id": question, "cause": "unclear", "navpoint": "read-bead", "attempt": null,
+        "operation": null, "text": "page or API?", "evidence": ["src/login.rs"],
+        "revision": {"issue": null, "commit": null}, "asked_at": record["updated_at"],
+        "place": "voyage", "answer": null,
+    });
+    std::fs::write(&file, record.to_string()).unwrap();
+    let status = fx.bdm_ok(&["course", "status", &id]);
+    for part in ["page or API?", "src/login.rs", "take-over", question] {
+        assert!(status.contains(part), "{status}");
+    }
+    assert!(!fx.bdm(&["course", "resume", &id]).status.success());
+    let other = "00000000-0000-4000-8000-000000000002";
+    let answer = |question| {
+        fx.bdm(&["course", "answer", &id, question, "--option", "retry"])
+            .status
+            .success()
+    };
+    assert!(!answer(other));
+    assert!(answer(question));
+    // The pause is still there: an answer does not end it.
+    slot.unlock().unwrap();
+    let p = wait_for_course(&store, &id, State::Paused);
+    assert!(p.attempts.is_empty());
+    fx.bdm_ok(&["course", "resume", &id]);
+    let done = wait_for_course(&store, &id, State::Completed);
+    assert_eq!(done.attempts.len(), 1);
+    assert!(!fx.bdm(&["course", "take-over", &id]).status.success());
+
+    slot.lock().unwrap();
+    let id = start("t-2");
+    wait_for_course(&store, &id, State::Waiting);
+    fx.bdm_ok(&["course", "take-over", &id]);
+    slot.unlock().unwrap();
+    let ended = wait_for_course(&store, &id, State::HandedOff);
+    assert!(ended.attempts.is_empty());
+    assert_eq!(ended.branch.as_deref(), Some("bead/t-2"));
+    assert!(store.owners().unwrap().is_empty());
+    assert!(!fx.bdm(&["course", "resume", &id]).status.success());
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert!(!fx.base.join("data/argv").exists());
+}

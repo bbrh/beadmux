@@ -666,5 +666,7 @@ fn a_newer_library_is_refused_and_stays() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
 
+#[path = "control_tests.rs"]
+mod control_tests;
 #[path = "runner_tests.rs"]
 mod runner_tests;

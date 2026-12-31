@@ -160,6 +160,7 @@ bdm resources [--json]       # show the memory, swap, CPU and disk of the machin
 bdm beads [--json]           # show the number of beads of each status
 bdm usage                    # show which features you use: local counts, off by default
 bdm course list              # list courses and navpoints for local simulations
+bdm course pause <voyage>    # start no new action (also: resume, retry, answer, take-over)
 bdm delegate plan --epic <epic>       # opt-in: a project agent proposes beads, and you accept them
 bdm delegate implement --epic <epic>  # opt-in: a project agent starts agents on the beads and checks their results
 bdm delegate deliver         # opt-in: a project agent makes one reviewed proposal from the finished beads

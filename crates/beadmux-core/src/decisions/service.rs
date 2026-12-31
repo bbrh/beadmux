@@ -699,6 +699,32 @@ impl<B: Backend> Decisions<B> {
         }
     }
 
+    /// As [`Decisions::deliver`], but the receiver that took the answer before
+    /// gets it again after the same checks. For a receiver that can stop
+    /// before it stores the answer, and that uses each answer one time.
+    pub async fn deliver_again(
+        &self,
+        id: &BeadId,
+        receiver: &Receiver,
+    ) -> Result<Record, DecisionError> {
+        let to = match self.deliver(id, receiver).await {
+            Err(DecisionError::AlreadyDelivered { to, .. }) => to,
+            result => return result,
+        };
+        let receiver = checked_receiver(receiver)?;
+        if receiver.session.as_ref().or(receiver.run.as_ref()) != Some(&to) {
+            return Err(DecisionError::AlreadyDelivered { id: id.clone(), to });
+        }
+        let record = self.get(id).await?;
+        match self.stale_reason(&record, &receiver).await? {
+            Some(reason) => Err(DecisionError::Stale {
+                id: id.clone(),
+                reason,
+            }),
+            None => Ok(record),
+        }
+    }
+
     /// Checks that the record has an answer that no receiver took.
     fn deliverable(&self, record: &Record) -> Result<(), DecisionError> {
         let id = record.id.clone();
