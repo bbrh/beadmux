@@ -183,7 +183,7 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
         "Agents",
         "V",
         When::Always,
-        Policy::NotCounted("Only simulations can start."),
+        Policy::NotCounted("Courses have no counter yet."),
     ),
     (
         "Agents",

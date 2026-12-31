@@ -18,7 +18,7 @@ use super::{
     Action, CheckedStart, Course, CourseError, CourseStore, Executor, Exhausted, Fact, FailureKind,
     Navpoint, Response, Result, StartInputs, StartSnapshot,
 };
-use crate::decisions::{Backend, Decisions};
+use crate::decisions::{Backend, DecisionError, Decisions};
 use crate::delegate::run::{lock, read_versioned, write_record};
 use crate::delegate::{BeadState, StepCaller};
 use crate::error::io_err;
@@ -26,8 +26,9 @@ use crate::runtime::Runtime;
 use crate::slots::StartSlot;
 use crate::{Flock, worktree};
 
-/// Version 2 has the question, the decisions and the sessions.
-const VERSION: u32 = 2;
+/// Version 2 has the question, the decisions and the sessions. Version 3 has
+/// [`Outcome::Held`].
+const VERSION: u32 = 3;
 const RECORD: &str = "progress.json";
 const DRIVER: &str = "driver.lock";
 const START_GRACE: TimeDelta = TimeDelta::seconds(30);
@@ -86,13 +87,16 @@ pub enum Outcome {
     /// The agent session with this name shows a dialog of its provider. Only
     /// the operator answers it, in the session.
     Dialog(String),
+    /// Only the operator can continue, whatever the failure rules tell. For
+    /// example, the worker is gone or its branch changed.
+    Held(String),
     /// The action had a result for an old issue or an old commit. Only the
     /// runner gives this outcome.
     Rejected(String),
 }
 
 impl Outcome {
-    fn is_wait(&self) -> bool {
+    pub(super) fn is_wait(&self) -> bool {
         matches!(self, Self::Waiting(_) | Self::Dialog(_))
     }
 }
@@ -202,8 +206,8 @@ pub trait Actions {
         voyage: &Voyage,
         action: &Action,
     ) -> impl Future<Output = Observed> + Send;
-    /// The bead and the branch now. A bead that is closed or gone, and a
-    /// failed read, are errors.
+    /// The bead and the branch now. A bead that is gone and a failed read are
+    /// errors. A closed bead is not: the worker closes it before the review.
     fn revision(
         &mut self,
         voyage: &Voyage,
@@ -1151,6 +1155,8 @@ impl<B: Backend> Driver<'_, B> {
             (Some(inbox), Some(bead)) => {
                 match question::ask(inbox, voyage, &question, bead).await {
                     Ok(record) => Place::Inbox(record),
+                    // For example, the inbox refuses a closed bead.
+                    Err(DecisionError::Invalid(_)) => Place::Voyage,
                     Err(error) => {
                         let reason =
                             format!("{}. The inbox has no question: {error}", question.text);
@@ -1308,6 +1314,10 @@ impl<B: Backend> Driver<'_, B> {
                 p.ask(Cause::Changed, &why, now);
                 action.after_failure(&before)
             }
+            Outcome::Held(why) => {
+                p.ask(Cause::Held, &why, now);
+                action.after_failure(&before)
+            }
             Outcome::Waiting(_) | Outcome::Dialog(_) => {
                 return Err(CourseError::InvalidRecord(p.id.clone()));
             }
@@ -1319,11 +1329,12 @@ impl<B: Backend> Driver<'_, B> {
     }
 }
 
-/// Refuses a course with an action that `bdm` can only simulate.
+/// Refuses a course with an action that `bdm` can only simulate, or does not
+/// know.
 pub fn check_available(course: &Course) -> Result<()> {
-    let mut actions = course.navpoints.iter().filter_map(|step| step.def.action());
-    match actions.find(|action| !action.is_available()) {
-        Some(action) => Err(CourseError::Unavailable(action.id)),
+    let is_real = |step: &&Navpoint| step.def.action().is_some_and(Action::is_available);
+    match course.navpoints.iter().find(|step| !is_real(step)) {
+        Some(step) => Err(CourseError::Unavailable(step.def.action.clone())),
         None => Ok(()),
     }
 }

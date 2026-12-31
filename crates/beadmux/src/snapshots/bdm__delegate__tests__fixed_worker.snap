@@ -37,6 +37,7 @@ StartOptions {
     no_earlier_work: false,
     unlock: false,
     slot: None,
+    voyage: None,
 }
 ---
 StartOptions {
@@ -64,6 +65,7 @@ StartOptions {
     no_earlier_work: false,
     unlock: false,
     slot: None,
+    voyage: None,
 }
 ---
 {"applied":{},"beads":[{"attempts":1,"bead":"bdtest-hkd.1","branch":"bead/bdtest-hkd.1","commit":"0123abc","facts":"the result is ready for the check (commit 0123abc)","head":"0123abc","note":null,"outcome":"ready_for_check","session":"bdm-bdtest-hkd_1","state":"verified","status":"idle","title":"Login form","worktree":"/repo/.bdm/worktrees/bdm-bdtest-hkd_1"},{"attempts":1,"bead":"bdtest-hkd.2","branch":"bead/bdtest-hkd.2","commit":null,"facts":"the worker works","head":null,"note":null,"outcome":"working","session":"bdm-bdtest-hkd_2","state":"running","status":"running","title":"Session store","worktree":"/repo/.bdm/worktrees/bdm-bdtest-hkd_2"}],"can_start":[{"attempt":1,"bead":"bdtest-hkd.4","title":"Password reset"}],"coordinator_session":"bdm-root-demo","coordinator_status":"running","goal":"Do the epic.","held":[{"bead":"bdtest-hkd.3","needs_operator":false,"reason":"unverified","text":"the run did not verify these blockers: bdtest-hkd.2","title":"Logout button"},{"bead":"bdtest-hkd.5","needs_operator":false,"reason":"overlap","text":"the bead bdtest-hkd.2 works in the same area (store)","title":"Session expiry"},{"bead":"bdtest-hkd.6","needs_operator":false,"reason":"owned","text":"the bead has the assignee alice","title":"Audit log"}],"id":"run-0123abcd","limits":{"max_attempts":2,"max_workers":2},"mode":"implement","note":null,"scope":{"beads":[],"epic":"bdtest-hkd"},"state":"active"}

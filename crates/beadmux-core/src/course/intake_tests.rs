@@ -299,7 +299,7 @@ async fn a_new_issue_gives_one_bead_and_a_second_start_uses_it() {
     let project = Project::new(Remote::Has);
     for _ in 0..2 {
         let done = project.import().await;
-        assert_eq!(done.progress.state, State::Completed, "{done:?}");
+        assert_eq!(done.progress.state, State::Completed);
         assert_eq!(done.progress.facts[&Fact::Bead], "t-new");
         assert_eq!(done.progress.branch.as_deref(), Some("bead/t-new"));
         assert_eq!(done.progress.attempts[0].evidence, [URL]);
@@ -339,10 +339,7 @@ async fn an_issue_has_one_voyage_at_a_time() {
         .await
         .unwrap();
     let second = project.begin(&course, Fact::LinearIssue, "eng-123").await;
-    assert!(
-        matches!(second, Err(CourseError::Owned { .. })),
-        "{second:?}"
-    );
+    assert!(matches!(second, Err(CourseError::Owned { .. })));
     // The bead of the import belongs to the voyage too.
     project
         .world
@@ -352,7 +349,7 @@ async fn an_issue_has_one_voyage_at_a_time() {
     let other = project
         .begin(&examples::requirements(), Fact::Bead, "t-new")
         .await;
-    assert!(matches!(other, Err(CourseError::Owned { .. })), "{other:?}");
+    assert!(matches!(other, Err(CourseError::Owned { .. })));
 }
 
 #[tokio::test]
@@ -393,7 +390,7 @@ async fn an_interrupted_import_looks_for_its_bead_before_it_pulls_again() {
         let runner = Runner::for_tests(project.store.clone());
         assert!(runner.resume(&OPERATOR, &id).await.unwrap().needs_driver);
         let done = project.drive(&id).await;
-        assert_eq!(done.progress.state, State::Completed, "{done:?}");
+        assert_eq!(done.progress.state, State::Completed);
         assert_eq!(done.progress.facts[&Fact::Bead], "t-new");
         assert_eq!(done.progress.attempts.len(), 1);
         project.world.set(|facts| {
@@ -412,7 +409,7 @@ async fn the_operator_settles_an_ambiguous_match() {
     let open = project.play(&course, Fact::LinearIssue, "ENG-123").await;
     assert_eq!(open.progress.state, State::Decision);
     for part in ["t-1", "t-2", "ENG-123", URL] {
-        assert!(reason(&open).contains(part), "{}", reason(&open));
+        assert!(reason(&open).contains(part));
     }
     let question = open.progress.question.as_ref().unwrap();
     assert_eq!(question.place, Place::Voyage);
@@ -421,11 +418,11 @@ async fn the_operator_settles_an_ambiguous_match() {
         facts.links.pop();
     });
     let done = project.answer(&open, "t-1 is the right one").await;
-    assert_eq!(done.progress.state, State::Completed, "{done:?}");
+    assert_eq!(done.progress.state, State::Completed);
     assert_eq!(done.progress.facts[&Fact::Bead], "t-1");
     // The question names another bead, so the reader does not get it.
     let prompt = project.world.set(|facts| facts.prompts.remove(0));
-    assert!(!prompt.contains("t-2"), "{prompt}");
+    assert!(!prompt.contains("t-2"));
 
     // One link that is not the URL is not sure either, and a closed bead is
     // not ready for work.
@@ -435,7 +432,7 @@ async fn the_operator_settles_an_ambiguous_match() {
         project.world.set(|facts| facts.links[0].status = status);
         let failed = project.import().await;
         assert_eq!(failed.progress.state, State::Failed);
-        assert!(reason(&failed).contains("t-1"), "{}", reason(&failed));
+        assert!(reason(&failed).contains("t-1"));
         assert!(project.world.set(|facts| facts.pulls.is_empty()));
     }
 }
@@ -453,7 +450,7 @@ async fn missing_credentials_and_a_missing_issue_give_a_reason_and_no_bead() {
         let failed = project.import().await;
         assert_eq!(failed.progress.state, State::Failed);
         for part in [part, "ENG-123", "LINEAR_API_KEY", "linear.team_id"] {
-            assert!(reason(&failed).contains(part), "{}", reason(&failed));
+            assert!(reason(&failed).contains(part));
         }
         let record = serde_json::to_string(&failed).unwrap();
         assert!(!record.contains(SECRET) && !record.contains("AbC123"));
@@ -469,7 +466,7 @@ async fn an_unreadable_bead_shows_its_id_and_the_reason_and_starts_no_agent() {
         let stopped = project.play(&course, Fact::Bead, issue).await;
         assert_eq!(stopped.progress.state, State::Interrupted);
         for part in [issue, part] {
-            assert!(reason(&stopped).contains(part), "{}", reason(&stopped));
+            assert!(reason(&stopped).contains(part));
         }
         assert!(project.world.set(|facts| facts.prompts.is_empty()));
         stopped
@@ -518,13 +515,13 @@ async fn an_unclear_bead_waits_for_the_operator_and_is_read_again_with_the_answe
         .set(|facts| facts.beads[0].description = Some("The new text".to_owned()));
     let done = project.answer(&open, "Only the API").await;
     let p = &done.progress;
-    assert_eq!(p.state, State::Completed, "{done:?}");
+    assert_eq!(p.state, State::Completed);
     assert_eq!(p.facts[&Fact::Requirements], "bdm-read-t-1-2/reading.json");
     assert_eq!(p.attempts[1].evidence[1], "summary: A login [31m page");
     project.world.set(|facts| {
         assert!(!facts.prompts[0].contains("Answers of the operator"));
         for part in ["The new text", "Page or API?", "Only the API"] {
-            assert!(facts.prompts[1].contains(part), "{}", facts.prompts[1]);
+            assert!(facts.prompts[1].contains(part));
         }
         assert_eq!(facts.stopped, ["bdm-read-t-1-1", "bdm-read-t-1-2"]);
         assert!(facts.pulls.is_empty());
@@ -552,7 +549,7 @@ async fn the_question_of_a_real_voyage_goes_to_the_inbox() {
         .await
         .unwrap();
     let question = open.progress.question.unwrap();
-    assert!(matches!(question.place, Place::Inbox(_)), "{question:?}");
+    assert!(matches!(question.place, Place::Inbox(_)));
 }
 
 #[tokio::test]
@@ -597,10 +594,10 @@ async fn a_reader_gets_the_bead_its_open_blockers_and_the_comments_only() {
         "comment 2",
         "comment 3",
     ] {
-        assert!(prompt.contains(part), "{part}: {prompt}");
+        assert!(prompt.contains(part));
     }
     for part in ["Old blocker", "Other issue", "Text of another", "comment 1"] {
-        assert!(!prompt.contains(part), "{part}");
+        assert!(!prompt.contains(part));
     }
 
     // A reader never judges a part of a bead.
@@ -611,7 +608,7 @@ async fn a_reader_gets_the_bead_its_open_blockers_and_the_comments_only() {
         .play(&examples::requirements(), Fact::Bead, "t-1")
         .await;
     assert_eq!(open.progress.state, State::Decision);
-    assert!(reason(&open).contains("t-1"), "{}", reason(&open));
+    assert!(reason(&open).contains("t-1"));
     assert!(project.world.set(|facts| facts.prompts.is_empty()));
 }
 
@@ -636,8 +633,7 @@ async fn a_result_that_is_not_valid_is_never_a_clear_bead() {
             .zip(["gave no result", "no valid result", "another operation"])
     {
         assert!(
-            matches!(outcome, Some(Outcome::Failed(FailureKind::Trouble, why)) if why.contains(part)),
-            "{outcome:?}"
+            matches!(outcome, Some(Outcome::Failed(FailureKind::Trouble, why)) if why.contains(part))
         );
     }
 }
@@ -680,7 +676,7 @@ async fn a_new_driver_finds_the_reader_of_the_operation() {
     })
     .await;
     let done = project.drive(&id).await;
-    assert_eq!(done.progress.state, State::Completed, "{done:?}");
+    assert_eq!(done.progress.state, State::Completed);
     assert_eq!(done.progress.attempts.len(), 1);
     assert_eq!(project.world.set(|facts| facts.prompts.len()), 1);
 }
@@ -726,8 +722,7 @@ async fn a_course_with_another_action_cannot_start_for_real() {
     let project = Project::new(Remote::Has);
     let refused = project.begin(&examples::local(), Fact::Bead, "t-1").await;
     assert!(
-        matches!(refused, Err(CourseError::Unavailable("implement"))),
-        "{refused:?}"
+        matches!(refused, Err(CourseError::Unavailable(action)) if action == "verify-completeness")
     );
     assert!(project.store.snapshots().unwrap().is_empty());
 }

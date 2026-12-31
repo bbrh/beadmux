@@ -139,6 +139,15 @@ pub enum ActionKind {
     MarkReady,
 }
 
+/// The module that does the real work of an action.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Adapter {
+    /// [`super::intake`].
+    Intake,
+    /// [`super::worker`].
+    Worker,
+}
+
 /// One action of the catalog.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Action {
@@ -165,9 +174,18 @@ pub struct Action {
 }
 
 impl Action {
+    /// The adapter of the real action. `None`: it runs only in a simulation.
+    pub fn adapter(&self) -> Option<Adapter> {
+        match self.kind {
+            ActionKind::ImportLinear | ActionKind::ReadBead => Some(Adapter::Intake),
+            ActionKind::Implement => Some(Adapter::Worker),
+            _ => None,
+        }
+    }
+
     /// True when `bdm` can run the action outside a simulation.
     pub fn is_available(&self) -> bool {
-        matches!(self.kind, ActionKind::ImportLinear | ActionKind::ReadBead)
+        self.adapter().is_some()
     }
 
     /// The facts after a success: the new ones, without the facts that are

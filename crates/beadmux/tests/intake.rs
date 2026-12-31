@@ -128,7 +128,7 @@ impl Project {
 
     fn run(&self, program: &str, args: &[&str]) -> String {
         let output = self.command(program, args).output().expect(program);
-        assert!(output.status.success(), "{program} {args:?}: {output:?}");
+        assert!(output.status.success(), "{program} failed");
         String::from_utf8(output.stdout).expect("UTF-8")
     }
 
@@ -140,7 +140,7 @@ impl Project {
     /// Starts a voyage and waits for its end or its question.
     fn play(&self, args: &[&str]) -> Progress {
         let output = self.start(args);
-        assert!(output.status.success(), "{output:?}");
+        assert!(output.status.success());
         let started: Value = serde_json::from_slice(&output.stdout).expect("JSON");
         assert_eq!(started["progress"]["simulation"], false);
         self.wait(started["start"]["id"].as_str().expect("id"))
@@ -161,13 +161,9 @@ impl Project {
             if !runs && !asks {
                 return p;
             }
-            assert!(Instant::now() < deadline, "{p:?}\n{}", self.log());
+            assert!(Instant::now() < deadline, "the voyage stays in {}", p.state);
             std::thread::sleep(Duration::from_millis(50));
         }
-    }
-
-    fn log(&self) -> String {
-        std::fs::read_to_string(self.base.join("bin/records/log")).unwrap_or_default()
     }
 
     /// The beads with a link to Linear.
@@ -206,17 +202,17 @@ fn one_linear_issue_becomes_one_clear_bead() {
     let import = ["--navpoint", "import-linear", "--linear", "ENG-123"];
     let failed = project.play(&import);
     assert_eq!(failed.state, State::Failed);
-    assert!(reason(&failed).contains("LINEAR_API_KEY"), "{failed:?}");
+    assert!(reason(&failed).contains("LINEAR_API_KEY"));
     assert!(project.linked().is_empty());
 
     // The import, a question, the answer in the inbox and the second read.
     project.run("bd", &["config", "set", "linear.api_key", "lin_api_Test1"]);
     let open = project.play(&[&COURSE[..], &["--linear", "eng-123"]].concat());
-    assert_eq!(open.state, State::Decision, "{open:?}\n{}", project.log());
-    assert!(reason(&open).contains("CSV or JSON?"), "{open:?}");
+    assert_eq!(open.state, State::Decision);
+    assert!(reason(&open).contains("CSV or JSON?"));
     let bead = open.facts[&Fact::Bead].clone();
     let linked = project.linked();
-    assert_eq!(linked.len(), 1, "{linked:?}");
+    assert_eq!(linked.len(), 1);
     assert_eq!(linked[0]["id"], bead.as_str());
     let url = "https://linear.app/acme/issue/ENG-123";
     assert_eq!(linked[0]["external_ref"], url);
@@ -227,24 +223,24 @@ fn one_linear_issue_becomes_one_clear_bead() {
     project.run(BDM, &[&answer[..], &["--reason", "Only CSV"]].concat());
     project.run(BDM, &["course", "resume", &open.id]);
     let done = project.wait(&open.id);
-    assert_eq!(done.state, State::Completed, "{done:?}\n{}", project.log());
+    assert_eq!(done.state, State::Completed);
     assert!(done.facts.contains_key(&Fact::Requirements));
     let readers = project.readers();
-    assert_eq!(readers.len(), 2, "{readers:?}");
+    assert_eq!(readers.len(), 2);
     let data = project.base.join("data");
     let read = |name: String| std::fs::read_to_string(data.join(name)).expect("agent file");
     let prompt = read(format!("{}.prompt", readers[1]));
-    assert!(prompt.contains("Make a CSV export."), "{prompt}");
+    assert!(prompt.contains("Make a CSV export."));
     let env = read(format!("{}.env", readers[1]));
     for name in ["LINEAR_", "BEADS_DIR", "DOLT_ROOT_PATH"] {
-        assert!(!env.contains(name), "{env}");
+        assert!(!env.contains(name));
     }
     // No agent works on the bead.
     assert_eq!(project.linked()[0]["status"], "open");
 
     // A second import uses the same bead.
     let again = project.play(&import);
-    assert_eq!(again.state, State::Completed, "{again:?}");
+    assert_eq!(again.state, State::Completed);
     assert_eq!(again.facts[&Fact::Bead], bead);
     assert_eq!(project.linked().len(), 1);
 
@@ -252,27 +248,26 @@ fn one_linear_issue_becomes_one_clear_bead() {
     project.run("bd", &["create", "--title", "Copy", &link]);
     let ambiguous = project.play(&import);
     assert_eq!(ambiguous.state, State::Failed);
-    assert!(
-        reason(&ambiguous).contains(&bead) && reason(&ambiguous).contains("Copy"),
-        "{ambiguous:?}"
-    );
+    assert!(reason(&ambiguous).contains(&bead) && reason(&ambiguous).contains("Copy"));
     assert_eq!(project.linked().len(), 2);
     assert_eq!(project.readers().len(), 2);
 }
 
 #[test]
-fn a_bead_that_bd_cannot_read_stops_before_an_agent_and_a_worker_cannot_start() {
+fn a_bead_that_bd_cannot_read_stops_before_an_agent_and_a_check_cannot_start() {
     if !enabled() {
         return;
     }
     let project = Project::new();
     let stopped = project.play(&["--navpoint", "read-bead", "--bead", "none-1"]);
     assert_eq!(stopped.state, State::Interrupted);
-    assert!(reason(&stopped).contains("none-1"), "{stopped:?}");
+    assert!(reason(&stopped).contains("none-1"));
     assert!(project.readers().is_empty());
 
-    let refused = project.start(&["--bead", "none-2", "--navpoint", "implement"]);
+    let commit = format!("commit={}", "a".repeat(40));
+    let step = ["--navpoint", "verify-completeness", "--input", &commit];
+    let refused = project.start(&[&["--bead", "none-2"], &step[..]].concat());
     assert!(!refused.status.success());
     let text = String::from_utf8_lossy(&refused.stdout);
-    assert!(text.contains("implement is not available"), "{text}");
+    assert!(text.contains("verify-completeness is not available"));
 }

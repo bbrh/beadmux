@@ -262,6 +262,9 @@ pub struct StartOptions {
     /// of the bead ([`Runtime::take_slot`]). `None`: the start takes one
     /// itself, and a warning goes only to the log.
     pub slot: Option<StartSlot>,
+    /// The voyage that starts this worker (ARCHITECTURE 8.41). It must own the
+    /// bead. `None`: a start on a bead of a voyage fails.
+    pub voyage: Option<String>,
 }
 
 impl StartOptions {
@@ -1493,7 +1496,8 @@ impl Runtime {
             self.refuse_live_bead(bead_id, None).await?;
         }
         if review.is_none() && !bead_id.is_empty() {
-            self.check_voyage(bead_id).await?;
+            self.check_voyage(bead_id, options.voyage.as_deref())
+                .await?;
         }
         let reservation = self.reserve_name(&state, &base, &key).await?;
         drop(selection);
@@ -1916,7 +1920,7 @@ impl Runtime {
         {
             let dir = self.starts_dir();
             let _selection = blocking(move || locks::lock_selection(&dir)).await?;
-            self.check_voyage(&view.session.bead_id).await?;
+            self.check_voyage(&view.session.bead_id, None).await?;
         }
         let is_dir = tokio::fs::metadata(&view.session.workdir)
             .await
@@ -2521,6 +2525,10 @@ impl Runtime {
         let view = self
             .view(name)
             .ok_or_else(|| CoreError::UnknownSession(name.to_owned()))?;
+        // The other steps of the course come before a promotion.
+        if !view.session.bead_id.is_empty() {
+            self.check_voyage(&view.session.bead_id, None).await?;
+        }
         let work = Work::new(&view, bead, &self.current())?;
         let inner = &self.inner;
         let place = Place {
@@ -2751,12 +2759,16 @@ impl Runtime {
             .map_err(|error| CoreError::Voyage(error.to_string()))
     }
 
-    /// Check before a claim and again under the selection lock.
-    pub async fn check_voyage(&self, bead: &str) -> Result<()> {
-        if let Some(owner) = self.voyage_owners().await?.get(bead) {
-            return Err(CoreError::Voyage(format!("{bead} is in use by {owner}")));
+    /// Check before a claim and again under the selection lock. `own` is the
+    /// voyage that asks: it must be the owner.
+    pub async fn check_voyage(&self, bead: &str, own: Option<&str>) -> Result<()> {
+        let owners = self.voyage_owners().await?;
+        let owner = owners.get(bead).map(String::as_str);
+        match (owner, own) {
+            (owner, own) if owner == own => Ok(()),
+            (Some(owner), _) => Err(CoreError::Voyage(format!("{bead} is in use by {owner}"))),
+            (None, _) => Err(CoreError::Voyage(format!("the voyage does not own {bead}"))),
         }
-        Ok(())
     }
 
     /// Run a short-lived guest driver on this runtime's tmux server.

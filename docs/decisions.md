@@ -322,7 +322,8 @@ the failure. The evidence has the references of the attempt.
 - A record that a person closed with `bd` gives no answer to a voyage, because
   `bdm` does not know who closed it.
 - A takeover or a retry closes the open record.
-- The questions of a simulation are not in the inbox.
+- The questions of a simulation are not in the inbox. A question about a bead
+  that the worker closed is only on the voyage: use `bdm course answer`.
 
 ## Dialogs of a provider
 

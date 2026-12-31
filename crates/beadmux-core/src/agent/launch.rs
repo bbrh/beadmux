@@ -409,6 +409,10 @@ impl LaunchPlan {
                     true => with_earlier_work_note(&prompt),
                     false => prompt,
                 };
+                let prompt = match &req.bead.note {
+                    Some(note) => format!("{}\n\n{}", prompt.trim_end(), note.trim_end()),
+                    None => prompt,
+                };
                 let prompt = match req.promotion {
                     Some(promotion) => with_promotion_note(&prompt, &branch, promotion),
                     None => prompt,
@@ -3435,6 +3439,7 @@ mod tests {
             }),
             claimed: true,
             earlier_work: false,
+            note: None,
         }
     }
 
@@ -3451,6 +3456,12 @@ mod tests {
         assert!(
             note.contains("Do not discard, reset or stash them."),
             "{note}"
+        );
+        brief.note = Some("Fix the failed test.\n".to_owned());
+        let correction = start_prompt(&def, &config, &brief);
+        assert!(
+            correction.contains("\n\nFix the failed test.\n\n"),
+            "{correction}"
         );
     }
 

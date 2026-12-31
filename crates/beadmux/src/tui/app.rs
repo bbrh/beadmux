@@ -4150,6 +4150,7 @@ impl App {
             no_earlier_work: false,
             unlock: choice.unlock,
             slot: None,
+            voyage: None,
         }
     }
 

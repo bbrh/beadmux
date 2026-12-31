@@ -205,6 +205,9 @@ pub struct BeadBrief {
     /// the bead. The prompt then tells the agent to keep the work that is
     /// there ([`with_earlier_work_note`]).
     pub earlier_work: bool,
+    /// A text of `bdm` for this start, after the template: the instructions and
+    /// the correction of a course.
+    pub note: Option<String>,
 }
 
 impl BeadBrief {
@@ -642,6 +645,7 @@ mod tests {
             content,
             claimed,
             earlier_work: false,
+            note: None,
         }
     }
 

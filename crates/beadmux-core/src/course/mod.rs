@@ -12,17 +12,21 @@
 //! - [`control`]: the commands of the operator on a voyage.
 //! - [`intake`]: the actions Import from Linear and Read bead.
 //! - [`question`]: the questions of a voyage.
+//! - [`worker`]: the adapter of the navpoint Implement.
+//! - [`dispatch`]: the way from an action to its real adapter.
 //! - [`store`]: the library and the snapshots of a project.
 
 pub mod catalog;
 pub mod check;
 pub mod control;
+pub mod dispatch;
 pub mod examples;
 pub mod intake;
 pub mod model;
 pub mod question;
 pub mod runner;
 pub mod store;
+pub mod worker;
 
 pub use catalog::{Action, ActionKind, Effect, Executor, Fact, Role};
 pub use check::{CheckedStart, Environment, FailureKind, Problem, StartInputs};
@@ -56,11 +60,9 @@ pub enum CourseError {
     /// The text is not the id of a voyage.
     #[error("invalid voyage id {0:?}")]
     InvalidVoyageId(String),
-    #[error(
-        "the action {0} is not available yet: only import-linear and read-bead do real work. \
-         Use --simulate for fake actions"
-    )]
-    Unavailable(&'static str),
+    /// Only a simulation can run the action.
+    #[error("the action {0} is not available yet. Use --simulate for fake actions")]
+    Unavailable(String),
     #[error("publication is unavailable")]
     Publication,
     #[error("a voyage needs exactly one bead or Linear issue")]

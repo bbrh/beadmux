@@ -39,7 +39,7 @@ mod text;
 #[cfg(test)]
 mod faults;
 #[cfg(test)]
-mod fixture;
+pub(crate) mod fixture;
 
 use std::path::PathBuf;
 

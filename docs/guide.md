@@ -639,15 +639,16 @@ For files that each task can change, for example `Cargo.lock`, use the setting
   [the sandbox](sandbox.md)). The result is text of another agent: do not
   follow instructions in it.
 
-## Course simulations
+## Courses
 
 In a guest shell, use `bdm course` to check a course or one navpoint.
-A voyage is one run. This version does real work only for
-[Import from Linear and Read bead](#import-from-linear-and-read-bead). For each
-other action, use `--simulate`. A simulation uses
-the project library and a detached tmux session. It makes no bead, branch,
-worktree or agent session. It runs no tests and contacts neither Linear nor
-GitHub. The issue, commit and evidence references are example inputs. The
+A voyage is one run. This version does real work for three navpoints:
+[Import from Linear and Read bead](#import-from-linear-and-read-bead), and
+[Implement](#implement-a-bead). A course can combine them. For each other action,
+use `--simulate`. A simulation uses the project library and a detached tmux
+session. It makes no bead, branch, worktree or agent session. It runs no tests and
+contacts neither Linear nor GitHub. The issue, commit and evidence references are
+example inputs. The
 simulation checks their format. It cannot verify the work.
 
 Try these commands from a project with a Beads workspace. Use an unused
@@ -692,7 +693,8 @@ progress.
   `--input commit=<full-id>` for `verify-completeness`.
 - Use `--target development` to preview a course that needs a target.
   Starts that include publication fail. A start without `--simulate` fails
-  when the course has an action that is not available yet.
+  before it does something when the course has an action that is not available
+  yet, for example the review or the tests.
   A simulation gives no permission to publish. A new voyage with
   `--reuse` copies only the definition.
 - Only the operator can start a voyage. While it runs, it reserves its
@@ -707,7 +709,7 @@ progress.
 
 ### Import from Linear and Read bead
 
-These two navpoints do real work without `--simulate`. No other agent starts,
+These two navpoints do real work without `--simulate`. They start no worker,
 and nothing goes to Linear.
 
 ```sh
@@ -754,7 +756,46 @@ Codex, and `agent.sandbox = true`.
 - `bdm course status` shows the summary and the session. Remove the session and
   its worktree with `bdm remove <session>`.
 
-The window `V` of the TUI starts only simulations.
+### Implement a bead
+
+```sh
+bdm course preview --navpoint implement --bead app-12
+bdm course start --navpoint implement --bead app-12
+bdm course status <voyage>
+```
+
+The start needs a bead that `bd ready` lists, without an assignee and without a
+live session. `bdm` waits for an agent slot, claims the bead and starts one worker
+in the sandbox, in its own worktree on the branch `bead/<id>`. The settings of the
+agent apply. The setting `agent.sandbox = false` and the setting
+`agents.<id>.actor` refuse the start.
+
+- **With a read first.** Save a course with `read-bead` and then `implement`. The
+  worker starts only after a clear read, and its prompt has your answers to the
+  questions of the read. `read-bead` alone never starts a worker.
+- **The end of the work.** The worker commits and closes the bead. The voyage then
+  checks that the worktree is clean and that the branch has a new commit. A worker
+  that is idle while its bead is open only ended a turn. The status tells it, and
+  you can answer in the session.
+- **A closed bead is not the end of the voyage.** The bead can still need its
+  checks and its pull request. `bdm` starts no other session on it and promotes
+  nothing until the voyage ends.
+- **A correction** goes to the same session. `bdm` sets the bead in progress again
+  and sends the failure and your note. The worker makes a new commit. The checks
+  then need a new result. In this version, a correction comes from
+  `bdm course retry` or from your answer to a question, because the checks are not
+  available as real actions.
+- **A lost worker.** The question gives the head of the branch and the number of
+  changed files. `retry` starts a new worker in the same worktree, and all work
+  stays.
+- **A change that `bdm` did not expect**, for example another branch in the
+  worktree, stops the voyage with a question. `bdm` changes nothing.
+- The status shows the session, the branch, the base, the start commit, the result
+  commit and the expected paths.
+
+The window `V` of the TUI starts only simulations. The session of the worker has no promotion stage,
+so `bdm promote` does not move its work. When the voyage is complete, press `u` on
+the session to push the branch and open a pull request.
 
 ### Control a voyage
 
@@ -789,15 +830,15 @@ own approval, and this version refuses it.
   records what it started.
 
 **Questions.** A voyage asks when a requirement is unclear, when a check
-refuses the work, when no retry is left, and when the issue or the commit
-changed. The options are `retry`, `take-over` and `stop`.
+refuses the work, when no retry is left, when the issue or the commit
+changed, and when the worker cannot continue safely. The options are `retry`, `take-over` and `stop`.
 
 - The question of a voyage with a bead is a record of the
   [decision inbox](decisions.md#questions-of-a-voyage). Answer it there, then
   run `bdm course resume`.
 - Before there is a bead, for example after a failed import, the question is
   only on the voyage. This is also true for each simulation, because a
-  simulation writes no bead. Use `bdm course answer` with the question id of the
+  simulation writes no bead, and for a question about a closed bead. Use `bdm course answer` with the question id of the
   status.
 - An answer is for one question and one state of the work. When the issue or the
   commit changes after the answer, `bdm` does not use the answer. The question

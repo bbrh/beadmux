@@ -46,6 +46,7 @@ pub async fn prepare_detail(beads: &dyn BeadsClient, detail: &BeadDetail) -> Pre
         content: Some(content),
         claimed: false,
         earlier_work: false,
+        note: None,
     };
     claim(beads, &detail.id, brief).await
 }
@@ -91,6 +92,7 @@ mod tests {
             }),
             claimed: true,
             earlier_work: false,
+            note: None,
         };
         assert_eq!(prepared.brief, expected);
         let detail = client.show(&id).await.expect("show");
@@ -140,6 +142,7 @@ mod tests {
                 content: None,
                 claimed: true,
                 earlier_work: false,
+                note: None,
             }
         );
         assert_eq!(
