@@ -10,6 +10,7 @@
 //! - [`examples`]: the courses that `bdm` has.
 //! - [`runner`]: the driver of a voyage and its record.
 //! - [`control`]: the commands of the operator on a voyage.
+//! - [`intake`]: the actions Import from Linear and Read bead.
 //! - [`question`]: the questions of a voyage.
 //! - [`store`]: the library and the snapshots of a project.
 
@@ -17,6 +18,7 @@ pub mod catalog;
 pub mod check;
 pub mod control;
 pub mod examples;
+pub mod intake;
 pub mod model;
 pub mod question;
 pub mod runner;
@@ -54,6 +56,11 @@ pub enum CourseError {
     /// The text is not the id of a voyage.
     #[error("invalid voyage id {0:?}")]
     InvalidVoyageId(String),
+    #[error(
+        "the action {0} is not available yet: only import-linear and read-bead do real work. \
+         Use --simulate for fake actions"
+    )]
+    Unavailable(&'static str),
     #[error("publication is unavailable")]
     Publication,
     #[error("a voyage needs exactly one bead or Linear issue")]

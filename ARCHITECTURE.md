@@ -225,7 +225,7 @@ beadmux/
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons, the begin and the end of a start (8.30)
 │   │       ├── flock.rs        # the guard of an `flock` lock: its drop unlocks the file
 │   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
-│   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs), the driver (runner.rs), the commands of the operator (control.rs), the questions (question.rs)
+│   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs), the driver (runner.rs), the commands of the operator (control.rs), the questions (question.rs), the import and the read (intake.rs, 8.40)
 │   │       ├── routing.rs      # the named profiles: the names of a project, the check, the choices of a start (8.36); the recommendation for a task in routing/recommend.rs (8.37)
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
@@ -3051,6 +3051,7 @@ worktree and `bd` need. `worktree::git_dirs` gets the git directories with
 | In the project root | `<common>` | `config`, `config.worktree`, `commondir`, `hooks`, `worktrees`, `modules` and `info` of `<common>`; the worktree directory of all sessions; `.claude` and `.mcp.json` of the project root and the git top level |
 | A helper session (8.20) | The result directory `<data>/sessions/<name>/result`, after the Dolt root | - |
 | A validation session (8.21) | The result directory, as a helper session. The agent runs `bdm run-checks` | - |
+| A reader session (8.40) | Only the result directory. The other rows and `agent.sandbox_write` do not apply | - |
 
 `agent.sandbox_write` comes after these paths. A helper session can write
 only the result directory of its session directory
@@ -8478,8 +8479,8 @@ start snapshot.
 facts that the action needs, and each failure ends the voyage. Thus the runner has one entry
 point, and nothing continues after the action.
 
-**The courses of `bdm`** (`examples.rs`): `Local implementation`, `Branch CI before PR` and
-`Draft PR before CI`. `Course::from_linear` puts `import-linear` before the first navpoint. The
+**The courses of `bdm`** (`examples.rs`): `Local implementation`, `Branch CI before PR`,
+`Draft PR before CI` and `Check requirements`, which has only `read-bead`. `Course::from_linear` puts `import-linear` before the first navpoint. The
 names are reserved: the operator saves a copy with a different name.
 
 **The help for an editor.** `Course::changed_routes` compares the returns of two versions of a
@@ -8508,7 +8509,9 @@ an unknown one.
 **The guest runner.** `course::runner::Runner` takes a checked start. The
 operator starts one detached driver on the guest runtime's tmux server.
 The driver has no agent options and exits with its program. It needs no
-TUI or bridge process. Only a simulation adapter is available. The driver
+TUI or bridge process. A simulation has fake actions. A real voyage has the
+actions of 8.40, and `check_available` refuses each other action before
+`bdm` writes something. The driver
 passes an agent slot to each agent action. It releases the slot before a
 poll. An action can report a result, evidence or a wait. Only the runner
 can select the next navpoint and apply the budgets.
@@ -8590,6 +8593,73 @@ voyage. The command gives the runner no inbox for a simulation.
 the runner sends nothing, and the time limit starts again after the dialog.
 
 The record version is 2. Version 1 is readable.
+
+### 8.40 Import from Linear and Read bead
+
+`course/intake.rs` has the real adapter of `import-linear` and `read-bead`.
+`Intake` decides. It gets two parts: `IssueSource` is `bd` (`BdCli`), and
+`Readers` are the sessions of the runtime (`cli/intake.rs` in `beadmux`). Each
+action can run alone, and a course can have only one of them. `read-bead` needs
+no setup of Linear.
+
+**The import.** `bd` 1.3.4 imports one issue with `bd linear pull <key>`
+(`BdCli::pull_linear`). `bdm` never runs a sync of a team and never writes to
+Linear. A pull writes the values of Linear over a bead that exists, and it does
+not report the bead. Thus the beads decide, not the report:
+
+1. Find the beads with the key in the external reference, also closed ones
+   (`BdCli::external_beads`).
+2. No bead: pull one time, then find again, also after an error or a timeout.
+3. The one bead is the result. The runner reserves it and writes the binding.
+   The evidence has the URL.
+
+| Reference of a bead | Meaning |
+| --- | --- |
+| `https://linear.app/<workspace>/issue/<key>`, with or without a title part | The issue. The case of the key does not matter. |
+| The key as a word without a URL, for example `linear:ENG-123` | Not sure. |
+| Another key (`ENG-1` is not `ENG-12`), another host | Another issue. |
+
+More than one bead, a reference that is not sure and a closed bead are a defect
+that names the beads. `bdm` then makes no pull. The reconciliation after a crash
+does the first step only: a bead is the stored result, and no bead means no
+effect. `bd` gives one warning for a wrong key, a missing issue, wrong
+credentials and a server that does not answer. Thus the text of the failure
+names all these causes.
+
+**The read.** `bdm` reads the bead and its comments. A failure names the bead
+and the reason and starts no agent. The prompt has the title, the type, the
+status, the description, the acceptance criteria, the design, the notes, the
+open blockers (id, status and title) and the newest comments (24 KiB). It tells
+how many comments it does not have. A bead with more than 32 KiB is a question
+for the operator, because `bdm` does not cut the text. The prompt also has the
+answers of the operator to the questions of this navpoint.
+
+A reader session (`Runtime::start_reading`, `AgentSession::reading`) works on a
+detached worktree at the head of the base branch. It is not an agent that works
+on the bead: it claims nothing and it blocks no start. For the lists of
+sessions it is a review session. Its sandbox is mandatory, as for a validation
+session (8.21), and `SandboxRules::restrict_to_reading` makes it smaller:
+
+- It writes only its worktree and its result directory.
+- It reads neither the workspace nor the git directory. The worktree has no
+  tracked file of the workspace, for example `issues.jsonl`.
+- It has no network, no socket, no `BEADS_DIR`, no Dolt root and no `LINEAR_*`
+  variable. `agent.sandbox_write` and `agent.sandbox_domains` do not apply.
+
+The model CLI itself is outside the sandbox of its commands, as in each session.
+
+The reader writes `reading.json`: the operation id, `clear`, a summary and the
+problems. `bdm` reads the file with the rules of `bdm result`. A file with
+another operation id, without a summary, or with `clear` = `false` and no
+problem is not valid. A clear file gives `<session>/reading.json` as the fact.
+Each problem makes the result a defect, and the navpoint asks (`unclear`).
+A session that ends, or that is idle for 60 seconds, without a valid file is
+trouble. `bdm` stops the session after its result. Its worktree stays until
+`bdm remove`.
+
+**Credentials.** `Intake` replaces the values of the `LINEAR_*` keys of its
+environment, and each word that starts with `lin_api_` or `lin_oauth_`, in each
+record and prompt.
 
 ## 9. TUI
 
@@ -10330,7 +10400,7 @@ add a navpoint. The start list shows the prerequisite that is missing.
 
 **Not in this version.** The window cannot remove a saved course, save a
 navpoint in the library or show the progress of a voyage. Only simulations
-start, and a course that publishes cannot start.
+start from the window, and a course that publishes cannot start.
 
 ## 10. Persistence and start-up
 
@@ -10734,6 +10804,8 @@ escape applies to the system prompt of a project session.
 | Unit | The recommendation of a profile (8.37): the two complexities, the reserve, the resets, agents that work, shared limits, data that is not fresh, pins, a project restriction, the JSON form, and the same text in the command and in the start window. | Reports with a fixed clock. |
 | Unit | The course model (8.39): the examples, a repeated navpoint with a custom reviewer, each problem of a definition and of a start, one action alone, an edit after a start, a copy from the history, two projects, writers at the same time, an old view, the callers and a newer version. | Temporary directories. No agent, no tmux and no `bd`. |
 | Unit | The controls of a voyage (8.39, `control_tests.rs`): a driver that stops before a launch, after an action and before the record, a live and an idle session, uncertain effects, a pause, a takeover, a dialog, an inbox question, a question without a bead, old answers and old results, a retry and the callers. | A world of actions that stays when a driver stops, and `MemoryBackend`. |
+| Unit | Import from Linear and Read bead (8.40, `intake_tests.rs`): a new and an existing issue, a duplicate start, an interrupted import, an ambiguous match, missing credentials, an unreadable bead, a question and its answer, the prompt, results that are not valid, a dialog, an idle reader and a new driver. | A fake Linear, fake beads and fake readers that stay when a driver stops. |
+| Contract | `bd linear pull` in `beadmux-beads`, and both actions with the binary (`beadmux/tests/intake.rs`). | The real `bd` in a temporary workspace, a fake Linear server, a fake agent and a fake `tmux`. |
 | Unit | The window Chart a course (9.17): a course from the empty one, a repeated check, a save, a changed copy, another issue, one action alone, a Linear key, a bead that goes away, a wrong order, a changed return, a cancel, a late answer, a long name and a small terminal. | `update` with a `CourseStore` in a temporary directory. No driver, no agent and no `bd`. |
 | Unit | A profile for each bead of a run (8.38): two profiles, a fallback, a hold and its end, the shared limit, a changed configuration, a retry, a restart, an interrupted launch, the callers, old records, and a run without the opt-in. | The fixture of the delegated runs with reports of a fixed clock, and snapshots from the code before the change. |
 | Integration | `bdm status-line` (8.35, `crates/beadmux/tests/status_line.rs`): the input, the output and the exit code of the command of the user, also when the record fails. | The binary with small shell commands. |

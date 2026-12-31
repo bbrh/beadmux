@@ -2923,6 +2923,7 @@ fn session_record(
         }),
         branch_review: None,
         validation: None,
+        reading: None,
         worktree: Some(Worktree {
             path: PathBuf::from("/repo/.bdm/worktrees").join(name),
             branch: branch.to_owned(),
@@ -3050,7 +3051,7 @@ fn course_reads_and_rejected_starts_do_not_launch_or_write() {
     );
     for args in [
         vec!["status", "voyage-123456789abc"],
-        vec!["start", "--bead", "t-1", "--navpoint", "read-bead"],
+        vec!["start", "--bead", "t-1", "--navpoint", "implement"],
         vec![
             "start",
             "--simulate",

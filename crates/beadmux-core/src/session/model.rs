@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::expected::SessionPaths;
 use crate::promote::SessionPromotion;
@@ -77,6 +78,10 @@ pub struct AgentSession {
     /// `None` for other sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validation: Option<Validation>,
+    /// The operation of a reader session (ARCHITECTURE 8.40). `None` for other
+    /// sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<Reading>,
     /// The git worktree of the session, when the session has its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
@@ -190,6 +195,16 @@ pub struct Validation {
     pub sandbox: String,
 }
 
+/// The operation of a reader session: a session that reads one bead for the
+/// navpoint Read bead of a course (ARCHITECTURE 8.40).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reading {
+    /// The id of the operation in the record of the voyage.
+    pub operation: Uuid,
+    /// The full commit id that the worktree of the session got.
+    pub head_oid: String,
+}
+
 /// A git worktree that `bdm` made for one agent session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Worktree {
@@ -220,9 +235,15 @@ impl AgentSession {
     }
 
     /// Returns true for a review session: the review of a pull request or
-    /// of a branch.
+    /// of a branch. A reader session is one too: it reads in a detached
+    /// worktree, and it is not an agent that works on its bead.
     pub fn is_review(&self) -> bool {
-        self.review.is_some() || self.branch_review.is_some()
+        self.review.is_some() || self.branch_review.is_some() || self.is_reading()
+    }
+
+    /// Returns true for a reader session of a course.
+    pub fn is_reading(&self) -> bool {
+        self.reading.is_some()
     }
 
     /// Returns true for a branch review session (`bdm review --branch`).
@@ -391,6 +412,12 @@ pub fn session_name_for_branch_review(branch: &str) -> String {
 /// apply.
 pub fn session_name_for_validation(run: &str) -> String {
     beadmux_tmux::session_name_for(&format!("checks-{run}"))
+}
+
+/// Returns the tmux session name of a reader session of the bead `bead_id`:
+/// `bdm-read-` and the bead id. The rules of [`session_name_for_bead`] apply.
+pub fn session_name_for_reading(bead_id: &str) -> String {
+    beadmux_tmux::session_name_for(&format!("read-{bead_id}"))
 }
 
 /// The start of the directory name of the project root, for a session name

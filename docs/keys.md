@@ -307,8 +307,8 @@ A change of the setting replaces the kept sort mode.
 `V` opens the window on the selected bead. The window keeps this issue, also
 when another process changes the beads. `i` selects another issue: type a
 bead id, a Linear key such as `ENG-123`, or the address of a Linear issue.
-See [Course simulations](guide.md#course-simulations) for the limits of this
-version. The keys `t` and `w` start an agent directly, as before.
+The window starts only simulations. See
+[Course simulations](guide.md#course-simulations) for the limits of this version. The keys `t` and `w` start an agent directly, as before.
 
 The first list shows the courses of `bdm`, the saved courses, the recent
 courses, the navpoint library and the actions that ran alone on this issue.

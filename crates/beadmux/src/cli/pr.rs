@@ -32,6 +32,12 @@ pub async fn run(ctx: &AppContext, target: &str, base: Option<String>) -> anyhow
                  a branch, so it has no branch for a pull request"
             );
         }
+        if view.session.is_reading() {
+            anyhow::bail!(
+                "the agent session {name} reads a bead in a worktree without a branch, so it has \
+                 no branch for a pull request"
+            );
+        }
         let review = match &view.session.branch_review {
             Some(review) => format!("the branch {}", review.branch),
             None => "a pull request".to_owned(),
@@ -142,6 +148,7 @@ mod tests {
                 review: None,
                 branch_review: None,
                 validation: None,
+                reading: None,
                 worktree: worktree.then(|| Worktree {
                     path: format!("/repo/.bdm/worktrees/{name}").into(),
                     branch: format!("bead/{name}"),

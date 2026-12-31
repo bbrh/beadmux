@@ -265,6 +265,24 @@ Do not run the checks in another way. Do not change, commit or push files, also 
 pub const CHECKS_SYSTEM_PROMPT: &str = "\
 You run the checks of the delegated run {run}. You only start the command of the first prompt. Another session reviews and fixes the change.";
 
+/// The end of the first prompt of a reader session (ARCHITECTURE 8.40). No
+/// setting changes it. `{path}` is the result file, quoted for `sh`.
+pub const READING_NOTE: &str = "\
+When you have the result, write it as one JSON object to the file {path}. \
+Use a shell command for the write, for example `cat > {path} <<'EOF'`, because the file tools can refuse this path. \
+Then stop. bdm reads only this file, not your terminal.
+
+{\"operation\": \"{operation}\", \"clear\": true, \"summary\": \"<what has to be delivered>\", \"problems\": []}
+
+- `operation`: exactly the value above.
+- `clear`: `true` only when a developer can do the work and check it without a question to the operator.
+- `summary`: what has to be delivered, in at most 10 short sentences.
+- `problems`: one short text for each requirement that is missing or conflicts with another one. Write it as a question that the operator can answer. Empty only when `clear` is `true`.";
+
+/// The system prompt of a reader session.
+pub const READING_SYSTEM_PROMPT: &str = "\
+You read one issue and report if its requirements are clear. You do not do the work of the issue. Do not change, commit or push files, do not run builds or tests, do not start other agents and do not use `bd` or `bdm`. Do not ask questions in this terminal: put them into the result.";
+
 /// The complete configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

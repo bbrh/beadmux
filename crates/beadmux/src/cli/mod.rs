@@ -31,6 +31,7 @@ mod heavy;
 mod history;
 mod history_share;
 mod hook;
+mod intake;
 mod logging;
 mod ls;
 mod paths;

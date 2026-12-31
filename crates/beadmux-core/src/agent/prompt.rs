@@ -60,6 +60,8 @@
 
 use std::fmt;
 
+use uuid::Uuid;
+
 use crate::agent::launch::{expand_placeholders, shell_quote};
 use crate::config::CheckConfig;
 use crate::error::{CoreError, Result};
@@ -233,6 +235,21 @@ pub enum ReviewTarget<'a> {
     Branch(&'a BranchReview),
     /// The proposal of a deliver run, for its checks. This is not a review.
     Checks(&'a ChecksBrief),
+    /// One bead, for the navpoint Read bead of a course. This is not a review
+    /// of a change.
+    Reading(&'a ReadingBrief),
+}
+
+/// The task of a reader session (ARCHITECTURE 8.40).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadingBrief {
+    /// The id of the operation in the record of the voyage.
+    pub operation: Uuid,
+    /// The full commit id for the worktree.
+    pub head_oid: String,
+    /// The first prompt, with the text of the bead. The start adds the path
+    /// of the result file. Empty for a resume.
+    pub prompt: String,
 }
 
 /// The checks that a validation session runs.

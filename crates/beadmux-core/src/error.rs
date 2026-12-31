@@ -379,6 +379,17 @@ pub enum CoreError {
         /// Why the sandbox is not sufficient.
         reason: String,
     },
+    /// A reader session starts only in an enforced sandbox.
+    #[error(
+        "the agent {agent} cannot read the bead: {reason}. The action Read bead runs only in a \
+         sandbox that the agent cannot leave"
+    )]
+    ReadingSandbox {
+        /// The id of the agent definition.
+        agent: String,
+        /// Why the sandbox is not sufficient.
+        reason: String,
+    },
     /// The sandbox is on, and a setting turns off or widens the sandbox of
     /// the agent, or turns off the permission checks that the sandbox needs.
     #[error(

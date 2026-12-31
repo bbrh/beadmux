@@ -2,8 +2,10 @@
 //! outside its tests.
 
 pub mod history;
+mod linear;
 mod lock;
 
+pub use linear::{FAKE_LINEAR_TEAM, fake_linear};
 pub use lock::{until_free, until_free_async};
 
 use std::path::{Path, PathBuf};

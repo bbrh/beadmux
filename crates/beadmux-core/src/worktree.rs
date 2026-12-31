@@ -515,6 +515,56 @@ pub(crate) async fn prepare_branch_review(
     Ok(prepared)
 }
 
+/// Makes the detached worktree of a reader session (ARCHITECTURE 8.40) at the
+/// commit `head_oid`. A repository can track files of the workspace, for
+/// example `.beads/issues.jsonl` with all issues. The worktree does not get
+/// them, and `git status` does not show them as deleted.
+pub(crate) async fn prepare_reading(
+    project_root: &Path,
+    setting: &Path,
+    session_name: &str,
+    head_oid: &str,
+    workspace: &Path,
+) -> Result<Prepared> {
+    let place = detached_place(project_root, setting, session_name).await?;
+    let hidden = canonical_path(workspace)
+        .strip_prefix(canonical_path(&place.toplevel))
+        .map(Path::to_path_buf);
+    let prepared = add_detached(project_root, place, head_oid).await?;
+    if let Ok(hidden) = hidden.as_ref()
+        && let Err(err) = hide_tracked(&prepared.worktree.path, hidden).await
+    {
+        discard(project_root, &prepared.worktree.path).await;
+        return Err(err);
+    }
+    Ok(prepared)
+}
+
+/// Removes the tracked directory `dir` from the worktree `tree`, and tells git
+/// to ignore that.
+async fn hide_tracked(tree: &Path, dir: &Path) -> Result<()> {
+    let path = tree.join(dir);
+    if dir.as_os_str().is_empty() || !path.exists() {
+        return Ok(());
+    }
+    let list = ["ls-files", "-z", "--"].map(OsString::from);
+    let list: Vec<OsString> = list.into_iter().chain([dir.into()]).collect();
+    let files = git(tree, &list).await?;
+    let files: Vec<&str> = files.split('\0').filter(|name| !name.is_empty()).collect();
+    for files in files.chunks(HIDE_FILES) {
+        let args = ["update-index", "--skip-worktree", "--"].map(OsString::from);
+        let args: Vec<OsString> = args
+            .into_iter()
+            .chain(files.iter().map(OsString::from))
+            .collect();
+        git(tree, &args).await?;
+    }
+    blocking(move || std::fs::remove_dir_all(&path).map_err(io_err("delete", path))).await
+}
+
+/// The number of files in one command of [`hide_tracked`].
+const HIDE_FILES: usize = 200;
+
 /// The place of a new detached worktree.
 struct DetachedPlace {
     /// The git top level of the project root.

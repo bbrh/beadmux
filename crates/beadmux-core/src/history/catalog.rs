@@ -578,6 +578,7 @@ pub(crate) mod tests {
             review: None,
             branch_review: None,
             validation: None,
+            reading: None,
             worktree: None,
             wrapper: None,
             sandbox: None,

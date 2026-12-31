@@ -81,7 +81,10 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Cursor> {
             }
             (None, None) => match &session.validation {
                 Some(checks) => format!("checks of {} at {}", checks.run, short(&checks.head_oid)),
-                None => worktree.branch.clone(),
+                None => match &session.reading {
+                    Some(reading) => format!("read at {}", short(&reading.head_oid)),
+                    None => worktree.branch.clone(),
+                },
             },
         };
         spans.push(Span::styled(place, theme::accent()));

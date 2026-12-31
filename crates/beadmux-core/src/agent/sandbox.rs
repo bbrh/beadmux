@@ -596,6 +596,43 @@ impl SandboxRules {
         Ok(rules)
     }
 
+    /// Limits the rules to a reader session (ARCHITECTURE 8.40). The agent
+    /// writes only `result_dir`, next to its throwaway worktree. It reads
+    /// neither the project root nor the git directory nor the workspace,
+    /// because they can hold other issues and the credentials of a tracker.
+    /// Its commands have no network and no socket. The extra paths of the
+    /// operator do not apply. Call it before [`Self::add_host_rules`].
+    pub fn restrict_to_reading(
+        &mut self,
+        workspace: &Path,
+        git_dir: Option<&Path>,
+        result_dir: &Path,
+    ) -> Result<()> {
+        let workdir = PathBuf::from(&self.workdir);
+        self.write.clear();
+        self.write_locks.clear();
+        add(&mut self.write, result_dir)?;
+        self.deny_write
+            .retain(|path| Path::new(path).starts_with(&workdir));
+        self.read.clear();
+        if !self.deny_read.is_empty() {
+            add(&mut self.read, &workdir)?;
+            add(&mut self.read, result_dir)?;
+        }
+        add(&mut self.deny_read, workspace)?;
+        // Old commits can have the issues of the workspace.
+        if let Some(dir) = git_dir {
+            add(&mut self.deny_read, dir)?;
+        }
+        self.env.retain(|name| !name.starts_with("LINEAR_"));
+        self.vars.clear();
+        self.domains.clear();
+        self.unix_sockets.clear();
+        self.local_ports = false;
+        self.bd_server = None;
+        Ok(())
+    }
+
     /// Denies writes to the hooks directories of git and to the steps on
     /// the way to them ([`GitDirs::hooks`], [`GitDirs::hook_steps`]), because
     /// the git of the host runs the hooks outside the sandbox. A write root

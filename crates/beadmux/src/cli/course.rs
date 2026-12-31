@@ -7,13 +7,14 @@ use std::process::ExitCode;
 use anyhow::{Context, bail, ensure};
 use beadmux_beads::{BdCli, bd_actor};
 use beadmux_core::agent::hook::SESSION_ENV;
+use beadmux_core::agent::launch::BD_ENV;
 use beadmux_core::course::control::{Decided, HoldKind, Woken};
 use beadmux_core::course::question::{Choice, Place, Question, Revision};
 use beadmux_core::course::runner::{
-    Actions, Found, Observed, Outcome, Report, Runner, State, Voyage,
+    Actions, Found, Observed, Outcome, Report, Runner, State, Voyage, check_available,
 };
 use beadmux_core::course::{
-    Action, CheckedStart, Course, CourseStore, Environment, Fact, NavpointDef, Response,
+    Action, CheckedStart, Course, CourseStore, Environment, Fact, Navpoint, NavpointDef, Response,
     StartInputs, catalog, examples,
 };
 use beadmux_core::decisions::{Backend, Decisions};
@@ -27,6 +28,7 @@ use clap::{Args, Subcommand};
 use serde_json::json;
 use uuid::Uuid;
 
+use super::intake;
 use crate::context::{LoadOptions, discover, project_root_of, workspace_bd};
 
 #[derive(Debug, Subcommand)]
@@ -35,7 +37,8 @@ pub(super) enum CourseCommand {
     List,
     /// Check inputs and show the steps without starting anything.
     Preview(Plan),
-    /// Start a detached simulation. Real actions are unavailable.
+    /// Start a detached voyage. Only import-linear and read-bead do real work.
+    /// Use --simulate for a course with other actions.
     Start {
         #[command(flatten)]
         plan: Plan,
@@ -204,7 +207,7 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
         Ok((config, agents))
     };
     enum Job {
-        Start(CheckedStart),
+        Start(CheckedStart, bool),
         Drive(String),
         Control(String, Control),
     }
@@ -241,10 +244,6 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             return preview(&plan.check(&store, &env)?, json);
         }
         CourseCommand::Start { plan, simulate } => {
-            ensure!(
-                simulate,
-                "real actions are unavailable. Use --simulate for fake actions"
-            );
             let (config, agents) = load()?;
             let env = Environment {
                 config: &config,
@@ -253,7 +252,10 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             };
             let checked = plan.check(&store, &env)?;
             ensure!(!checked.course().publishes(), "publication is unavailable");
-            (Job::Start(checked), config, agents)
+            if !simulate {
+                check_available(checked.course())?;
+            }
+            (Job::Start(checked, simulate), config, agents)
         }
         CourseCommand::Drive { id, .. } => {
             let (config, agents) = load()?;
@@ -291,15 +293,17 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
     };
     let runtime = Runtime::open(paths, config, agents, settings).await?;
     match job {
-        Job::Start(start) => show(&start_simulation(&runtime, start).await?, json, false),
+        Job::Start(start, true) => show(&start_simulation(&runtime, start).await?, json, false),
+        Job::Start(start, false) => show(&start_real(&runtime, start).await?, json, false),
         Job::Drive(id) => {
             let caller = caller(&runtime).await?;
             let runner = Runner::new(&runtime);
             if store.status(&id)?.progress.simulation {
                 runner.drive(&caller, &id, &mut Simulation).await?;
             } else {
+                let mut actions = intake::adapter(&runtime, bd.clone());
                 let runner = runner.with_inbox(inbox(&runtime, bd).await);
-                runner.drive(&caller, &id, &mut Simulation).await?;
+                runner.drive(&caller, &id, &mut actions).await?;
             }
         }
         Job::Control(id, command) => {
@@ -310,10 +314,12 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             // A simulation writes no bead, so its questions stay on the
             // voyage.
             let voyage = if store.status(&id)?.progress.simulation {
-                control(&runtime, &runner, &caller, &id, operator, command).await?
+                let actions = &mut Simulation;
+                control(&runtime, &runner, &caller, &id, operator, command, actions).await?
             } else {
+                let actions = &mut intake::adapter(&runtime, bd.clone());
                 let runner = runner.with_inbox(inbox(&runtime, bd).await);
-                control(&runtime, &runner, &caller, &id, operator, command).await?
+                control(&runtime, &runner, &caller, &id, operator, command, actions).await?
             };
             show(&voyage, json, true);
         }
@@ -332,6 +338,7 @@ async fn control<B: Backend>(
     id: &str,
     operator: String,
     command: Control,
+    actions: &mut impl Actions,
 ) -> anyhow::Result<Voyage> {
     let woken = match command {
         Control::Pause { reason } => {
@@ -347,12 +354,12 @@ async fn control<B: Backend>(
         Control::Resume => runner.resume(caller, id).await?,
         Control::Retry { navpoint } => {
             runner
-                .retry(caller, id, &navpoint, operator, &mut Simulation)
+                .retry(caller, id, &navpoint, operator, actions)
                 .await?
         }
         Control::Answer(decided) => {
             runner
-                .answer(caller, id, decided, operator, &mut Simulation)
+                .answer(caller, id, decided, operator, actions)
                 .await?
         }
     };
@@ -393,6 +400,18 @@ pub(crate) async fn start_simulation(
     caller.check_operator("start a course")?;
     let operator = bd_actor(&runtime.options().project_root).await;
     let voyage = Runner::new(runtime).begin(&caller, operator, start).await?;
+    launch_driver(runtime, &voyage).await?;
+    Ok(voyage)
+}
+
+/// Records the start of real actions and runs its detached driver.
+async fn start_real(runtime: &Runtime, start: CheckedStart) -> anyhow::Result<Voyage> {
+    let caller = caller(runtime).await?;
+    caller.check_operator("start a course")?;
+    let operator = bd_actor(&runtime.options().project_root).await;
+    let voyage = Runner::new(runtime)
+        .begin_real(&caller, operator, start)
+        .await?;
     launch_driver(runtime, &voyage).await?;
     Ok(voyage)
 }
@@ -448,16 +467,21 @@ fn driver(runtime: &Runtime, voyage: &Voyage) -> anyhow::Result<NewSession> {
         State::Starting => id.clone(),
         _ => format!("{id}-{}", voyage.progress.updated_at.timestamp_millis()),
     };
+    let mut env = vec![
+        (DATA_DIR_ENV.into(), text(runtime.paths().data_dir())?),
+        (CONFIG_DIR_ENV.into(), text(runtime.paths().config_dir())?),
+        (SESSION_ENV.into(), String::new()),
+    ];
+    // The driver uses the `bd` of the command that started it.
+    if let Some(bd) = &options.bd {
+        env.push((BD_ENV.into(), bd.clone()));
+    }
     Ok(NewSession {
         name,
         cwd: options.project_root.clone(),
         width: 80,
         height: 24,
-        env: vec![
-            (DATA_DIR_ENV.into(), text(runtime.paths().data_dir())?),
-            (CONFIG_DIR_ENV.into(), text(runtime.paths().config_dir())?),
-            (SESSION_ENV.into(), String::new()),
-        ],
+        env,
         argv: vec![
             text(&options.bdm_exe)?,
             "--socket".into(),
@@ -489,11 +513,13 @@ fn preview(checked: &CheckedStart, json: bool) -> anyhow::Result<()> {
     let branch = inputs
         .get(&Fact::Bead)
         .map(|id| worktree::default_branch(id));
+    let is_real = |step: &Navpoint| step.def.action().is_some_and(Action::is_available);
+    let simulation_only = !course.navpoints.iter().all(is_real);
     if json {
         println!(
             "{}",
             json!({"course": course, "inputs": inputs, "branch": branch,
-            "publishes": course.publishes(), "simulation_only": true})
+            "publishes": course.publishes(), "simulation_only": simulation_only})
         );
     } else {
         println!(
@@ -516,7 +542,11 @@ fn preview(checked: &CheckedStart, json: bool) -> anyhow::Result<()> {
                 step.on_failure.exhausted
             );
         }
-        println!("Simulation only. Publication is unavailable.");
+        if simulation_only {
+            println!("Simulation only. Publication is unavailable.");
+        } else {
+            println!("This course can run without --simulate.");
+        }
     }
     Ok(())
 }
@@ -536,8 +566,9 @@ fn show(voyage: &Voyage, json: bool, detail: bool) {
         "{}",
         one_line(
             &format!(
-                "{}  simulation  {}  {}  {}  {} attempt {}  next {:?}  {}",
+                "{}  {}  {}  {}  {}  {} attempt {}  next {:?}  {}",
                 p.id,
+                if p.simulation { "simulation" } else { "real" },
                 issue.map_or("?", String::as_str),
                 voyage.start.course.name,
                 p.state,

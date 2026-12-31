@@ -135,6 +135,7 @@ fn view(name: &str, bead: &str, status: AgentStatus, created_at: DateTime<Utc>) 
             review: None,
             branch_review: None,
             validation: None,
+            reading: None,
             worktree: None,
             wrapper: Some(Vec::new()),
             sandbox: None,

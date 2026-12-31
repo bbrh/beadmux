@@ -1346,3 +1346,54 @@ async fn the_bead_counts_are_those_of_the_tree() {
     let stats: Value = serde_json::from_str(&ws.bd(&["stats", "--json"])).unwrap();
     assert_eq!(stats["summary"]["ready_issues"], 1);
 }
+
+/// The facts of `bd linear pull` that the import of a course needs, with a
+/// fake Linear server.
+#[tokio::test]
+async fn linear_pull_imports_one_issue_and_never_makes_a_second_bead() {
+    if !enabled() {
+        return;
+    }
+    let ws = Workspace::new();
+    let client = BdCli::new(ws.config());
+    // No server of Linear can get a request before the endpoint is set.
+    ws.bd(&[
+        "config",
+        "set",
+        "linear.api_endpoint",
+        &beadmux_testutil::fake_linear(),
+    ]);
+    let team = beadmux_testutil::FAKE_LINEAR_TEAM;
+    ws.bd(&["config", "set", "linear.team_id", team]);
+    if std::env::var_os("LINEAR_API_KEY").is_none() {
+        let missing = client.pull_linear("ENG-123").await.unwrap_err();
+        assert!(missing.to_string().contains("authentication"), "{missing}");
+    }
+    ws.bd(&["config", "set", "linear.api_key", "lin_api_test"]);
+
+    // Another number and a key with lowercase letters import nothing.
+    for key in ["ENG-124", "eng-123"] {
+        let report = client.pull_linear(key).await.unwrap();
+        assert!(report.warnings[0].contains("not found"), "{report:?}");
+        assert_eq!(client.external_beads("ENG").await.unwrap(), []);
+    }
+    // Two pulls at the same time, and one more.
+    let (first, second) = tokio::join!(client.pull_linear("ENG-123"), async {
+        client.pull_linear("ENG-123").await
+    });
+    assert!(first.is_ok() || second.is_ok(), "{first:?} {second:?}");
+    client.pull_linear("ENG-123").await.unwrap();
+    let found = client.external_beads("eng-123").await.unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].external_ref,
+        "https://linear.app/acme/issue/ENG-123"
+    );
+    assert_eq!(found[0].title, "Export the report");
+    assert_eq!(found[0].status, BeadStatus::Open);
+
+    // The search has the closed beads too.
+    client.close(&found[0].id, "done").await.unwrap();
+    let closed = client.external_beads("ENG-123").await.unwrap();
+    assert_eq!(closed[0].status, BeadStatus::Closed);
+}

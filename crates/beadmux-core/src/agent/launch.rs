@@ -99,21 +99,22 @@ use crate::agent::hook::{HookArgs, HookStatus, SESSION_ENV};
 use crate::agent::models::is_valid_model;
 use crate::agent::plugin;
 use crate::agent::prompt::{
-    BeadBrief, ChecksBrief, ReviewTarget, clean_line, project_prompt, render_branch_review_prompt,
-    render_prompt, render_review_prompt, with_earlier_work_note, with_paths_note,
-    with_promotion_note,
+    BeadBrief, ChecksBrief, ReadingBrief, ReviewTarget, clean_line, project_prompt,
+    render_branch_review_prompt, render_prompt, render_review_prompt, with_earlier_work_note,
+    with_paths_note, with_promotion_note,
 };
 use crate::agent::root_lock::RootLock;
 use crate::agent::sandbox::{BdServer, SandboxRules};
 use crate::config::{
     AgentConfig, BRANCH_REVIEW_SYSTEM_PROMPT, CHECKS_PROMPT, CHECKS_SYSTEM_PROMPT,
-    DEFAULT_EPIC_PROMPT, HEAVY_NOTE, RESULT_NOTE, REVIEW_SYSTEM_PROMPT,
+    DEFAULT_EPIC_PROMPT, HEAVY_NOTE, READING_NOTE, READING_SYSTEM_PROMPT, RESULT_NOTE,
+    REVIEW_SYSTEM_PROMPT,
 };
 use crate::error::{CoreError, Result};
 use crate::expected::Permitted;
 use crate::fsutil::{atomic_write, remove_optional};
 use crate::heavy::HEAVY_COMMAND;
-use crate::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths};
+use crate::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV, Paths, READING_FILE_NAME};
 use crate::promote::SessionPromotion;
 use crate::session::model::is_valid_session_name;
 use crate::worktree::default_branch;
@@ -364,6 +365,7 @@ impl LaunchPlan {
             Some(ReviewTarget::Checks(brief)) => {
                 expand_placeholders(CHECKS_SYSTEM_PROMPT, &[("run", &brief.run)])
             }
+            Some(ReviewTarget::Reading(_)) => READING_SYSTEM_PROMPT.to_owned(),
             None => expand_placeholders(&req.config.system_prompt, &vars)
                 .trim()
                 .to_string(),
@@ -392,6 +394,10 @@ impl LaunchPlan {
             (LaunchMode::Start, Some(ReviewTarget::Checks(brief))) => {
                 Some(checks_prompt(brief, req.agent_bdm())?)
             }
+            (LaunchMode::Start, Some(ReviewTarget::Reading(brief))) => {
+                let file = req.paths.session_result_dir(req.session_name);
+                Some(reading_prompt(brief, &file.join(READING_FILE_NAME))?)
+            }
             (LaunchMode::Start, None) if !project => {
                 let template = prompt_template(req.def, req.config, req.bead);
                 let branch = match req.branch.filter(|branch| !branch.is_empty()) {
@@ -416,8 +422,9 @@ impl LaunchPlan {
             (LaunchMode::Resume, _) => None,
         };
         // The result of a validation session is the file of the checks, not
-        // a text of the model.
-        let checks = matches!(req.review, Some(ReviewTarget::Checks(_)));
+        // a text of the model. A reader session has its own result note.
+        let reading = matches!(req.review, Some(ReviewTarget::Reading(_)));
+        let checks = reading || matches!(req.review, Some(ReviewTarget::Checks(_)));
         let prompt = match prompt {
             Some(prompt) if !project && !checks => Some(with_heavy_note(&prompt, req.agent_bdm())?),
             prompt => prompt,
@@ -501,8 +508,11 @@ impl LaunchPlan {
                 DATA_DIR_ENV.to_string(),
                 utf8(req.paths.data_dir())?.to_string(),
             ),
-            (BEADS_DIR_ENV.to_string(), utf8(req.workspace)?.to_string()),
         ];
+        // A reader session has no access to the workspace.
+        if !reading {
+            env.push((BEADS_DIR_ENV.to_string(), utf8(req.workspace)?.to_string()));
+        }
         if let Some(actor) = req.config.actor.as_ref().filter(|_| !project) {
             // A review without a bead has the id `pr<number>`, a branch
             // review without a bead the id `review`.
@@ -511,6 +521,7 @@ impl LaunchPlan {
                 Some(ReviewTarget::PullRequest(review)) => format!("pr{}", review.number),
                 Some(ReviewTarget::Branch(_)) => "review".to_owned(),
                 Some(ReviewTarget::Checks(_)) => "checks".to_owned(),
+                Some(ReviewTarget::Reading(_)) => "read".to_owned(),
                 None => bead_id.clone(),
             };
             let actor = expand_placeholders(
@@ -1018,6 +1029,19 @@ fn checks_prompt(brief: &ChecksBrief, bdm: &Path) -> Result<String> {
         ("command", command.as_str()),
     ];
     Ok(expand_placeholders(CHECKS_PROMPT, &vars))
+}
+
+/// The prompt of a reader session: its task, then the note about the result
+/// file `file`. The bead text in the task expands no placeholder.
+fn reading_prompt(brief: &ReadingBrief, file: &Path) -> Result<String> {
+    let path = shell_quote(utf8(file)?);
+    let operation = brief.operation.to_string();
+    let vars = [("path", path.as_str()), ("operation", operation.as_str())];
+    let note = expand_placeholders(READING_NOTE, &vars);
+    Ok(project_prompt(&format!(
+        "{}\n\n{note}",
+        brief.prompt.trim_end()
+    )))
 }
 
 /// `prompt` with the note about the slot for heavy commands at its end, after
