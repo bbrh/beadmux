@@ -97,6 +97,15 @@ impl Tmux {
     /// are in place also when the program exits at once. The session gets
     /// `remain-on-exit on`, `window-size manual` and `spec.user_options`.
     pub async fn new_session(&self, spec: &NewSession) -> Result<(), TmuxError> {
+        self.start_program(spec, "on").await
+    }
+
+    /// A detached program that leaves no session after it exits.
+    pub async fn new_driver(&self, spec: &NewSession) -> Result<(), TmuxError> {
+        self.start_program(spec, "off").await
+    }
+
+    async fn start_program(&self, spec: &NewSession, remain: &str) -> Result<(), TmuxError> {
         let target = pane_target(&spec.name)?;
         if spec.argv.is_empty() {
             return Err(invalid("the argv of the program is empty"));
@@ -124,7 +133,7 @@ impl Tmux {
         }
         args.extend(spec.argv.iter().map(|value| escape::arg(value)));
 
-        push_options(&mut args, &target, "on", &spec.user_options)?;
+        push_options(&mut args, &target, remain, &spec.user_options)?;
         self.run(args, Some(&spec.name)).await.map(drop)
     }
 

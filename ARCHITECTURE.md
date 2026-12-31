@@ -8498,6 +8498,25 @@ check, the lock and the atomic write of the run record (8.21). Each change needs
 A new field, fact or response needs a new version of the record, because an older `bdm` refuses
 an unknown one.
 
+**The guest runner.** `course::runner::Runner` takes a checked start. The
+operator starts one detached driver on the guest runtime's tmux server.
+The driver has no agent options and exits with its program. It needs no
+TUI or bridge process. Only a simulation adapter is available. The driver
+passes an agent slot to each agent action. It releases the slot before a
+poll. An action can report a result, evidence or a wait. Only the runner
+can select the next navpoint and apply the budgets.
+
+The runtime selection lock orders new voyages and Linear bindings with
+session starts. The runner checks the issue against live starts, open
+delegated work and other voyages. It releases the selection lock before
+it runs any step. Each voyage has its own exclusive driver lock. The
+driver records its operation id before launch and keeps it for each poll.
+A wait uses the same attempt and deadline. It writes the result, the
+remaining facts and the next action together. If the driver disappears,
+a read shows the interruption without changing the record. A new driver
+cannot replay that intent. A simulation has no real effects, so an
+interrupted simulation can release its issue.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -10228,6 +10247,7 @@ not change the panel.
 | `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, the proposal record `deliver.json` and the summary `summary.md` of a deliver run, and the lock files `run.lock`, `step.lock` and `deliver.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
 | `<data>/projects/<hash>/queue.json` | The queue of the beads to start next (8.30). `queue.lock` is its lock file. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm queue`. |
 | `<data>/projects/<hash>/courses/library.json` | The saved courses, the recent definitions and the navpoint library (8.39). `library.lock` is its lock file. With the default settings, the sandbox does not let an agent write them (8.13). | `CourseStore` in `beadmux-core`. |
+| `<data>/projects/<hash>/voyages/<voyage id>/progress.json` | Operator, branch, limits, state, facts, operation and attempts (8.39). `driver.lock` protects the run. | `course::runner` in `beadmux-core`. |
 | `<data>/projects/<hash>/voyages/<voyage id>/start.json` | The start snapshot of one voyage (8.39). `bdm` writes it one time. | `CourseStore` in `beadmux-core`. |
 | `<data>/projects/<hash>/queue-starter.lock` | The lock of the TUI that starts the entries of the queue (8.30). | `bdm`. |
 | `<data>/slots/` | The agent slots of all projects (8.33): `count.lock`, and one lock file for each start at the same time. The files are empty. | `bdm`, and each command that starts an agent. |

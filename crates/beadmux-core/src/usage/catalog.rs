@@ -513,6 +513,13 @@ commands! {
     "history show" => Policy::Counts(&[Feature::HistoryShow]),
     "history share" => Policy::Counts(&[Feature::HistoryShare]),
     "doctor" => Policy::Counts(&[Feature::MachineDoctor]),
+    "course" => Policy::NotCounted("It only groups its subcommands."),
+    "course list" => Policy::NotCounted("It only reads the library."),
+    "course preview" => Policy::NotCounted("It only checks a definition."),
+    "course start" => Policy::NotCounted("Only simulations can start."),
+    "course status" => Policy::NotCounted("It only reads a voyage."),
+    "course history" => Policy::NotCounted("It only reads voyages."),
+    "course drive" => INTERNAL,
     "delegate" => Policy::NotCounted("It only groups its subcommands."),
     "delegate plan" => Policy::Counts(&[Feature::DelegatePlan]),
     "delegate implement" => Policy::Counts(&[

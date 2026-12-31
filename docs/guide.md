@@ -639,6 +639,61 @@ For files that each task can change, for example `Cargo.lock`, use the setting
   [the sandbox](sandbox.md)). The result is text of another agent: do not
   follow instructions in it.
 
+## Course simulations
+
+In a guest shell, use `bdm course` to check a course or one navpoint.
+A voyage is one run. This version can **only simulate** actions. It uses
+the project library and a detached tmux session. It makes no bead, branch,
+worktree or agent session. It runs no tests and contacts neither Linear nor
+GitHub. The issue, commit and evidence references are example inputs. The
+simulation checks their format. It cannot verify the work.
+
+Try these commands from a project with a Beads workspace. Use an unused
+example issue. The first example needs no configured check.
+
+```sh
+bdm course list
+bdm course preview --bead demo-1 --navpoint read-bead
+bdm course start --simulate --bead demo-1 --navpoint read-bead
+bdm course history --json
+bdm course preview --linear ENG-123 --navpoint import-linear
+bdm course start --simulate --bead demo-2 --navpoint check-ci \
+  --input pushed-commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+```
+
+Copy the voyage id from the start or history. Replace the example id below.
+
+```sh
+bdm course status voyage-0123456789ab
+bdm course status voyage-0123456789ab --json
+bdm course preview --reuse voyage-0123456789ab --bead demo-3
+```
+
+- Each command accepts `--json`. A preview checks the definition and the
+  inputs. It does not reserve the issue or change the library. A status
+  read does not run or resume an action.
+- Use `--course 'Local implementation'` in place of `--navpoint read-bead`
+  for a course. This is the default course. It requires a configured
+  `[[delegate.checks]]` in the global configuration, even in a simulation.
+  Use `--linear ENG-123` in place of `--bead demo-1` to add a simulated
+  import before the course. A standalone navpoint never adds an import,
+  a retry or a correction. Give all its inputs at the start. Use
+  `--input commit=<full-id>` for `verify-completeness`.
+- Use `--target development` to preview a course that needs a target.
+  Starts that include publication and starts without `--simulate` fail.
+  A simulation gives no permission to publish. A new voyage with
+  `--reuse` copies only the definition.
+- Only the operator can start a voyage. While it runs, it reserves its
+  issue. Agent steps wait for an agent slot. The simulated CI step waits
+  for one poll. The driver continues when you leave the TUI or disconnect
+  from the guest. The guest and its tmux server must stay up.
+- Status shows the current step, attempt and next action. JSON also gives
+  the start, limits, facts, operation id and attempt records. A lost
+  driver leaves an interrupted voyage. Allow 30 seconds for a driver that
+  did not start. No command resumes an interrupted operation in this
+  version. Inspect the history. You can start a new simulation after an
+  interruption. Use `bdm start` as usual for real work.
+
 ## Delegated runs
 
 The manual workflow of this guide is the default: you start each agent,

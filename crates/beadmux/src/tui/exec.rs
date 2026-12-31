@@ -1123,6 +1123,10 @@ async fn start_on_bead(
     title: &str,
     options: StartOptions,
 ) -> Result<Msg, String> {
+    runtime
+        .check_voyage(bead.as_str())
+        .await
+        .map_err(|e| e.to_string())?;
     // Before the claim, as the other checks.
     runtime
         .check_promotion(bead.as_str(), &options)
