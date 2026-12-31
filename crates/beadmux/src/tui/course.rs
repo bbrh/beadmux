@@ -37,7 +37,7 @@ const NEW_NAME: &str = "New course";
 const PROPOSED_NAME: &str = "Course from my actions";
 /// Why a course with a push or a pull request cannot start.
 const NO_PUBLICATION: &str =
-    "It writes to a remote service. This version of bdm cannot start such a course.";
+    "It writes to a remote service. This window cannot start such a course. Use bdm course start.";
 
 /// The agents and the configuration that a start needs.
 #[derive(Debug, Clone)]

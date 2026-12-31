@@ -21,7 +21,7 @@ pub mod checks;
 pub mod facts;
 pub mod fix;
 pub mod integrate;
-mod public;
+pub(crate) mod public;
 pub mod publish;
 pub mod record;
 pub mod review;

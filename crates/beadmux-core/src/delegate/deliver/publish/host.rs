@@ -14,16 +14,18 @@ use crate::delegate::text::clean_line;
 use crate::pull_request::{
     self, Call, Program, PullRequest, PullRequestError, Runner, remove_temp, temp_file,
 };
+use crate::worktree::is_commit_id;
 
 type Result<T> = std::result::Result<T, PullRequestError>;
 
 /// The most pull requests that one call reads, the newest first.
 const PULL_LIMIT: &str = "100";
-const PULL_FIELDS: &str = "number,url,state,headRefName,baseRefName,isCrossRepository";
+const PULL_FIELDS: &str =
+    "number,url,state,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft";
 
 /// A repository on GitHub or on a GitHub Enterprise server.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Repository {
+pub(crate) struct Repository {
     pub host: String,
     pub owner: String,
     pub name: String,
@@ -91,7 +93,7 @@ impl Repository {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PullState {
+pub(crate) enum PullState {
     Open,
     Closed,
     Merged,
@@ -99,11 +101,15 @@ pub(super) enum PullState {
 
 /// A pull request of the proposal branch, not of a fork.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Pull {
+pub(crate) struct Pull {
     pub pull: PullRequestRef,
     pub state: PullState,
     /// The target branch.
     pub base: String,
+    /// The head commit on GitHub, when `gh` gives it.
+    pub head: Option<String>,
+    /// `None`: `gh` does not tell.
+    pub is_draft: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -115,10 +121,14 @@ struct RawPull {
     head_ref_name: String,
     base_ref_name: String,
     is_cross_repository: bool,
+    #[serde(default)]
+    head_ref_oid: Option<String>,
+    #[serde(default)]
+    is_draft: Option<bool>,
 }
 
 /// All pull requests of the branch `branch`, the newest first.
-pub(super) async fn pulls<R: Runner>(
+pub(crate) async fn pulls<R: Runner>(
     runner: &R,
     dir: &Path,
     repository: &Repository,
@@ -164,19 +174,22 @@ pub(super) async fn pulls<R: Runner>(
             },
             state,
             base: clean_line(&pull.base_ref_name),
+            head: pull.head_ref_oid.filter(|oid| is_commit_id(oid)),
+            is_draft: pull.is_draft,
         });
     }
     Ok(out)
 }
 
-/// Opens the pull request of the branch.
-pub(super) async fn open<R: Runner>(
+/// Opens the pull request of the branch, as a draft or as ready.
+pub(crate) async fn open<R: Runner>(
     runner: &R,
     dir: &Path,
     repository: &Repository,
     branch: &str,
     target: &str,
     summary: &Summary,
+    draft: bool,
 ) -> Result<PullRequestRef> {
     let pr = PullRequest {
         project_root: dir.to_path_buf(),
@@ -187,7 +200,7 @@ pub(super) async fn open<R: Runner>(
         description: String::new(),
     };
     let body = summary.body.clone();
-    let url = pull_request::create(runner, &pr, Some(&repository.full()), body).await?;
+    let url = pull_request::create(runner, &pr, Some(&repository.full()), body, draft).await?;
     let number = url.rsplit('/').next().and_then(|last| last.parse().ok());
     match (web_address(&url), number) {
         (Some(url), Some(number)) => Ok(PullRequestRef { number, url }),
@@ -201,7 +214,7 @@ pub(super) async fn open<R: Runner>(
 /// Replaces the title and the text of the pull request `number`. It uses
 /// the REST API: `gh pr edit` also reads the classic projects, and GitHub
 /// refuses this for an old `gh`.
-pub(super) async fn edit<R: Runner>(
+pub(crate) async fn edit<R: Runner>(
     runner: &R,
     dir: &Path,
     repository: &Repository,

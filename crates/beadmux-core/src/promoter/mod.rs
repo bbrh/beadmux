@@ -941,7 +941,7 @@ async fn move_work<R: Runner>(
     let text = pull_request::body(&pr.bead_id, &pr.description, subjects.lines());
     ready.keep_pull(place).await?;
     Ok(Outcome::PullRequest(
-        pull_request::create(runner, &pr, None, text).await?,
+        pull_request::create(runner, &pr, None, text, false).await?,
     ))
 }
 

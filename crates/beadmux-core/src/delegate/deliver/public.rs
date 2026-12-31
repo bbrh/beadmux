@@ -37,7 +37,7 @@ const MARKDOWN: &str = "\\`*_{}[]<>|~&$";
 /// Makes untrusted text safe. `private` has more path prefixes of this
 /// computer, for example the project root.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Cleaner {
+pub(crate) struct Cleaner {
     private: Vec<String>,
 }
 

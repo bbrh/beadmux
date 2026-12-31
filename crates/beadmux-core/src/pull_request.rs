@@ -376,7 +376,7 @@ pub async fn open<R: Runner>(runner: &R, pr: &PullRequest) -> Result<Opened, Pul
     }
     let text = body(&pr.bead_id, &pr.description, subjects.lines());
     Ok(Opened {
-        url: create(runner, pr, None, text).await?,
+        url: create(runner, pr, None, text, false).await?,
         created: true,
         commits,
     })
@@ -390,9 +390,10 @@ pub(crate) async fn create<R: Runner>(
     pr: &PullRequest,
     repository: Option<&str>,
     text: String,
+    draft: bool,
 ) -> Result<String, PullRequestError> {
     let file = temp_file(".md", text).await?;
-    let url = run_create(runner, pr, repository, &file).await;
+    let url = run_create(runner, pr, repository, &file, draft).await;
     remove_temp(file).await?;
     url
 }
@@ -477,6 +478,7 @@ async fn run_create<R: Runner>(
     pr: &PullRequest,
     repository: Option<&str>,
     body: &Path,
+    draft: bool,
 ) -> Result<String, PullRequestError> {
     let title = match pr.title.trim() {
         "" => pr.bead_id.as_str(),
@@ -498,6 +500,7 @@ async fn run_create<R: Runner>(
     let mut body_arg = OsString::from("--body-file=");
     body_arg.push(body);
     call.args.push(body_arg);
+    call.args.extend(draft.then(|| OsString::from("--draft")));
     call.args
         .extend(repository.map(|name| OsString::from(format!("--repo={name}"))));
     let stdout = stdout_of(runner, &call).await?;

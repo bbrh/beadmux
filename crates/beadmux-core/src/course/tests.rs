@@ -776,5 +776,7 @@ fn a_course_from_runs_has_no_retry_and_no_value() {
 
 #[path = "intake_tests.rs"]
 mod intake_tests;
+#[path = "publish_tests.rs"]
+mod publish_tests;
 #[path = "worker_tests.rs"]
 mod worker_tests;

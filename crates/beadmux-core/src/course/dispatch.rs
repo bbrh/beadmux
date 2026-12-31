@@ -10,10 +10,11 @@ use super::runner::{Actions, Found, Observed, Outcome, Report, Voyage};
 use crate::slots::StartSlot;
 
 /// The adapters of a real voyage.
-pub struct Adapters<I, W, V> {
+pub struct Adapters<I, W, V, P> {
     pub intake: I,
     pub worker: W,
     pub verifier: V,
+    pub publisher: P,
 }
 
 fn unavailable(action: &Action) -> String {
@@ -28,8 +29,8 @@ fn refused(action: &Action) -> Report {
     }
 }
 
-/// True from the first step of `adapter` on.
-fn is_with(voyage: &Voyage, adapter: Adapter) -> bool {
+/// True from the first attempt of a navpoint of `adapter` on.
+fn began(voyage: &Voyage, adapter: Adapter) -> bool {
     let progress = &voyage.progress;
     let began = progress.attempts.iter().map(|attempt| &attempt.navpoint);
     began.chain([&progress.current]).any(|id| {
@@ -39,11 +40,12 @@ fn is_with(voyage: &Voyage, adapter: Adapter) -> bool {
     })
 }
 
-impl<I, W, V> Actions for Adapters<I, W, V>
+impl<I, W, V, P> Actions for Adapters<I, W, V, P>
 where
     I: Actions + Send,
     W: Actions + Send,
     V: Actions + Send,
+    P: Actions + Send,
 {
     async fn launch(
         &mut self,
@@ -55,6 +57,7 @@ where
             Some(Adapter::Intake) => self.intake.launch(voyage, action, slot).await,
             Some(Adapter::Worker) => self.worker.launch(voyage, action, slot).await,
             Some(Adapter::Verifier) => self.verifier.launch(voyage, action, slot).await,
+            Some(Adapter::Publisher) => self.publisher.launch(voyage, action, slot).await,
             None => refused(action),
         }
     }
@@ -64,6 +67,7 @@ where
             Some(Adapter::Intake) => self.intake.poll(voyage, action).await,
             Some(Adapter::Worker) => self.worker.poll(voyage, action).await,
             Some(Adapter::Verifier) => self.verifier.poll(voyage, action).await,
+            Some(Adapter::Publisher) => self.publisher.poll(voyage, action).await,
             None => refused(action),
         }
     }
@@ -73,6 +77,7 @@ where
             Some(Adapter::Intake) => self.intake.observe(voyage, action).await,
             Some(Adapter::Worker) => self.worker.observe(voyage, action).await,
             Some(Adapter::Verifier) => self.verifier.observe(voyage, action).await,
+            Some(Adapter::Publisher) => self.publisher.observe(voyage, action).await,
             None => Observed {
                 session: Found::No,
                 effect: Found::Unknown(unavailable(action)),
@@ -83,10 +88,12 @@ where
 
     async fn revision(&mut self, voyage: &Voyage) -> Result<Revision, String> {
         // The worker moves the branch and closes the bead, and only its adapter
-        // accepts that. Before both, no branch has to exist.
-        if is_with(voyage, Adapter::Worker) {
+        // accepts that. Before the first check, no branch has to exist.
+        if began(voyage, Adapter::Worker) {
             self.worker.revision(voyage).await
-        } else if is_with(voyage, Adapter::Verifier) {
+        } else if began(voyage, Adapter::Publisher) {
+            self.publisher.revision(voyage).await
+        } else if began(voyage, Adapter::Verifier) {
             self.verifier.revision(voyage).await
         } else {
             self.intake.revision(voyage).await

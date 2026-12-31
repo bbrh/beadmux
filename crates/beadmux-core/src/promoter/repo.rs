@@ -156,25 +156,33 @@ impl<R: Runner> Repo<'_, R> {
             }
         }
         if !missing.is_empty() {
-            let mut args = vec![
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                "--no-recurse-submodules",
-                "--no-write-fetch-head",
-                "--no-auto-maintenance",
-                // Without it, git also writes refs/remotes/origin/*.
-                "--refmap=",
-                REMOTE,
-            ];
-            args.extend(missing.iter().map(String::as_str));
-            let call = Call {
-                timeout: PUSH_TIMEOUT,
-                ..self.call(&args)
-            };
-            self.stdout(&call).await?;
+            let refs: Vec<&str> = missing.iter().map(String::as_str).collect();
+            self.fetch(REMOTE, &refs).await?;
         }
         Ok(out)
+    }
+
+    /// Gets the commits of `refs` from `remote`, a name or a URL. It writes no
+    /// ref.
+    pub async fn fetch(&self, remote: &str, refs: &[&str]) -> Result<()> {
+        let mut args = vec![
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--no-auto-maintenance",
+            // Without it, git also writes refs/remotes/origin/*.
+            "--refmap=",
+            remote,
+        ];
+        args.extend(refs);
+        let call = Call {
+            timeout: PUSH_TIMEOUT,
+            ..self.call(&args)
+        };
+        self.stdout(&call).await?;
+        Ok(())
     }
 
     /// The heads of the branches below `bead/` and of `branches`.

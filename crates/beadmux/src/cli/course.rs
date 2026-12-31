@@ -12,6 +12,9 @@ use beadmux_core::course::catalog::Adapter;
 use beadmux_core::course::control::{Decided, HoldKind, Woken};
 use beadmux_core::course::dispatch::Adapters;
 use beadmux_core::course::plan::{CheckedPlan, ScopeChange};
+use beadmux_core::course::publish::{
+    Files, Grant, NoEvidence, Permission, Publication, Publisher, permit,
+};
 use beadmux_core::course::question::{Choice, Place, Question, Revision};
 use beadmux_core::course::runner::{
     Actions, Found, Observed, Outcome, Report, Runner, State, Voyage, check_available,
@@ -24,8 +27,11 @@ use beadmux_core::course::{
     StartInputs, catalog, examples,
 };
 use beadmux_core::decisions::{Backend, Decisions};
+use beadmux_core::delegate::deliver::publish_hooks;
 use beadmux_core::delegate::{StepCaller, one_line};
 use beadmux_core::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV};
+use beadmux_core::promote::StartValues;
+use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, RuntimeOptions};
 use beadmux_core::slots::StartSlot;
 use beadmux_core::{AgentRegistry, Config, Paths, worktree};
@@ -35,23 +41,38 @@ use clap::{Args, Subcommand};
 use serde_json::json;
 use uuid::Uuid;
 
+use super::delegate::confirm;
 use super::{intake, verify};
 use crate::context::{LoadOptions, discover, project_root_of, workspace_bd};
 use crate::course_worker::{self, VoyageHost};
+use crate::promotion::read_for_session;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum CourseCommand {
     /// List built-in, saved and recent courses and standalone navpoints.
     List,
     /// Check inputs and show the steps without starting anything.
-    Preview(Plan),
+    Preview {
+        #[command(flatten)]
+        plan: Plan,
+        #[command(flatten)]
+        publish: Publish,
+    },
     /// Start a detached voyage. Only import-linear, read-bead, implement,
-    /// verify-completeness and run-tests do real work. Implement claims the
-    /// bead and starts a sandboxed worker. The two checks change no bead and no
-    /// branch. Use --simulate for a course with other actions.
+    /// verify-completeness, run-tests, push-branch, open-pr and open-draft-pr do
+    /// real work. Implement claims the bead and starts a sandboxed worker. The
+    /// two checks change no bead and no branch. An action that publishes needs
+    /// --publish-remote and your answer. Use --simulate for a course with other
+    /// actions.
     Start {
         #[command(flatten)]
         plan: Plan,
+        #[command(flatten)]
+        publish: Publish,
+        /// Start without the question about the publishing. This also permits
+        /// the publishing that you name with --publish-remote.
+        #[arg(long, requires = "publish_remote")]
+        yes: bool,
         /// Run fake actions only, without modifying a bead or calling a service.
         #[arg(long)]
         simulate: bool,
@@ -122,6 +143,109 @@ pub(super) struct Plan {
     /// An additional fact, for example commit=<full-id>. Repeat as needed.
     #[arg(long, value_name = "FACT=VALUE")]
     input: Vec<String>,
+}
+
+/// The permission to publish, for one voyage. A saved course, a voyage that you
+/// reuse and a bead cannot give it.
+#[derive(Debug, Args)]
+pub(super) struct Publish {
+    /// Permit this voyage to push the branch of the bead to this remote, and to
+    /// open one pull request to --target, when the course has these steps.
+    #[arg(long, value_name = "REMOTE")]
+    publish_remote: Option<String>,
+    /// A file or folder that the voyage can publish. Repeat as needed. Default:
+    /// the expected paths of the bead.
+    #[arg(long, value_name = "PATH", requires = "publish_remote")]
+    publish_path: Vec<String>,
+    /// Permit each file outside .github.
+    #[arg(long, requires = "publish_remote", conflicts_with = "publish_path")]
+    publish_any_path: bool,
+    /// Permit a draft pull request before the CI result.
+    #[arg(long, requires = "publish_remote")]
+    allow_draft: bool,
+    /// Permit later commits, for example a correction, to update the remote
+    /// branch and its pull request.
+    #[arg(long, requires = "publish_remote")]
+    allow_updates: bool,
+}
+
+/// A permission with the hooks that will hold each push.
+struct Scope {
+    permission: Permission,
+    hooks: Vec<String>,
+}
+
+impl Publish {
+    /// The permission that the operator can give. `None`: the voyage is local.
+    async fn scope(
+        self,
+        config: &Config,
+        root: &Path,
+        beads: &BdCli,
+        start: &CheckedStart,
+    ) -> anyhow::Result<Option<Scope>> {
+        let Some(remote) = self.publish_remote else {
+            return Ok(None);
+        };
+        let values = match start.inputs().get(&Fact::Bead) {
+            Some(bead) => read_for_session(&config.promote, beads, &bead.as_str().into())
+                .await
+                .map_err(anyhow::Error::msg)?,
+            None => StartValues::default(),
+        };
+        let grant = Grant {
+            remote,
+            paths: self.publish_path,
+            any_path: self.publish_any_path,
+            draft: self.allow_draft,
+            update: self.allow_updates,
+        };
+        let runner = SystemRunner::default();
+        let permission = permit(&runner, root, &config.promote, start, &values, grant).await?;
+        let hooks = publish_hooks(&runner, root).await?;
+        Ok(Some(Scope { permission, hooks }))
+    }
+}
+
+impl Scope {
+    fn text(&self) -> String {
+        let line = |text: &str| one_line(text, 600);
+        let permission = &self.permission;
+        let authority = &permission.authority;
+        let actions: Vec<&str> = permission.actions.iter().map(String::as_str).collect();
+        let yes_no = |is_permitted| if is_permitted { "yes" } else { "no" };
+        let files = match &permission.files {
+            Files::Only(paths) => paths.join(", "),
+            Files::Any => "each file outside .github".to_owned(),
+        };
+        let source = permission.source.as_deref();
+        let mut text = format!(
+            "Publishing  YOU PERMIT IT FOR THIS VOYAGE ONLY\n  \
+             actions        {}\n  \
+             source branch  {}\n  \
+             remote         {}  {}\n  \
+             target branch  {} (only the target of the pull request)\n  \
+             files          {}\n  \
+             draft before CI           {}\n  \
+             updates by later commits  {}\n  \
+             bdm never forces a push, never writes the target branch and never merges.\n",
+            line(&actions.join(", ")),
+            line(source.unwrap_or("the branch of the imported bead")),
+            line(&authority.remote),
+            line(&authority.url),
+            line(&authority.target),
+            line(&files),
+            yes_no(permission.draft),
+            yes_no(permission.update),
+        );
+        if !self.hooks.is_empty() {
+            text.push_str(&format!(
+                "  WARNING: these git hooks hold each push: {}. bdm does not run them.\n",
+                line(&self.hooks.join(", "))
+            ));
+        }
+        text
+    }
 }
 
 /// A command of the operator on one voyage.
@@ -228,7 +352,7 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
         Ok((config, agents))
     };
     enum Job {
-        Start { start: CheckedStart, simulate: bool },
+        Start(Box<CheckedStart>, Start),
         Drive(String),
         Control(String, Control),
     }
@@ -269,16 +393,7 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             }
             return Ok(());
         }
-        CourseCommand::Preview(plan) => {
-            let (config, agents) = load()?;
-            let env = Environment {
-                config: &config,
-                agents: &agents,
-                project_root: &project_root,
-            };
-            return preview(&plan.check(&store, &env)?, json);
-        }
-        CourseCommand::Start { plan, simulate } => {
+        CourseCommand::Preview { plan, publish } => {
             let (config, agents) = load()?;
             let env = Environment {
                 config: &config,
@@ -286,13 +401,51 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
                 project_root: &project_root,
             };
             let checked = plan.check(&store, &env)?;
-            ensure!(!checked.course().publishes(), "publication is unavailable");
-            if !simulate {
+            let bd = workspace_bd(&config, &workspace);
+            let scope = publish.scope(&config, &project_root, &bd, &checked).await?;
+            return preview(&checked, scope.as_ref(), json);
+        }
+        CourseCommand::Start {
+            plan,
+            publish,
+            yes,
+            simulate,
+        } => {
+            let (config, agents) = load()?;
+            let env = Environment {
+                config: &config,
+                agents: &agents,
+                project_root: &project_root,
+            };
+            let checked = plan.check(&store, &env)?;
+            let how = if simulate {
+                ensure!(
+                    !checked.course().publishes() && publish.publish_remote.is_none(),
+                    "a simulation cannot publish"
+                );
+                Start::Simulation
+            } else {
                 check_available(checked.course())?;
                 course_worker::check_start(&config, &checked).map_err(anyhow::Error::msg)?;
-            }
-            let start = checked;
-            (Job::Start { start, simulate }, config, agents)
+                let bd = workspace_bd(&config, &workspace);
+                let scope = publish.scope(&config, &project_root, &bd, &checked).await?;
+                ensure!(
+                    scope.is_some() || !checked.course().publishes(),
+                    "the course writes to a remote service. Permit it for this voyage with \
+                     --publish-remote"
+                );
+                if let Some(scope) = &scope
+                    && !yes
+                {
+                    ensure!(!json, "give --yes with --json to permit the publishing");
+                    eprint!("{}", scope.text());
+                    if !confirm("Start this voyage and permit this publishing?").await? {
+                        bail!("nothing started");
+                    }
+                }
+                Start::Real(scope.map(|scope| scope.permission))
+            };
+            (Job::Start(Box::new(checked), how), config, agents)
         }
         CourseCommand::Drive { id, .. } => {
             let (config, agents) = load()?;
@@ -329,13 +482,10 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
         lock_program: None,
     };
     let runtime = Runtime::open(paths, config.clone(), agents, settings).await?;
+    let programs = SystemRunner::default();
     match job {
-        Job::Start { start, simulate } => {
-            let voyage = if simulate {
-                start_simulation(&runtime, start).await?
-            } else {
-                start_voyage(&runtime, start, false).await?
-            };
+        Job::Start(start, how) => {
+            let voyage = start_voyage(&runtime, *start, how).await?;
             show(&voyage, &Records::default(), json, false);
         }
         Job::Drive(id) => {
@@ -344,7 +494,7 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             if store.status(&id)?.progress.simulation {
                 runner.drive(&caller, &id, &mut Simulation).await?;
             } else {
-                let mut actions = adapters(&runtime, &config, &store, &bd);
+                let mut actions = adapters(&runtime, &config, &store, &bd, &programs);
                 let runner = runner.with_inbox(inbox(&runtime, bd.clone()).await);
                 runner.drive(&caller, &id, &mut actions).await?;
             }
@@ -367,7 +517,13 @@ fn adapters<'a>(
     config: &'a Config,
     store: &CourseStore,
     beads: &'a BdCli,
-) -> Adapters<impl Actions + Send + 'a, impl Actions + Send + 'a, impl Actions + Send + 'a> {
+    programs: &'a SystemRunner,
+) -> Adapters<
+    impl Actions + Send + 'a,
+    impl Actions + Send + 'a,
+    impl Actions + Send + 'a,
+    impl Actions + Send + 'a,
+> {
     let host = VoyageHost {
         runtime,
         config,
@@ -377,6 +533,13 @@ fn adapters<'a>(
         intake: intake::adapter(runtime, beads.clone()),
         worker: Worker::new(store.clone(), beads, host),
         verifier: verify::adapter(runtime, store, beads),
+        publisher: Publisher::new(
+            store.clone(),
+            runtime.options().project_root.clone(),
+            programs,
+            beads,
+            NoEvidence,
+        ),
     }
 }
 
@@ -405,7 +568,8 @@ pub(crate) async fn control_voyage(
         if let Control::Revise(plan, _) = &command {
             course_worker::check_start(config, plan.start()).map_err(anyhow::Error::msg)?;
         }
-        let actions = &mut adapters(runtime, config, store, bd);
+        let programs = SystemRunner::default();
+        let actions = &mut adapters(runtime, config, store, bd, &programs);
         let runner = runner.with_inbox(inbox(runtime, bd.clone()).await);
         control(runtime, &runner, &caller, id, operator, command, actions).await
     }
@@ -475,23 +639,33 @@ pub(crate) async fn start_simulation(
     runtime: &Runtime,
     start: CheckedStart,
 ) -> anyhow::Result<Voyage> {
-    start_voyage(runtime, start, true).await
+    start_voyage(runtime, start, Start::Simulation).await
+}
+
+/// How a voyage starts.
+enum Start {
+    Simulation,
+    /// With the permission that the operator gave. `None`: it stays local.
+    Real(Option<Permission>),
 }
 
 /// Records the start and runs its detached driver.
 async fn start_voyage(
     runtime: &Runtime,
     start: CheckedStart,
-    simulate: bool,
+    how: Start,
 ) -> anyhow::Result<Voyage> {
     let caller = caller(runtime).await?;
     caller.check_operator("start a course")?;
     let operator = bd_actor(&runtime.options().project_root).await;
     let runner = Runner::new(runtime);
-    let voyage = if simulate {
-        runner.begin(&caller, operator, start).await?
-    } else {
-        runner.begin_real(&caller, operator, start).await?
+    let voyage = match how {
+        Start::Simulation => runner.begin(&caller, operator, start).await?,
+        Start::Real(None) => runner.begin_real(&caller, operator, start).await?,
+        Start::Real(Some(permission)) => {
+            let begun = runner.begin_permitted(&caller, operator, start, permission);
+            begun.await?
+        }
     };
     launch_driver(runtime, &voyage).await?;
     Ok(voyage)
@@ -588,7 +762,7 @@ pub(crate) fn response(rule: &Response) -> String {
     }
 }
 
-fn preview(checked: &CheckedStart, json: bool) -> anyhow::Result<()> {
+fn preview(checked: &CheckedStart, scope: Option<&Scope>, json: bool) -> anyhow::Result<()> {
     let course = checked.course();
     let inputs = checked.inputs();
     let simulation_only = check_available(course).is_err();
@@ -599,7 +773,8 @@ fn preview(checked: &CheckedStart, json: bool) -> anyhow::Result<()> {
         println!(
             "{}",
             json!({"course": course, "inputs": inputs, "branch": branch,
-            "publishes": course.publishes(), "simulation_only": simulation_only})
+            "publishes": course.publishes(), "simulation_only": simulation_only,
+            "permission": scope.map(|scope| &scope.permission)})
         );
     } else {
         println!(
@@ -623,7 +798,9 @@ fn preview(checked: &CheckedStart, json: bool) -> anyhow::Result<()> {
             );
         }
         if simulation_only {
-            println!("Simulation only. Publication is unavailable.");
+            println!("Simulation only: an action is not available yet.");
+        } else if course.publishes() && scope.is_none() {
+            println!("This course publishes, so its start needs --publish-remote.");
         } else {
             println!("This course can run without --simulate.");
             let adapter = |step: &Navpoint| step.def.action().and_then(Action::adapter);
@@ -642,6 +819,9 @@ fn preview(checked: &CheckedStart, json: bool) -> anyhow::Result<()> {
                 println!("It checks the commit in sandboxed sessions, which change no branch.");
             }
         }
+        if let Some(scope) = scope {
+            print!("{}", scope.text());
+        }
     }
     Ok(())
 }
@@ -651,6 +831,8 @@ fn preview(checked: &CheckedStart, json: bool) -> anyhow::Result<()> {
 struct Records {
     worker: Option<WorkerRecord>,
     evidence: Evidence,
+    permission: Option<Permission>,
+    publication: Option<Publication>,
 }
 
 impl Records {
@@ -658,6 +840,8 @@ impl Records {
         Ok(Self {
             worker: store.worker(id)?,
             evidence: store.evidence(id)?,
+            permission: store.permission(id)?,
+            publication: store.publication(id)?,
         })
     }
 }
@@ -674,6 +858,12 @@ fn show(voyage: &Voyage, records: &Records, json: bool, detail: bool) {
         }
         if !records.evidence.entries.is_empty() {
             value["evidence"] = json!(records.evidence.entries);
+        }
+        if let Some(permission) = &records.permission {
+            value["permission"] = json!(permission);
+        }
+        if let Some(publication) = &records.publication {
+            value["publication"] = json!(publication);
         }
         println!("{value}");
         return;
@@ -750,6 +940,9 @@ fn show(voyage: &Voyage, records: &Records, json: bool, detail: bool) {
             show_worker(worker);
         }
         records.evidence.entries.iter().for_each(show_evidence);
+        if let Some(permission) = &records.permission {
+            show_publication(permission, records.publication.as_ref());
+        }
         if let Some(question) = &p.question {
             ask(&p.id, question);
         }
@@ -849,6 +1042,20 @@ fn show_evidence(entry: &Entry) {
     for line in entry.lines() {
         println!("  {}", one_line(&line, 600));
     }
+}
+
+fn show_publication(permission: &Permission, publication: Option<&Publication>) {
+    let authority = &permission.authority;
+    let or_none = |value: Option<&str>| one_line(value.unwrap_or("-"), 200);
+    println!(
+        "Permitted by {}  remote {}  {}  target {}\n  pushed commit {}\n  pull request {}",
+        one_line(&permission.by, 100),
+        one_line(&authority.remote, 100),
+        one_line(&authority.url, 200),
+        one_line(&authority.target, 200),
+        or_none(publication.and_then(|p| p.pushed.as_deref())),
+        or_none(publication.and_then(|p| Some(p.pull_request.as_ref()?.url.as_str()))),
+    );
 }
 
 fn ask(id: &str, question: &Question) {

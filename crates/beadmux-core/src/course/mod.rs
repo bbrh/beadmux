@@ -17,6 +17,8 @@
 //! - [`worker`]: the adapter of the navpoint Implement.
 //! - [`verify`]: the adapter of Verify completeness and Run tests, and the
 //!   evidence for one commit.
+//! - [`publish`]: the permission of a voyage, and the adapter of the push and the
+//!   pull request.
 //! - [`dispatch`]: the way from an action to its real adapter.
 //! - [`store`]: the library and the snapshots of a project.
 
@@ -28,6 +30,7 @@ pub mod examples;
 pub mod intake;
 pub mod model;
 pub mod plan;
+pub mod publish;
 pub mod question;
 pub mod runner;
 pub mod status;
@@ -70,8 +73,18 @@ pub enum CourseError {
     /// Only a simulation can run the action.
     #[error("the action {0} is not available yet. Use --simulate for fake actions")]
     Unavailable(String),
-    #[error("publication is unavailable")]
+    /// A simulation has no permission to publish.
+    #[error("a simulation cannot publish")]
     Publication,
+    /// The operator gave no permission for this voyage.
+    #[error(
+        "the course writes to a remote service, and the operator did not permit this voyage to \
+         publish"
+    )]
+    NotPermitted,
+    /// The permission does not fit the start.
+    #[error("the permission to publish is not valid: {0}")]
+    Permission(String),
     #[error("a voyage needs exactly one bead or Linear issue")]
     Issue,
     #[error("{issue} is in use by {owner}")]
