@@ -102,6 +102,9 @@ pub enum CoreError {
         /// The bead id of the session. Empty for a project session.
         bead_id: String,
     },
+    /// A voyage owns a bead or its record cannot be read.
+    #[error("course: {0}")]
+    Voyage(String),
     /// No agent session of this workspace has this name.
     #[error("no agent session {0}")]
     UnknownSession(String),

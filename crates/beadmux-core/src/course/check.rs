@@ -32,7 +32,8 @@ const NAVPOINT_ID_MAX: usize = 64;
 const VALUE_MAX: usize = 200;
 
 /// The two kinds of failure ([`super::FailureRules`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum FailureKind {
     /// The action has a result, and the work is not good.
     Defect,
@@ -162,7 +163,7 @@ fn value_rule(fact: Fact) -> &'static str {
     }
 }
 
-fn is_value(fact: Fact, value: &str) -> bool {
+pub(super) fn is_value(fact: Fact, value: &str) -> bool {
     let is_reference = || {
         let safe = |b: u8| b.is_ascii_alphanumeric() || b"-_.:/#".contains(&b);
         (1..=VALUE_MAX).contains(&value.len()) && !value.starts_with('-') && value.bytes().all(safe)

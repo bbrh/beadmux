@@ -131,7 +131,11 @@ impl Starter {
         let beads = self.env.beads.list_all().await;
         let beads = beads.context("cannot read the beads")?;
         let mut events = Vec::new();
+        let owners = self.runtime.voyage_owners().await?;
         for entry in entries {
+            if owners.contains_key(&entry.bead) {
+                continue;
+            }
             let sessions = self.runtime.bead_sessions(&entry.bead);
             let live = sessions.iter().find(|view| view.is_live());
             let live = live.map(|view| view.session.name.as_str());

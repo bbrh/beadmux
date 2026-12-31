@@ -2120,11 +2120,16 @@ impl WorkerHost for RuntimeHost<'_> {
         };
         self.refresh(runtime).await;
         let sessions = runtime.sessions().borrow().clone();
-        sessions
+        let mut live: BTreeMap<_, _> = sessions
             .iter()
             .filter(|view| view.is_live() && !view.session.bead_id.is_empty())
             .map(|view| (view.session.bead_id.clone(), view.session.name.clone()))
-            .collect()
+            .collect();
+        match runtime.voyage_owners().await {
+            Ok(owners) => live.extend(owners),
+            Err(error) => tracing::warn!(%error, "cannot read voyage owners"),
+        }
+        live
     }
 
     async fn route_facts(&self, run: &RunRecord, tasks: &[Task]) -> Result<RouteFacts, String> {

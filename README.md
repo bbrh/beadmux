@@ -159,6 +159,7 @@ bdm recommend --type <type> --complexity <routine|complex>  # recommend one of y
 bdm resources [--json]       # show the memory, swap, CPU and disk of the machine and the past OOM kills
 bdm beads [--json]           # show the number of beads of each status
 bdm usage                    # show which features you use: local counts, off by default
+bdm course list              # list courses and navpoints for local simulations
 bdm delegate plan --epic <epic>       # opt-in: a project agent proposes beads, and you accept them
 bdm delegate implement --epic <epic>  # opt-in: a project agent starts agents on the beads and checks their results
 bdm delegate deliver         # opt-in: a project agent makes one reviewed proposal from the finished beads
@@ -254,6 +255,7 @@ worktree_copy = [".env"]
 
 - [docs/guide.md](docs/guide.md): all features, by task.
 - [docs/keys.md](docs/keys.md): all keys, the mouse and the clipboard.
+- [Course simulations](docs/guide.md#course-simulations) in the guest.
 - [docs/delegation.md](docs/delegation.md): the manual workflow and the delegated run.
 - [docs/agents.md](docs/agents.md): Claude Code, Codex and OpenCode in `bdm`.
 - [docs/capacity.md](docs/capacity.md): the usage limits of Claude Code and Codex.

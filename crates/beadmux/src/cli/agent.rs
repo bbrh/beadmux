@@ -215,6 +215,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
                 .show(&BeadId::new(bead))
                 .await
                 .with_context(|| format!("cannot read bead {bead}"))?;
+            runtime.check_voyage(detail.id.as_str()).await?;
             let options = with_promotion(ctx, runtime, &detail.id, options, !args.json).await?;
             let options = with_slot(runtime, options).await;
             let id = detail.id.as_str().to_owned();
@@ -222,7 +223,11 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         }
         StartTarget::Next => {
             let ready = beads.ready().await.context("cannot read the ready beads")?;
-            let bead = next_ready(&ready, |id| has_live_session(runtime, id)).context(
+            let owners = runtime.voyage_owners().await?;
+            let bead = next_ready(&ready, |id| {
+                has_live_session(runtime, id) || owners.contains_key(id)
+            })
+            .context(
                 "no ready bead to start: each ready bead is an epic, has an assignee \
                      or has a live agent session",
             )?;

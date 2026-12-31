@@ -131,6 +131,7 @@ impl Named for NavpointDef {
 pub struct CourseStore {
     library: PathBuf,
     voyages: PathBuf,
+    pub(super) runs: crate::delegate::RunStore,
 }
 
 impl CourseStore {
@@ -139,6 +140,7 @@ impl CourseStore {
         Self {
             library: paths.courses_dir(workspace),
             voyages: paths.voyages_dir(workspace),
+            runs: crate::delegate::RunStore::for_workspace(paths, workspace),
         }
     }
 
@@ -238,13 +240,30 @@ impl CourseStore {
     /// Reads the snapshot of the voyage `id`.
     pub fn snapshot(&self, id: &str) -> Result<StartSnapshot> {
         let file = self.voyage_dir(id)?.join(SNAPSHOT_FILE);
-        read_versioned(&file, SNAPSHOT_VERSION)?
-            .ok_or_else(|| CourseError::UnknownVoyage(id.to_owned()))
+        let snapshot: StartSnapshot = read_versioned(&file, SNAPSHOT_VERSION)?
+            .ok_or_else(|| CourseError::UnknownVoyage(id.to_owned()))?;
+        if snapshot.id != id {
+            return Err(CourseError::InvalidRecord(id.into()));
+        }
+        Ok(snapshot)
     }
 
     /// Reads all snapshots, the newest first. A directory without a snapshot,
     /// for example of a start that stopped, is not a voyage.
     pub fn snapshots(&self) -> Result<Vec<StartSnapshot>> {
+        let mut found = Vec::new();
+        for id in self.voyage_ids()? {
+            match self.snapshot(&id) {
+                Ok(snapshot) => found.push(snapshot),
+                Err(CourseError::UnknownVoyage(_)) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        found.sort_by(|a, b| (b.started_at, &b.id).cmp(&(a.started_at, &a.id)));
+        Ok(found)
+    }
+
+    pub(super) fn voyage_ids(&self) -> Result<Vec<String>> {
         let failed = |err| DelegateError::from(io_err("read", &self.voyages)(err));
         let entries = match fs::read_dir(&self.voyages) {
             Ok(entries) => entries,
@@ -257,13 +276,8 @@ impl CourseStore {
             let Some(id) = name.to_str().filter(|id| is_valid_voyage_id(id)) else {
                 continue;
             };
-            match self.snapshot(id) {
-                Ok(snapshot) => found.push(snapshot),
-                Err(CourseError::UnknownVoyage(_)) => {}
-                Err(err) => return Err(err),
-            }
+            found.push(id.to_owned());
         }
-        found.sort_by(|a, b| (b.started_at, &b.id).cmp(&(a.started_at, &a.id)));
         Ok(found)
     }
 

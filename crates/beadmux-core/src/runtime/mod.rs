@@ -1437,6 +1437,9 @@ impl Runtime {
         if refuse_live {
             self.refuse_live_bead(bead_id, None).await?;
         }
+        if review.is_none() && !bead_id.is_empty() {
+            self.check_voyage(bead_id).await?;
+        }
         let reservation = self.reserve_name(&state, &base, &key).await?;
         drop(selection);
         let name = reservation.name().to_owned();
@@ -1833,6 +1836,14 @@ impl Runtime {
         // process on the session that ended before it is visible.
         self.tick(&mut state, false).await?;
         let view = self.exited_view(name)?;
+        if !view.session.bead_id.is_empty()
+            && !view.session.is_review()
+            && !view.session.is_validation()
+        {
+            let dir = self.starts_dir();
+            let _selection = blocking(move || locks::lock_selection(&dir)).await?;
+            self.check_voyage(&view.session.bead_id).await?;
+        }
         let is_dir = tokio::fs::metadata(&view.session.workdir)
             .await
             .is_ok_and(|meta| meta.is_dir());
@@ -2610,6 +2621,42 @@ impl Runtime {
         } else {
             Err(CoreError::SessionNotLive(name.to_owned()))
         }
+    }
+
+    /// Reserve an issue until the voyage has written its ownership.
+    pub(crate) async fn reserve_voyage(&self, bead: Option<&str>) -> Result<locks::FileLock> {
+        let mut state = self.inner.state.lock().await;
+        let dir = self.starts_dir();
+        let selection = blocking(move || locks::lock_selection(&dir)).await?;
+        if let Some(bead) = bead {
+            self.tick(&mut state, false).await?;
+            self.refuse_live_bead(bead, None).await?;
+        }
+        Ok(selection)
+    }
+
+    /// The bead reservations of the guest drivers. A driver itself is not
+    /// an agent and does not use a slot.
+    pub async fn voyage_owners(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        let store =
+            crate::course::CourseStore::for_workspace(self.paths(), &self.options().workspace);
+        store
+            .run(crate::course::CourseStore::owners)
+            .await
+            .map_err(|error| CoreError::Voyage(error.to_string()))
+    }
+
+    /// Check before a claim and again under the selection lock.
+    pub async fn check_voyage(&self, bead: &str) -> Result<()> {
+        if let Some(owner) = self.voyage_owners().await?.get(bead) {
+            return Err(CoreError::Voyage(format!("{bead} is in use by {owner}")));
+        }
+        Ok(())
+    }
+
+    /// Run a short-lived guest driver on this runtime's tmux server.
+    pub async fn start_driver(&self, spec: &NewSession) -> Result<()> {
+        Ok(self.inner.tmux.new_driver(spec).await?)
     }
 
     /// Refuses a start when the bead has a live session, or when a start of

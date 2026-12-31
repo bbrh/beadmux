@@ -2,7 +2,7 @@
 //! library (ARCHITECTURE 8.39).
 //!
 //! The CLI, the TUI and the runner use the same types and the same checks.
-//! Nothing here starts an agent, runs a command or calls a remote service.
+//! The runner delegates actions to a guest adapter.
 //!
 //! - [`catalog`]: the fixed list of the actions.
 //! - [`model`]: a course and its navpoints.
@@ -14,6 +14,7 @@ pub mod catalog;
 pub mod check;
 pub mod examples;
 pub mod model;
+pub mod runner;
 pub mod store;
 
 pub use catalog::{Action, ActionKind, Effect, Executor, Fact, Role};
@@ -48,6 +49,18 @@ pub enum CourseError {
     /// The text is not the id of a voyage.
     #[error("invalid voyage id {0:?}")]
     InvalidVoyageId(String),
+    #[error("publication is unavailable")]
+    Publication,
+    #[error("a voyage needs exactly one bead or Linear issue")]
+    Issue,
+    #[error("{issue} is in use by {owner}")]
+    Owned { issue: String, owner: String },
+    #[error("another process runs {0}")]
+    Busy(String),
+    #[error("invalid voyage record: {0}")]
+    InvalidRecord(String),
+    #[error("the guest cannot run this course: {0}")]
+    Guest(#[from] crate::CoreError),
     /// The project has no snapshot with this id.
     #[error("no voyage {0} in this project")]
     UnknownVoyage(String),

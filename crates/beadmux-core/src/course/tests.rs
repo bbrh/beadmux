@@ -665,3 +665,6 @@ fn a_newer_library_is_refused_and_stays() {
     assert!(error.to_string().contains("version 2"), "{error}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
+
+#[path = "runner_tests.rs"]
+mod runner_tests;

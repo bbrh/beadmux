@@ -127,7 +127,8 @@ fn rule(command: &Command) -> Rule {
         // A hold is an answer, with the exit status 0.
         Command::Recommend { .. } => Success(&[Feature::RoutingRecommend]),
         // A save after a reset would measure the day again.
-        Command::Usage(_)
+        Command::Course { .. }
+        | Command::Usage(_)
         | Command::PullRoot { .. }
         | Command::Hook { .. }
         | Command::StatusLine { .. }

@@ -23,6 +23,7 @@ mod agent_exec;
 mod beads;
 mod capacity;
 mod count;
+mod course;
 mod decisions;
 mod delegate;
 mod doctor;
@@ -473,6 +474,13 @@ enum Command {
     },
     /// Check bd, tmux, gh and the agent CLI, and show the paths of bdm.
     Doctor,
+    /// Inspect courses and run a local simulation in the guest.
+    Course {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: course::CourseCommand,
+    },
     /// Delegate a plan or beads to a project agent: an opt-in run with a
     /// coordinator session. The manual commands do not change.
     Delegate {
@@ -634,7 +642,11 @@ pub fn main() -> ExitCode {
         Some(Command::Usage(args)) => return count.end(usage::run(args)),
         _ => {}
     }
-    let _log_guard = logging::init();
+    let _log_guard = if matches!(cli.command, Some(Command::Course { .. })) {
+        None
+    } else {
+        logging::init()
+    };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -859,6 +871,7 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
             decisions::run(&ctx, command.unwrap_or_default()).await
         }
         Command::History { command } => history::run(&options, command).await,
+        Command::Course { command, json } => course::run(&options, command, json).await,
         Command::Delegate { command } => {
             let ctx = AppContext::load(&options).await?;
             delegate::run(&ctx, command).await

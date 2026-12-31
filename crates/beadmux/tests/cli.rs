@@ -3013,3 +3013,255 @@ fn an_error_of_bd_shows_its_hidden_characters() {
     assert!(error.contains(NORMAL), "{error}");
     assert!(!error.contains('\u{1b}'), "{error:?}");
 }
+
+#[test]
+fn course_reads_and_rejected_starts_do_not_launch_or_write() {
+    let fx = Fixture::without_server();
+    let marker = fx.base.join("unexpected");
+    let trap = format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display());
+    write_script(&fx.base.join("agent.sh"), &trap);
+    write_script(&fx.base.join("bin/tmux"), &trap);
+    let list = fx.bdm_ok(&["course", "list"]);
+    assert!(list.contains("Local implementation"));
+    assert!(list.contains("verify-completeness"));
+    let preview = fx.bdm_ok(&[
+        "course",
+        "preview",
+        "--bead",
+        "t-1",
+        "--navpoint",
+        "read-bead",
+        "--json",
+    ]);
+    let plan: serde_json::Value = serde_json::from_str(&preview).unwrap();
+    assert_eq!(plan["course"]["navpoints"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["inputs"]["bead"], "t-1");
+    assert_eq!(plan["branch"], "bead/t-1");
+    assert!(
+        fx.bdm_ok(&[
+            "course",
+            "preview",
+            "--linear",
+            "eng-1",
+            "--navpoint",
+            "import-linear"
+        ])
+        .contains("ENG-1")
+    );
+    for args in [
+        vec!["status", "voyage-123456789abc"],
+        vec!["start", "--bead", "t-1", "--navpoint", "read-bead"],
+        vec![
+            "start",
+            "--simulate",
+            "--bead",
+            "t-1",
+            "--navpoint",
+            "verify-completeness",
+        ],
+        vec![
+            "start",
+            "--simulate",
+            "--linear",
+            "eng-1",
+            "--navpoint",
+            "read-bead",
+        ],
+        vec![
+            "start",
+            "--simulate",
+            "--bead",
+            "t-1",
+            "--navpoint",
+            "unknown",
+        ],
+    ] {
+        let mut command = vec!["course", "--json"];
+        command.extend_from_slice(&args);
+        let output = fx.bdm(&command);
+        assert!(!output.status.success());
+        let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(error["error"].is_string());
+    }
+    assert_eq!(fx.bdm_ok(&["course", "history", "--json"]).trim(), "[]");
+    assert!(!marker.exists());
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert!(!fx.base.join("data").exists());
+}
+
+// Keep the detached process and its argv. Substitute only the tmux server,
+// so the test also works in a sandbox without Unix sockets.
+fn course_fixture() -> Fixture {
+    let fx = Fixture::without_server();
+    write_script(
+        &fx.base.join("bin/tmux"),
+        r#"#!/bin/sh
+case "$*" in
+  *-V*) echo "tmux 3.5a" ;;
+  *list-panes*) exit 0 ;;
+  *new-session*)
+    while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+      if [ "$1" = "-e" ]; then shift; export "$1"; fi
+      shift
+    done
+    shift
+    [ "$2" = "--socket" ] && [ "$4" = course ] && [ "$5" = drive ] && [ "$8" = ";" ] || exit 1
+    "$1" "$2" "$3" "$4" "$5" "$6" "$7" </dev/null >"$BDM_DATA_DIR/$6.log" 2>&1 &
+    ;;
+  *) exit 1 ;;
+esac
+"#,
+    );
+    fx
+}
+
+#[test]
+fn course_driver_continues_after_start_returns_and_status_never_relaunches_it() {
+    let fx = course_fixture();
+    let revision = format!("pushed-commit={}", "a".repeat(40));
+    let args = [
+        "course",
+        "start",
+        "--simulate",
+        "--navpoint",
+        "check-ci",
+        "--input",
+        &revision,
+        "--bead",
+        "t-1",
+        "--json",
+    ];
+    let rejected = fx
+        .command(&args)
+        .env("BDM_SESSION", "bdm-unknown")
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert_eq!(fx.bdm_ok(&["course", "history", "--json"]).trim(), "[]");
+    let started: serde_json::Value = serde_json::from_str(&fx.bdm_ok(&args)).unwrap();
+    let id = started["start"]["id"].as_str().unwrap();
+    assert_eq!(started["progress"]["state"], "starting");
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let store =
+        beadmux_core::course::CourseStore::for_workspace(&paths, &fx.project.join(".beads"));
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let p = store.status(id).expect("voyage status").progress;
+        if p.state == beadmux_core::course::runner::State::Waiting {
+            assert_eq!(p.reason.as_deref(), Some("simulated CI"));
+            assert!(p.outstanding.is_some());
+            break;
+        }
+        assert!(Instant::now() < deadline, "{p:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    wait_for_course(&store, id, beadmux_core::course::runner::State::Completed);
+    let file = store.voyage_dir(id).unwrap().join("progress.json");
+    let before = std::fs::read(&file).unwrap();
+    let status: serde_json::Value =
+        serde_json::from_str(&fx.bdm_ok(&["course", "status", id, "--json"])).unwrap();
+    assert_eq!(status["progress"]["state"], "completed");
+    assert_eq!(status["progress"]["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        status["progress"]["attempts"][0]["evidence"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(fx.bdm_ok(&["course", "history"]).contains(id));
+    assert_eq!(std::fs::read(file).unwrap(), before);
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert!(!fx.base.join("data/argv").exists());
+}
+
+fn wait_for_course(
+    store: &beadmux_core::course::CourseStore,
+    id: &str,
+    state: beadmux_core::course::runner::State,
+) -> beadmux_core::course::runner::Progress {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let p = store.status(id).expect("voyage status").progress;
+        if p.state == state {
+            return p;
+        }
+        assert!(Instant::now() < deadline, "{p:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn course_waits_for_a_shared_slot_and_holds_only_its_issue() {
+    use beadmux_core::course::runner::State;
+    let fx = course_fixture();
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let workspace = fx.project.join(".beads");
+    let store = beadmux_core::course::CourseStore::for_workspace(&paths, &workspace);
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(paths.config_file())
+        .unwrap();
+    writeln!(
+        config,
+        r#"
+[queue]
+max_agents = 1
+need_mib = 0
+
+[[delegate.checks]]
+name = "never-run"
+command = ["false"]"#
+    )
+    .unwrap();
+    std::fs::create_dir_all(paths.slots_dir()).unwrap();
+    let slot = std::fs::File::create(paths.slots_dir().join("another-project-0")).unwrap();
+    slot.lock().unwrap();
+    let args = ["course", "start", "--simulate", "--bead", "t-1", "--json"];
+    let started: serde_json::Value = serde_json::from_str(&fx.bdm_ok(&args)).unwrap();
+    let id = started["start"]["id"].as_str().unwrap();
+    let p = wait_for_course(&store, id, State::Waiting);
+    assert!(p.attempts.is_empty());
+    assert_eq!(p.outstanding, None);
+    let competing = fx.bdm(&["course", "drive", id, workspace.to_str().unwrap()]);
+    assert!(!competing.status.success());
+    assert!(String::from_utf8_lossy(&competing.stderr).contains("another process runs"));
+    assert!(!fx.bdm(&args).status.success());
+    let refused = fx.bdm(&["start", "t-1", "--no-worktree", "--no-sandbox"]);
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains(id),
+        "{refused:?}"
+    );
+    let other = fx.bdm_ok(&[
+        "course",
+        "start",
+        "--simulate",
+        "--navpoint",
+        "import-linear",
+        "--linear",
+        "ENG-1",
+        "--json",
+    ]);
+    let other: serde_json::Value = serde_json::from_str(&other).unwrap();
+    let imported = wait_for_course(
+        &store,
+        other["start"]["id"].as_str().unwrap(),
+        State::Completed,
+    );
+    assert_eq!(imported.attempts.len(), 1);
+    assert_eq!(store.owners().unwrap()["t-1"], id);
+    slot.unlock().unwrap();
+    let done = wait_for_course(&store, id, State::Completed);
+    assert_eq!(done.attempts.len(), 4);
+    assert!(done.attempts.iter().all(|a| a.number == 1));
+    assert!(store.owners().unwrap().is_empty());
+    let preview = fx.bdm_ok(&[
+        "course", "preview", "--reuse", id, "--bead", "t-2", "--json",
+    ]);
+    let preview: serde_json::Value = serde_json::from_str(&preview).unwrap();
+    assert_eq!(preview["inputs"], serde_json::json!({"bead": "t-2"}));
+    assert_eq!(preview["course"], started["start"]["course"]);
+    assert_eq!(store.history().unwrap().len(), 2);
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert!(!fx.base.join("data/argv").exists());
+}
