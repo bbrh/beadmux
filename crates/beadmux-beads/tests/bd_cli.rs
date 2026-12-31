@@ -942,6 +942,30 @@ async fn release_claim_passes_the_conditions_and_is_false_for_the_exit_code_13()
     );
 }
 
+#[tokio::test]
+async fn reopen_in_progress_passes_the_conditions_and_is_false_for_the_exit_code_13() {
+    let bd = FakeBd::new(&write_script());
+    let id = BeadId::from("t-1");
+    for assignee in [Some("-u bob"), None] {
+        let done = bd.client().reopen_in_progress(&id, assignee).await;
+        assert_eq!(done, Ok(true));
+    }
+    assert_eq!(
+        argv_log(&bd),
+        [
+            "[update][--if-assignee=-u bob][--if-status=closed][--status=in_progress][--][t-1]",
+            "[update][--if-assignee=][--if-status=closed][--status=in_progress][--][t-1]",
+        ]
+    );
+
+    let bd = FakeBd::new("exit 13");
+    let refused = bd.client().reopen_in_progress(&id, Some("alice")).await;
+    assert_eq!(refused, Ok(false));
+    let bd = FakeBd::new("exit 1");
+    let failed = bd.client().reopen_in_progress(&id, Some("alice")).await;
+    assert!(failed.is_err());
+}
+
 /// Answers `show` with `show-<id>.json` and accepts `bd dep add`. Each run
 /// also writes its argv elements, as [`write_script`] does.
 const DEPENDENCY_SCRIPT: &str = r#"for a in "$@"; do printf '[%s]' "$a"; done >> "$D/argv.log"

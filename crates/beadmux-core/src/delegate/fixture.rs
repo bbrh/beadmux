@@ -99,6 +99,7 @@ pub struct Machine {
     last: Mutex<DateTime<Utc>>,
     stop: Mutex<Option<Stop>>,
     stopped: Notify,
+    resumed: Notify,
 }
 
 impl Machine {
@@ -107,6 +108,7 @@ impl Machine {
             last: Mutex::new(Utc::now()),
             stop: Mutex::default(),
             stopped: Notify::new(),
+            resumed: Notify::new(),
         })
     }
 
@@ -133,7 +135,8 @@ impl Machine {
         };
         if is_here {
             self.stopped.notify_one();
-            std::future::pending::<()>().await;
+            // After a crash, nobody resumes the step.
+            self.resumed.notified().await;
         }
     }
 
@@ -145,6 +148,25 @@ impl Machine {
             done = step => panic!("the step did not come to {stop:?}: {done:?}"),
             () = self.stopped.notified() => {}
         }
+    }
+
+    /// Runs `step` until it comes to `stop`, does `other` there, and then
+    /// runs `step` to its end.
+    pub async fn during<T: std::fmt::Debug>(
+        &self,
+        stop: Stop,
+        step: impl Future<Output = T>,
+        other: impl Future<Output = ()>,
+    ) -> T {
+        *self.stop.lock().unwrap() = Some(stop);
+        let mut step = std::pin::pin!(step);
+        tokio::select! {
+            done = &mut step => panic!("the step did not come to {stop:?}: {done:?}"),
+            () = self.stopped.notified() => {}
+        }
+        other.await;
+        self.resumed.notify_one();
+        step.await
     }
 }
 
@@ -208,6 +230,16 @@ impl BeadsClient for Bd {
         self.stamp(ids).await?;
         self.machine.pass(Stop::After(Point::SetStatus)).await;
         Ok(())
+    }
+
+    async fn reopen_in_progress(&self, id: &BeadId, assignee: Option<&str>) -> BeadsResult<bool> {
+        self.machine.pass(Stop::Before(Point::SetStatus)).await;
+        let changed = self.fake.reopen_in_progress(id, assignee).await?;
+        if changed {
+            self.stamp(std::slice::from_ref(id)).await?;
+        }
+        self.machine.pass(Stop::After(Point::SetStatus)).await;
+        Ok(changed)
     }
 
     async fn close_all(&self, ids: &[BeadId], reason: &str) -> BeadsResult<()> {
@@ -871,6 +903,23 @@ impl World {
 
     pub async fn bead_of(&self, bead: &str) -> BeadDetail {
         self.beads.show(&BeadId::new(bead)).await.unwrap()
+    }
+
+    /// The worker on `x-1` lives and is idle.
+    pub fn idle(&self) {
+        self.host.change(WORKER, |session| {
+            session.in_tmux = true;
+            session.status = AgentStatus::Idle;
+        });
+    }
+
+    /// Changes the assignee of `x-1` in `bd`. The empty text removes it.
+    pub async fn assign(&self, assignee: &str) {
+        let edit = BeadEdit {
+            assignee: Some(assignee.to_owned()),
+            ..BeadEdit::default()
+        };
+        self.beads.edit(&BeadId::new(BEAD), &edit).await.unwrap();
     }
 
     /// The state of the worktree: its commits, its changes and the

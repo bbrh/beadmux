@@ -2844,6 +2844,7 @@ mod tests {
                 FakeOp::Claim,
                 FakeOp::ClaimUnassigned,
                 FakeOp::SetStatus,
+                FakeOp::ReopenInProgress,
                 FakeOp::Edit,
                 FakeOp::Close,
                 FakeOp::Reopen,

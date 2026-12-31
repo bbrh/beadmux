@@ -455,7 +455,9 @@ impl<H: WorkerHost> Steps<'_, H> {
     ///
     /// [`Checks::Failed`] gives the state `failed`. A bead that the worker
     /// closed gets the status `in_progress` again, so `bd` does not show
-    /// success. The bead of another person does not change in `bd`. A start
+    /// success. The bead of another person does not change in `bd`. When the
+    /// bead changes in `bd` during the check, the result is
+    /// [`DelegateError::Refused`], and nothing changes. A start
     /// that stopped before its end has no result: a failed check of it gives
     /// [`DelegateError::Refused`], because its worker possibly lives.
     pub async fn verify(
@@ -540,7 +542,7 @@ impl<H: WorkerHost> Steps<'_, H> {
             }
             Checks::Failed => {
                 if other_person(&run, &detail).is_none() {
-                    self.reopen(&bead_id, detail.status).await?;
+                    self.reopen(&detail).await?;
                 }
                 self.change_entry(id, bead, now, move |entry| {
                     entry.state = BeadState::Failed;
@@ -590,6 +592,10 @@ impl<H: WorkerHost> Steps<'_, H> {
                 bead: bead.to_owned(),
             });
         };
+        let facts = self.worker_facts(entry).await;
+        let facts = facts.unwrap_or_else(SessionFacts::unknown);
+        // A prompt has no condition in `bd`. Thus this is the last read
+        // before the write and the prompt.
         let detail = self.beads.show(&BeadId::new(bead)).await?;
         if let Some(other) = other_person(&run, &detail) {
             return Err(DelegateError::Refused {
@@ -598,8 +604,6 @@ impl<H: WorkerHost> Steps<'_, H> {
                 reason: format!("{other} has the bead"),
             });
         }
-        let facts = self.worker_facts(entry).await;
-        let facts = facts.unwrap_or_else(SessionFacts::unknown);
         if facts.status != Some(AgentStatus::Idle) {
             let status = facts.status.map(|status| status.to_string());
             return Err(DelegateError::WorkerNotIdle {
@@ -838,12 +842,24 @@ impl<H: WorkerHost> Steps<'_, H> {
     }
 
     /// Gives a bead that the worker closed the status `in_progress` again,
-    /// so `bd` does not show success. `status` is the present status.
-    pub(super) async fn reopen(&self, bead: &BeadId, status: BeadStatus) -> Result<()> {
-        if status == BeadStatus::Closed {
-            self.beads.set_status(bead, BeadStatus::InProgress).await?;
+    /// so `bd` does not show success. `bead` is the bead that the step read.
+    /// When its status or its assignee changed after the read, `bd` changes
+    /// nothing, and the result is [`DelegateError::Refused`].
+    pub(super) async fn reopen(&self, bead: &BeadDetail) -> Result<()> {
+        if bead.status != BeadStatus::Closed {
+            return Ok(());
         }
-        Ok(())
+        let assignee = bead.assignee.as_deref();
+        if self.beads.reopen_in_progress(&bead.id, assignee).await? {
+            return Ok(());
+        }
+        Err(DelegateError::Refused {
+            bead: bead.id.0.clone(),
+            step: "verify",
+            reason: "it changed in bd during the check. Look at the bead, then record the check \
+                     again"
+                .to_owned(),
+        })
     }
 
     /// The facts of the worker session of `entry`. `None`: the entry has no
@@ -1399,7 +1415,7 @@ mod tests {
     use tokio::sync::Notify;
 
     use super::*;
-    use crate::delegate::fixture::{Bd, Machine, Point, Stop};
+    use crate::delegate::fixture::{BEAD, Bd, Machine, Point, Stop, World as Recovered};
     use crate::delegate::outcome::ResultState;
     use crate::delegate::run::{NewRun, RunAgent, RunLimits, RunScope};
     use crate::worktree::WorktreeCounts;
@@ -2755,5 +2771,45 @@ mod tests {
         assert_eq!(phases(&entry), [claiming]);
         assert_eq!(entry.note.as_ref(), Some(&report.skipped[0].reason));
         assert!(world.host.launched().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_changes_nothing_when_another_person_takes_the_bead() {
+        let world = Recovered::new();
+        let id = BeadId::new(BEAD);
+        world.beads.close(&id, "done").await.unwrap();
+        let before = world.record();
+        let steps = world.operator();
+        let step = steps.verify(&world.id, BEAD, Checks::Failed, None, Utc::now());
+        let taken = world.assign("alice");
+        let stop = Stop::Before(Point::SetStatus);
+        let refused = world.host.machine.during(stop, step, taken).await;
+        assert!(
+            matches!(refused, Err(DelegateError::Refused { .. })),
+            "{refused:?}"
+        );
+        let bead = world.bead().await;
+        assert_eq!(bead.status, BeadStatus::Closed);
+        assert_eq!(bead.assignee.as_deref(), Some("alice"));
+        assert_eq!(world.record(), before);
+    }
+
+    #[tokio::test]
+    async fn a_retry_sends_nothing_when_another_person_takes_the_bead() {
+        let world = Recovered::new();
+        world.idle();
+        let before = world.record();
+        let steps = world.operator();
+        let step = steps.retry(&world.id, BEAD, "More.", Utc::now());
+        let taken = world.assign("alice");
+        let stop = Stop::After(Point::Facts);
+        let refused = world.host.machine.during(stop, step, taken).await;
+        assert!(
+            matches!(&refused, Err(DelegateError::Refused { reason, .. })
+                if reason == "alice has the bead"),
+            "{refused:?}"
+        );
+        assert!(world.host.prompts().is_empty());
+        assert_eq!(world.record(), before);
     }
 }
