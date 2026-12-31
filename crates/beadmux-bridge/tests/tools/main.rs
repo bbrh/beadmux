@@ -7,7 +7,7 @@ mod world;
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use beadmux_bridge::config::GuestDirectory;
@@ -84,6 +84,27 @@ async fn finds_bdm_in_the_directories_of_the_machine_readme() {
     for kind in KINDS {
         assert!(world.status(kind, "~/p").await.is_ok(), "{kind}");
     }
+}
+
+#[test]
+fn the_guest_can_replace_bdm_while_it_runs() {
+    let world = World::new();
+    let bdm = world.path("guest/bin/bdm");
+    // Linux keeps a native executable busy for the whole run. The pipe
+    // keeps cat running until wait closes it.
+    let copy = Command::new("/bin/cp")
+        .arg("/bin/cat")
+        .arg(&bdm)
+        .status()
+        .unwrap();
+    assert!(copy.success());
+    let mut running = Command::new(&bdm).stdin(Stdio::piped()).spawn().unwrap();
+
+    world.bdm("exit 2");
+    let replacement = Command::new(&bdm).arg("resources").output().unwrap();
+    assert_eq!(replacement.status.code(), Some(2));
+    assert!(running.try_wait().unwrap().is_none());
+    assert!(running.wait().unwrap().success());
 }
 
 #[tokio::test]
