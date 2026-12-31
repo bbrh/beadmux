@@ -106,6 +106,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             None
         }
         Overlay::Decisions(inbox) => super::decisions::render(app, inbox, area, buf),
+        Overlay::Course(window) => super::course::render(window, app.machine.as_ref()?, area, buf),
         Overlay::QueueForm(form) => {
             super::queue::render_form(form, area, buf);
             None
@@ -630,7 +631,7 @@ pub(super) fn input_span(input: &Input, hint: &str, field: usize) -> Span<'stati
 
 /// A one-line input in a dialog, with the lines `notes` below it. An empty
 /// input shows the `hint`. Returns the cursor position.
-fn input_dialog(
+pub(super) fn input_dialog(
     area: Rect,
     buf: &mut Buffer,
     title: &str,

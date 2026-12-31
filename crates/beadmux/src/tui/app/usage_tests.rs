@@ -181,6 +181,12 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
     ("Agents", "P", When::Tmux, counts(&[AgentStartProject])),
     (
         "Agents",
+        "V",
+        When::Always,
+        Policy::NotCounted("Only simulations can start."),
+    ),
+    (
+        "Agents",
         "O",
         When::Tmux,
         counts(&[

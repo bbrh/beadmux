@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::catalog::{self, Action, Effect, Fact};
-use super::check::is_navpoint_id;
+use super::check::{FailureKind, is_navpoint_id, responses, target};
 
 /// The agent of an action. `None` uses the setting of the operator.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +176,20 @@ impl Navpoint {
     }
 }
 
+/// The way of one return: the navpoints that run again after a failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    /// The id of the navpoint that fails.
+    pub from: String,
+    /// The kind of the failure.
+    pub on: FailureKind,
+    /// The id of the navpoint where the course continues.
+    pub to: String,
+    /// The ids from `to` to `from`, in their order. Empty: `to` is not
+    /// earlier, so the return is not valid.
+    pub repeats: Vec<String>,
+}
+
 /// An ordered list of navpoints for one bead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -234,6 +248,118 @@ impl Course {
             self.insert(0, import, FailureRules::default());
         }
         self
+    }
+
+    /// True for the course of one action alone ([`Course::standalone`]).
+    pub fn is_standalone(&self) -> bool {
+        matches!(&self.navpoints[..], [only] if only.on_failure == FailureRules::stop())
+    }
+
+    /// The course that starts on a bead. An action such as the tests needs
+    /// only a commit, but its voyage also needs the identity of the bead.
+    #[must_use]
+    pub fn for_bead(mut self) -> Self {
+        self.starts_with.insert(Fact::Bead);
+        self
+    }
+
+    /// The course that starts on a Linear issue. One action alone never gets
+    /// an import.
+    #[must_use]
+    pub fn for_linear(self) -> Self {
+        if self.is_standalone() {
+            self
+        } else {
+            self.from_linear()
+        }
+    }
+
+    /// A course from actions that ran alone, in the order of their runs, each
+    /// with `true` when it passed. A run that did not pass and has the same
+    /// action after it is a retry, and so is the same run a second time: the
+    /// course gets only the last one. It gets no value of a run.
+    pub fn from_runs(name: &str, runs: &[(NavpointDef, bool)]) -> Self {
+        let mut course = Self::new(name, []);
+        for (at, (def, passed)) in runs.iter().enumerate() {
+            let retried = runs
+                .get(at + 1)
+                .is_some_and(|(next, _)| next == def || (!passed && next.action == def.action));
+            if !retried {
+                course.insert(usize::MAX, def.clone(), FailureRules::default());
+            }
+        }
+        course.fit_inputs();
+        course
+    }
+
+    /// Sets the facts of the start after a change of the navpoints: the issue,
+    /// the facts that no navpoint gives, and the old facts that a navpoint
+    /// still needs before another one gives them. A fact that only a later
+    /// navpoint gives does not become a start value: the order is wrong, and
+    /// [`Course::problems`] tells it.
+    pub fn fit_inputs(&mut self) {
+        let actions = || self.navpoints.iter().filter_map(|n| n.def.action());
+        let all: BTreeSet<Fact> = actions().flat_map(|a| a.gives).copied().collect();
+        let mut given: BTreeSet<Fact> = BTreeSet::new();
+        let mut starts: BTreeSet<Fact> = BTreeSet::new();
+        for action in actions() {
+            starts.extend(action.needs.iter().filter(|&need| {
+                !given.contains(need) && (!all.contains(need) || self.starts_with.contains(need))
+            }));
+            given.extend(action.gives);
+        }
+        // A voyage has one issue.
+        if starts.contains(&Fact::LinearIssue) {
+            starts.remove(&Fact::Bead);
+        } else {
+            starts.insert(Fact::Bead);
+        }
+        self.starts_with = starts;
+    }
+
+    /// The ways of all returns.
+    pub fn routes(&self) -> Vec<Route> {
+        let position = |id: &str| self.navpoints.iter().position(|n| n.id == id);
+        let mut routes = Vec::new();
+        for (at, navpoint) in self.navpoints.iter().enumerate() {
+            for (on, response) in responses(navpoint) {
+                let Some(to) = target((on, response)) else {
+                    continue;
+                };
+                let way = position(to)
+                    .filter(|&to| to < at)
+                    .and_then(|to| self.navpoints.get(to..=at))
+                    .unwrap_or_default();
+                routes.push(Route {
+                    from: navpoint.id.clone(),
+                    on,
+                    to: to.to_owned(),
+                    repeats: way.iter().map(|n| n.id.clone()).collect(),
+                });
+            }
+        }
+        routes
+    }
+
+    /// The returns that a change of the order gives another meaning: each way
+    /// in this course and in `after`. A return is the same when it repeats the
+    /// same navpoints. A navpoint that only one of the courses has does not
+    /// count.
+    pub fn changed_routes(&self, after: &Self) -> Vec<(Route, Route)> {
+        let shared = |route: &Route| -> BTreeSet<String> {
+            let ids = route.repeats.iter();
+            let both = ids.filter(|id| self.navpoint(id).is_some() && after.navpoint(id).is_some());
+            both.cloned().collect()
+        };
+        let new = after.routes();
+        let old = self.routes().into_iter();
+        old.filter_map(|old| {
+            let same = |new: &&Route| new.from == old.from && new.on == old.on && new.to == old.to;
+            let new = new.iter().find(same)?.clone();
+            let broken = old.repeats.is_empty() != new.repeats.is_empty();
+            (broken || shared(&old) != shared(&new)).then_some((old, new))
+        })
+        .collect()
     }
 
     /// The navpoint with this id.

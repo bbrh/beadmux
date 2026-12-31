@@ -361,6 +361,8 @@ pub enum Msg {
     History(Box<crate::tui::history::Event>),
     /// The queue changed, or the answer to a [`Cmd::Queue`] (8.30).
     Queue(Box<crate::tui::queue::Event>),
+    /// A message for the window Chart a course (9.17).
+    Course(Box<crate::tui::course::Event>),
     /// The usage limits and the agents that work (`%`, 8.35).
     Capacity(Box<Report>),
     /// The end of [`Cmd::RefreshCapacity`].
@@ -376,6 +378,8 @@ pub enum Cmd {
     History(crate::tui::history::Request),
     /// A request of the Queue panel (8.30).
     Queue(crate::tui::queue::Request),
+    /// A request of the window Chart a course (9.17).
+    Course(crate::tui::course::Request),
     /// Copies `text` to the system clipboard (ARCHITECTURE 9.9). `label`
     /// names the text in the message, for example `2 lines`. A copy is a use
     /// of `feature`. The main loop runs it, because it can need the terminal.
@@ -1165,6 +1169,8 @@ pub enum Overlay {
     Decisions(Box<Inbox>),
     /// The browser of the conversation history (`B`, 8.23).
     History(Box<crate::tui::history::Browser>),
+    /// The window Chart a course (`V`, 9.17).
+    Course(Box<crate::tui::course::Window>),
     /// The form of an add to the queue or of an approval (8.30).
     QueueForm(Box<crate::tui::queue::QueueForm>),
     /// The question before the entry of this bead leaves the queue.
@@ -1392,6 +1398,11 @@ pub struct App {
     pub overlay: Option<Overlay>,
     /// The setting of the conversation history ([`App::set_history`]).
     history: crate::tui::history::Setting,
+    /// The agents and the configuration for the courses
+    /// ([`App::set_machine`]).
+    pub machine: Option<crate::tui::course::Machine>,
+    /// The number of the last window Chart a course.
+    course_windows: u64,
     /// The number of the last command of a Delegate window.
     delegate_requests: u64,
     /// The check for a run that needs the operator started.
@@ -1532,6 +1543,8 @@ impl App {
             details: HashMap::new(),
             overlay: None,
             history: crate::tui::history::Setting::default(),
+            machine: None,
+            course_windows: 0,
             delegate_requests: 0,
             run_checked: false,
             flash: None,
@@ -3386,6 +3399,7 @@ impl App {
                 self.follow_help_match();
             }
             Some(Overlay::History(browser)) => return browser.paste(pasted),
+            Some(Overlay::Course(window)) => return window.paste(pasted),
             _ => return false,
         }
         true
@@ -3481,6 +3495,7 @@ impl App {
             Overlay::Folders(picker) => self.on_folders_key(picker, key),
             Overlay::Paths(window) => self.on_paths_key(window, key, cmds),
             Overlay::Decisions(inbox) => self.on_inbox_key(inbox, key, cmds),
+            Overlay::Course(window) => self.on_course_key(window, key, cmds),
             Overlay::QueueForm(form) => self
                 .on_queue_form_key(*form, key.code, cmds)
                 .map(|form| Overlay::QueueForm(Box::new(form))),
@@ -3664,6 +3679,7 @@ impl App {
             KeyCode::Char('P') => self.start_project(cmds),
             KeyCode::Char('t') => self.open_start(cmds),
             KeyCode::Char('O') => self.open_delegate(cmds),
+            KeyCode::Char('V') => self.open_course(cmds),
             KeyCode::Char('T') => self.load_terminal_dirs(cmds),
             KeyCode::Char('B') => self.open_history(cmds),
             KeyCode::Char('S') => self.start_next_ready(cmds),
@@ -5047,6 +5063,7 @@ impl App {
             self.dirty = true;
         }
         self.sync_focus();
+        self.sync_course();
         self.sync_detail(cmds);
         self.sync_summary(cmds);
         self.sync_prs(cmds);
@@ -5308,6 +5325,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::ModelsLoaded { agent, result } => app.on_models(&agent, result),
         Msg::History(event) => app.on_history(*event),
         Msg::Queue(event) => app.on_queue(*event),
+        Msg::Course(event) => app.on_course(*event, &mut cmds),
         Msg::AgentFailed { bead, error } => app.on_start_failed(vec![(bead, error)]),
         Msg::AgentsFailed { failures } => app.on_start_failed(failures),
         Msg::ReadyLoaded(result) => app.on_ready(result, &mut cmds),
@@ -5432,6 +5450,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
 mod actions;
 mod activity;
 mod capacity;
+mod course;
 mod decisions;
 mod delegate;
 mod deployments;
@@ -5456,7 +5475,7 @@ pub use delegate::{
     DeliverForm, RunData, RunView, StartQuestion, TEXT_MARGIN, TEXT_WIDTH, text_columns,
 };
 pub use diff::{DiffEntry, DiffStatus, DiffTarget, DiffView, RenderedFiles};
-pub use form::{BeadForm, FormField};
+pub use form::{BeadForm, FormField, is_newline};
 pub use paths::{Check, FolderPicker, PathsWindow};
 pub use prs::{GonePr, PR_INTERVAL, PrEntry, PrItem, PrListError};
 use prs::{PrSend, not_listed_text};

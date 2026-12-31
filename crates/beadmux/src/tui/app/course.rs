@@ -1,0 +1,142 @@
+//! The hooks of the window Chart a course ([`crate::tui::course`]) in the
+//! application: the key `V`, the keys of the open window, the beads of the
+//! tree and the answers of the executor.
+
+use beadmux_beads::BeadId;
+use beadmux_core::decisions::clean_line;
+use crossterm::event::KeyEvent;
+
+use super::{App, Cmd, Level, Overlay};
+use crate::tui::course::{Ctx, Event, Issue, Machine, Request, Window};
+use crate::tui::queue::live_session;
+
+impl App {
+    /// Sets the agents and the configuration for the courses.
+    pub fn set_machine(&mut self, machine: Machine) {
+        self.machine = Some(machine);
+    }
+
+    fn find_issue(&self, id: &str) -> Option<Issue> {
+        let bead = self.tree.as_ref()?.bead(&BeadId::from(id))?;
+        Some(Issue::bead(bead, live_session(self, id)))
+    }
+
+    /// `V`: opens the window on the selected bead. It reads the library and
+    /// starts nothing.
+    pub(super) fn open_course(&mut self, cmds: &mut Vec<Cmd>) {
+        if self.machine.is_none() {
+            let text = "Cannot read the agent definitions. Run bdm doctor.";
+            self.flash(Level::Error, text);
+            return;
+        }
+        let id = self.selected_bead().map(|bead| bead.id.to_string());
+        let issue = id.and_then(|id| self.find_issue(&id));
+        self.course_windows += 1;
+        let window = Window::new(self.course_windows, issue.unwrap_or(Issue::None));
+        self.overlay = Some(Overlay::Course(Box::new(window)));
+        cmds.push(Cmd::Course(Request::Load));
+    }
+
+    pub(super) fn on_course_key(
+        &mut self,
+        mut window: Box<Window>,
+        key: KeyEvent,
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<Overlay> {
+        let outcome = window.on_key(
+            key,
+            &Ctx {
+                screen: self.screen,
+                machine: self.machine.as_ref()?,
+                find: &|id| self.find_issue(id),
+                tmux: self.tmux.as_ref().err().map(String::as_str),
+            },
+        );
+        if let Some((level, text)) = outcome.message {
+            self.flash(level, text);
+        }
+        cmds.extend(outcome.requests.into_iter().map(Cmd::Course));
+        (!outcome.close).then_some(Overlay::Course(window))
+    }
+
+    /// Gives the window the present state of its bead.
+    pub(super) fn sync_course(&mut self) {
+        // Without a tree, nothing tells that the bead is gone.
+        if self.tree.is_none() {
+            return;
+        }
+        let Some(Overlay::Course(mut window)) = self
+            .overlay
+            .take_if(|overlay| matches!(overlay, Overlay::Course(_)))
+        else {
+            return;
+        };
+        let message = self
+            .machine
+            .as_ref()
+            .and_then(|machine| window.sync(&|id| self.find_issue(id), machine));
+        self.overlay = Some(Overlay::Course(window));
+        if let Some(text) = message {
+            self.flash(Level::Warn, text);
+        }
+    }
+
+    /// An answer of the executor. The result of a save or of a start shows
+    /// also when its window is closed.
+    pub(super) fn on_course(&mut self, event: Event, cmds: &mut Vec<Cmd>) {
+        let mut open = match &mut self.overlay {
+            Some(Overlay::Course(window)) => Some(window),
+            _ => None,
+        };
+        let (level, text) = match event {
+            Event::Loaded(found) => {
+                if let Some(window) = open {
+                    window.on_loaded(found);
+                }
+                return;
+            }
+            Event::Saved {
+                window,
+                course,
+                result,
+            } => {
+                let name = clean_line(&course.name);
+                if let Some(open) = open.take_if(|open| open.id == window) {
+                    open.on_saved(*course, result.is_ok());
+                }
+                match result {
+                    Ok(()) => {
+                        cmds.push(Cmd::Course(Request::Load));
+                        (Level::Info, format!("Saved the course {name}."))
+                    }
+                    Err(error) => (Level::Error, format!("Not saved: {error}")),
+                }
+            }
+            Event::Started {
+                window,
+                name,
+                result,
+            } => {
+                let started = result.is_ok();
+                if let Some(open) = open.take_if(|open| open.id == window) {
+                    if started {
+                        self.overlay = None;
+                    } else {
+                        open.on_start_failed();
+                    }
+                }
+                match result {
+                    Ok(id) => (
+                        Level::Info,
+                        format!(
+                            "Started the simulation of {}: bdm course status {id}",
+                            clean_line(&name)
+                        ),
+                    ),
+                    Err(error) => (Level::Error, format!("Nothing started: {error}")),
+                }
+            }
+        };
+        self.flash(level, clean_line(&text));
+    }
+}

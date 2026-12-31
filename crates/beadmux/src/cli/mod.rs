@@ -23,7 +23,7 @@ mod agent_exec;
 mod beads;
 mod capacity;
 mod count;
-mod course;
+pub(crate) mod course;
 mod decisions;
 mod delegate;
 mod doctor;

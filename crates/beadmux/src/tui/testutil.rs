@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use beadmux_beads::fake::{FakeBeadsClient, bead, dependency};
 use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind, TreeSort};
-use beadmux_core::config::{AgentSection, DelegateConfig, PanelView, PrScope, UiConfig};
+use beadmux_core::config::{
+    AgentSection, CheckConfig, DelegateConfig, PanelView, PrScope, UiConfig,
+};
 use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
 use beadmux_core::promote::PromoteConfig;
 use beadmux_core::routing::{Profile, RoutingConfig};
@@ -20,6 +22,7 @@ use chrono::{DateTime, Offset, TimeZone, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::app::{AgentChoice, App, AppInit, Cmd, LoadedDetail, Msg, ProjectInfo, update};
+use super::course::Machine;
 use super::editor::Editor;
 use crate::context::{ToolReport, ToolState};
 
@@ -276,6 +279,23 @@ pub fn init(width: u16, height: u16) -> AppInit {
     }
 }
 
+/// The built-in agents and one configured check, for the courses.
+pub fn machine() -> Machine {
+    let mut config = Config::default();
+    config.delegate.checks = vec![CheckConfig {
+        name: "unit".to_owned(),
+        command: vec!["cargo".to_owned(), "test".to_owned()],
+        required: true,
+        timeout_secs: 60,
+        project: None,
+    }];
+    Machine {
+        agents: AgentRegistry::builtin().expect("built-in agents"),
+        config,
+        project_root: PathBuf::from("/home/test/demo"),
+    }
+}
+
 /// The section `[routing]` with these profiles: name, agent, model, effort.
 pub fn routing(profiles: &[(&str, &str, &str, &str)]) -> RoutingConfig {
     let profiles = profiles.iter().map(|(name, agent, model, effort)| {
@@ -315,6 +335,7 @@ pub fn terminal_dirs() -> Vec<TerminalDir> {
 /// An app with the snapshot and the sessions loaded.
 pub fn loaded(width: u16, height: u16) -> App {
     let mut app = App::new(init(width, height));
+    app.set_machine(machine());
     update(&mut app, Msg::BeadsLoaded(Ok(beads())));
     update(&mut app, Msg::Sessions(sessions()));
     app
