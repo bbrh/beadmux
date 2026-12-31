@@ -19,12 +19,14 @@
 //!    of all blockers ([`SeparateWork`]). The operator can release a blocker.
 //! 8. `bd ready` does not list the bead. `bd` decides the readiness.
 //! 9. The bead had all attempts of the run.
-//! 10. The run is a plan run, is paused or is ended.
-//! 11. A bead that runs, or a bead that starts before it, has the same
+//! 10. The session branch of the bead exists and has work, or the start cannot
+//!     use it. The operator decides what to do with it.
+//! 11. The run is a plan run, is paused or is ended.
+//! 12. A bead that runs, or a bead that starts before it, has the same
 //!     `area:` label. Beads with a shared area change the same files, so
 //!     they do not run at the same time.
-//! 12. All worker slots are in use.
-//! 13. In a routed run, the bead has no classification that the run knows, or
+//! 13. All worker slots are in use.
+//! 14. In a routed run, the bead has no classification that the run knows, or
 //!     no approved profile qualifies ([`super::route`]). Such a bead uses no
 //!     slot and no area, so another bead can start in its place.
 //!
@@ -66,6 +68,10 @@ pub struct SelectInput<'a> {
     /// The results of the check of the blockers, by bead id.
     /// [`dependent_beads`] gives the beads to examine.
     pub checks: &'a BTreeMap<String, BlockerCheck>,
+    /// The reasons of the old session branches that hold their bead, by bead id
+    /// ([`super::start_point::check_old_branch`]). [`free_beads`] gives the
+    /// beads to examine.
+    pub old_branches: &'a BTreeMap<String, String>,
 }
 
 /// A bead whose blockers need a check of the repository before the claim.
@@ -415,6 +421,9 @@ pub enum HoldReason {
     },
     /// No start commit has the work of all blockers.
     Separate(SeparateWork),
+    /// An old session branch of the bead has work, or the start cannot use it.
+    /// The text gives the reason and the way out.
+    OldBranch(String),
     /// `bd ready` does not list the bead.
     NotReady,
     /// The bead had all attempts of the run.
@@ -478,6 +487,7 @@ impl HoldReason {
             Self::Unverified { .. } => "unverified",
             Self::Unmerged { .. } => "unmerged",
             Self::Separate(_) => "separate_blockers",
+            Self::OldBranch(_) => "old_branch",
             Self::NotReady => "not_ready",
             Self::AttemptsSpent { .. } => "attempts_spent",
             Self::PlanMode => "plan_mode",
@@ -499,6 +509,7 @@ impl HoldReason {
             | Self::Escalated
             | Self::Unmerged { .. }
             | Self::Separate(_)
+            | Self::OldBranch(_)
             | Self::AttemptsSpent { .. } => true,
             // Without a wait that helps.
             Self::Capacity(answer) => matches!(
@@ -543,6 +554,7 @@ impl fmt::Display for HoldReason {
                 f.write_str(&texts.join("; "))
             }
             Self::Separate(work) => work.fmt(f),
+            Self::OldBranch(reason) => f.write_str(reason),
             Self::NotReady => write!(f, "bd does not list the bead as ready"),
             Self::AttemptsSpent { attempts: 1 } => {
                 write!(f, "the bead had the only attempt of the run")
@@ -703,12 +715,7 @@ pub(super) fn select_with(
                 for area in areas(bead) {
                     in_use.entry(area).or_insert(id);
                 }
-                let (after, warning) = match input.checks.get(id) {
-                    Some(BlockerCheck::Start { after, warning }) => {
-                        (after.clone(), warning.clone())
-                    }
-                    Some(BlockerCheck::Hold(_)) | None => (prerequisites(bead, run), None),
-                };
+                let (after, warning) = start_after(bead, input);
                 selection.starts.push(Start {
                     bead: id.to_owned(),
                     title: bead.title.clone(),
@@ -720,6 +727,37 @@ pub(super) fn select_with(
         }
     }
     selection
+}
+
+/// The verified blockers for the start point of `bead`, and what `bdm` cannot
+/// know about their work.
+fn start_after(bead: &Bead, input: &SelectInput<'_>) -> (Vec<Prerequisite>, Option<String>) {
+    match input.checks.get(bead.id.as_str()) {
+        Some(BlockerCheck::Start { after, warning }) => (after.clone(), warning.clone()),
+        Some(BlockerCheck::Hold(_)) | None => (prerequisites(bead, input.run), None),
+    }
+}
+
+/// The beads that the rules 1 to 9 do not hold, each with the verified blockers
+/// for its start point. The caller examines their session branches for
+/// [`SelectInput::old_branches`]. An ended run gives no bead.
+pub fn free_beads(input: &SelectInput<'_>) -> Vec<(String, Vec<Prerequisite>)> {
+    if input.run.state == RunState::HandedOff {
+        return Vec::new();
+    }
+    let by_id: HashMap<&str, &Bead> = input
+        .beads
+        .iter()
+        .map(|bead| (bead.id.as_str(), bead))
+        .collect();
+    scope_beads(&input.run.scope, input.beads)
+        .into_iter()
+        .filter(|bead| {
+            input.wanted.is_empty() || input.wanted.iter().any(|id| id == bead.id.as_str())
+        })
+        .filter(|bead| own_reason(bead, input, &by_id).is_none())
+        .map(|bead| (bead.id.as_str().to_owned(), start_after(bead, input).0))
+        .collect()
 }
 
 /// The beads that only the work of their blockers can hold now: the beads with a
@@ -857,7 +895,7 @@ fn prerequisites(bead: &Bead, run: &RunRecord) -> Vec<Prerequisite> {
 }
 
 /// The reason that comes from the bead itself and from its blockers: the
-/// rules 1 to 9 of the module.
+/// rules 1 to 10 of the module.
 fn own_reason(
     bead: &Bead,
     input: &SelectInput<'_>,
@@ -935,7 +973,8 @@ fn own_reason(
     if attempts >= run.limits.max_attempts {
         return Some(HoldReason::AttemptsSpent { attempts });
     }
-    None
+    let old = input.old_branches.get(id);
+    old.map(|reason| HoldReason::OldBranch(reason.clone()))
 }
 
 #[cfg(test)]
@@ -1063,6 +1102,7 @@ mod tests {
             live: &BTreeMap::new(),
             wanted: &wanted,
             checks: &BTreeMap::new(),
+            old_branches: &BTreeMap::new(),
         })
     }
 
@@ -1223,6 +1263,7 @@ mod tests {
                 live: &BTreeMap::new(),
                 wanted: &[],
                 checks: &BTreeMap::new(),
+                old_branches: &BTreeMap::new(),
             })
         };
         // The open blocker holds the bead itself.
@@ -1250,6 +1291,7 @@ mod tests {
                 "x.5".to_owned(),
                 BlockerCheck::Hold(HoldReason::Unmerged { by: by.clone() }),
             )]),
+            old_branches: &BTreeMap::new(),
         });
         let held = reason(&selection, "x.5");
         assert_eq!(held, &HoldReason::Unmerged { by });
@@ -1322,6 +1364,7 @@ mod tests {
         });
         let ready = ready_of(&beads);
         let (live, checks) = (BTreeMap::new(), BTreeMap::new());
+        let old_branches = BTreeMap::new();
         let input = SelectInput {
             run: &run,
             beads: &beads,
@@ -1329,6 +1372,7 @@ mod tests {
             live: &live,
             wanted: &[],
             checks: &checks,
+            old_branches: &old_branches,
         };
         // One verified blocker needs no check: x.5 is not in the list.
         let found = dependent_beads(&input);
@@ -1439,6 +1483,7 @@ mod tests {
             live: &live,
             wanted: &[],
             checks: &BTreeMap::new(),
+            old_branches: &BTreeMap::new(),
         });
         assert_eq!(
             reason(&selection, "x.2"),
@@ -1588,6 +1633,7 @@ mod tests {
             live: &BTreeMap::new(),
             wanted: &[],
             checks: &BTreeMap::new(),
+            old_branches: &BTreeMap::new(),
         });
         assert_eq!(reason(&selection, "x.2"), &HoldReason::NotReady);
 

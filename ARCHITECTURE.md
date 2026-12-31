@@ -5368,11 +5368,13 @@ its `HoldReason`:
    (`separate_blockers`).
 8. `bd ready` does not list the bead. `bd` decides the readiness.
 9. The bead had `max_attempts` attempts.
-10. The run is a plan run, is paused or is ended.
-11. A bead that runs, or a bead that starts before it, has the same
+10. The session branch of the bead exists and has work, or the start cannot use
+    it (`old_branch`).
+11. The run is a plan run, is paused or is ended.
+12. A bead that runs, or a bead that starts before it, has the same
     `area:` label.
-12. `max_workers` beads have the state `running`.
-13. In a routed run, the bead has no known classification, or no approved
+13. `max_workers` beads have the state `running`.
+14. In a routed run, the bead has no known classification, or no approved
     profile qualifies (8.38).
 
 `select` does no I/O. For rule 7, `dependent_beads` gives the beads with a manual
@@ -5416,6 +5418,11 @@ without a note keeps it. An error of git holds.
 
 The hold comes before the claim. A hold of the start point would make the bead
 `escalated`.
+
+For rule 10, `free_beads` gives the beads that the rules 1 to 9 do not hold.
+`WorkerHost::check_old_branch` examines each of them that has a branch `bead/<id>`. It
+makes the plan of the start point (see "The start point of a worker") without a change,
+and gives the text of `StartPointError::OldBranch`.
 
 The beads start in the order of their priority, then of their id. A
 plan run, a paused run and an ended run give an error, and nothing starts.
@@ -5463,18 +5470,36 @@ base. A base branch that does not exist gives `StartPointError::Hold`.
 A worker starts only at a commit that the run knows: a commit of the
 base, or the verified commit of a blocker. An agent in a sandbox
 can write the branches below `refs/heads/bead` (8.13). Thus a session
-branch that exists is a start point only in these conditions:
+branch that exists is a start point only when it has no commit of its own: each
+commit is in the base, or in the commit of the blocker for `StartPoint::Branch`.
+Such a branch can be behind, for example after a launch that failed. A stale
+branch would start the worker without the work that came into the base. Thus
+`prepare_start_point` moves it to the start commit (`worktree::move_branch`):
 
-- `StartPoint::Base`: the branch has no commit that is not in the base.
-- `StartPoint::Branch`: the branch is at the commit of the blocker.
+- `worktree::start_branch` gives the branch that the start will use: the branch
+  of the worktree in the directory of the session, else the first free name of
+  `bead/<id>`, `bead/<id>-2` and so on. For `StartPoint::Branch`, only
+  `bead/<id>` is correct.
+- Without a worktree, `git update-ref` moves the branch with its old commit as a
+  condition.
+- With a worktree that has no changes and no untracked files (`is_clean`),
+  `git checkout --no-overwrite-ignore -B` moves the branch and the files. Like the
+  state check, it uses the administrative directory of git, not the `.git` file
+  that the agent can write.
+- `bdm` never moves a branch in another worktree.
 
-Else the result is `StartPointError::Hold`, and the bead gets the state
-`escalated`. `bdm` does not change such a branch.
+Else the result is `StartPointError::OldBranch`, and nothing changes. Rule 10 finds
+this before the claim. After the claim, the bead gets the state `escalated`: the
+branch changed between the two steps.
+
+The launch sets `StartOptions::no_earlier_work`. Thus the session record gets the
+present head as its start commit, not the start commit of the failed launch: the
+commits between the two are commits of the base, not of the bead.
 
 A branch can change between this check and the start of the worktree.
 Thus `launch` calls `check_worker_start` after the start. The function
-reads `HEAD` of the worktree and applies the same two conditions, with the
-base in the record of the worker session. `launch`
+reads `HEAD` of the worktree: a commit of the base for `StartPoint::Base`, with
+the base in the record of the worker session, or the commit of the blocker. `launch`
 stops a worker that fails this check, and a worker that did not get the
 session branch. Each of the two counts one attempt.
 

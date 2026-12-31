@@ -309,6 +309,87 @@ pub(crate) async fn prepare(
     Ok(Prepared { reused, ..prepared })
 }
 
+/// The branch that [`prepare`] uses for a start without a chosen branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StartBranch {
+    /// The branch. The repository possibly does not have it.
+    pub branch: String,
+    /// The worktree of an earlier start that has the branch checked out.
+    pub tree: Option<PathBuf>,
+}
+
+/// Finds the branch that [`prepare`] uses for these values. The read changes
+/// nothing. `None`: `prepare` refuses the directory of the session.
+pub(crate) async fn start_branch(
+    project_root: &Path,
+    setting: &Path,
+    session_name: &str,
+    bead_id: &str,
+) -> Result<Option<StartBranch>> {
+    let toplevel = toplevel(project_root).await?;
+    let path = worktrees_root(&toplevel, setting).join(session_name);
+    let listed = list_for_state(project_root).await?;
+    let (dir, entries) = (path.clone(), listed.clone());
+    let found = blocking(move || Ok(existing_at(&dir, &entries))).await?;
+    Ok(match found {
+        Existing::Missing => {
+            let is_used = |name: &str| listed.iter().any(|e| e.branch.as_deref() == Some(name));
+            Some(StartBranch {
+                branch: choose_branch(bead_id, is_used),
+                tree: None,
+            })
+        }
+        Existing::Worktree(Some(branch)) => Some(StartBranch {
+            branch,
+            tree: Some(path),
+        }),
+        Existing::Worktree(None) | Existing::Other => None,
+    })
+}
+
+/// True when the worktree at `path` has no change that is not committed and no
+/// untracked file. A file that git ignores does not count.
+pub(crate) async fn is_clean(project_root: &Path, path: &Path) -> Result<bool> {
+    let admin_dirs = admin_dirs(project_root).await?;
+    let pinned = pinned_args(&admin_dirs, path).await?;
+    let text = pinned_status(&pinned, path).await?;
+    Ok(text
+        .split('\0')
+        .all(|line| line.is_empty() || line.starts_with('#')))
+}
+
+/// Moves the branch of `at` from the commit `from` to the commit `to`. The
+/// caller examined that `from` has no work. With a worktree, git also changes
+/// its files, and refuses to overwrite a changed file or a file that it
+/// ignores. Without one, git refuses when the branch is not at `from`.
+pub(crate) async fn move_branch(
+    project_root: &Path,
+    at: &StartBranch,
+    from: &str,
+    to: &str,
+) -> Result<()> {
+    let Some(tree) = &at.tree else {
+        let name = format!("refs/heads/{}", at.branch);
+        let args = ["update-ref", "-m", "bdm: start point", &name, to, from];
+        git(project_root, &args.map(OsString::from)).await?;
+        return Ok(());
+    };
+    let admin_dirs = admin_dirs(project_root).await?;
+    let mut args = pinned_args(&admin_dirs, tree).await?.to_vec();
+    let checkout = [
+        "checkout",
+        "--quiet",
+        "--no-overwrite-ignore",
+        "-B",
+        &at.branch,
+        to,
+        "--",
+    ];
+    args.extend(checkout.map(OsString::from));
+    git(tree, &args).await?;
+    Ok(())
+}
+
 /// Checks the worktree `tree` of an earlier session, so that a new session
 /// goes on in it. The function makes, moves and changes no worktree and no
 /// branch. The directory must be a worktree of this repository, not its main

@@ -17,8 +17,10 @@
 //! base, or the verified commit of a blocker. An agent in a sandbox
 //! can write the branches below `refs/heads/bead`. Thus a session branch
 //! that exists with other commits is not a start point: the bead needs the
-//! operator. [`check_worker_start`] examines the worktree again after the
-//! start, because a branch can change between the two steps.
+//! operator. `bdm` moves a branch without a commit of its own to the start
+//! commit, for example the branch of a launch that failed.
+//! [`check_worker_start`] examines the worktree again after the start, because
+//! a branch can change between the two steps.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -29,9 +31,10 @@ use super::select::{
 };
 use crate::error::CoreError;
 use crate::merged::host_branch;
+use crate::session::model::session_name_for_bead;
 use crate::worktree::{
-    STATE_TIMEOUT, base_head, default_branch, is_commit_id, is_valid_branch_name, present_heads,
-    run_git,
+    STATE_TIMEOUT, StartBranch, base_head, default_branch, is_clean, is_commit_id,
+    is_valid_branch_name, move_branch, present_heads, run_git, start_branch,
 };
 
 /// Where the worktree of a worker starts.
@@ -56,6 +59,10 @@ pub enum StartPointError {
     /// The bead needs the operator. The text gives the reason.
     #[error("{0}")]
     Hold(String),
+    /// An old session branch has work, or the start cannot use it. The text
+    /// gives the reason and the way out. `bdm` changed nothing.
+    #[error("{0}")]
+    OldBranch(String),
     /// `bdm` cannot read the promotion of the bead.
     #[error("{0}")]
     Read(String),
@@ -96,24 +103,95 @@ pub(super) async fn base_of(
     }
 }
 
+/// What the start of a worker needs from the repository.
+struct Plan {
+    point: StartPoint,
+    step: Step,
+}
+
+/// The change of the session branch before the start.
+enum Step {
+    None,
+    /// Make the session branch at the start commit.
+    Make,
+    /// Move the branch, which has no work, from one commit to another.
+    Move {
+        at: StartBranch,
+        from: String,
+        to: String,
+    },
+}
+
 /// Prepares the start point of the worker of the bead `bead_id` in the
 /// repository of `project_root`. `after` gives the verified blockers of the
 /// bead with their commits. `base_branch` is the base branch of the worker
-/// ([`base_of`]).
+/// ([`base_of`]), and `worktree_dir` the setting `agent.worktree_dir`.
 ///
-/// - All commits are in the base: [`StartPoint::Base`], and nothing changes.
-///   A branch `bead/<id>` that exists must have no commit that is not in the
-///   base.
+/// - All commits are in the base: [`StartPoint::Base`].
 /// - One commit has all other commits that are not in the base: the branch
 ///   `bead/<id>` at this commit. `bdm` makes the branch when it does not
-///   exist. A branch that exists must be at this commit.
+///   exist.
 /// - Else: [`StartPointError::Hold`]. `bdm` does not merge.
+///
+/// The start takes a branch that exists, for example of a launch that failed.
+/// `bdm` moves such a branch to the start commit, but only when it has no
+/// commit of its own and its worktree has no change. Else the result is
+/// [`StartPointError::OldBranch`], and nothing changes.
 pub async fn prepare_start_point(
     project_root: &Path,
     bead_id: &str,
     after: &[Prerequisite],
     base_branch: Option<&str>,
+    worktree_dir: &Path,
 ) -> Result<StartPoint, StartPointError> {
+    let Plan { point, step } =
+        plan(project_root, bead_id, after, base_branch, worktree_dir).await?;
+    match (&step, &point) {
+        (Step::Make, StartPoint::Branch { branch, commit }) => {
+            let args = ["branch", "--no-track", branch, commit];
+            run_git(project_root, &args.map(OsString::from), STATE_TIMEOUT).await?;
+            tracing::info!(branch, commit, "session branch made");
+        }
+        (Step::Move { at, from, to }, _) => {
+            move_branch(project_root, at, from, to).await?;
+            tracing::info!(branch = at.branch, from, to, "old session branch moved");
+        }
+        (Step::None | Step::Make, _) => {}
+    }
+    Ok(point)
+}
+
+/// The reason why an old session branch of the bead `bead_id` holds the bead
+/// ([`StartPointError::OldBranch`]), before the claim. The parameters are those
+/// of [`prepare_start_point`]. The read changes nothing. `None` also for
+/// another problem: the start point has its own answer for it.
+pub async fn check_old_branch(
+    project_root: &Path,
+    bead_id: &str,
+    after: &[Prerequisite],
+    base_branch: Option<&str>,
+    worktree_dir: &Path,
+) -> Option<String> {
+    match plan(project_root, bead_id, after, base_branch, worktree_dir).await {
+        Err(StartPointError::OldBranch(reason)) => Some(reason),
+        Ok(_) | Err(_) => None,
+    }
+}
+
+/// True when the repository has the branch `bead/<id>` of the bead `bead_id`,
+/// or cannot tell it. Without the branch, [`check_old_branch`] finds nothing.
+pub async fn has_session_branch(project_root: &Path, bead_id: &str) -> bool {
+    let head = branch_head(project_root, &default_branch(bead_id)).await;
+    !matches!(head, Ok(None))
+}
+
+async fn plan(
+    project_root: &Path,
+    bead_id: &str,
+    after: &[Prerequisite],
+    base_branch: Option<&str>,
+    worktree_dir: &Path,
+) -> Result<Plan, StartPointError> {
     let base = base_of(project_root, base_branch).await?;
     let mut missing: Vec<&Prerequisite> = Vec::new();
     for blocker in after {
@@ -136,20 +214,31 @@ pub async fn prepare_start_point(
         }
     }
     let branch = default_branch(bead_id);
+    let session = session_name_for_bead(bead_id);
+    let old = OldBranches {
+        project_root,
+        base: &base,
+    };
     if missing.is_empty() {
-        // The start takes a branch that exists (8.9).
-        if is_valid_branch_name(&branch)
-            && let Some(head) = branch_head(project_root, &branch).await?
-            && !is_ancestor(project_root, &head, &base.revision).await?
-        {
-            let text = format!(
-                "the branch {branch} exists and has commits that are not in {}. The run did not \
-                 make them. {OPERATOR_STEPS}",
-                base.text
-            );
-            return Err(StartPointError::Hold(text));
-        }
-        return Ok(StartPoint::Base);
+        let point = StartPoint::Base;
+        let head = branch_head(project_root, &branch).await?;
+        let Some(head) = head.filter(|_| is_valid_branch_name(&branch)) else {
+            let step = Step::None;
+            return Ok(Plan { point, step });
+        };
+        old.check_no_work(&branch, &head, None).await?;
+        // Another worktree can have the branch. Then the start takes the next
+        // name, and that branch can be old too.
+        let at = start_branch(project_root, worktree_dir, &session, bead_id).await?;
+        let step = match at {
+            Some(at) => {
+                let to = commit_of(project_root, &base.revision).await?;
+                old.step(at, &to, None).await?
+            }
+            // The start gives the error.
+            None => Step::None,
+        };
+        return Ok(Plan { point, step });
     }
     let Some(top) = top_commit(project_root, &missing).await? else {
         let beads: Vec<&str> = missing.iter().map(|b| b.bead.as_str()).collect();
@@ -163,32 +252,98 @@ pub async fn prepare_start_point(
         let text = format!("{branch:?} is not a valid branch name");
         return Err(StartPointError::Hold(text));
     }
-    match branch_head(project_root, &branch).await? {
-        // A launch failed before, and the branch of that start stays.
-        Some(head) if head.eq_ignore_ascii_case(&top.commit) => {}
-        Some(_) => {
-            let text = format!(
-                "the branch {branch} exists and is not at the commit of the blocker {}. The run \
-                 did not make its commits. {OPERATOR_STEPS}",
-                top.bead
-            );
-            return Err(StartPointError::Hold(text));
-        }
-        None => {
-            let args: Vec<OsString> = vec![
-                "branch".into(),
-                "--no-track".into(),
-                branch.clone().into(),
-                top.commit.clone().into(),
-            ];
-            run_git(project_root, &args, STATE_TIMEOUT).await?;
-            tracing::info!(branch, commit = top.commit, "session branch made");
-        }
-    }
-    Ok(StartPoint::Branch {
-        branch,
+    let point = StartPoint::Branch {
+        branch: branch.clone(),
         commit: top.commit.clone(),
-    })
+    };
+    let step = match branch_head(project_root, &branch).await? {
+        None => Step::Make,
+        Some(head) if head.eq_ignore_ascii_case(&top.commit) => Step::None,
+        Some(head) => {
+            old.check_no_work(&branch, &head, Some(top)).await?;
+            let at = start_branch(project_root, worktree_dir, &session, bead_id).await?;
+            // Only this branch gets the commit of the blocker.
+            let Some(at) = at.filter(|at| at.branch == branch) else {
+                let text = format!(
+                    "the branch {branch} is not at the commit of the blocker {}, and another \
+                     worktree has it checked out. Remove that worktree, or take the bead over",
+                    top.bead
+                );
+                return Err(StartPointError::OldBranch(text));
+            };
+            old.step(at, &top.commit, Some(top)).await?
+        }
+    };
+    Ok(Plan { point, step })
+}
+
+/// The checks of a session branch that exists before the start.
+struct OldBranches<'a> {
+    project_root: &'a Path,
+    base: &'a Base,
+}
+
+impl OldBranches<'_> {
+    /// Checks that `branch` at the commit `head` has no commit of its own: each
+    /// commit is in the base, or in the commit of the blocker `top`.
+    async fn check_no_work(
+        &self,
+        branch: &str,
+        head: &str,
+        top: Option<&Prerequisite>,
+    ) -> Result<(), StartPointError> {
+        let mut known = vec![self.base.revision.clone()];
+        known.extend(top.map(|top| top.commit.clone()));
+        if missing_commits(self.project_root, head, &known).await? == 0 {
+            return Ok(());
+        }
+        let or_blocker = top.map(|top| format!(" or in the commit of the blocker {}", top.bead));
+        Err(StartPointError::OldBranch(format!(
+            "the branch {branch} exists and has commits that are not in {}{}. The run did not \
+             make them. {OPERATOR_STEPS}",
+            self.base.text,
+            or_blocker.unwrap_or_default()
+        )))
+    }
+
+    /// The step that brings the branch of `at` to the commit `to`.
+    async fn step(
+        &self,
+        at: StartBranch,
+        to: &str,
+        top: Option<&Prerequisite>,
+    ) -> Result<Step, StartPointError> {
+        let Some(from) = branch_head(self.project_root, &at.branch).await? else {
+            return Ok(Step::None);
+        };
+        if from.eq_ignore_ascii_case(to) {
+            return Ok(Step::None);
+        }
+        self.check_no_work(&at.branch, &from, top).await?;
+        if let Some(tree) = &at.tree
+            && !is_clean(self.project_root, tree).await?
+        {
+            return Err(StartPointError::OldBranch(format!(
+                "the branch {} is not at the present start commit, and its worktree {} has \
+                 changes that are not committed. Save or remove the changes, or take the bead over",
+                at.branch,
+                tree.display()
+            )));
+        }
+        Ok(Step::Move {
+            at,
+            from,
+            to: to.to_owned(),
+        })
+    }
+}
+
+/// The commit id of `revision`.
+async fn commit_of(project_root: &Path, revision: &str) -> Result<String, CoreError> {
+    let commit = format!("{revision}^{{commit}}");
+    let args = ["rev-parse", "--verify", &commit].map(OsString::from);
+    let stdout = run_git(project_root, &args, STATE_TIMEOUT).await?;
+    Ok(stdout.trim().to_owned())
 }
 
 /// Asks the git host for the merge of a branch.
@@ -363,13 +518,7 @@ pub async fn check_adopted_start(
 
 /// The head commit of the worktree `worktree`.
 async fn head_of(worktree: &Path) -> Result<String, CoreError> {
-    let args: Vec<OsString> = vec![
-        "rev-parse".into(),
-        "--verify".into(),
-        "HEAD^{commit}".into(),
-    ];
-    let stdout = run_git(worktree, &args, STATE_TIMEOUT).await?;
-    Ok(stdout.trim().to_owned())
+    commit_of(worktree, "HEAD").await
 }
 
 /// Checks that a worker with the start point `point` can start at the commit
@@ -524,9 +673,18 @@ mod tests {
         }
     }
 
+    async fn prepare(
+        root: &Path,
+        bead: &str,
+        after: &[Prerequisite],
+        base: Option<&str>,
+    ) -> Result<StartPoint, StartPointError> {
+        prepare_start_point(root, bead, after, base, Path::new("trees")).await
+    }
+
     fn hold<T: std::fmt::Debug>(result: Result<T, StartPointError>) -> String {
         match result {
-            Err(StartPointError::Hold(text)) => text,
+            Err(StartPointError::Hold(text) | StartPointError::OldBranch(text)) => text,
             other => panic!("{other:?}"),
         }
     }
@@ -537,12 +695,10 @@ mod tests {
         let first = git(&root, &["rev-parse", "HEAD"]);
         let second = commit(&root, "a.txt");
         let after = [blocker("x.1", &first), blocker("x.2", &second)];
-        let point = prepare_start_point(&root, "x.3", &after, None)
-            .await
-            .unwrap();
+        let point = prepare(&root, "x.3", &after, None).await.unwrap();
         assert_eq!(point, StartPoint::Base);
         assert_eq!(
-            prepare_start_point(&root, "x.3", &[], None).await.unwrap(),
+            prepare(&root, "x.3", &[], None).await.unwrap(),
             StartPoint::Base
         );
         assert_eq!(branch_head(&root, "bead/x.3").await.unwrap(), None);
@@ -557,9 +713,7 @@ mod tests {
             branch: "bead/x.2".to_owned(),
             commit: oid.clone(),
         };
-        let point = prepare_start_point(&root, "x.2", &after, None)
-            .await
-            .unwrap();
+        let point = prepare(&root, "x.2", &after, None).await.unwrap();
         assert_eq!(point, expected);
         assert_eq!(branch_head(&root, "bead/x.2").await.unwrap(), Some(oid));
         // The project root keeps its branch and its files.
@@ -568,9 +722,7 @@ mod tests {
 
         // A second call, for example after a failed launch, uses the branch
         // again.
-        let point = prepare_start_point(&root, "x.2", &after, None)
-            .await
-            .unwrap();
+        let point = prepare(&root, "x.2", &after, None).await.unwrap();
         assert_eq!(point, expected);
 
         // A branch with a commit that the run does not know is not a start
@@ -578,9 +730,9 @@ mod tests {
         git(&root, &["checkout", "-q", "bead/x.2"]);
         let planted = commit(&root, "b.txt");
         git(&root, &["checkout", "-q", "main"]);
-        let text = hold(prepare_start_point(&root, "x.2", &after, None).await);
+        let text = hold(prepare(&root, "x.2", &after, None).await);
         assert!(
-            text.contains("is not at the commit of the blocker x.1"),
+            text.contains("or in the commit of the blocker x.1"),
             "{text}"
         );
         assert!(text.contains("Take the bead over"), "{text}");
@@ -591,22 +743,20 @@ mod tests {
     async fn a_session_branch_with_unknown_commits_is_no_start_at_head() {
         let (_dir, root) = repo();
         let base = git(&root, &["rev-parse", "HEAD"]);
-        // A branch without a commit of its own is a start, also when HEAD
-        // has new commits.
+        // A branch without a commit of its own moves to HEAD.
         git(&root, &["branch", "bead/x.1", "main"]);
-        commit(&root, "a.txt");
-        let point = prepare_start_point(&root, "x.1", &[], None).await.unwrap();
+        let head = commit(&root, "a.txt");
+        let point = prepare(&root, "x.1", &[], None).await.unwrap();
         assert_eq!(point, StartPoint::Base);
         let after = [blocker("x.0", &base)];
-        let point = prepare_start_point(&root, "x.1", &after, None)
-            .await
-            .unwrap();
+        let point = prepare(&root, "x.1", &after, None).await.unwrap();
         assert_eq!(point, StartPoint::Base);
+        assert_eq!(branch_head(&root, "bead/x.1").await.unwrap(), Some(head));
 
         // A commit on the branch that is not in HEAD needs the operator.
         let planted = work(&root, "bead/x.2", "main", "b.txt");
         for after in [&[][..], &after[..]] {
-            let text = hold(prepare_start_point(&root, "x.2", after, None).await);
+            let text = hold(prepare(&root, "x.2", after, None).await);
             assert!(text.contains("the branch bead/x.2 exists"), "{text}");
             assert!(text.contains("commits that are not in HEAD"), "{text}");
         }
@@ -653,9 +803,7 @@ mod tests {
         // The branch of a dependent bead is at the commit of the blocker.
         let oid = work(&root, "bead/x.2", "main", "a.txt");
         let after = [blocker("x.2", &oid)];
-        let point = prepare_start_point(&root, "x.3", &after, None)
-            .await
-            .unwrap();
+        let point = prepare(&root, "x.3", &after, None).await.unwrap();
         let tree = add_worktree(dir.path(), &root, "bead/x.3");
         check_worker_start(&root, &tree, &point, None)
             .await
@@ -711,9 +859,7 @@ mod tests {
             blocker("x.0", &base),
             blocker("x.2", &second),
         ];
-        let point = prepare_start_point(&root, "x.3", &after, None)
-            .await
-            .unwrap();
+        let point = prepare(&root, "x.3", &after, None).await.unwrap();
         let expected = StartPoint::Branch {
             branch: "bead/x.3".to_owned(),
             commit: second,
@@ -727,7 +873,7 @@ mod tests {
         let first = work(&root, "bead/x.1", "main", "a.txt");
         let second = work(&root, "bead/x.2", "main", "b.txt");
         let after = [blocker("x.1", &first), blocker("x.2", &second)];
-        let text = hold(prepare_start_point(&root, "x.3", &after, None).await);
+        let text = hold(prepare(&root, "x.3", &after, None).await);
         assert!(text.contains("x.1, x.2"), "{text}");
         assert!(text.contains("separate branches"), "{text}");
         // bdm made no branch and no merge.
@@ -735,22 +881,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_branch_without_the_commit_and_a_bad_commit_need_the_operator() {
+    async fn an_old_branch_gets_the_commit_and_a_bad_commit_needs_the_operator() {
         let (_dir, root) = repo();
         let oid = work(&root, "bead/x.1", "main", "a.txt");
         // The session branch exists at main, without the commit of x.1.
         git(&root, &["branch", "bead/x.2", "main"]);
-        let head = branch_head(&root, "bead/x.2").await.unwrap();
-        let text = hold(prepare_start_point(&root, "x.2", &[blocker("x.1", &oid)], None).await);
-        assert!(text.contains("the branch bead/x.2 exists"), "{text}");
-        assert_eq!(branch_head(&root, "bead/x.2").await.unwrap(), head);
+        let after = [blocker("x.1", &oid)];
+        prepare(&root, "x.2", &after, None).await.unwrap();
+        assert_eq!(branch_head(&root, "bead/x.2").await.unwrap(), Some(oid));
 
         for bad in ["", "HEAD", "--all", "0123abc"] {
-            let text = hold(prepare_start_point(&root, "x.3", &[blocker("x.1", bad)], None).await);
+            let text = hold(prepare(&root, "x.3", &[blocker("x.1", bad)], None).await);
             assert!(text.contains("no commit id"), "{bad:?}: {text}");
         }
         let unknown = "0123456789abcdef0123456789abcdef01234567";
-        let text = hold(prepare_start_point(&root, "x.3", &[blocker("x.1", unknown)], None).await);
+        let text = hold(prepare(&root, "x.3", &[blocker("x.1", unknown)], None).await);
         assert!(text.contains("does not have the commit"), "{text}");
     }
 
@@ -758,10 +903,10 @@ mod tests {
     async fn outside_git_the_result_is_a_hold_or_a_git_error() {
         let dir = tempfile::tempdir().unwrap();
         let oid = "0123456789abcdef0123456789abcdef01234567";
-        let result = prepare_start_point(dir.path(), "x.1", &[blocker("x.0", oid)], None).await;
+        let result = prepare(dir.path(), "x.1", &[blocker("x.0", oid)], None).await;
         assert!(result.is_err(), "{result:?}");
         // Without a blocker, bdm cannot read the session branch.
-        let result = prepare_start_point(dir.path(), "x.1", &[], None).await;
+        let result = prepare(dir.path(), "x.1", &[], None).await;
         assert!(matches!(result, Err(StartPointError::Git(_))), "{result:?}");
     }
 
@@ -772,7 +917,7 @@ mod tests {
         let base = Some("feature/a");
         // The commit of the blocker is in the base, but not in HEAD.
         let after = [blocker("x.1", &feature)];
-        let point = prepare_start_point(&root, "x.2", &after, base).await;
+        let point = prepare(&root, "x.2", &after, base).await;
         assert_eq!(point.unwrap(), StartPoint::Base);
         assert_eq!(branch_head(&root, "bead/x.2").await.unwrap(), None);
 
@@ -793,10 +938,10 @@ mod tests {
         // A commit of HEAD that the base does not have is not known.
         commit(&root, "b.txt");
         git(&root, &["branch", "bead/x.3", "main"]);
-        let text = hold(prepare_start_point(&root, "x.3", &[], base).await);
+        let text = hold(prepare(&root, "x.3", &[], base).await);
         assert!(text.contains("not in the base branch feature/a"), "{text}");
 
-        let text = hold(prepare_start_point(&root, "x.4", &[], Some("develop")).await);
+        let text = hold(prepare(&root, "x.4", &[], Some("develop")).await);
         assert!(text.contains("the base branch develop"), "{text}");
     }
 
@@ -854,5 +999,56 @@ mod tests {
         manual.blockers[0].branch = "bead/x.9".to_owned();
         let found = unmerged_branches(&root, &manual, Some("nope"), &NoHost).await;
         assert_eq!(found, []);
+    }
+
+    #[tokio::test]
+    async fn an_old_branch_on_another_line_of_the_base_gets_the_commit_of_the_blocker() {
+        let (_dir, root) = repo();
+        let oid = work(&root, "bead/x.1", "main", "a.txt");
+        let other = commit(&root, "b.txt");
+        git(&root, &["branch", "bead/x.2", "main"]);
+        // The branch has a commit of the base that the blocker does not have.
+        let after = [blocker("x.1", &oid)];
+        prepare(&root, "x.2", &after, None).await.unwrap();
+        let head = branch_head(&root, "bead/x.2").await.unwrap();
+        assert_eq!(head, Some(oid));
+
+        // Another worktree has the branch: bdm does not change it.
+        git(&root, &["branch", "-f", "bead/x.2", &other]);
+        add_worktree(&root, &root, "bead/x.2");
+        let text = hold(prepare(&root, "x.2", &after, None).await);
+        assert!(text.contains("worktree has it checked out"), "{text}");
+        assert_eq!(branch_head(&root, "bead/x.2").await.unwrap(), Some(other));
+    }
+
+    #[tokio::test]
+    async fn the_next_branch_name_is_not_old_when_another_worktree_has_the_first() {
+        let (_dir, root) = repo();
+        let old = git(&root, &["rev-parse", "HEAD"]);
+        let tree = add_worktree(&root, &root, "bead/x.1");
+        git(&root, &["branch", "bead/x.1-2", "main"]);
+        let head = commit(&root, "a.txt");
+        prepare(&root, "x.1", &[], None).await.unwrap();
+        assert_eq!(branch_head(&root, "bead/x.1-2").await.unwrap(), Some(head));
+        assert_eq!(git(&tree, &["rev-parse", "HEAD"]), old);
+    }
+
+    #[tokio::test]
+    async fn an_ignored_file_in_the_old_worktree_is_not_overwritten() {
+        let (_dir, root) = repo();
+        std::fs::write(root.join(".git/info/exclude"), "/local.txt\n/trees\n").unwrap();
+        let tree = root.join("trees").join(session_name_for_bead("x.1"));
+        let path = tree.to_str().unwrap();
+        git(&root, &["worktree", "add", "-q", "-b", "bead/x.1", path]);
+        let old = git(&tree, &["rev-parse", "HEAD"]);
+        std::fs::write(tree.join("local.txt"), "mine").unwrap();
+        std::fs::write(root.join("local.txt"), "base").unwrap();
+        git(&root, &["add", "-f", "local.txt"]);
+        git(&root, &["commit", "-q", "-m", "local"]);
+        let result = prepare(&root, "x.1", &[], None).await;
+        assert!(matches!(result, Err(StartPointError::Git(_))), "{result:?}");
+        assert_eq!(git(&tree, &["rev-parse", "HEAD"]), old);
+        let kept = std::fs::read_to_string(tree.join("local.txt")).unwrap();
+        assert_eq!(kept, "mine");
     }
 }

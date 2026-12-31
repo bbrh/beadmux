@@ -452,10 +452,15 @@ async fn the_commits_of_a_worker_without_a_record_stay() {
     test.check().await;
     assert_eq!(test.settle_bead(BEAD).await, (BeadState::Failed, true));
     // The branch has commits that the run does not know.
-    let report = test.dispatch().await;
+    let (steps, tasks, now) = (test.operator(), Tasks::new(), test.host.now());
+    let wanted = [BEAD.to_owned()];
+    let report = steps.dispatch(&test.id, &wanted, &tasks, now).await;
+    let report = report.unwrap();
     assert!(report.started.is_empty());
-    assert!(report.skipped[0].reason.contains("bead/x-1 exists"));
-    assert_eq!(test.finding().await, Finding::Escalated);
+    let reason = &report.held[0].reason;
+    assert_eq!(reason.name(), "old_branch");
+    assert!(reason.to_string().contains("bead/x-1 exists"));
+    assert_eq!(test.finding().await, Finding::LaunchFailed);
     assert!(is_free(&test.bead().await));
     test.check().await;
 }
@@ -1841,4 +1846,125 @@ async fn a_settled_bead_gets_the_hold_and_starts_after_the_merge() {
         assert_eq!(test.starts_with(&[BEAD, SECOND]).await, None);
         assert!(test.tree_of(DEPENDENT).join("late.txt").exists());
     }
+}
+
+// The old branch of a failed launch.
+
+/// Makes the first launch of `x-1` fail after its worktree. Then the base gets
+/// a commit. Returns the commit.
+async fn base_moves_after_a_failed_launch(test: &Test) -> String {
+    *test.host.fail_start.lock().unwrap() = Some("no pane".to_owned());
+    assert_eq!(started(&test.dispatch().await), [""; 0]);
+    assert_eq!(test.entry().state, BeadState::Failed);
+    let repo = &test.host.repo;
+    std::fs::write(repo.join("later.txt"), "later\n").unwrap();
+    git(repo, &["add", "later.txt"]);
+    git(repo, &["commit", "-q", "-m", "later"]);
+    git(repo, &["rev-parse", "HEAD"])
+}
+
+#[tokio::test]
+async fn a_second_start_gets_the_work_that_came_into_the_base() {
+    for keeps_tree in [true, false] {
+        let test = Test::new(1, 2).await;
+        let base = base_moves_after_a_failed_launch(&test).await;
+        let tree = test.tree.path.clone();
+        if !keeps_tree {
+            let path = tree.to_str().unwrap();
+            git(&test.host.repo, &["worktree", "remove", path]);
+        }
+        assert_eq!(started(&test.dispatch().await), [BEAD]);
+        assert_eq!(git(&tree, &["rev-parse", "HEAD"]), base, "{keeps_tree}");
+        assert_eq!(git(&tree, &["branch", "--show-current"]), "bead/x-1");
+        assert!(tree.join("later.txt").exists());
+        assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+    }
+}
+
+#[tokio::test]
+async fn a_dependent_worker_gets_the_blocker_that_came_into_the_base() {
+    let mut test = Test::with_worker(2).await;
+    test.complete(BEAD, "one").await;
+    test.pass(BEAD).await;
+    *test.host.fail_start.lock().unwrap() = Some("no pane".to_owned());
+    let wanted = [DEPENDENT.to_owned()];
+    let dispatch = async || {
+        let (steps, tasks, now) = (test.operator(), Tasks::new(), test.host.now());
+        let done = steps.dispatch(&test.id, &wanted, &tasks, now).await;
+        done.unwrap()
+    };
+    assert_eq!(dispatch().await.failed.len(), 1);
+    // The branch is at the verified commit. The operator merges the blocker.
+    let repo = &test.host.repo;
+    git(repo, &["merge", "-q", "--no-ff", "-m", "merge", "bead/x-1"]);
+    let base = git(repo, &["rev-parse", "HEAD"]);
+    assert_eq!(started(&dispatch().await), [DEPENDENT]);
+    assert_eq!(git(repo, &["rev-parse", "bead/x-3"]), base);
+}
+
+#[tokio::test]
+async fn an_old_branch_with_work_holds_the_bead_and_changes_nothing() {
+    for committed in [true, false] {
+        let test = Test::new(1, 2).await;
+        let base = base_moves_after_a_failed_launch(&test).await;
+        let tree = test.tree.path.clone();
+        let own = tree.join("own.txt");
+        std::fs::write(&own, "own\n").unwrap();
+        if committed {
+            git(&tree, &["add", "own.txt"]);
+            git(&tree, &["commit", "-q", "-m", "own"]);
+        }
+        let head = git(&tree, &["rev-parse", "HEAD"]);
+        let (entry, bead) = (test.entry(), test.bead().await);
+        let wanted = [BEAD.to_owned()];
+        let dispatch = async || {
+            let (steps, tasks, now) = (test.operator(), Tasks::new(), test.host.now());
+            let done = steps.dispatch(&test.id, &wanted, &tasks, now).await;
+            done.unwrap()
+        };
+        let report = dispatch().await;
+        let HoldReason::OldBranch(text) = &report.held[0].reason else {
+            panic!("{report:?}");
+        };
+        let way_out = match committed {
+            true => "integrate or remove the branch",
+            false => "Save or remove the changes",
+        };
+        assert!(text.contains(way_out), "{text}");
+        assert!(report.held[0].reason.needs_operator());
+        assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), "own\n");
+        assert_eq!(test.entry(), entry);
+        assert_eq!(test.bead().await, bead);
+
+        // The operator follows the text, and the same run starts the bead.
+        if committed {
+            let path = tree.to_str().unwrap();
+            git(&test.host.repo, &["worktree", "remove", path]);
+            git(&test.host.repo, &["branch", "-D", "bead/x-1"]);
+        } else {
+            std::fs::remove_file(&own).unwrap();
+        }
+        assert_eq!(started(&dispatch().await), [BEAD]);
+        assert_eq!(git(&tree, &["rev-parse", "HEAD"]), base);
+    }
+}
+
+#[tokio::test]
+async fn a_commit_between_the_check_and_the_start_gives_the_bead_to_the_operator() {
+    let test = Test::new(1, 2).await;
+    base_moves_after_a_failed_launch(&test).await;
+    let (steps, tasks, now) = (test.operator(), Tasks::new(), test.host.now());
+    let tree = &test.tree.path;
+    let commit = async {
+        git(tree, &["commit", "-q", "--allow-empty", "-m", "own"]);
+    };
+    let stop = Stop::Before(Point::Prepare);
+    let step = steps.dispatch(&test.id, &[], &tasks, now);
+    let report = test.host.machine.during(stop, step, commit).await.unwrap();
+    assert!(report.started.is_empty());
+    assert!(report.skipped[0].reason.contains("bead/x-1 exists"));
+    assert_eq!(test.finding().await, Finding::Escalated);
+    assert!(is_free(&test.bead().await));
+    assert_eq!(git(tree, &["log", "-1", "--format=%s"]), "own");
 }

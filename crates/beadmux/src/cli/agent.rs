@@ -204,6 +204,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         promotion: None,
         stage_confirmed: false,
         paths: None,
+        no_earlier_work: false,
         unlock: false,
         slot: None,
     };
@@ -416,6 +417,7 @@ async fn start_project(
         promotion: None,
         stage_confirmed: false,
         paths: None,
+        no_earlier_work: false,
         unlock: args.unlock,
         slot: None,
     };

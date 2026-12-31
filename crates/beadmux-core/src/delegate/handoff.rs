@@ -185,7 +185,7 @@ fn implement_part(text: &mut String, status: &RunStatus) {
         let _ = writeln!(text, "\n{can_start}: {}", ids.join(", "));
     }
     // The beads with an entry are in the list above. But their entry does not
-    // show the hold of a blocker, for example after a launch that failed.
+    // show the hold of a blocker or of an old branch, for example after a launch that failed.
     let waiting: Vec<_> = selection
         .held
         .iter()
@@ -193,7 +193,9 @@ fn implement_part(text: &mut String, status: &RunStatus) {
             !run.beads.contains_key(&held.bead)
                 || matches!(
                     held.reason,
-                    HoldReason::Unmerged { .. } | HoldReason::Separate(_)
+                    HoldReason::Unmerged { .. }
+                        | HoldReason::Separate(_)
+                        | HoldReason::OldBranch(_)
                 )
         })
         .collect();

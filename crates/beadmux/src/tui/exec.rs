@@ -468,6 +468,7 @@ impl Executor {
                     promotion: None,
                     stage_confirmed: false,
                     paths: None,
+                    no_earlier_work: false,
                     unlock,
                     slot: None,
                 };
@@ -2156,6 +2157,7 @@ mod tests {
             promotion: None,
             stage_confirmed: false,
             paths: None,
+            no_earlier_work: false,
             unlock: false,
             slot: None,
         };
@@ -2436,6 +2438,7 @@ mod tests {
                 promotion: None,
                 stage_confirmed: false,
                 paths: None,
+                no_earlier_work: false,
                 unlock: false,
                 slot: None,
             },

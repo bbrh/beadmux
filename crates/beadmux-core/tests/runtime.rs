@@ -3089,6 +3089,36 @@ async fn a_new_session_goes_on_in_the_worktree_of_an_earlier_session() {
 }
 
 #[tokio::test]
+async fn a_start_without_earlier_work_records_the_present_head() {
+    let env = TestEnv::new(AGENT);
+    env.git_init();
+    let runtime = env.open().await;
+    let start = async |no_earlier_work: bool| {
+        let options = StartOptions {
+            no_earlier_work,
+            ..options(Some(true), false)
+        };
+        let started = runtime
+            .start_agent_with("t.1", &brief("One"), options)
+            .await;
+        let session = started.expect("start").view.session;
+        runtime.stop_agent(&session.name).await.expect("stop");
+        session
+    };
+    let first = start(true).await;
+    let tree = first.worktree.expect("worktree");
+    let user = ["-c", "user.email=test@example.com", "-c", "user.name=test"];
+    let commit = ["commit", "-q", "--allow-empty", "-m", "base"];
+    git(&tree.path, &[&user[..], &commit[..]].concat());
+    let head = git(&tree.path, &["rev-parse", "HEAD"]);
+    // The commits after the first start are work of the bead.
+    assert_eq!(start(false).await.start_commit, first.start_commit);
+    let last = start(true).await;
+    assert_eq!(last.worktree, Some(tree));
+    assert_eq!(last.start_commit.as_deref(), Some(head.trim()));
+}
+
+#[tokio::test]
 async fn remove_worktree_removes_a_clean_worktree_and_the_record_of_an_exited_session() {
     let env = TestEnv::new(AGENT);
     env.git_init();

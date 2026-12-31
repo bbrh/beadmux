@@ -34,6 +34,7 @@ StartOptions {
     promotion: None,
     stage_confirmed: false,
     paths: None,
+    no_earlier_work: false,
     unlock: false,
     slot: None,
 }
@@ -60,6 +61,7 @@ StartOptions {
     promotion: None,
     stage_confirmed: false,
     paths: None,
+    no_earlier_work: false,
     unlock: false,
     slot: None,
 }

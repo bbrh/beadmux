@@ -54,7 +54,7 @@ use super::run::{
 };
 use super::select::{
     BlockerCheck, DependentBead, Held, HoldReason, Prerequisite, SelectInput, Selection, Start,
-    dependent_beads, entry_branch, scope_beads, select, select_with,
+    dependent_beads, entry_branch, free_beads, scope_beads, select, select_with,
 };
 use super::start_point::{StartPoint, StartPointError};
 use super::{DelegateError, Result};
@@ -176,6 +176,15 @@ pub trait WorkerHost: Sync {
     /// Does the worker of `bead` get the work of all blockers
     /// ([`super::blockers::check_blockers`])? The read changes nothing.
     fn check_blockers(&self, bead: &DependentBead) -> impl Future<Output = BlockerCheck> + Send;
+
+    /// The reason why an old session branch holds `bead`, with the verified
+    /// blockers `after` ([`super::start_point::check_old_branch`]). The read
+    /// changes nothing.
+    fn check_old_branch(
+        &self,
+        bead: &str,
+        after: &[Prerequisite],
+    ) -> impl Future<Output = Option<String>> + Send;
 
     /// Starts a worker on the bead of `request` in a new worktree, never
     /// in the project root. `Err` gives the reason: the start failed, or
@@ -871,11 +880,18 @@ impl<H: WorkerHost> Steps<'_, H> {
             ready,
             live: self.host.live_sessions().await,
             checks: BTreeMap::new(),
+            old_branches: BTreeMap::new(),
         };
         let examine = dependent_beads(&facts.input(run, beads, wanted));
         for bead in examine {
             let check = self.host.check_blockers(&bead).await;
             facts.checks.insert(bead.manual.bead, check);
+        }
+        let free = free_beads(&facts.input(run, beads, wanted));
+        for (bead, after) in free {
+            if let Some(reason) = self.host.check_old_branch(&bead, &after).await {
+                facts.old_branches.insert(bead, reason);
+            }
         }
         Ok(facts)
     }
@@ -975,7 +991,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         }
         let point = match self.host.start_point(&start.bead, &start.after).await {
             Ok(point) => point,
-            Err(StartPointError::Hold(reason)) => {
+            Err(StartPointError::Hold(reason) | StartPointError::OldBranch(reason)) => {
                 let note = self.with_release(run, &start.bead, reason).await;
                 let (stored, at) = (Some(note.clone()), self.host.now());
                 self.change_entry(&run.id, &start.bead, now, move |entry| {
@@ -1259,6 +1275,7 @@ struct SelectFacts {
     ready: BTreeSet<String>,
     live: BTreeMap<String, String>,
     checks: BTreeMap<String, BlockerCheck>,
+    old_branches: BTreeMap<String, String>,
 }
 
 impl SelectFacts {
@@ -1275,6 +1292,7 @@ impl SelectFacts {
             live: &self.live,
             wanted,
             checks: &self.checks,
+            old_branches: &self.old_branches,
         }
     }
 }
@@ -1624,6 +1642,10 @@ mod tests {
                 after: bead.manual.after.clone(),
                 warning: None,
             }
+        }
+
+        async fn check_old_branch(&self, _: &str, _: &[Prerequisite]) -> Option<String> {
+            None
         }
 
         async fn launch(

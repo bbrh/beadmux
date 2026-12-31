@@ -35,8 +35,8 @@ use super::run::{
 };
 use super::select::{BlockerCheck, DependentBead, Prerequisite};
 use super::start_point::{
-    HostMerges, StartPoint, StartPointError, check_adopted_start, check_worker_start,
-    prepare_start_point,
+    HostMerges, StartPoint, StartPointError, check_adopted_start, check_old_branch,
+    check_worker_start, prepare_start_point,
 };
 use crate::capacity::Report;
 use crate::routing::{Profile, ProfileCheck, Task, Unsupported};
@@ -528,11 +528,15 @@ impl WorkerHost for Host {
         after: &[Prerequisite],
     ) -> std::result::Result<StartPoint, StartPointError> {
         self.machine.pass(Stop::Before(Point::Prepare)).await;
-        prepare_start_point(&self.repo, bead, after, None).await
+        prepare_start_point(&self.repo, bead, after, None, Path::new(WORKTREES)).await
     }
 
     async fn check_blockers(&self, bead: &DependentBead) -> BlockerCheck {
         check_blockers(&self.repo, bead, None, self).await
+    }
+
+    async fn check_old_branch(&self, bead: &str, after: &[Prerequisite]) -> Option<String> {
+        check_old_branch(&self.repo, bead, after, None, Path::new(WORKTREES)).await
     }
 
     async fn launch(&self, request: WorkerRequest<'_>) -> HostResult<Launched> {
