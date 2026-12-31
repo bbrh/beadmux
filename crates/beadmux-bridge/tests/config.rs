@@ -26,19 +26,23 @@ fn target(machine: &str, directory: &str) -> String {
     format!("[targets.a]\ntransport = \"ssh\"\nmachine = {machine:?}\ndirectory = {directory:?}\n")
 }
 
-/// The error for `text`. A failure does not print the targets.
+/// The error for `text`. A failure names the line of the caller and prints no
+/// part of the configuration.
+#[track_caller]
 fn load_error(text: &str) -> ConfigError {
     match load_text(text) {
         Err(err) => err,
-        Ok(_) => panic!("the loader accepted {text}"),
+        Ok(_) => panic!("the loader accepted the configuration"),
     }
 }
 
-/// The message of a configuration that the loader must reject.
+/// The message of a configuration that the loader must reject. A
+/// failure is as in [`load_error`].
+#[track_caller]
 fn parse_error(text: &str) -> String {
     match load_error(text) {
         err @ ConfigError::Parse { .. } => err.to_string(),
-        err => panic!("not a parse error for {text}: {err}"),
+        _ => panic!("the error is not a parse error"),
     }
 }
 
@@ -196,11 +200,12 @@ targets.c = { transport = "ssh", machine = "two", directory = "/c" }
 
 #[test]
 fn an_account_is_for_all_targets_of_its_machines() {
-    let targets = load_text(&format!(
+    let Ok(targets) = load_text(&format!(
         "{MACHINES}\n[accounts.claude.home]\ntargets = [\"a\", \"c\"]\n\
          [accounts.codex.home]\ntargets = [\"b\", \"a\"]\n"
-    ))
-    .unwrap();
+    )) else {
+        panic!("the loader rejected the accounts");
+    };
     let accounts = |provider| -> Vec<_> {
         let names = targets.iter().map(|target| target.accounts.get(provider));
         names.map(|name| name.map(AccountName::as_str)).collect()
@@ -213,6 +218,8 @@ fn an_account_is_for_all_targets_of_its_machines() {
 
 #[test]
 fn rejects_an_account_that_does_not_agree_with_the_targets() {
+    // The text of an error can have a line of the table, so a failure tells
+    // only the message that the case expects.
     for (accounts, message) in [
         (
             "[accounts.claude.x]\ntargets = [\"absent\"]",
@@ -223,9 +230,11 @@ fn rejects_an_account_that_does_not_agree_with_the_targets() {
             "the machine orb one is in the codex accounts x and y",
         ),
     ] {
-        let err = load_error(&format!("{MACHINES}{accounts}"));
-        assert!(matches!(err, ConfigError::Account { .. }));
-        assert!(err.to_string().contains(message), "{err}");
+        let result = load_text(&format!("{MACHINES}{accounts}"));
+        let Err(err @ ConfigError::Account { .. }) = result else {
+            panic!("no account error, expected: {message}");
+        };
+        assert!(err.to_string().contains(message), "expected: {message}");
     }
     for (accounts, message) in [
         (
@@ -238,7 +247,10 @@ fn rejects_an_account_that_does_not_agree_with_the_targets() {
         ),
         ("[accounts.claude.\" x\"]\ntargets = []", "bad account name"),
     ] {
-        let err = parse_error(&format!("{MACHINES}{accounts}"));
-        assert!(err.contains(message), "{err}");
+        let result = load_text(&format!("{MACHINES}{accounts}"));
+        let Err(err @ ConfigError::Parse { .. }) = result else {
+            panic!("no parse error, expected: {message}");
+        };
+        assert!(err.to_string().contains(message), "expected: {message}");
     }
 }

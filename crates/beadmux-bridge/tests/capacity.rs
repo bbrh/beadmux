@@ -293,7 +293,10 @@ fn a_statement_of_the_provider_comes_from_the_latest_sample() {
 
 #[test]
 fn only_the_configuration_puts_machines_into_one_account() {
-    let name = |text: &str| AccountName::try_from(text.to_owned()).expect("a good name");
+    let name = |text: &str| match AccountName::try_from(text.to_owned()) {
+        Ok(name) => name,
+        Err(_) => panic!("a name is not good"),
+    };
     let (a, b) = (name("a"), name("b"));
     let names = [Some(&a), None, Some(&b), Some(&a), None];
     let accounts = accounts(Provider::Codex, names.into_iter());

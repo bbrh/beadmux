@@ -756,7 +756,10 @@ async fn configured(config: &str) -> Overview {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let path = dir.path().join("config.toml");
     std::fs::write(&path, config).expect("write the file");
-    let targets = crate::config::load(&path).expect("a good configuration");
+    // The error can have a line of the accounts, so a failure does not print it.
+    let Ok(targets) = crate::config::load(&path) else {
+        panic!("the loader rejected the configuration");
+    };
     let mut overview = Overview::new(targets, Arc::new(Fake::default()), test_clock());
     settle(&mut overview).await;
     overview
