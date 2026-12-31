@@ -262,6 +262,18 @@ impl Paths {
     pub fn runs_dir(&self, workspace: &Path) -> PathBuf {
         self.project_dir(workspace).join("runs")
     }
+
+    /// `<data>/projects/<hash>/courses/`: the course library of one workspace
+    /// ([`crate::course`]).
+    pub fn courses_dir(&self, workspace: &Path) -> PathBuf {
+        self.project_dir(workspace).join("courses")
+    }
+
+    /// `<data>/projects/<hash>/voyages/`: one directory for each start of a
+    /// course ([`crate::course`]).
+    pub fn voyages_dir(&self, workspace: &Path) -> PathBuf {
+        self.project_dir(workspace).join("voyages")
+    }
 }
 
 /// `<project root>/.bdm.toml`.

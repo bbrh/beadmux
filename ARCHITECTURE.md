@@ -59,6 +59,16 @@ Claude Code hook fires. It holds the last agent status.
 **Snapshot**: The full list of beads from one `bd list` call, with the tree
 that `bdm` builds from it.
 
+**Course**: An ordered list of navpoints for one bead (8.39).
+
+**Navpoint**: One occurrence of an action in a course, with its settings and
+its responses to failures (8.39).
+
+**Voyage**: One run of a course or of one action (8.39).
+
+**Start snapshot**: The course and the values of the start of one voyage. It
+never changes (8.39).
+
 ## 2. Design principles
 
 1. **The `bd` CLI is the only interface to beads data.** `bdm` does not open
@@ -215,6 +225,7 @@ beadmux/
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons, the begin and the end of a start (8.30)
 │   │       ├── flock.rs        # the guard of an `flock` lock: its drop unlocks the file
 │   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
+│   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs)
 │   │       ├── routing.rs      # the named profiles: the names of a project, the check, the choices of a start (8.36); the recommendation for a task in routing/recommend.rs (8.37)
 │   │       ├── heavy.rs        # the slot for heavy commands: the lock, the limits, the wait (8.31)
 │   │       ├── memory.rs       # the free memory of the machine (8.31)
@@ -8271,6 +8282,108 @@ the higher version, it would ignore the policy and use the fixed choice. A recor
 (`routing_part`). The brief, the record and the output of a run without a policy have the
 same bytes as before. Snapshots from the code before this change test this.
 
+### 8.39 The course model
+
+`crates/beadmux-core/src/course/` has the model that the CLI, the TUI and the runner share. It
+is a library: it starts no agent, runs no command and calls no remote service. The runner, the
+commands and the windows are separate work and use only these types.
+
+```rust
+pub struct Course      { name, starts_with: BTreeSet<Fact>, navpoints: Vec<Navpoint> }
+pub struct Navpoint    { id, def: NavpointDef, on_failure: FailureRules, timeout_minutes: Option<u32> }
+pub struct NavpointDef { name, action, settings: Settings }        // an entry of the navpoint library
+pub struct Settings    { instructions, agent: Option<AgentChoice>, checks: Vec<String> }
+pub struct FailureRules { defect: Response, trouble: Response, exhausted: Exhausted }
+pub enum   Response    { Retry { times }, ReturnTo { navpoint, times }, Ask, Stop }
+```
+
+**The catalog.** `catalog::ACTIONS` is a fixed list in the program. An action has an id, the
+executor, the effect outside the machine, the facts that it needs, uses and gives, and a time
+limit. A **fact** is a thing such as a bead, a commit or a test result.
+
+| Action | Executor | Needs | Gives |
+| --- | --- | --- | --- |
+| `import-linear` | `bdm` | Linear issue | bead |
+| `read-bead` | agent (reader) | bead | requirements |
+| `implement` | agent (worker) | bead | commit |
+| `verify-completeness` | agent (reviewer) | bead, commit | completeness |
+| `run-tests` | checks | commit | tests |
+| `push-branch` | `bdm`, publishes | bead, target, commit, completeness, tests | pushed commit |
+| `check-ci` | `bdm` | pushed commit | CI |
+| `open-pr` | `bdm`, publishes | bead, target, completeness, tests, pushed commit, CI | pull request |
+| `open-draft-pr` | `bdm`, publishes | as `open-pr`, without CI | draft pull request |
+| `mark-ready` | `bdm`, publishes | completeness, tests, pushed commit, CI, draft pull request | pull request |
+
+**The progress.** A success continues at the next navpoint in the list. The last success
+completes the course. A failure has one of two kinds:
+
+- `defect`: the action has a result, and the work is not good. Examples: a missing criterion, a
+  failed check, a requirement that is not clear.
+- `trouble`: the action has no result. Examples: a missing tool, an outage, the end of the time
+  limit.
+
+`Retry` runs the same navpoint again. `ReturnTo` continues at an earlier navpoint and then runs
+all navpoints after it again. When `times` is used up, `exhausted` applies: `ask` or `stop`.
+
+**Invariants.** Each part that uses the model keeps them:
+
+1. The id of a navpoint is its identity in the course. A different order does not change it.
+   `Course::insert` gives a new id that no navpoint and no return uses. Thus an old return never
+   gets a different target without notice.
+2. A `times` budget counts for one navpoint and one kind of failure in the complete voyage. A
+   return does not reset it. The checks refuse a missing `times`. Thus each voyage ends. A wait
+   for a slot, for CI or for the operator uses no budget.
+3. A new value of a fact makes the facts about it stale (`Fact::about`): a new commit removes
+   the completeness, the tests, the pushed commit and the CI. A pull request stays. After a
+   failure, the facts that the action gives are not sure either. The runner uses
+   `Action::after_success` and `Action::after_failure`, as the checks do.
+4. A definition holds only intent. No type has a field for a bead id, a session, a commit, a
+   piece of evidence, a permission or a credential, and an unknown field is an error. The
+   instructions are free text of the operator, and `bdm` does not search them for such data.
+5. A definition names configured checks (`[[delegate.checks]]`, only in the global file) and never a
+   command. The result of an agent is data: it cannot add an action, a navpoint or a program.
+6. A navpoint has a copy of its library entry, and a start snapshot has a copy of the course.
+   Thus an edit changes no other course and no voyage. A navpoint without an agent choice uses
+   the settings of the operator, and the names of the checks point to the configuration. The
+   runner reads both when an attempt starts.
+7. A start snapshot is not a permission. An action with `Effect::Publishes` needs a
+   decision of the operator for this voyage and this target. The record of the voyage keeps it.
+8. A value of a start for evidence is only a reference. The runner reads the evidence again and
+   compares it with the commit.
+
+**The checks.** `Course::problems` needs only the definition: the names, the ids, the actions,
+the settings, the budgets, the targets of the returns and the order of the facts. It follows the
+facts one time without a failure and then along each return, so a return that loses an input is
+an error too. `Course::start` also checks the agent, the model, the effort, the checks of the
+project and one value for each fact of `starts_with`. Both give all problems, each with the id
+of its navpoint. Only `Course::start` makes a `CheckedStart`, and only a `CheckedStart` becomes a
+start snapshot.
+
+**One action alone.** `Course::standalone` makes a course with one navpoint. The start gives all
+facts that the action needs, and each failure ends the voyage. Thus the runner has one entry
+point, and nothing continues after the action.
+
+**The courses of `bdm`** (`examples.rs`): `Local implementation`, `Branch CI before PR` and
+`Draft PR before CI`. `Course::from_linear` puts `import-linear` before the first navpoint. The
+names are reserved: the operator saves a copy with a different name.
+
+**The storage.** `CourseStore` has the library `courses/library.json` and one directory for each
+voyage, `voyages/<voyage id>/`, in the directory of the project (10.1). It uses the version
+check, the lock and the atomic write of the run record (8.21). Each change needs the operator
+(`StepCaller`).
+
+- `save_course` and `save_navpoint` get the entry that the operator saw. When another process
+  changed it, the save gives `Changed` and writes nothing.
+- `record_start` writes the start snapshot `start.json` and puts the definition at the top of
+  the 20 recent ones. Equal definitions are one entry.
+- `StartSnapshot::reuse` gives only the definition. The new start needs new values and a new
+  permission.
+- The attempts are not in the library and not in `start.json`. The runner keeps them in other
+  files of the voyage directory.
+
+A new field, fact or response needs a new version of the record, because an older `bdm` refuses
+an unknown one.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -9911,6 +10024,8 @@ not change the panel.
 | `<data>/projects/<hash>/pull/` | The request for a pull of the project root (8.29): `request.json`, `answer.json`, and the lock files `request.lock` and `tui.lock`. | `bdm pull-root`, `bdm`. |
 | `<data>/projects/<hash>/runs/<run id>/` | The files of one delegated run (8.21): the run record `run.json`, the instructions of the coordinator `brief.md`, the proposal of a plan run `proposal.toml`, the proposal record `deliver.json` and the summary `summary.md` of a deliver run, and the lock files `run.lock`, `step.lock` and `deliver.lock`. | `bdm delegate`, `bdm`. The operator can change `proposal.toml` before the accept. |
 | `<data>/projects/<hash>/queue.json` | The queue of the beads to start next (8.30). `queue.lock` is its lock file. With the default settings, the sandbox does not let an agent write them (8.13). | `bdm queue`. |
+| `<data>/projects/<hash>/courses/library.json` | The saved courses, the recent definitions and the navpoint library (8.39). `library.lock` is its lock file. With the default settings, the sandbox does not let an agent write them (8.13). | `CourseStore` in `beadmux-core`. |
+| `<data>/projects/<hash>/voyages/<voyage id>/start.json` | The start snapshot of one voyage (8.39). `bdm` writes it one time. | `CourseStore` in `beadmux-core`. |
 | `<data>/projects/<hash>/queue-starter.lock` | The lock of the TUI that starts the entries of the queue (8.30). | `bdm`. |
 | `<data>/slots/` | The agent slots of all projects (8.33): `count.lock`, and one lock file for each start at the same time. The files are empty. | `bdm`, and each command that starts an agent. |
 | `<data>/pool/` | The slot for heavy commands of all projects (8.31): the lock files `heavy-<n>` and the limits `limits.json`. A sandboxed agent can only read them. | `bdm`, `bdm start`, `bdm heavy`, `bdm run-checks`. |
@@ -10289,6 +10404,7 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm beads` (`crates/beadmux/tests/beads.rs`): the counts as text and as JSON without tmux on the `PATH`, no beads, and a failure of `bd`. | A fake `bd` that records its calls. |
 | Unit | The usage limits (8.35): both formats, shared limits, missing windows, the reset, old samples, sessions at the same time, the status line of the user, the messages of the probe, logins without limits, a time limit, too much output and a missing program. | Cleaned fixtures in `tests/fixtures/capacity/`, temporary directories and fake app servers. |
 | Unit | The recommendation of a profile (8.37): the two complexities, the reserve, the resets, agents that work, shared limits, data that is not fresh, pins, a project restriction, the JSON form, and the same text in the command and in the start window. | Reports with a fixed clock. |
+| Unit | The course model (8.39): the examples, a repeated navpoint with a custom reviewer, each problem of a definition and of a start, one action alone, an edit after a start, a copy from the history, two projects, writers at the same time, an old view, the callers and a newer version. | Temporary directories. No agent, no tmux and no `bd`. |
 | Unit | A profile for each bead of a run (8.38): two profiles, a fallback, a hold and its end, the shared limit, a changed configuration, a retry, a restart, an interrupted launch, the callers, old records, and a run without the opt-in. | The fixture of the delegated runs with reports of a fixed clock, and snapshots from the code before the change. |
 | Integration | `bdm status-line` (8.35, `crates/beadmux/tests/status_line.rs`): the input, the output and the exit code of the command of the user, also when the record fails. | The binary with small shell commands. |
 | Integration | The start of a session with and without the recorder of the usage limits (8.35, `crates/beadmux-core/tests/capacity.rs`). | A fake `tmux` that keeps its sessions in files. |
