@@ -630,6 +630,7 @@ impl Fixture {
             scope: RunScope {
                 epic: None,
                 beads: vec!["t-e.1".to_owned(), "t-e.2".to_owned()],
+                excluded: Vec::new(),
             },
             limits: RunLimits {
                 max_workers: 2,

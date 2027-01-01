@@ -364,7 +364,7 @@ fn a_stage_needs_the_consent_and_a_start_does_not() {
     };
     let confirmed = |work| match work {
         Work::Agent(plan) => plan.options.stage_confirmed,
-        Work::Workflow(..) => unreachable!(),
+        _ => unreachable!(),
     };
     let shown = preview("x-1");
     assert!(matches!(shown.asks(), Some(Ask::Stage(_))));

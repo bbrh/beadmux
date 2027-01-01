@@ -20,10 +20,11 @@ use beadmux_core::delegate::{
     PendingQuestion, QuestionState, Reconciliation, Relation, RunMode, RunRecord, RunState,
     SeenSession, StepCaller, TreeFact, VerifiedChange, counted, one_line, scope_text,
 };
+use beadmux_core::start::coordinated::{check_enabled, check_worker_actor};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-use super::{Delegation, add_launches, check_enabled, check_worker_actor, refused_worker};
+use super::{Delegation, add_launches, refused_worker};
 
 /// What a recovery action does, for the check of the caller.
 const RECOVER: &str = "recover a delegated run";

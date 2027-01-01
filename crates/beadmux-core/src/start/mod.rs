@@ -1,7 +1,8 @@
 //! The one request for new work, and its preview (ARCHITECTURE 8.49).
 //!
-//! A [`Request`] is one run: an agent on a bead, or a workflow on an issue. One
-//! step alone is a workflow with one step. A [`Preview`] is the checked request
+//! A [`Request`] is one run: an agent on a bead, a workflow on an issue, or a
+//! coordinator for a scope of beads ([`coordinated`]). One step alone is a
+//! workflow with one step. A [`Preview`] is the checked request
 //! with all values that the start uses. It starts nothing. Only the
 //! [`Consent`] for exactly this preview permits what needs the operator.
 
@@ -17,6 +18,10 @@ use crate::course::{
 use crate::finish::{self, Finish};
 use crate::promote::{SessionPromotion, StartValues};
 use crate::runtime::StartOptions;
+
+pub mod coordinated;
+
+pub use coordinated::{CoordinatedPreview, CoordinatedRequest, PublishChoice};
 
 /// An error of a request or of its preview. Nothing started.
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +48,10 @@ pub enum StartError {
     /// A queued run needs the claim of its bead. The text has the reason.
     #[error("{0}")]
     NoClaim(String),
+    #[error("nothing started: a coordinated run needs the yes of the operator to its preview")]
+    NoYes,
+    #[error("a coordinated run cannot wait in the queue. Start it with `bdm delegate`")]
+    NotQueued,
 }
 
 /// The request for one run.
@@ -52,6 +61,8 @@ pub enum Request {
     Agent(Box<AgentRequest>),
     /// The steps of a workflow, or one step alone.
     Workflow(WorkflowRequest),
+    /// One coordinator for a scope of beads.
+    Coordinated(Box<CoordinatedRequest>),
 }
 
 /// An agent on a bead. The default options use the settings of the operator.
@@ -180,6 +191,7 @@ impl WorkflowRequest {
 pub enum Preview {
     Agent(Box<AgentPreview>),
     Workflow(Box<WorkflowPreview>),
+    Coordinated(Box<CoordinatedPreview>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,6 +253,9 @@ pub enum Ask<'a> {
     Stage(&'a SessionPromotion),
     /// Without a yes, nothing starts.
     Publish(&'a Publishing),
+    /// Without a yes, nothing starts. The preview has the authority of the
+    /// whole run.
+    Coordinate(&'a CoordinatedPreview),
 }
 
 /// The yes of the operator to one preview. It has no use for another preview,
@@ -253,6 +268,7 @@ pub struct Consent(Preview);
 pub enum Work {
     Agent(Box<AgentPreview>),
     Workflow(CheckedStart, How),
+    Coordinated(Box<CoordinatedPreview>),
 }
 
 /// How a workflow starts.
@@ -271,6 +287,7 @@ impl Preview {
         match self {
             Self::Agent(plan) => plan.finish.clone(),
             Self::Workflow(plan) => plan.finish(),
+            Self::Coordinated(plan) => plan.finish.clone(),
         }
     }
 
@@ -299,6 +316,7 @@ impl Preview {
                 found.filter(|found| !found.is_none()).map(Ask::Stage)
             }
             Self::Workflow(plan) => plan.publishing.as_ref().map(Ask::Publish),
+            Self::Coordinated(plan) => Some(Ask::Coordinate(plan)),
         }
     }
 
@@ -317,7 +335,8 @@ impl Preview {
         // No agent can confirm a stage, also with a consent.
         let is_operator = match &self {
             Self::Agent(plan) => plan.options.caller.is_none(),
-            Self::Workflow(_) => true,
+            // The driver checks the caller again.
+            Self::Workflow(_) | Self::Coordinated(_) => true,
         };
         let is_accepted = consent.is_some() && is_operator;
         Ok(match self {
@@ -334,6 +353,8 @@ impl Preview {
                 };
                 Work::Workflow(plan.start, how)
             }
+            Self::Coordinated(_) if !is_accepted => return Err(StartError::NoYes),
+            Self::Coordinated(plan) => Work::Coordinated(plan),
         })
     }
 }

@@ -21,6 +21,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::agent::hook::{HookRecord, HookStatus, read_hook_record};
 use crate::config::QueueConfig;
+use crate::engine::is_full;
 use crate::error::{Result, io_err};
 use crate::flock::Flock;
 use crate::memory::FreeMemory;
@@ -166,12 +167,12 @@ impl Room {
     /// Why the queue starts no agent now. `None`: an agent can start.
     pub fn full(&self) -> Option<Full> {
         let (used, limit) = (self.used(), self.limit);
-        if used >= usize::from(limit) {
+        if is_full(used, limit) {
             return Some(Full::Machine { used, limit });
         }
         let project_used = self.project_used();
         if let Some(limit) = self.project_limit
-            && project_used >= usize::from(limit)
+            && is_full(project_used, limit)
         {
             return Some(Full::Project {
                 used: project_used,
@@ -191,9 +192,7 @@ impl Room {
         }
         let own_limit = self.project_limit.unwrap_or(limit);
         let run = self.run_starts;
-        if run > 0
-            && (used + run >= usize::from(limit) || project_used + run >= usize::from(own_limit))
-        {
+        if run > 0 && (is_full(used + run, limit) || is_full(project_used + run, own_limit)) {
             return Some(Full::Run { starts: run });
         }
         None

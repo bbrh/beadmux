@@ -16,16 +16,20 @@ Delegated run (deliver)
     bdtest-hkd.2  2222222222222222222222222222222222222222  Store
   Checks:      NONE is configured for this project. Without a required check, the proposal is never ready.
                Add [[delegate.checks]] to the global configuration file.
-  Publishing:  YOU AUTHORIZE IT WITH THIS START.
-    Remote:        origin
-    URL:           git@github.test:acme/app.git
-    Pushed branch: bdm-deliver/<run id>
-    Target branch: main (only the target of the pull request)
-    bdm pushes the proposal branch and opens or changes one pull request, without a new question.
-    This also covers later commits of this proposal that you did not see.
-    Each publish overwrites the title and the text of the pull request.
-    bdm publishes only a proposal that is ready, and never with force.
-    WARNING: these git hooks will stop each publish: pre-push.
-    bdm does not run them on this computer. The refusal then gives you the git push command.
+  Publishing:  YOU AUTHORIZE IT WITH THIS START. The steps below show it.
 bdm never merges the proposal and never pushes to the target branch. You merge it.
 You can pause the run, take a bead over, reject the proposal, or end the run at each moment.
+Finish at: a pull request to main
+  then you: merge the pull request
+  held: no check is required, so the proposal is never ready
+  held: these git hooks hold each push, and bdm does not run them: pre-push
+  1. bdm combines the verified commits on the proposal branch: bdm-deliver/<run id>
+  2. agents review the combined result
+  3. a sandboxed session runs your checks
+  4. bdm pushes bdm-deliver/<run id> to origin and opens one pull request to main (remote write)
+  remote: origin (git@github.test:acme/app.git)
+  later commits update the remote branch: yes
+  permission: only your yes to this plan
+  This also covers later commits of this proposal that you did not see.
+  Each publish overwrites the title and the text of the pull request, without a new question.
+  bdm publishes only a proposal that is ready, never with force, and never to the target branch.

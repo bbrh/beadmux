@@ -19,11 +19,9 @@
 //!   two coordinators or two workers.
 
 use beadmux_beads::{BeadDetail, BeadId, BeadStatus};
-use chrono::{DateTime, Utc};
 
 use super::dispatch::{
-    AdoptRequest, Launched, RestartRequest, Started, Steps, WorkerHost, check_can_start,
-    check_implement, enter,
+    AdoptRequest, RestartRequest, Started, Steps, WorkerHost, check_can_start, check_implement,
 };
 use super::git_facts::BranchFact;
 use super::reconcile::{
@@ -31,12 +29,14 @@ use super::reconcile::{
     check_recoverable, start_commit, unrecorded,
 };
 use super::run::{
-    Attempt, AttemptKind, AttemptPhase, BeadEntry, BeadState, RunRecord, SessionIdentity, StepLock,
+    Attempt, AttemptPhase, BeadEntry, BeadState, BeadStep, Launched, RunRecord, SessionIdentity,
+    StepLock,
 };
 use super::select::{HoldReason, overlap};
 use super::start_point::StartPoint;
 use super::{DelegateError, Result};
 use crate::engine::Recovery;
+use crate::engine::bead::{Claim, Settlement};
 use crate::worktree::default_branch;
 
 /// The result of [`Steps::settle`].
@@ -62,36 +62,6 @@ struct Checked {
     has_coordinator: bool,
 }
 
-/// The new state of an interrupted bead.
-struct Outcome {
-    state: BeadState,
-    /// The phase of the open attempt after the action. The phase
-    /// `prompted` keeps the time of the intent.
-    phase: AttemptPhase,
-    release: bool,
-    note: Option<String>,
-}
-
-impl Outcome {
-    fn failed(note: &str, release: bool) -> Self {
-        Self {
-            state: BeadState::Failed,
-            phase: AttemptPhase::Failed,
-            release,
-            note: Some(note.to_owned()),
-        }
-    }
-
-    fn escalated(note: String) -> Self {
-        Self {
-            state: BeadState::Escalated,
-            phase: AttemptPhase::Failed,
-            release: false,
-            note: Some(note),
-        }
-    }
-}
-
 fn refused(bead: &str, step: &'static str, reason: impl Into<String>) -> DelegateError {
     DelegateError::Refused {
         bead: bead.to_owned(),
@@ -107,12 +77,7 @@ impl<H: WorkerHost> Steps<'_, H> {
     pub async fn start_coordinator(&self, id: &str) -> Result<RunRecord> {
         let (lock, run) = self.begin_operator(id, "start a delegated run").await?;
         run.check_open()?;
-        if run.coordinator_session.is_some() || run.coordinator_intent.is_some() {
-            return Err(DelegateError::CannotReplace {
-                id: run.id,
-                finding: "it has a coordinator, or another start began".to_owned(),
-            });
-        }
+        run.check_first_coordinator()?;
         self.launch_coordinator(lock, &run).await
     }
 
@@ -141,20 +106,7 @@ impl<H: WorkerHost> Steps<'_, H> {
                 found: found.to_string(),
             });
         }
-        let is_replaceable = match &found {
-            CoordinatorFinding::NotStarted
-            | CoordinatorFinding::ReusedName
-            | CoordinatorFinding::Gone
-            | CoordinatorFinding::Exited => true,
-            CoordinatorFinding::Interrupted { sessions } => sessions.is_empty(),
-            CoordinatorFinding::HandedOff
-            | CoordinatorFinding::InStep
-            | CoordinatorFinding::Unknown
-            | CoordinatorFinding::UnknownIdentity
-            | CoordinatorFinding::Dialog
-            | CoordinatorFinding::Live(_) => false,
-        };
-        if !is_replaceable {
+        if found.recovery() != Recovery::Repeat {
             return Err(DelegateError::CannotReplace {
                 id: run.id,
                 finding: found.to_string(),
@@ -213,14 +165,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         let not_in_run = || DelegateError::NotInRun {
             bead: bead.to_owned(),
         };
-        let entry = run.beads.get(bead).cloned().ok_or_else(not_in_run)?;
-        if matches!(entry.state, BeadState::Manual | BeadState::Verified) {
-            return Err(DelegateError::WrongState {
-                bead: bead.to_owned(),
-                state: entry.state,
-                step,
-            });
-        }
+        let entry = run.entry_for(bead, BeadStep::Recover, step)?.clone();
         let found = self.reconcile_locked(id, &lock).await?;
         let has_coordinator = found.coordinator.session.is_some();
         let mut reports = found.beads.into_iter();
@@ -306,7 +251,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         // A bead in the state `running` has its slot and its areas.
         if entry.state != BeadState::Running {
             let max_workers = run.limits.max_workers;
-            if run.running() >= usize::from(max_workers) {
+            if !run.has_slot(0) {
                 return Err(refuse(HoldReason::NoSlot { max_workers }.to_string()));
             }
             let beads = self.beads.list_all().await?;
@@ -338,19 +283,9 @@ impl<H: WorkerHost> Steps<'_, H> {
                 "the run record does not have the profile of its worker".to_owned(),
             ));
         }
-        let now = self.host.now();
-        let intent = Attempt {
-            worktree: Some(worktree.clone()),
-            branch: Some(branch.clone()),
-            base_commit: Some(base.to_owned()),
-            route: route.cloned(),
-            ..Attempt::new(attempt, AttemptKind::Start, AttemptPhase::Launching, now)
-        };
+        let (now, first) = (self.host.now(), base.to_owned());
         self.change_entry(id, bead, now, move |entry| {
-            entry.state = BeadState::Running;
-            entry.attempts = attempt;
-            entry.note = None;
-            entry.history.push(intent);
+            entry.launch_again(attempt, first, now);
         })
         .await?;
         let request = RestartRequest {
@@ -383,18 +318,7 @@ impl<H: WorkerHost> Steps<'_, H> {
                 let reason = format!("the worker did not start: {}", error.reason);
                 let (note, at) = (reason.clone(), self.host.now());
                 self.change_entry(id, bead, at, move |entry| {
-                    entry.state = BeadState::Failed;
-                    entry.note = Some(note);
-                    enter(entry, AttemptPhase::Failed, at);
-                    // The session that ended has the worktree now, and
-                    // possibly the name of the old worker.
-                    if let Some(session) = error.session {
-                        entry.session = Some(session.name.clone());
-                        entry.sessions.push(session.name.clone());
-                        if let Some(attempt) = entry.history.last_mut() {
-                            attempt.session = Some(session);
-                        }
-                    }
+                    entry.launch_again_failed(note, error.session, at);
                 })
                 .await?;
                 Err(refuse(reason))
@@ -517,12 +441,7 @@ impl<H: WorkerHost> Steps<'_, H> {
             Finding::Interrupted {
                 phase: AttemptPhase::Prompting,
                 ..
-            } => Outcome {
-                state: BeadState::Running,
-                phase: AttemptPhase::Prompted,
-                release: false,
-                note: None,
-            },
+            } => Settlement::of_prompt(),
             Finding::Interrupted {
                 phase,
                 worker: InterruptedWorker::Certain(session),
@@ -545,15 +464,18 @@ impl<H: WorkerHost> Steps<'_, H> {
                         && entry.branch.as_ref() == Some(&tree.branch)
                 });
                 stopped = (entry.session.is_some() && has_tree).then(|| session.clone());
-                settle_start(run, entry, *phase, &detail)
+                let claim = claim_of(run, entry, &detail);
+                Settlement::of_start(entry, *phase, claim, &run.claimant)
             }
             Finding::Interrupted { phase, .. } => {
                 let detail = self.beads.show(&bead_id).await?;
-                settle_start(run, entry, *phase, &detail)
+                let claim = claim_of(run, entry, &detail);
+                Settlement::of_start(entry, *phase, claim, &run.claimant)
             }
             Finding::AbandonedClaim => {
                 let detail = self.beads.show(&bead_id).await?;
-                settle_claim(run, entry, &detail)
+                let claim = claim_of(run, entry, &detail);
+                Settlement::of_claim(entry, claim, &run.claimant)
             }
             Finding::ClaimedByOther { assignee } if entry.open_attempt().is_some() => {
                 let sessions = self.host.sessions().await;
@@ -565,19 +487,11 @@ impl<H: WorkerHost> Steps<'_, H> {
                         live.identity.name
                     )));
                 }
-                settle_other(entry, assignee)
+                Settlement::of_other(entry, assignee)
             }
             _ => return Err(refuse(seen.to_string())),
         };
-        let outcome = match entry.state {
-            BeadState::Escalated => Outcome {
-                state: BeadState::Escalated,
-                release: false,
-                note: entry.note.clone().or(outcome.note),
-                ..outcome
-            },
-            _ => outcome,
-        };
+        let outcome = outcome.after(entry);
         if outcome.release && !self.beads.release_claim(&bead_id, &run.claimant).await? {
             return Err(DelegateError::StateChanged {
                 what: format!("the bead {bead}"),
@@ -593,20 +507,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         };
         let at = self.host.now();
         self.change_entry(id, bead, at, move |entry| {
-            entry.state = outcome.state;
-            entry.note = outcome.note;
-            if let Some(attempt) = entry.history.last_mut().filter(|a| a.phase.is_open()) {
-                match outcome.phase {
-                    // A result counts only when it is newer than the prompt.
-                    AttemptPhase::Prompted => attempt.phase = AttemptPhase::Prompted,
-                    phase => attempt.enter(phase, at),
-                }
-                if let Some(session) = stopped {
-                    entry.session = Some(session.name.clone());
-                    entry.sessions.push(session.name.clone());
-                    attempt.session = Some(session);
-                }
-            }
+            entry.settle(outcome, stopped, at);
         })
         .await?;
         Ok(settled)
@@ -632,98 +533,29 @@ fn is_claimed(run: &RunRecord, bead: &BeadDetail) -> bool {
     bead.status == BeadStatus::InProgress && bead.assignee.as_deref() == Some(&run.claimant)
 }
 
-/// Returns true when the bead has no change in `bd` after `at`.
-fn is_unchanged_after(bead: &BeadDetail, at: DateTime<Utc>) -> bool {
-    bead.updated_at <= at + BD_CLOCK
-}
-
-/// The outcome of a start that stopped in the phase `phase` and has no
-/// worker.
-fn settle_start(
-    run: &RunRecord,
-    entry: &BeadEntry,
-    phase: AttemptPhase,
-    bead: &BeadDetail,
-) -> Outcome {
+/// Who has `bead`, for the decision about its interrupted step.
+fn claim_of<'a>(run: &RunRecord, entry: &BeadEntry, bead: &'a BeadDetail) -> Claim<'a> {
     let is_free = bead.status == BeadStatus::Open
         && bead.assignee.as_deref().is_none_or(|a| a.trim().is_empty());
-    let recorded_at = entry.open_attempt().map(|attempt| attempt.phase_at);
-    if entry.session.is_some() {
-        return Outcome::failed(
-            "The restart of the worker stopped before its end. The worktree, the branch and the \
-             claim stay.",
-            false,
-        );
-    }
     if is_free {
-        return Outcome::failed(
-            "The start stopped before its end. The run has no claim.",
-            false,
-        );
+        return Claim::Free;
     }
     if !is_claimed(run, bead) {
-        return Outcome::escalated(format!(
-            "The start stopped before its end, and the bead has the status {} now.",
-            bead.status.as_str()
-        ));
+        return Claim::Other {
+            status: bead.status.as_str(),
+        };
     }
-    if phase == AttemptPhase::Claiming {
-        return Outcome::escalated(format!(
-            "The start stopped during the claim. {} has the bead, and bdm cannot prove that the \
-             run claimed it. The claim stays.",
-            run.claimant
-        ));
+    let last = entry.history.last().map(|attempt| attempt.phase_at);
+    Claim::Claimant {
+        is_unchanged: last.is_some_and(|at| bead.updated_at <= at + BD_CLOCK),
     }
-    if !recorded_at.is_some_and(|at| is_unchanged_after(bead, at)) {
-        return Outcome::escalated(
-            "The start stopped before its end, and the bead changed in bd after it. The claim \
-             stays."
-                .to_owned(),
-        );
-    }
-    Outcome::failed(
-        "The start stopped before its end. The run released its claim.",
-        true,
-    )
-}
-
-/// The outcome of a claim without a worker and without an open step.
-fn settle_claim(run: &RunRecord, entry: &BeadEntry, bead: &BeadDetail) -> Outcome {
-    let is_of_run = entry.history.last().is_some_and(|attempt| {
-        attempt.kind == AttemptKind::Start
-            && attempt.phase == AttemptPhase::Failed
-            && is_unchanged_after(bead, attempt.phase_at)
-    });
-    if is_of_run && is_claimed(run, bead) {
-        Outcome::failed("The run released the claim of a failed launch.", true)
-    } else {
-        Outcome::escalated(format!(
-            "{} has the bead without a worker, and bdm cannot prove that the run claimed it. The \
-             claim stays.",
-            run.claimant
-        ))
-    }
-}
-
-/// The outcome of an interrupted step on a bead that `assignee` has now.
-fn settle_other(entry: &BeadEntry, assignee: &str) -> Outcome {
-    let is_prompt = entry
-        .open_attempt()
-        .is_some_and(|attempt| attempt.phase == AttemptPhase::Prompting);
-    let mut outcome = Outcome::escalated(format!(
-        "A step of the run stopped before its end, and {assignee} has the bead now."
-    ));
-    if is_prompt {
-        outcome.phase = AttemptPhase::Prompted;
-    }
-    outcome
 }
 
 #[cfg(test)]
 mod tests {
     use beadmux_beads::fake::FakeOp;
     use beadmux_beads::{Bead, BeadEdit, BeadsClient, BeadsError};
-    use chrono::TimeDelta;
+    use chrono::{TimeDelta, Utc};
 
     use super::*;
     use crate::delegate::caller::StepCaller;
@@ -733,7 +565,7 @@ mod tests {
     };
     use crate::delegate::reconcile::Action;
     use crate::delegate::route::Tasks;
-    use crate::delegate::run::{AttemptCheck, CheckOutcome, RunMode, SessionIdentity};
+    use crate::delegate::run::{AttemptCheck, AttemptKind, CheckOutcome, RunMode, SessionIdentity};
     use crate::session::model::AgentStatus;
 
     #[tokio::test]
@@ -915,6 +747,11 @@ mod tests {
             "{refused:?}"
         );
         world.update(|run| (run.coordinator_session, run.coordinator_start) = (None, None));
+        // An interrupted start has possibly a coordinator.
+        world.update(|run| run.coordinator_intent = Some(run.created_at));
+        let refused = steps.start_coordinator(&world.id).await;
+        assert!(matches!(refused, Err(DelegateError::CannotReplace { .. })));
+        world.update(|run| run.coordinator_intent = None);
         let run = steps.start_coordinator(&world.id).await.unwrap();
         assert!(run.replaced.is_empty());
         assert!(run.coordinator_identity().unwrap().is_known());

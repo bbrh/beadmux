@@ -17,6 +17,11 @@ Delegated run (deliver)
   Checks:      2, in a sandboxed session
     test (required): cargo test
     lint (optional): cargo lint
-  Publishing:  off. The proposal stays on this computer. bdm makes no push and no pull request.
+  Publishing:  off. bdm makes no push and no pull request.
 bdm never merges the proposal and never pushes to the target branch. You merge it.
 You can pause the run, take a bead over, reject the proposal, or end the run at each moment.
+Finish at: local work
+  then you: review bdm-deliver/<run id>, then merge it or open a pull request
+  1. bdm combines the verified commits on the proposal branch: bdm-deliver/<run id>
+  2. agents review the combined result
+  3. a sandboxed session runs your checks

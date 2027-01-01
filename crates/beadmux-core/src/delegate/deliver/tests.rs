@@ -14,7 +14,7 @@ use crate::decisions::memory::MemoryBackend;
 use crate::delegate::RunState;
 use crate::delegate::caller::StepCaller;
 use crate::delegate::dispatch::{
-    AdoptRequest, Checks, Launched, RestartError, RestartRequest, Steps, WorkerHost, WorkerRequest,
+    AdoptRequest, Checks, RestartError, RestartRequest, Steps, WorkerHost, WorkerRequest,
 };
 use crate::delegate::fixture::{Bd, Machine, Point, Stop};
 use crate::delegate::git_facts::{GitFacts, GitQuery};
@@ -22,7 +22,7 @@ use crate::delegate::outcome::{ResultState, SessionFacts, WorkerOutcome};
 use crate::delegate::reconcile::SeenSession;
 use crate::delegate::route::RouteFacts;
 use crate::delegate::run::{
-    BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunRecord, RunScope, RunStore,
+    BeadEntry, BeadState, Launched, NewRun, RunAgent, RunLimits, RunRecord, RunScope, RunStore,
     SessionIdentity,
 };
 use crate::delegate::select::{BlockerCheck, DependentBead, Prerequisite};
@@ -302,6 +302,7 @@ impl World {
             scope: RunScope {
                 epic: None,
                 beads: vec!["x.1".to_owned(), "x.2".to_owned()],
+                excluded: Vec::new(),
             },
             limits: RunLimits {
                 max_workers: 1,

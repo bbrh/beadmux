@@ -1996,7 +1996,7 @@ fn each_delegated_mode_has_its_feature() {
         (RunMode::Implement, DelegateImplement),
         (RunMode::Deliver, DelegateDeliver),
     ] {
-        let request = Box::new(crate::delegate::StartRequest::new(mode));
+        let request = Box::new(beadmux_core::start::CoordinatedRequest::new(mode));
         let size = (80, 24);
         let mut app = loaded(110, 30);
         app.expect_uses(
@@ -2006,7 +2006,7 @@ fn each_delegated_mode_has_its_feature() {
         let failed = DelegateMsg::Failed(FAILED.to_owned());
         update(&mut app, Msg::Delegate(1, failed));
         assert_eq!(app.take_uses(), []);
-        let request = Box::new(crate::delegate::StartRequest::new(mode));
+        let request = Box::new(beadmux_core::start::CoordinatedRequest::new(mode));
         app.expect_uses(
             &[Cmd::Delegate(2, DelegateCmd::Start { request, size })],
             false,

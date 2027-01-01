@@ -509,6 +509,7 @@ fn run_record(fx: &Fixture, mode: RunMode) -> String {
         scope: RunScope {
             epic: Some("t-e".to_owned()),
             beads: Vec::new(),
+            excluded: Vec::new(),
         },
         limits: RunLimits {
             max_workers: 2,

@@ -14,13 +14,14 @@ use ratatui::text::{Line, Span};
 
 use super::fields::{Rows, input_cursor, radio};
 use super::overlay::{dialog, input_span};
-use crate::delegate::{LATER_COMMITS, REJECT_QUESTION, reject_text};
+use crate::delegate::{REJECT_QUESTION, reject_text};
 use crate::tui::app::{
     App, Ask, DelegateField, DelegateForm, DelegateView, DelegateWindow, DeliverForm, RunView,
     StartQuestion, TEXT_MARGIN, TEXT_WIDTH, text_columns,
 };
 use crate::tui::text::DocLine;
 use crate::tui::{summary, text, theme};
+use beadmux_core::finish::LATER_COMMITS;
 
 /// The width of the start form, with its border.
 const FORM_WIDTH: u16 = 84;

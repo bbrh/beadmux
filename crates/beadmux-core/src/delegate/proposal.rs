@@ -1004,6 +1004,7 @@ mod tests {
         RunScope {
             epic: Some("x".to_owned()),
             beads: Vec::new(),
+            excluded: Vec::new(),
         }
     }
 
@@ -1638,6 +1639,7 @@ text = "  "
         let scope = RunScope {
             epic: None,
             beads: vec!["x.1".to_owned(), "gone".to_owned()],
+            excluded: Vec::new(),
         };
         let world = World::new(RunMode::Plan, scope);
         let problem = one_problem(world.plan("[[bead]]\nkey = \"a\"\ntitle = \"T\"\n").await);

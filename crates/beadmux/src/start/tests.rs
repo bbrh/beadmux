@@ -17,6 +17,8 @@ use beadmux_core::start::{Issue, Steps};
 use super::*;
 use crate::course_worker::tests::{config, runtime};
 
+mod coordinated;
+
 struct World {
     dir: tempfile::TempDir,
     config: Config,
@@ -102,7 +104,7 @@ fn workflow(steps: Steps, mode: Mode) -> Request {
 fn view(started: &Started) -> &SessionView {
     match started {
         Started::Agent { view, .. } => view,
-        Started::Workflow(_) => panic!("a workflow"),
+        other => panic!("{} is no agent", other.run()),
     }
 }
 

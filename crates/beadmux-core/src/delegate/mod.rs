@@ -26,6 +26,7 @@ pub mod dispatch;
 pub mod git_facts;
 pub mod handoff;
 pub mod outcome;
+pub mod preset;
 pub mod prompt;
 pub mod proposal;
 pub mod reconcile;
@@ -52,13 +53,14 @@ use deliver::NotReadyReason;
 
 pub use caller::StepCaller;
 pub use dispatch::{
-    AdoptRequest, Checks, DispatchReport, Launched, NotStarted, RestartError, RestartRequest,
-    RetryReport, RunStatus, Started, Steps, VerifyReport, WorkerHost, WorkerRequest, WorkerStatus,
-    handoff, pause, resume,
+    AdoptRequest, Checks, DispatchReport, NotStarted, RestartError, RestartRequest, RetryReport,
+    RunStatus, Started, Steps, VerifyReport, WorkerHost, WorkerRequest, WorkerStatus, handoff,
+    pause, resume,
 };
 pub use git_facts::{BranchFact, GitFacts, GitQuery, Relation, TreeFact, read_git_facts};
 pub use handoff::{one_line, report};
 pub use outcome::{ResultState, SessionFacts, WorkerFacts, WorkerOutcome, classify};
+pub use preset::Preset;
 pub use prompt::{
     GOAL_LIMIT, MAX_SCOPE_BEADS, brief, check_goal, default_goal, first_prompt, scope_text,
     write_brief,
@@ -80,9 +82,9 @@ pub use route::{
 };
 pub use run::{
     Attempt, AttemptCheck, AttemptKind, AttemptPhase, BRIEF_FILE, BeadEntry, BeadState,
-    BranchRelease, CheckOutcome, DecisionRef, Escalation, NewRun, PROPOSAL_FILE,
-    ROUTED_RUN_VERSION, RUN_VERSION, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunState,
-    RunStore, SessionIdentity, StepLock, is_valid_run_id,
+    BranchRelease, CheckOutcome, DecisionRef, EXCLUDING_RUN_VERSION, Escalation, Launched, NewRun,
+    PROPOSAL_FILE, ROUTED_RUN_VERSION, RUN_VERSION, RunAgent, RunLimits, RunMode, RunRecord,
+    RunScope, RunState, RunStore, SessionIdentity, StepLock, is_valid_run_id,
 };
 
 pub use blockers::{check_blockers, unknown_blockers};
@@ -128,6 +130,15 @@ pub enum DelegateError {
          bdm does not use another agent for them"
     )]
     NoPolicy {
+        /// The run id.
+        id: String,
+    },
+    /// The record has the version of a run with excluded beads and names none.
+    #[error(
+        "the record of the delegated run {id} does not have the excluded beads. bdm does not \
+         start work that the operator possibly excluded"
+    )]
+    NoExclusions {
         /// The run id.
         id: String,
     },
@@ -235,6 +246,17 @@ pub enum DelegateError {
     /// The source run has no verified commit for a bead of the scope.
     #[error("the delegated run {run} has no verified commit for the bead {bead}")]
     NotVerified {
+        /// The id of the source run.
+        run: String,
+        /// The bead id.
+        bead: String,
+    },
+    /// The source run has no check for the verified commit of a bead.
+    #[error(
+        "the delegated run {run} has no passed check for the verified commit of the bead {bead}, \
+         so bdm does not combine it. Leave the bead out with --bead"
+    )]
+    NoEvidence {
         /// The id of the source run.
         run: String,
         /// The bead id.

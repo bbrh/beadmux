@@ -72,6 +72,8 @@ pub(super) fn run(trip: &Trip, claims: &Claims<'_>, beads: Option<&[Bead]>) -> R
         actions: actions(voyage, &status, &agents),
         agents,
         parent: None,
+        work: Vec::new(),
+        combined: None,
         pull_request: status.pull_request,
         started_at: voyage.start.started_at,
         updated_at: progress.updated_at,

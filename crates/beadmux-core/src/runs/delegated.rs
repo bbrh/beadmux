@@ -8,13 +8,13 @@ use std::collections::BTreeMap;
 use super::claims::Claims;
 use super::read::{Delegated, Work};
 use super::{
-    Action, ActionKind, Agent, Current, Group, Need, Outcome, Progress, Request, Role, Run, Scope,
-    Source, State, Step, StepState, Unit, scope_beads,
+    Action, ActionKind, Agent, BeadWork, Combined, Current, Group, Need, Outcome, Progress,
+    Request, Role, Run, Scope, ScopeBead, Source, State, Step, StepState, Unit, scope_beads,
 };
 use crate::delegate::deliver::{CheckResult, FindingState, ProposalRecord, ReviewState};
 use crate::delegate::reconcile::{CoordinatorFinding, SeenSession, classify_coordinator};
 use crate::delegate::run::{BeadState, RunMode, RunRecord, RunState};
-use crate::delegate::{SessionIdentity, select};
+use crate::delegate::{Preset, SessionIdentity, select};
 use crate::runtime::SessionView;
 use crate::session::model::AgentStatus;
 
@@ -50,12 +50,12 @@ pub(super) fn run(found: &Delegated, claims: &Claims<'_>, work: &Work) -> Run {
         id: run.id.clone(),
         source: Source::Delegated,
         simulation: false,
-        title: match run.mode {
-            RunMode::Plan => "Plan beads",
-            RunMode::Implement => "Implement beads",
-            RunMode::Deliver => "Deliver beads",
-        }
-        .to_owned(),
+        title: Preset::of(run.mode).title.to_owned(),
+        work: bead_work(run, &scope),
+        combined: match run.mode {
+            RunMode::Implement => newest_proposal(&run.id, work).map(combined),
+            _ => proposal.map(combined),
+        },
         scope: Scope {
             beads: scope,
             epic: run.scope.epic.clone(),
@@ -88,6 +88,46 @@ pub(super) fn run(found: &Delegated, claims: &Claims<'_>, work: &Work) -> Run {
         started_at: run.created_at,
         updated_at: changed.map_or(run.updated_at, |at| at.max(run.updated_at)),
         ended_at: run.ended_at,
+    }
+}
+
+/// The work on each bead of the scope. A plan run works on none.
+fn bead_work(run: &RunRecord, scope: &[ScopeBead]) -> Vec<BeadWork> {
+    if run.mode == RunMode::Plan {
+        return Vec::new();
+    }
+    let works = scope.iter().map(|bead| {
+        let entry = run.beads.get(&bead.id);
+        BeadWork {
+            bead: bead.id.clone(),
+            state: entry.map(|entry| entry.state),
+            attempts: entry.map_or(0, |entry| entry.attempts),
+            branch: entry.and_then(|entry| entry.branch.clone()),
+            commit: entry.and_then(|entry| entry.commit.clone()),
+            reason: entry.and_then(|entry| entry.note.clone()),
+        }
+    });
+    works.collect()
+}
+
+/// The proposal of the newest deliver run of the implement run `source`.
+fn newest_proposal<'a>(source: &str, work: &'a Work) -> Option<&'a ProposalRecord> {
+    let runs = work.delegated.iter();
+    let delivers = runs.filter(|found| found.run.source_run.as_deref() == Some(source));
+    let proposals = delivers.filter_map(|found| found.proposal.as_ref());
+    proposals.max_by_key(|proposal| proposal.created_at)
+}
+
+fn combined(proposal: &ProposalRecord) -> Combined {
+    let beads = proposal.beads.iter();
+    let on_branch = beads.filter(|bead| bead.integrated.as_ref() == Some(&bead.verified));
+    Combined {
+        run: proposal.run.clone(),
+        branch: proposal.branch.clone(),
+        base: proposal.base.branch.clone(),
+        head: proposal.head.clone(),
+        beads: on_branch.map(|bead| bead.bead.clone()).collect(),
+        total: proposal.beads.len(),
     }
 }
 
@@ -253,21 +293,31 @@ fn actions(found: &Delegated, coordinator: &CoordinatorFinding, agents: &[Agent]
 /// for the present proposal.
 fn steps(found: &Delegated) -> Vec<Step> {
     let run = &found.run;
-    let steps = match run.mode {
-        RunMode::Plan => vec![
-            ("plan", "Plan", found.has_plan, 1),
-            ("apply", "Accept the plan", !run.applied.is_empty(), 0),
-        ],
-        RunMode::Implement => vec![("implement", "Implement", false, 1)],
-        RunMode::Deliver => match &found.proposal {
-            Some(proposal) => deliver_steps(proposal),
-            None => vec![("deliver", "Deliver", false, 0)],
-        },
+    let publishes = found
+        .proposal
+        .as_ref()
+        .is_some_and(|p| p.authority.is_some());
+    let mut names: Vec<(&str, &str)> = Preset::of(run.mode)
+        .steps_for(publishes)
+        .map(|step| (step.id, step.name))
+        .collect();
+    // For each step of the preset: is it done, and how many attempts it had.
+    let results = match (run.mode, &found.proposal) {
+        (RunMode::Plan, _) => vec![(found.has_plan, 1), (!run.applied.is_empty(), 0)],
+        (RunMode::Implement, _) => vec![(false, 1)],
+        (RunMode::Deliver, Some(proposal)) => deliver_results(proposal),
+        // The start made no proposal, so the record tells no step.
+        (RunMode::Deliver, None) => {
+            names = vec![("deliver", "Deliver")];
+            vec![(false, 0)]
+        }
     };
-    let current = steps.iter().position(|(_, _, done, _)| !done);
-    let steps = (0..).zip(steps);
-    steps
-        .map(|(at, (id, name, done, attempts))| Step {
+    let current = results.iter().position(|(done, _)| !done);
+    names
+        .into_iter()
+        .zip(results)
+        .enumerate()
+        .map(|(at, ((id, name), (done, attempts)))| Step {
             id: id.to_owned(),
             name: name.to_owned(),
             state: match done {
@@ -281,7 +331,8 @@ fn steps(found: &Delegated) -> Vec<Step> {
         .collect()
 }
 
-fn deliver_steps(proposal: &ProposalRecord) -> Vec<(&'static str, &'static str, bool, u32)> {
+/// The results of the steps of the deliver preset.
+fn deliver_results(proposal: &ProposalRecord) -> Vec<(bool, u32)> {
     let attempts = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
     let mut beads = proposal.beads.iter();
     let is_integrated = proposal.head.is_some()
@@ -297,16 +348,9 @@ fn deliver_steps(proposal: &ProposalRecord) -> Vec<(&'static str, &'static str, 
             review.state == ReviewState::Completed && proposal.is_head(&review.commit)
         });
     let mut steps = vec![
-        ("integrate", "Integrate", is_integrated, 1),
+        (is_integrated, 1),
+        (is_reviewed, attempts(proposal.reviews.len())),
         (
-            "review",
-            "Review",
-            is_reviewed,
-            attempts(proposal.reviews.len()),
-        ),
-        (
-            "run-tests",
-            "Run tests",
             is_integrated && is_checked(proposal),
             attempts(proposal.validations.len()),
         ),
@@ -318,7 +362,7 @@ fn deliver_steps(proposal: &ProposalRecord) -> Vec<(&'static str, &'static str, 
             && done.error.is_none()
             && done.pushed.as_deref().is_some_and(|c| proposal.is_head(c));
         let tries = u32::from(done.pushed.is_some() || done.error.is_some());
-        steps.push(("publish", "Publish", is_published, tries));
+        steps.push((is_published, tries));
     }
     steps
 }

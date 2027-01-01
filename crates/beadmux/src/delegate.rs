@@ -7,48 +7,41 @@
 //! for.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
-use beadmux_beads::{Bead, BeadDetail, BeadId, BeadStatus, BeadsClient, bd_actor};
-use beadmux_core::agent::launch::check_validation;
+use beadmux_beads::{BeadDetail, BeadId, BeadsClient, bd_actor};
 use beadmux_core::agent::root_lock::check_operator;
 use beadmux_core::capacity::{Reason, check_writable};
 use beadmux_core::config::CheckConfig;
-use beadmux_core::decisions::printable;
 use beadmux_core::delegate::deliver::{
     DeliverHost, DeliverPart, DeliverStatus, EvidenceKind, EvidenceSession, Finding, FindingChange,
     FixReport, FixRequest, HoldAnswer, HoldFix, HoldKind, IntegrationInput, IntegrationReport,
-    NewFinding, NewProposal, ProposalFacts, ProposalRecord, ProposalStore, PublishInput,
-    PublishRemote, PublishReport, Publisher, ReviewEvidence, ReviewReport, ReviewRequest,
-    ReviewSession, SessionResult, SummaryReport, TreeState, ValidationHost, ValidationReport,
-    ValidationRequest, ValidationRun, ValidationSession, Verdict, authorize, integrate, prepare,
-    proposal_branch, publish_hooks, publish_remotes, reject, verified_beads,
+    NewFinding, ProposalFacts, ProposalRecord, ProposalStore, PublishInput, PublishRemote,
+    PublishReport, Publisher, ReviewEvidence, ReviewReport, ReviewRequest, ReviewSession,
+    SessionResult, SummaryReport, TreeState, ValidationHost, ValidationReport, ValidationRequest,
+    ValidationRun, ValidationSession, Verdict, integrate, publish_remotes, reject, verified_beads,
 };
 use beadmux_core::delegate::{
     AdoptRequest, ApplyPlan, ApplyReport, AttemptKind, BeadEntry, BeadState, BlockerCheck,
     BranchRelease, Checks, DelegateError, DependentBead, GitFacts, GitQuery, HoldReason, Launched,
-    MAX_SCOPE_BEADS, NewRun, Prerequisite, RestartError, RestartRequest, ResultState, Route,
-    RouteFacts, RunAgent, RunLimits, RunMode, RunRecord, RunScope, RunState, RunStatus, RunStore,
-    SeenSession, SessionFacts, SessionIdentity, StartPoint, StartPointError, StepCaller, Steps,
-    VerifyReport, WorkerHost, WorkerOutcome, WorkerRequest, apply, check_adopted_start,
-    check_blockers, check_goal, check_old_branch, check_plan_mode, check_worker_start, counted,
-    default_goal, first_prompt, handoff, has_session_branch, limits_text, one_line, pause,
-    policy_lines, prepare_start_point, preview, read_git_facts, read_proposal, resume, scope_beads,
-    scope_text, unknown_blockers, write_brief,
+    Prerequisite, RestartError, RestartRequest, ResultState, Route, RouteFacts, RunAgent, RunMode,
+    RunRecord, RunState, RunStatus, RunStore, SeenSession, SessionFacts, SessionIdentity,
+    StartPoint, StartPointError, StepCaller, Steps, VerifyReport, WorkerHost, WorkerOutcome,
+    WorkerRequest, apply, check_adopted_start, check_blockers, check_old_branch, check_plan_mode,
+    check_worker_start, first_prompt, handoff, has_session_branch, pause, prepare_start_point,
+    preview, read_git_facts, read_proposal, resume, unknown_blockers, write_brief,
 };
 use beadmux_core::paths::{CHECK_REPORT_FILE_NAME, RESULT_FILE_NAME};
 use beadmux_core::promote::StartValues;
 use beadmux_core::pull_request::SystemRunner;
-use beadmux_core::routing::{
-    AgentTraits, Approval, Profile, ProfileCheck, RoutingConfig, Task, Unsupported,
-};
+use beadmux_core::routing::{AgentTraits, Profile, ProfileCheck, Task, Unsupported};
 use beadmux_core::runtime::{EarlierWork, Runtime, SessionView, StartOptions};
 use beadmux_core::session::model::AgentStatus;
 use beadmux_core::slots::Room;
+use beadmux_core::start::coordinated::check_worker_actor;
 use beadmux_core::worktree::{base_branch, review_base};
 use beadmux_core::{
     AgentSession, BeadBrief, BeadContent, Config, EffortChoice, ModelChoice, Paths, SessionStore,
@@ -63,25 +56,12 @@ use crate::cli::result::{ResultError, read_result, read_result_file, read_untrus
 use crate::context::{AgentCli, AppContext, check_agent_start, workspace_bd};
 use crate::promotion::read_for_session;
 use crate::recommend::Checks as ProfileChecks;
+use crate::start::Starter;
 
 pub mod recovery;
 
 /// The wait after a start before the check for an agent that exited at once.
 const START_CHECK_DELAY: Duration = Duration::from_millis(500);
-
-/// The action of `bdm delegate plan`, `implement` and `deliver`.
-const START_RUN: &str = "start a delegated run";
-
-/// The longest title of a bead in the start question, in characters.
-const TITLE_CHARS: usize = 100;
-
-/// The longest reason for a profile that a run cannot use, in characters.
-const LEFT_OUT_CHARS: usize = 300;
-
-/// What a publishing authorization covers after the start. The start
-/// question and the start form have this sentence.
-pub const LATER_COMMITS: &str =
-    "This also covers later commits of this proposal that you did not see.";
 
 /// Gives the caller of a command of `run`. `pane` is the agent session whose
 /// pane runs this process. It comes before `caller`, the value of
@@ -348,51 +328,6 @@ async fn caller_and_run(
     }
 }
 
-/// What the operator asks for at the start of a run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StartRequest {
-    /// The mode.
-    pub mode: RunMode,
-    /// The goal. `None`: the default goal of the mode.
-    pub goal: Option<String>,
-    /// The epic of the scope.
-    pub epic: Option<String>,
-    /// The beads of the scope that the operator names.
-    pub beads: Vec<String>,
-    /// The limit of workers at the same time. `None`: the setting
-    /// `delegate.max_workers`.
-    pub max_workers: Option<u8>,
-    /// The limit of attempts for each bead. `None`: the setting
-    /// `delegate.max_attempts`.
-    pub max_attempts: Option<u8>,
-    /// The agent choice of the coordinator.
-    pub coordinator: RunAgent,
-    /// The agent choice of the workers. In a deliver run: of the review
-    /// sessions and of the validation sessions.
-    pub worker: RunAgent,
-    /// Implement: select a profile for each bead from the lists of the
-    /// configuration, and not one choice for all workers. Only the operator
-    /// sets this, for one run. No setting does it.
-    pub route_workers: bool,
-    /// Deliver: the id of the source run. `None`: the newest implement run.
-    pub source: Option<String>,
-    /// Deliver: the base branch. `None`: the setting `agent.base_branch`,
-    /// else the branch of the project root.
-    pub base: Option<String>,
-    /// Deliver: where the run can publish. `None`: the run is local only.
-    pub publish: Option<PublishChoice>,
-}
-
-/// The publishing that the operator authorizes at the start of a deliver
-/// run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublishChoice {
-    /// The name of the remote.
-    pub remote: String,
-    /// The target branch of the pull request.
-    pub target: String,
-}
-
 /// What a deliver run can start from: the choices of the start form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeliverOptions {
@@ -412,56 +347,6 @@ pub struct DeliverSource {
     pub run: String,
     /// The verified beads.
     pub beads: Vec<String>,
-}
-
-impl StartRequest {
-    /// A request for a run of `mode` without a scope, with the goal, the
-    /// limits and the agents of the settings.
-    pub fn new(mode: RunMode) -> Self {
-        Self {
-            mode,
-            goal: None,
-            epic: None,
-            beads: Vec::new(),
-            max_workers: None,
-            max_attempts: None,
-            coordinator: RunAgent::default(),
-            worker: RunAgent::default(),
-            route_workers: false,
-            source: None,
-            base: None,
-            publish: None,
-        }
-    }
-}
-
-/// A run that can start: the result of [`check_start`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StartPlan {
-    /// The inputs of the run record.
-    pub new: NewRun,
-    /// The first proposal record of a deliver run, with the publishing
-    /// authorization. `None` in the other modes.
-    pub proposal: Option<NewProposal>,
-    /// The text that the operator reads before the confirmation.
-    pub summary: String,
-}
-
-impl StartPlan {
-    /// True when the start authorizes the run to publish.
-    pub fn publishes(&self) -> bool {
-        let proposal = self.proposal.as_ref();
-        proposal.is_some_and(|proposal| proposal.authority.is_some())
-    }
-
-    /// The question below the summary.
-    pub fn question(&self) -> &'static str {
-        if self.publishes() {
-            "Start this run and authorize this publishing?"
-        } else {
-            "Start this run?"
-        }
-    }
 }
 
 /// The text above the question of a rejection of the run `id`.
@@ -486,465 +371,6 @@ pub fn takeover_text(mode: RunMode, bead: &str) -> String {
         RunMode::Plan | RunMode::Implement => {
             format!("The bead {bead} is now yours. The run does not touch it again.")
         }
-    }
-}
-
-/// The facts that [`check_start`] needs.
-pub struct StartFacts<'a> {
-    /// The settings.
-    pub config: &'a Config,
-    /// The project root.
-    pub project_root: &'a Path,
-    /// All beads of the workspace.
-    pub beads: &'a [Bead],
-    /// The run of the project that is not ended.
-    pub open_run: Option<&'a RunRecord>,
-    /// Who asks for the start.
-    pub caller: &'a StepCaller,
-    /// The `bd` actor of the operator.
-    pub claimant: &'a str,
-    /// Tells if an agent definition has this id.
-    pub known_agent: &'a (dyn Fn(&str) -> bool + Sync),
-    /// The facts of a deliver run.
-    pub deliver: Option<&'a DeliverFacts>,
-    /// The profiles that cannot start a worker, with the reason. Only for
-    /// [`StartRequest::route_workers`].
-    pub refused_profiles: &'a BTreeMap<String, String>,
-}
-
-/// The facts for the start of a deliver run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeliverFacts {
-    /// The id of the source run.
-    pub source: String,
-    /// The base, the beads and the publishing authorization.
-    pub proposal: NewProposal,
-    /// The checks of the operator for the project.
-    pub checks: Vec<CheckConfig>,
-    /// The hooks that will stop a publish. Empty without an authorization.
-    pub hooks: Vec<String>,
-}
-
-/// Checks the start request `request` of a run and gives the run to start
-/// with its summary. `Err` gives the reason of the refusal. The function
-/// does no I/O.
-///
-/// The limits come from the settings. A request can make a limit lower. It
-/// cannot make a limit higher, so a run never has more authority than the
-/// settings give.
-pub fn check_start(facts: &StartFacts<'_>, request: &StartRequest) -> Result<StartPlan, String> {
-    let delegate = &facts.config.delegate;
-    check_permitted(facts.config, facts.caller, facts.open_run)?;
-    let mode = request.mode;
-    let scope = match (mode, facts.deliver) {
-        (RunMode::Deliver, None) => {
-            return Err(
-                "a deliver run needs an implement run that ended as its source. This start has \
-                 no source run"
-                    .to_owned(),
-            );
-        }
-        (RunMode::Deliver, Some(deliver)) => deliver_scope(deliver)?,
-        (RunMode::Plan | RunMode::Implement, _) => checked_scope(facts.beads, mode, request)?,
-    };
-    let limit = |given: Option<u8>, setting: u8, key: &str| match given {
-        None => Ok(setting),
-        Some(0) => Err(format!("{key} must be 1 or more")),
-        Some(value) if value > setting => Err(format!(
-            "{key} = {value} is more than the limit {setting} of the settings (delegate.{key}). \
-             A run can only make the limit lower"
-        )),
-        Some(value) => Ok(value),
-    };
-    let limits = RunLimits {
-        max_workers: limit(request.max_workers, delegate.max_workers, "max_workers")?,
-        max_attempts: limit(request.max_attempts, delegate.max_attempts, "max_attempts")?,
-    };
-    let default_agent = &facts.config.agent.default;
-    let coordinator = checked_agent(&request.coordinator, facts.known_agent)?;
-    let worker = checked_agent(&request.worker, facts.known_agent)?;
-    let approval = if request.route_workers {
-        Some(approve(facts, mode, &worker)?)
-    } else {
-        None
-    };
-    if mode == RunMode::Implement && approval.is_none() {
-        check_worker_actor(facts.config, &worker)?;
-    }
-    let goal = match request.goal.as_deref().map(str::trim) {
-        Some(goal) if !goal.is_empty() => check_goal(goal).map_err(|error| error.to_string())?,
-        _ => default_goal(mode, &scope),
-    };
-    let new = NewRun {
-        mode,
-        source_run: facts.deliver.map(|deliver| deliver.source.clone()),
-        goal,
-        scope,
-        limits,
-        coordinator,
-        worker,
-        claimant: facts.claimant.to_owned(),
-        project_root: facts.project_root.to_path_buf(),
-        routing: approval.as_ref().map(|approval| approval.policy.clone()),
-    };
-    let left_out = approval.map(|approval| approval.left_out);
-    let left_out = left_out.unwrap_or_default();
-    let summary = summary(&new, facts.beads, default_agent, facts.deliver, &left_out);
-    Ok(StartPlan {
-        new,
-        proposal: facts.deliver.map(|deliver| deliver.proposal.clone()),
-        summary,
-    })
-}
-
-/// The policy that the operator approves with the start of a routed run.
-fn approve(facts: &StartFacts<'_>, mode: RunMode, worker: &RunAgent) -> Result<Approval, String> {
-    if mode != RunMode::Implement {
-        return Err("only an implement run can select a profile for each bead".to_owned());
-    }
-    if *worker != RunAgent::default() {
-        return Err(
-            "a run has one agent choice for all workers, or a profile for each bead. Remove the \
-             agent, the model and the effort of the workers"
-                .to_owned(),
-        );
-    }
-    let approval = facts.config.routing.approve(facts.refused_profiles);
-    approval.map_err(|error| format!("the run cannot select a profile for each bead: {error}"))
-}
-
-/// Checks that the settings, the caller and the runs of the project permit a
-/// new run. `open` is the run that is not ended.
-fn check_permitted(
-    config: &Config,
-    caller: &StepCaller,
-    open: Option<&RunRecord>,
-) -> Result<(), String> {
-    check_enabled(config)?;
-    let operator = caller.check_operator(START_RUN);
-    operator.map_err(|error| error.to_string())?;
-    match open {
-        Some(run) => Err(DelegateError::RunOpen { id: run.id.clone() }.to_string()),
-        None => Ok(()),
-    }
-}
-
-/// The scope of a deliver run: the beads of its proposal.
-fn deliver_scope(deliver: &DeliverFacts) -> Result<RunScope, String> {
-    let beads: Vec<String> = deliver
-        .proposal
-        .beads
-        .iter()
-        .map(|bead| bead.bead.clone())
-        .collect();
-    if beads.len() > MAX_SCOPE_BEADS {
-        return Err(format!(
-            "the run {} has {} verified beads. The limit is {MAX_SCOPE_BEADS}. Select a part of \
-             them with --bead",
-            deliver.source,
-            beads.len()
-        ));
-    }
-    Ok(RunScope { epic: None, beads })
-}
-
-/// Refuses a start when the delegated runs are off.
-fn check_enabled(config: &Config) -> Result<(), String> {
-    if config.delegate.enabled {
-        return Ok(());
-    }
-    Err(
-        "delegated runs are off for this project (delegate.enabled = false). \
-         The manual workflow does not change"
-            .to_owned(),
-    )
-}
-
-/// Refuses an agent choice of the workers with a `bd` actor of its own.
-pub(crate) fn check_worker_actor(config: &Config, worker: &RunAgent) -> Result<(), String> {
-    let id = worker.agent.as_deref().unwrap_or(&config.agent.default);
-    if config.agent_config(id).actor.is_none() {
-        return Ok(());
-    }
-    Err(format!(
-        "the setting agents.{id}.actor gives a worker another bd actor than the claimant \
-         of the run, and bd then refuses the close of the bead. Remove the setting, or use \
-         another agent for the workers"
-    ))
-}
-
-/// The scope of `request` after the checks against the beads of `bd`.
-fn checked_scope(
-    beads: &[Bead],
-    mode: RunMode,
-    request: &StartRequest,
-) -> Result<RunScope, String> {
-    let find = |id: &str| beads.iter().find(|bead| bead.id.as_str() == id);
-    let epic = match request.epic.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some(id) => {
-            let bead = find(id).ok_or_else(|| format!("bd has no bead {id}"))?;
-            if bead.issue_type != "epic" {
-                return Err(format!(
-                    "the bead {id} is not an epic. Name it as a bead of the scope"
-                ));
-            }
-            if bead.status == BeadStatus::Closed {
-                return Err(format!("the epic {id} is closed"));
-            }
-            Some(id.to_owned())
-        }
-    };
-    let mut named: Vec<String> = Vec::new();
-    for id in request.beads.iter().map(|id| id.trim()) {
-        if id.is_empty() || named.iter().any(|known| known == id) {
-            continue;
-        }
-        let bead = find(id).ok_or_else(|| format!("bd has no bead {id}"))?;
-        if bead.status == BeadStatus::Closed {
-            return Err(format!("the bead {id} is closed"));
-        }
-        if mode == RunMode::Implement && bead.issue_type == "epic" {
-            return Err(format!(
-                "the bead {id} is an epic. Give it as the epic of the run"
-            ));
-        }
-        named.push(id.to_owned());
-    }
-    if named.len() > MAX_SCOPE_BEADS {
-        return Err(format!(
-            "the run names {} beads. The limit is {MAX_SCOPE_BEADS}",
-            named.len()
-        ));
-    }
-    if epic.is_none() && named.is_empty() {
-        return Err("the run has no scope. Give an epic or one or more beads".to_owned());
-    }
-    Ok(RunScope { epic, beads: named })
-}
-
-/// The agent choice without blank values. An agent id without a definition
-/// gives an error.
-fn checked_agent(
-    agent: &RunAgent,
-    known: &(dyn Fn(&str) -> bool + Sync),
-) -> Result<RunAgent, String> {
-    let clean = |value: &Option<String>| {
-        let value = value.as_deref().map(str::trim);
-        value.filter(|v| !v.is_empty()).map(str::to_owned)
-    };
-    let checked = RunAgent {
-        agent: clean(&agent.agent),
-        model: clean(&agent.model),
-        effort: clean(&agent.effort),
-    };
-    match &checked.agent {
-        Some(id) if !known(id) => Err(format!("no agent definition has the id {id}")),
-        _ => Ok(checked),
-    }
-}
-
-/// The text that the operator reads before the start of the run `new`.
-fn summary(
-    new: &NewRun,
-    beads: &[Bead],
-    default_agent: &str,
-    deliver: Option<&DeliverFacts>,
-    left_out: &BTreeMap<String, String>,
-) -> String {
-    let agent = |agent: &RunAgent| {
-        format!(
-            "agent {}, model {}, effort {}",
-            agent.agent.as_deref().unwrap_or(default_agent),
-            agent.model.as_deref().unwrap_or("of the settings"),
-            agent.effort.as_deref().unwrap_or("of the settings")
-        )
-    };
-    let mut text = format!("Delegated run ({})\n", new.mode.as_str());
-    let _ = writeln!(text, "  Project:     {}", new.project_root.display());
-    let mut goal = new.goal.lines();
-    let _ = writeln!(text, "  Goal:        {}", goal.next().unwrap_or_default());
-    for line in goal {
-        let _ = writeln!(text, "               {line}");
-    }
-    let _ = writeln!(text, "  Scope:       {}", scope_text(&new.scope));
-    let _ = writeln!(
-        text,
-        "  Coordinator: {}. A project session in the project root.",
-        agent(&new.coordinator)
-    );
-    match new.mode {
-        RunMode::Plan => {
-            text.push_str(
-                "The coordinator proposes beads. bdm writes a bead only after you accept the proposal.\n\
-                 A plan run starts no worker.\n",
-            );
-        }
-        RunMode::Deliver => {
-            let _ = writeln!(
-                text,
-                "  Reviews:     {}. Also for the checks. Each session in a new git worktree.",
-                agent(&new.worker)
-            );
-            let _ = writeln!(
-                text,
-                "  Limit:       {} for each bead",
-                counted(new.limits.max_attempts, "fix", "fixes")
-            );
-            if let Some(deliver) = deliver {
-                deliver_summary(&mut text, deliver, beads);
-            }
-            text.push_str(
-                "bdm never merges the proposal and never pushes to the target branch. You merge \
-                 it.\n\
-                 You can pause the run, take a bead over, reject the proposal, or end the run at \
-                 each moment.\n",
-            );
-        }
-        RunMode::Implement => {
-            let scope = scope_beads(&new.scope, beads);
-            let open = scope
-                .iter()
-                .filter(|bead| bead.status != BeadStatus::Closed);
-            let _ = writeln!(
-                text,
-                "  Beads:       {} in the scope, {} not closed",
-                scope.len(),
-                open.count()
-            );
-            match &new.routing {
-                None => {
-                    let _ = writeln!(
-                        text,
-                        "  Workers:     {}. Each worker in a new git worktree.",
-                        agent(&new.worker)
-                    );
-                }
-                Some(policy) => routing_summary(&mut text, policy, left_out),
-            }
-            let _ = writeln!(text, "  Limits:      {}", limits_text(new.limits));
-            let _ = writeln!(
-                text,
-                "  Claimant:    {} (the bd actor that claims the beads)",
-                new.claimant
-            );
-            if new.routing.is_some() {
-                text.push_str(
-                    "The coordinator classifies each bead, and bdm takes the first profile of its \
-                     list with sufficient capacity.\n\
-                     These profiles, lists and percentages stay for the full run. A later change \
-                     of the configuration can only remove a choice.\n",
-                );
-            }
-            text.push_str(
-                "bdm makes no push, no pull request and no merge.\n\
-                 You can pause the run, take a bead over, or end the run at each moment.\n",
-            );
-        }
-    }
-    text
-}
-
-/// The policy that the operator approves: the numbers, the profiles and the
-/// lists, and what the run cannot use.
-fn routing_summary(text: &mut String, policy: &RoutingConfig, left_out: &BTreeMap<String, String>) {
-    text.push_str(
-        "  Workers:     an approved profile for each bead. Each worker in a new git worktree.\n",
-    );
-    for line in policy_lines(policy) {
-        let _ = writeln!(text, "               {line}");
-    }
-    for (name, reason) in left_out {
-        let reason = one_line(reason, LEFT_OUT_CHARS);
-        let _ = writeln!(text, "               not approved: {name}: {reason}");
-    }
-}
-
-/// The part of the start question for a deliver run: the source, the beads
-/// with their commits, the checks and the exact publishing authority.
-fn deliver_summary(text: &mut String, deliver: &DeliverFacts, beads: &[Bead]) {
-    let proposal = &deliver.proposal;
-    let _ = writeln!(text, "  Source run:  {}", deliver.source);
-    let _ = writeln!(
-        text,
-        "  Base:        {} at {}",
-        proposal.base.branch, proposal.base.commit
-    );
-    let _ = writeln!(
-        text,
-        "  Beads:       {}, in this order",
-        proposal.beads.len()
-    );
-    for entry in &proposal.beads {
-        let bead = beads.iter().find(|bead| bead.id.as_str() == entry.bead);
-        let title = bead.map_or("", |bead| bead.title.as_str());
-        let _ = writeln!(
-            text,
-            "    {}  {}  {}",
-            entry.bead,
-            entry.verified,
-            one_line(&printable(title), TITLE_CHARS)
-        );
-    }
-    if deliver.checks.is_empty() {
-        text.push_str(
-            "  Checks:      NONE is configured for this project. Without a required check, the \
-             proposal is never ready.\n               Add [[delegate.checks]] to the global \
-             configuration file.\n",
-        );
-    } else {
-        let _ = writeln!(
-            text,
-            "  Checks:      {}, in a sandboxed session",
-            deliver.checks.len()
-        );
-        for check in &deliver.checks {
-            let kind = if check.required {
-                "required"
-            } else {
-                "optional"
-            };
-            let command = printable(&check.command.join(" "));
-            let _ = writeln!(text, "    {} ({kind}): {command}", check.name);
-        }
-        if deliver.checks.iter().all(|check| !check.required) {
-            text.push_str(
-                "    No check is required, so the proposal is never ready. Set required = true for \
-                 one of them.\n",
-            );
-        }
-    }
-    let Some(authority) = &proposal.authority else {
-        text.push_str(
-            "  Publishing:  off. The proposal stays on this computer. bdm makes no push and no \
-             pull request.\n",
-        );
-        return;
-    };
-    let _ = write!(
-        text,
-        "  Publishing:  YOU AUTHORIZE IT WITH THIS START.\n\
-         \x20   Remote:        {}\n\
-         \x20   URL:           {}\n\
-         \x20   Pushed branch: {}\n\
-         \x20   Target branch: {} (only the target of the pull request)\n\
-         \x20   bdm pushes the proposal branch and opens or changes one pull request, without a \
-         new question.\n\
-         \x20   {LATER_COMMITS}\n\
-         \x20   Each publish overwrites the title and the text of the pull request.\n\
-         \x20   bdm publishes only a proposal that is ready, and never with force.\n",
-        printable(&authority.remote),
-        printable(&authority.url),
-        proposal_branch("<run id>"),
-        printable(&authority.target),
-    );
-    if !deliver.hooks.is_empty() {
-        let _ = writeln!(
-            text,
-            "    WARNING: these git hooks will stop each publish: {}.\n    bdm does not run them \
-             on this computer. The refusal then gives you the git push command.",
-            printable(&deliver.hooks.join(", "))
-        );
     }
 }
 
@@ -1068,85 +494,8 @@ impl<'a> Delegation<'a> {
         Ok(caller)
     }
 
-    /// Checks the start request `request` ([`check_start`]), and then the
-    /// agent CLIs of the coordinator and of the workers. The function
-    /// starts nothing and writes nothing.
-    pub async fn plan_start(&self, request: &StartRequest) -> anyhow::Result<StartPlan> {
-        let runtime = self.require_runtime()?;
-        let caller = self.caller_of(None).await?;
-        if caller == StepCaller::Operator {
-            check_operator(self.project_root, None, START_RUN).await?;
-        }
-        let store = self.store();
-        let open = store.open_run_async().await?;
-        let beads = self
-            .beads
-            .list_all()
-            .await
-            .context("cannot read the beads")?;
-        let deliver = if request.mode == RunMode::Deliver {
-            // Nothing reads the source or the remote for another caller.
-            check_permitted(self.config, &caller, open.as_ref()).map_err(anyhow::Error::msg)?;
-            Some(self.deliver_facts(&store, &beads, request).await?)
-        } else {
-            None
-        };
-        let refused_profiles = if request.route_workers {
-            // No agent CLI starts for another caller.
-            check_permitted(self.config, &caller, open.as_ref()).map_err(anyhow::Error::msg)?;
-            self.refused_profiles(runtime).await?
-        } else {
-            BTreeMap::new()
-        };
-        let claimant = bd_actor(self.project_root).await;
-        let known_agent = |id: &str| runtime.agents().get(id).is_some();
-        let facts = StartFacts {
-            config: self.config,
-            project_root: self.project_root,
-            beads: &beads,
-            open_run: open.as_ref(),
-            caller: &caller,
-            claimant: &claimant,
-            known_agent: &known_agent,
-            deliver: deliver.as_ref(),
-            refused_profiles: &refused_profiles,
-        };
-        let plan = check_start(&facts, request).map_err(anyhow::Error::msg)?;
-        // The approval has the checks of the workers of a routed run.
-        let has_fixed_worker = plan.new.mode == RunMode::Implement && plan.new.routing.is_none();
-        let worker = has_fixed_worker.then_some(&plan.new.worker);
-        self.check_agents(runtime, Some(&plan.new.coordinator), worker)
-            .await?;
-        if let Some(deliver) = &deliver {
-            self.check_reviewer(runtime, &plan.new.worker, !deliver.checks.is_empty())
-                .await?;
-        }
-        Ok(plan)
-    }
-
-    /// The profiles of the lists that cannot start a worker now, with the
-    /// reason.
-    async fn refused_profiles(
-        &self,
-        runtime: &Runtime,
-    ) -> anyhow::Result<BTreeMap<String, String>> {
-        let routing = &self.config.routing;
-        let names = routing.listed().into_iter();
-        // The approval gives the reason for a name without a valid definition.
-        let profiles: Vec<(&str, &Profile)> = names
-            .filter_map(|name| Some((name, routing.resolve(name).ok()?)))
-            .collect();
-        let ids = profiles.iter().map(|(_, profile)| profile.agent.as_str());
-        let checks = WorkerChecks::load(self.config, self.paths, runtime, ids.collect()).await?;
-        let refused = profiles.into_iter().filter_map(|(name, profile)| {
-            let reason = checks.refusal(profile)?;
-            Some((name.to_owned(), reason))
-        });
-        Ok(refused.collect())
-    }
-
     /// Checks that the agent CLIs of the sessions that start can run.
-    async fn check_agents(
+    pub(crate) async fn check_agents(
         &self,
         runtime: &Runtime,
         coordinator: Option<&RunAgent>,
@@ -1174,70 +523,6 @@ impl<'a> Delegation<'a> {
                 .context("a worker cannot start")?;
         }
         Ok(())
-    }
-
-    /// Checks that the agent of the review sessions, and of the validation
-    /// sessions when the project `has_checks`, can run.
-    async fn check_reviewer(
-        &self,
-        runtime: &Runtime,
-        agent: &RunAgent,
-        has_checks: bool,
-    ) -> anyhow::Result<()> {
-        let id = agent.agent.as_deref();
-        let id = id.unwrap_or(&self.config.agent.default);
-        let def = runtime.agents().get(id);
-        let checked = AgentCli::of(self.config, runtime.agents(), id)
-            .with_context(|| format!("no agent definition has the id {id}"))?
-            .check_start()
-            .await;
-        checked
-            .map_err(anyhow::Error::msg)
-            .context("a reviewer cannot start")?;
-        if let Some(def) = def.filter(|_| has_checks) {
-            let sandbox = self.config.agent.sandbox;
-            check_validation(def, &self.config.agent_config(id), sandbox)
-                .context("the checks cannot run with the agent of the reviews")?;
-        }
-        Ok(())
-    }
-
-    /// The facts for the start of the deliver run of `request`. It writes
-    /// nothing and makes no remote call.
-    async fn deliver_facts(
-        &self,
-        store: &RunStore,
-        beads: &[Bead],
-        request: &StartRequest,
-    ) -> anyhow::Result<DeliverFacts> {
-        let source = match request.source.as_deref().map(str::trim) {
-            Some(id) => store.load_async(id).await?,
-            None => {
-                let mut runs = store.list_async().await?.into_iter();
-                runs.find(|run| run.mode == RunMode::Implement).context(
-                    "this project has no implement run. A deliver run needs the verified beads of \
-                     an implement run that ended. Start one with `bdm delegate implement`",
-                )?
-            }
-        };
-        let runner = SystemRunner::default();
-        // The rule of `Runtime::base_branch`.
-        let setting = self.config.agent.base_branch.as_deref();
-        let base = base_branch(self.project_root, request.base.as_deref().or(setting)).await?;
-        let mut proposal = prepare(&runner, &source, &request.beads, beads, &base).await?;
-        let mut hooks = Vec::new();
-        if let Some(publish) = &request.publish {
-            let (root, remote) = (self.project_root, publish.remote.trim());
-            let authority = authorize(&runner, root, remote, publish.target.trim()).await?;
-            proposal.authority = Some(authority);
-            hooks = publish_hooks(&runner, root).await?;
-        }
-        Ok(DeliverFacts {
-            source: source.id,
-            proposal,
-            checks: self.checks(),
-            hooks,
-        })
     }
 
     /// The choices for the start of a deliver run. `None`: a run is not
@@ -1269,40 +554,15 @@ impl<'a> Delegation<'a> {
     }
 
     /// The present checks of the operator for the project.
-    fn checks(&self) -> Vec<CheckConfig> {
+    pub(crate) fn checks(&self) -> Vec<CheckConfig> {
         self.config.delegate.checks_for(self.project_root)
     }
 
-    /// Starts the run of `plan`: makes the run record and the brief file,
-    /// and starts the coordinator as a project session with the pane size
-    /// `size`. When the coordinator does not start, the run ends at once
-    /// with a note, so the project has no run without a coordinator.
-    pub async fn start(&self, plan: StartPlan, size: (u16, u16)) -> anyhow::Result<RunRecord> {
-        self.require_runtime()?;
-        let store = self.store();
+    /// The common start for the caller of this process.
+    pub async fn starter(&self) -> anyhow::Result<Starter<'a>> {
+        let runtime = self.require_runtime()?;
         let caller = self.caller_of(None).await?;
-        let now = Utc::now();
-        let run = store.create_async(plan.new, now).await?;
-        let host = self.host(size);
-        let started = async {
-            if let Some(proposal) = plan.proposal {
-                let proposals = ProposalStore::new(&store);
-                proposals.create_async(&run, proposal, now).await?;
-            }
-            let steps = self.steps(&store, &host, &caller);
-            steps.start_coordinator(&run.id).await
-        };
-        match started.await {
-            Ok(run) => Ok(run),
-            Err(error) => {
-                let note = Some(error.to_string());
-                if let Err(end) = handoff(&store, &caller, &run.id, note, Utc::now()).await {
-                    tracing::warn!(run = run.id, %end, "cannot end a run without a coordinator");
-                }
-                let text = format!("the delegated run {} did not start", run.id);
-                Err(anyhow::Error::from(error).context(text))
-            }
-        }
+        Ok(Starter::new(runtime, self.config, self.beads, caller))
     }
 
     /// The machine for one step of a run. A new session gets the pane size
@@ -1335,9 +595,7 @@ impl<'a> Delegation<'a> {
     pub async fn run_starts(&self) -> anyhow::Result<usize> {
         let open = self.store().open_run_async().await?;
         let Some(run) = open.filter(|run| {
-            run.mode == RunMode::Implement
-                && run.state == RunState::Active
-                && run.running() < usize::from(run.limits.max_workers)
+            run.mode == RunMode::Implement && run.state == RunState::Active && run.has_slot(0)
         }) else {
             return Ok(0);
         };
@@ -1505,7 +763,7 @@ impl<'a> Delegation<'a> {
         Ok((store, run, caller))
     }
 
-    fn steps<'s>(
+    pub(crate) fn steps<'s>(
         &'s self,
         store: &'s RunStore,
         host: &'s RuntimeHost<'a>,
@@ -1746,7 +1004,7 @@ impl<'a> Delegation<'a> {
         Ok(apply(&store, self.beads, &run.id, text, Utc::now()).await?)
     }
 
-    fn require_runtime(&self) -> anyhow::Result<&'a Runtime> {
+    pub(crate) fn require_runtime(&self) -> anyhow::Result<&'a Runtime> {
         self.runtime.context(
             "the agent runtime is not available, so a delegated run cannot start a session",
         )
@@ -1982,14 +1240,14 @@ fn route_options(
 
 /// The checks of the profiles for a worker of a run: those of
 /// `bdm start --profile`, and those of the start of a run with a fixed agent.
-struct WorkerChecks {
+pub(crate) struct WorkerChecks {
     profiles: ProfileChecks,
     /// The agents that cannot start a worker.
     agents: BTreeMap<String, (Unsupported, String)>,
 }
 
 impl WorkerChecks {
-    async fn load(
+    pub(crate) async fn load(
         config: &Config,
         paths: &Paths,
         runtime: &Runtime,
@@ -2018,7 +1276,7 @@ impl WorkerChecks {
     }
 
     /// Why the profile cannot start a worker, with the error of the agent.
-    fn refusal(&self, profile: &Profile) -> Option<String> {
+    pub(crate) fn refusal(&self, profile: &Profile) -> Option<String> {
         let ProfileCheck::Unsupported(reason) = self.check(profile) else {
             return None;
         };
@@ -2859,9 +2117,9 @@ pub mod fixtures {
     use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 
     use super::recovery::{RecoveryPlan, RecoveryRequest, plan};
-    use super::{
-        DeliverFacts, DeliverOptions, DeliverSource, StartFacts, StartPlan, StartRequest,
-        StepCaller, check_start,
+    use super::{DeliverOptions, DeliverSource, StepCaller};
+    use beadmux_core::start::coordinated::{
+        self, CoordinatedPreview, CoordinatedRequest, DeliverFacts, Facts as StartFacts,
     };
 
     pub fn now() -> DateTime<Utc> {
@@ -2883,6 +2141,7 @@ pub mod fixtures {
             scope: RunScope {
                 epic: Some(epic.to_owned()),
                 beads: Vec::new(),
+                excluded: Vec::new(),
             },
             limits: RunLimits {
                 max_workers: 2,
@@ -3259,9 +2518,13 @@ pub mod fixtures {
 
     /// The start of a deliver run of [`new_proposal`] after `change` of its
     /// facts.
-    pub fn deliver_plan(authorized: bool, change: impl FnOnce(&mut DeliverFacts)) -> StartPlan {
+    pub fn deliver_plan(
+        authorized: bool,
+        change: impl FnOnce(&mut DeliverFacts),
+    ) -> CoordinatedPreview {
         let mut deliver = DeliverFacts {
             source: "run-0000000a".to_owned(),
+            unrecorded: Vec::new(),
             proposal: new_proposal(authorized),
             checks: vec![check("test", true), check("lint", false)],
             hooks: Vec::new(),
@@ -3281,7 +2544,7 @@ pub mod fixtures {
             deliver: Some(&deliver),
             refused_profiles: &BTreeMap::new(),
         };
-        check_start(&facts, &StartRequest::new(RunMode::Deliver)).unwrap()
+        coordinated::check(&facts, &CoordinatedRequest::new(RunMode::Deliver)).unwrap()
     }
 
     pub fn check(name: &str, required: bool) -> CheckConfig {
@@ -3306,6 +2569,7 @@ pub mod fixtures {
         run.scope = RunScope {
             epic: None,
             beads: new.beads.iter().map(|bead| bead.bead.clone()).collect(),
+            excluded: Vec::new(),
         };
         let mut source = run_record(RunMode::Implement, "bdtest-hkd", Some("bdm-root-old"));
         source.id = "run-0000000a".to_owned();
@@ -3425,6 +2689,12 @@ mod tests {
 
     use super::fixtures::now;
     use super::*;
+    use beadmux_beads::{Bead, BeadStatus};
+    use beadmux_core::delegate::{MAX_SCOPE_BEADS, NewRun, RunLimits, RunScope};
+    use beadmux_core::start::coordinated::{
+        self, CoordinatedPreview, CoordinatedRequest, DeliverFacts, Facts as StartFacts,
+        PublishChoice,
+    };
 
     fn run(mode: RunMode, session: Option<&str>) -> RunRecord {
         fixtures::run_record(mode, "x", session)
@@ -3480,10 +2750,10 @@ mod tests {
         ]
     }
 
-    fn request(mode: RunMode) -> StartRequest {
-        StartRequest {
+    fn request(mode: RunMode) -> CoordinatedRequest {
+        CoordinatedRequest {
             epic: Some("x".to_owned()),
-            ..StartRequest::new(mode)
+            ..CoordinatedRequest::new(mode)
         }
     }
 
@@ -3506,9 +2776,9 @@ mod tests {
             }
         }
 
-        fn check(&self, request: &StartRequest) -> Result<StartPlan, String> {
+        fn check(&self, request: &CoordinatedRequest) -> Result<CoordinatedPreview, String> {
             let known_agent = |id: &str| matches!(id, "claude" | "codex");
-            check_start(
+            coordinated::check(
                 &StartFacts {
                     config: &self.config,
                     project_root: Path::new("/repo"),
@@ -3522,6 +2792,7 @@ mod tests {
                 },
                 request,
             )
+            .map_err(|error| error.to_string())
         }
     }
 
@@ -3552,6 +2823,9 @@ Delegated run (implement)
   Claimant:    Operator (the bd actor that claims the beads)
 bdm makes no push, no pull request and no merge.
 You can pause the run, take a bead over, or end the run at each moment.
+Finish at: a local branch for each bead
+  then you: review and merge each branch, or combine the verified ones with bdm delegate deliver
+  1. one worker for each bead works on its own branch, and the coordinator checks each result
 ";
         assert_eq!(plan.summary, expected);
         assert_eq!(plan.new.goal, "Make the parser.\nKeep the old format.");
@@ -3697,8 +2971,11 @@ Delegated run (plan)
   Goal:        Propose the beads that are necessary to complete the epic x.
   Scope:       the epic x
   Coordinator: agent claude, model of the settings, effort of the settings. A project session in the project root.
-The coordinator proposes beads. bdm writes a bead only after you accept the proposal.
 A plan run starts no worker.
+Finish at: a proposal of beads
+  then you: accept the proposal, or refuse it
+  1. the coordinator proposes beads, and bdm writes none of them
+  2. you accept the proposal, and bdm writes its beads (only you)
 ";
         assert_eq!(plan.summary, expected);
         assert_eq!(plan.new.mode, RunMode::Plan);
@@ -3713,6 +2990,7 @@ A plan run starts no worker.
             beads: titles.map(|(id, title)| bead(id, title)).into(),
             deliver: Some(DeliverFacts {
                 source: "run-0000000a".to_owned(),
+                unrecorded: Vec::new(),
                 proposal: fixtures::new_proposal(authorized),
                 checks: vec![
                     fixtures::check("test", true),
@@ -3726,7 +3004,7 @@ A plan run starts no worker.
 
     #[test]
     fn the_start_question_of_a_deliver_run_gives_the_exact_authority() {
-        let mut request = StartRequest::new(RunMode::Deliver);
+        let mut request = CoordinatedRequest::new(RunMode::Deliver);
         let local = deliver_facts(false).check(&request).unwrap();
         insta::assert_snapshot!("deliver_start_local", local.summary);
         assert_eq!(local.new.mode, RunMode::Deliver);
@@ -3755,7 +3033,7 @@ A plan run starts no worker.
 
     #[test]
     fn only_the_operator_starts_a_deliver_run_and_the_setting_turns_it_off() {
-        let request = StartRequest::new(RunMode::Deliver);
+        let request = CoordinatedRequest::new(RunMode::Deliver);
         for caller in [
             StepCaller::Session(session("bdm-x_1", 1)),
             StepCaller::Unknown("other".to_owned()),
@@ -3852,12 +3130,12 @@ A plan run starts no worker.
     #[test]
     fn the_scope_must_name_beads_that_the_run_can_work_on() {
         let facts = Facts::new();
-        let with = |epic: Option<&str>, beads: &[&str], mode: RunMode| StartRequest {
+        let with = |epic: Option<&str>, beads: &[&str], mode: RunMode| CoordinatedRequest {
             epic: epic.map(str::to_owned),
             beads: beads.iter().map(|id| (*id).to_owned()).collect(),
-            ..StartRequest::new(mode)
+            ..CoordinatedRequest::new(mode)
         };
-        let error = |request: StartRequest| facts.check(&request).unwrap_err();
+        let error = |request: CoordinatedRequest| facts.check(&request).unwrap_err();
         let implement = RunMode::Implement;
         assert!(error(with(None, &[], implement)).contains("has no scope"));
         assert_eq!(
@@ -3981,6 +3259,7 @@ A plan run starts no worker.
             scope: RunScope {
                 epic: None,
                 beads: vec!["x.1".to_owned()],
+                excluded: Vec::new(),
             },
             limits: RunLimits {
                 max_workers: 1,
@@ -4483,7 +3762,7 @@ A plan run starts no worker.
         };
         let store = delegation.store();
         let beads = [bead("x.1", "One")];
-        let mut request = StartRequest::new(RunMode::Deliver);
+        let mut request = CoordinatedRequest::new(RunMode::Deliver);
         let facts = delegation.deliver_facts(&store, &beads, &request).await;
         let error = facts.unwrap_err().to_string();
         assert!(error.contains("no implement run"), "{error}");

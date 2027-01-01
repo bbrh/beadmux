@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use beadmux_beads::BeadsClient as _;
 use beadmux_core::decisions::{clean_line, escape_json};
-use beadmux_core::runs::{Agent, Run, Runs, Scope, StepState, Summary, Unit, Work};
+use beadmux_core::runs::{Agent, BeadWork, Run, Runs, Scope, StepState, Summary, Unit, Work};
 use beadmux_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, RuntimeOptions};
 use beadmux_core::{AgentRegistry, Config, Paths};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -251,6 +251,12 @@ fn run_text(run: &Run) -> String {
             format!("{} [{mark}{attempts}]", clean_line(&step.name)),
         );
     }
+    for work in &run.work {
+        line("  result", clean_line(&work_text(work)));
+    }
+    if let Some(combined) = &run.combined {
+        line("Combined", clean_line(&combined.to_string()));
+    }
     for agent in &run.agents {
         line("Agent", agent_text(agent));
     }
@@ -270,6 +276,20 @@ fn run_text(run: &Run) -> String {
         line("Action", format!("{}: {command}", action.kind.label()));
     }
     out
+}
+
+/// The state of one bead of a coordinated run.
+pub fn work_text(work: &BeadWork) -> String {
+    let attempts = match work.attempts {
+        0 => String::new(),
+        1 => ", 1 attempt".to_owned(),
+        count => format!(", {count} attempts"),
+    };
+    let commit = work.commit.as_deref().and_then(|commit| commit.get(..12));
+    let commit = commit.map_or_else(String::new, |commit| format!(" at {commit}"));
+    let reason = work.reason.as_deref();
+    let reason = reason.map_or_else(String::new, |reason| format!(": {reason}"));
+    format!("{} [{}{attempts}]{commit}{reason}", work.bead, work.label())
 }
 
 fn agent_text(agent: &Agent) -> String {

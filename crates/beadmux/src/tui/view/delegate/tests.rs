@@ -274,13 +274,12 @@ fn each_part_of_the_start_text_can_be_on_a_small_screen() {
         press(&mut app, 'j');
     }
     for part in [
-        "Remote: origin",
-        "URL: git@github.test:acme/app.git",
-        "Target branch: main",
+        "remote: origin (git@github.test:acme/app.git)",
+        "bdm pushes bdm-deliver/<run id> to origin and opens one pull request to main",
+        "never with force, and never to the target branch.",
         "This also covers later commits of this proposal that you did not see.",
-        "Each publish overwrites the title and the text of the pull request.",
-        "WARNING: these git hooks will stop each publish: pre-push.",
-        "bdm does not run them on this computer.",
+        "Each publish overwrites the title and the text of the pull request, without a new",
+        "held: these git hooks hold each push, and bdm does not run them: pre-push",
     ] {
         assert!(seen.contains(part), "{part}");
     }

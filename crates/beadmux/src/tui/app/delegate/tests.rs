@@ -103,6 +103,7 @@ fn epic_scope() -> RunScope {
     RunScope {
         epic: Some(EPIC.to_owned()),
         beads: Vec::new(),
+        excluded: Vec::new(),
     }
 }
 
@@ -195,9 +196,9 @@ fn o_opens_the_form_with_the_defaults_of_the_settings() {
     // `Enter` starts a plan run with the defaults: only the scope has a
     // value.
     let cmds = update(&mut app, key(KeyCode::Enter));
-    let request = StartRequest {
+    let request = CoordinatedRequest {
         epic: Some(EPIC.to_owned()),
-        ..StartRequest::new(RunMode::Plan)
+        ..CoordinatedRequest::new(RunMode::Plan)
     };
     let start = DelegateCmd::Start {
         request: Box::new(request),
@@ -263,14 +264,14 @@ fn the_fields_change_with_the_keys_and_enter_starts_with_the_selected_values() {
         ..RunAgent::default()
     };
     assert!(app.agents.len() >= 3, "{:?}", app.agents);
-    let request = StartRequest {
+    let request = CoordinatedRequest {
         goal: Some(goal.to_owned()),
         epic: Some(EPIC.to_owned()),
         max_workers: Some(1),
         max_attempts: Some(1),
         coordinator: agent(1),
         worker: agent(app.agents.len() - 1),
-        ..StartRequest::new(RunMode::Implement)
+        ..CoordinatedRequest::new(RunMode::Implement)
     };
     let size = app.pane_size();
     let cmds = update(&mut app, key(KeyCode::Enter));
@@ -315,9 +316,9 @@ fn a_plan_form_gives_no_worker_values() {
     press(&mut app, 'l');
     assert_eq!(form(&app).mode, RunMode::Plan);
     let cmds = update(&mut app, key(KeyCode::Enter));
-    let request = StartRequest {
+    let request = CoordinatedRequest {
         epic: Some(EPIC.to_owned()),
-        ..StartRequest::new(RunMode::Plan)
+        ..CoordinatedRequest::new(RunMode::Plan)
     };
     let size = app.pane_size();
     let request = Box::new(request);
@@ -383,6 +384,7 @@ fn the_scope_is_the_picked_beads_or_the_selected_bead() {
     let scope = RunScope {
         epic: None,
         beads: vec!["bdtest-hkd.1".to_owned()],
+        excluded: Vec::new(),
     };
     assert_eq!(form(&app).scope, scope);
     assert_eq!(form(&app).counts, (1, 1));
@@ -722,7 +724,7 @@ fn go_to(app: &mut App, field: DelegateField) {
 }
 
 /// `Enter` in the form of a deliver run: the request that the window checks.
-fn planned_request(app: &mut App) -> StartRequest {
+fn planned_request(app: &mut App) -> CoordinatedRequest {
     let cmds = update(app, key(KeyCode::Enter));
     let DelegateCmd::Plan(request) = sent(cmds) else {
         panic!("no request");
@@ -758,7 +760,7 @@ fn a_deliver_run_is_local_only_without_a_choice_of_the_operator() {
         agent: Some(app.agents[1].id.clone()),
         ..RunAgent::default()
     };
-    let expected = StartRequest {
+    let expected = CoordinatedRequest {
         goal: Some("l".to_owned()),
         base: Some("l".to_owned()),
         source: Some("run-0000000b".to_owned()),
@@ -766,7 +768,7 @@ fn a_deliver_run_is_local_only_without_a_choice_of_the_operator() {
         coordinator: agent.clone(),
         worker: agent,
         max_attempts: Some(1),
-        ..StartRequest::new(RunMode::Deliver)
+        ..CoordinatedRequest::new(RunMode::Deliver)
     };
     assert_eq!(planned_request(&mut app), expected);
 }

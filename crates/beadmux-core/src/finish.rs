@@ -15,10 +15,19 @@ use serde::Serialize;
 use crate::course::catalog::ActionKind;
 use crate::course::publish::{Files, Permission};
 use crate::course::{Course, Fact, StartInputs};
+use crate::delegate::deliver::proposal_branch;
+use crate::delegate::preset::{APPLY, INTEGRATE, PUBLISH};
+use crate::delegate::{NewRun, Preset, RunMode, scope_text};
 use crate::expected::SessionPaths;
 use crate::promote::{PromoteConfig, SessionPromotion, Via};
 use crate::promoter::{Hold, Outcome, Outlook, Report, Wait};
+use crate::start::coordinated::DeliverFacts;
 use crate::worktree::{REMOTE, default_branch};
+
+/// What a publishing authorization covers after the start. The start form has
+/// this sentence too.
+pub const LATER_COMMITS: &str =
+    "This also covers later commits of this proposal that you did not see.";
 
 /// The plan of one run up to its stopping point.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -45,6 +54,9 @@ pub struct Finish {
     pub stops: Vec<Stop>,
     /// Who starts the steps after the work of the agent.
     pub starts_steps: Option<String>,
+    /// What the yes of the operator also covers after the start.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub covers: Vec<String>,
 }
 
 /// The last point that `bdm` can reach.
@@ -57,6 +69,10 @@ pub enum At {
     Result,
     /// The branch of the work on this computer.
     Local,
+    /// A proposal of beads that `bd` does not have.
+    Beads,
+    /// A local branch for each bead.
+    Branches,
     /// This other local branch.
     Merged(String),
     /// The branch of the work on the remote.
@@ -73,6 +89,8 @@ impl fmt::Display for At {
             Self::Simulation => f.write_str("the end of the simulation"),
             Self::Result => f.write_str("the result of the last step"),
             Self::Local => f.write_str("local work"),
+            Self::Beads => f.write_str("a proposal of beads"),
+            Self::Branches => f.write_str("a local branch for each bead"),
             Self::Merged(target) => write!(f, "the local branch {target}"),
             Self::Pushed => f.write_str("the pushed branch"),
             Self::Draft(target) => write!(f, "a draft pull request to {target}"),
@@ -108,6 +126,10 @@ impl At {
         Some(match self {
             Self::Simulation | Self::Result => return None,
             Self::Local => format!("review {source}, then merge it or open a pull request"),
+            Self::Beads => "accept the proposal, or refuse it".to_owned(),
+            Self::Branches => "review and merge each branch, or combine the verified ones with \
+                               bdm delegate deliver"
+                .to_owned(),
             Self::Merged(target) => format!("push {target} when you want it on {REMOTE}"),
             Self::Pushed => format!("open a pull request for {source}, or merge it"),
             Self::Draft(_) => format!("mark {pull} as ready, then merge it"),
@@ -233,6 +255,7 @@ impl Finish {
             permission: Needs::Nothing,
             stops: Vec::new(),
             starts_steps: None,
+            covers: Vec::new(),
         };
         let stage = work.promotion.filter(|promotion| !promotion.is_none());
         if let Some(stage) = stage {
@@ -378,6 +401,80 @@ impl Finish {
             },
             stops,
             starts_steps: None,
+            covers: Vec::new(),
+        }
+    }
+
+    /// The plan of a coordinated run. Only a deliver run can publish, and only
+    /// with the authority of its proposal.
+    pub fn of_coordinated(new: &NewRun, deliver: Option<&DeliverFacts>) -> Self {
+        let proposal = deliver.map(|deliver| &deliver.proposal);
+        let authority = proposal.and_then(|proposal| proposal.authority.as_ref());
+        let source = deliver.map(|_| proposal_branch("<run id>"));
+        let step = |text: String, effect| Step { text, effect };
+        let steps = Preset::of(new.mode).steps_for(authority.is_some());
+        let steps: Vec<Step> = steps
+            .map(|preset| {
+                let effect = match preset.id {
+                    APPLY => Effect::Operator,
+                    PUBLISH => Effect::External,
+                    _ => Effect::Local,
+                };
+                let text = match (preset.id, &source, authority) {
+                    (INTEGRATE, Some(source), _) => format!("{}: {source}", preset.text),
+                    (PUBLISH, Some(source), Some(authority)) => format!(
+                        "bdm pushes {source} to {} and opens one pull request to {}",
+                        authority.remote, authority.target
+                    ),
+                    _ => preset.text.to_owned(),
+                };
+                step(text, effect)
+            })
+            .collect();
+        let at = match (new.mode, authority) {
+            (RunMode::Plan, _) => At::Beads,
+            (RunMode::Implement, _) => At::Branches,
+            (RunMode::Deliver, None) => At::Local,
+            (RunMode::Deliver, Some(authority)) => At::PullRequest(authority.target.clone()),
+        };
+        let mut stops = Vec::new();
+        if let Some(deliver) = deliver {
+            if !deliver.checks.iter().any(|check| check.required) {
+                stops.push(hard("no check is required, so the proposal is never ready"));
+            }
+            stops.extend(publishing_stops(&deliver.hooks, false));
+        }
+        let covers = authority.map(|_| {
+            vec![
+                LATER_COMMITS.to_owned(),
+                "Each publish overwrites the title and the text of the pull request, without a \
+                 new question."
+                    .to_owned(),
+                "bdm publishes only a proposal that is ready, never with force, and never to the \
+                 target branch."
+                    .to_owned(),
+            ]
+        });
+        Self {
+            at,
+            scope: scope_text(&new.scope),
+            source,
+            base: proposal.map(|proposal| proposal.base.branch.clone()),
+            steps,
+            remote: authority.map(|authority| Remote {
+                name: authority.remote.clone(),
+                url: Some(authority.url.clone()),
+            }),
+            files: None,
+            updates: authority.is_some(),
+            accepted: None,
+            permission: match authority {
+                Some(_) => Needs::Consent,
+                None => Needs::Nothing,
+            },
+            stops,
+            starts_steps: None,
+            covers: covers.unwrap_or_default(),
         }
     }
 
@@ -407,11 +504,13 @@ impl Finish {
         }
         if self.permission != Needs::Nothing {
             let files = match &self.files {
-                Some(Files::Only(paths)) => paths.join(", "),
-                Some(Files::Any) => "each file outside .github".to_owned(),
-                None => "not set".to_owned(),
+                Some(Files::Only(paths)) => Some(paths.join(", ")),
+                Some(Files::Any) => Some("each file outside .github".to_owned()),
+                // A combined proposal has the files of its verified commits.
+                None if !self.covers.is_empty() => None,
+                None => Some("not set".to_owned()),
             };
-            lines.push(format!("  permitted files: {files}"));
+            lines.extend(files.map(|files| format!("  permitted files: {files}")));
             let updates = if self.updates { "yes" } else { "no" };
             lines.push(format!(
                 "  later commits update the remote branch: {updates}"
@@ -427,6 +526,7 @@ impl Finish {
                 Some("  permission: MISSING, the request does not ask to publish".to_owned())
             }
         });
+        lines.extend(self.covers.iter().map(|text| format!("  {text}")));
         lines.extend(
             self.starts_steps
                 .as_ref()

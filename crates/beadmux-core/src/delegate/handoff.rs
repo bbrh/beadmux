@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 
 use super::dispatch::{RunStatus, WorkerStatus};
+use super::prompt::scope_text;
 use super::route::policy_lines;
 use super::run::{AttemptKind, BeadState, RunAgent, RunMode, RunRecord, RunState};
 use super::select::HoldReason;
@@ -30,7 +31,7 @@ pub fn report(status: &RunStatus) -> String {
         state_text(run.state)
     );
     let _ = writeln!(text, "Goal: {}", one_line(&run.goal, NOTE_CHARS));
-    let _ = writeln!(text, "Scope: {}", scope_text(run));
+    let _ = writeln!(text, "Scope: {}", scope_text(&run.scope));
     if run.mode == RunMode::Implement {
         let _ = writeln!(text, "Limits: {}", limits_text(run.limits));
     }
@@ -104,21 +105,6 @@ fn state_text(state: RunState) -> &'static str {
         RunState::Active => "active",
         RunState::Paused => "paused",
         RunState::HandedOff => "ended with a handoff",
-    }
-}
-
-fn scope_text(run: &RunRecord) -> String {
-    let mut parts = Vec::new();
-    if let Some(epic) = &run.scope.epic {
-        parts.push(format!("the epic {epic}"));
-    }
-    if !run.scope.beads.is_empty() {
-        parts.push(format!("the beads {}", run.scope.beads.join(", ")));
-    }
-    if parts.is_empty() {
-        "no bead".to_owned()
-    } else {
-        parts.join(" and ")
     }
 }
 
@@ -326,6 +312,7 @@ mod tests {
             scope: RunScope {
                 epic: Some("x".to_owned()),
                 beads: vec!["y.1".to_owned()],
+                excluded: Vec::new(),
             },
             limits: RunLimits {
                 max_workers: 2,
@@ -443,7 +430,7 @@ mod tests {
         let expected = "\
 Delegated run run-0123abcd (implement): active
 Goal: Do the epic.
-Scope: the epic x and the beads y.1
+Scope: the epic x and the bead y.1
 Limits: 2 workers at the same time, 3 attempts for each bead
 Coordinator: the agent claude, model opus, effort high, session bdm-root-repo (Idle)
 Workers: the default agent

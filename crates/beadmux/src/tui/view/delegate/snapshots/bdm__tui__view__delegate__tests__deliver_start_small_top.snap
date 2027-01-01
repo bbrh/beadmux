@@ -21,7 +21,7 @@ expression: draw(&app)
 "│ │   Beads:       2, in this order                                          │ │"
 "│ │     bdtest-hkd.1  1111111111111111111111111111111111111111  Login form   │ │"
 "│ │     bdtest-hkd.2  2222222222222222222222222222222222222222  Session      │ │"
-"│ │ … 22 more lines. Scroll to the end to start the run.                     │ │"
+"│ │ … 28 more lines. Scroll to the end to start the run.                     │ │"
 "│ ╰──────────────────────────────────────────────────────────────────────────╯ │"
 "├──────────────────────────────────────────────────────────────────────────────┤"
 "│ j k scroll to the end  n back to the form                       bd ✓  tmux ✓ │"

@@ -21,3 +21,6 @@ The coordinator classifies each bead, and bdm takes the first profile of its lis
 These profiles, lists and percentages stay for the full run. A later change of the configuration can only remove a choice.
 bdm makes no push, no pull request and no merge.
 You can pause the run, take a bead over, or end the run at each moment.
+Finish at: a local branch for each bead
+  then you: review and merge each branch, or combine the verified ones with bdm delegate deliver
+  1. one worker for each bead works on its own branch, and the coordinator checks each result
