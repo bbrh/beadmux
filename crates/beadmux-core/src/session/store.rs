@@ -176,6 +176,7 @@ mod tests {
             start_commit: None,
             root_start: None,
             root_lock: None,
+            run: None,
         }
     }
 

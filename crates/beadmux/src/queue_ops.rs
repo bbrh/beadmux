@@ -5,12 +5,18 @@
 use anyhow::Context as _;
 use beadmux_beads::BeadId;
 use beadmux_core::agent::root_lock::check_operator;
+use beadmux_core::course::CourseStore;
+use beadmux_core::course::publish::Grant;
 use beadmux_core::delegate::StepCaller;
-use beadmux_core::queue::{self, Adder, ConfirmedStage, QueueEntry, QueueStore};
+use beadmux_core::queue::{
+    self, Adder, ConfirmedStage, QueueEntry, QueueStore, QueuedWorkflow, WaitReason, wait_reasons,
+};
 use beadmux_core::runtime::{Runtime, StartOptions};
+use beadmux_core::start::{Consent, Preview, Request, WorkflowPreview, WorkflowRequest};
 use chrono::Utc;
 
 use crate::delegate::Delegation;
+use crate::start::{Started, Starter};
 
 /// The changes of one queue by the caller of this process.
 pub struct QueueOps<'a> {
@@ -106,6 +112,91 @@ impl<'a> QueueOps<'a> {
         Ok(position.await?)
     }
 
+    /// Checks a workflow for the queue. It starts nothing and permits nothing.
+    pub async fn preview(&self, request: WorkflowRequest) -> anyhow::Result<WorkflowPreview> {
+        let starter = self.starter(StepCaller::Operator);
+        let preview = starter.preview(Request::Workflow(request)).await?;
+        preview.check()?;
+        match preview {
+            Preview::Workflow(plan) => Ok(*plan),
+            Preview::Agent(_) => anyhow::bail!("the request is no workflow"),
+        }
+    }
+
+    fn starter(&self, caller: StepCaller) -> Starter<'a> {
+        Starter::new(self.runtime, self.env.config, self.env.beads, caller)
+    }
+
+    /// Adds the workflow of `plan` at the end and gives its position, from 1.
+    /// `wish` is what the requester asks to publish.
+    pub async fn add_workflow(
+        &self,
+        new: NewEntry,
+        plan: &WorkflowPreview,
+        wish: Option<Grant>,
+    ) -> anyhow::Result<usize> {
+        let workflow = QueuedWorkflow::new(&plan.start, wish);
+        let position = self
+            .store
+            .run(move |s| s.add_workflow(new.added_by, &new.bead, workflow, Utc::now()));
+        Ok(position.await?)
+    }
+
+    /// The entry `id` and its plan, for the question of [`QueueOps::start`]. Only
+    /// a workflow that publishes needs the operator at its start.
+    pub async fn check_start(&self, id: &str) -> anyhow::Result<(QueueEntry, Preview)> {
+        let caller = self.caller_of(queue::START).await?;
+        caller.check_operator(queue::START)?;
+        let entry = self.entry(id).await?;
+        let workflow = entry.workflow.as_ref().filter(|w| w.publishes());
+        let Some(workflow) = workflow else {
+            anyhow::bail!("bdm starts {id} itself when an agent slot is free");
+        };
+        let beads = self.env.beads.list_all().await;
+        let beads = beads.context("cannot read the beads")?;
+        let live = live_session(self.runtime, &entry.bead);
+        let mut reasons = wait_reasons(&entry, &beads, live.as_deref());
+        reasons.retain(|reason| !matches!(reason, WaitReason::Publishing { .. }));
+        if !reasons.is_empty() {
+            let reasons: Vec<String> = reasons.iter().map(ToString::to_string).collect();
+            anyhow::bail!("{id} cannot start: {}", reasons.join("; "));
+        }
+        if !entry.can_try(Utc::now()) {
+            anyhow::bail!("the last start of {id} failed or still runs. Try again in some minutes");
+        }
+        let plan = self.preview(workflow.request(&entry.bead)).await?;
+        Ok((entry, Preview::Workflow(Box::new(plan))))
+    }
+
+    /// Starts the entry `seen` with `consent`, the yes of the operator to
+    /// `preview`. An entry that changed since [`QueueOps::check_start`] does not
+    /// start.
+    pub async fn start(
+        &self,
+        seen: QueueEntry,
+        preview: Preview,
+        consent: &Consent,
+    ) -> anyhow::Result<Started> {
+        let caller = self.caller_of(queue::START).await?;
+        let run = seen.run();
+        let entry = seen.clone();
+        let begun = self.store.run(move |s| s.begin_start(&seen, Utc::now()));
+        begun.await?;
+        let starter = self.starter(caller);
+        let started = starter.start_queued(preview, Some(consent), run.clone());
+        let started = started.await;
+        // Without its driver, the voyage has the recovery.
+        if started.is_ok() || has_voyage(&self.env, &entry).await? {
+            self.store.run(move |s| s.finish_start(&run)).await?;
+        } else if let Err(error) = &started {
+            let error = format!("{error:#}");
+            self.store
+                .run(move |s| s.fail_start(&run, error, false, Utc::now()))
+                .await?;
+        }
+        started
+    }
+
     /// The caller of an approval: the operator.
     pub async fn check_approve(&self) -> anyhow::Result<StepCaller> {
         let caller = self.caller_of(queue::APPROVE).await?;
@@ -115,11 +206,15 @@ impl<'a> QueueOps<'a> {
 
     /// The entry of `id`, which must wait for the approval.
     pub async fn entry_to_approve(&self, id: &str) -> anyhow::Result<QueueEntry> {
-        let entry = self.store.run(QueueStore::load).await?.entry(id)?.clone();
+        let entry = self.entry(id).await?;
         if entry.approved_at.is_some() {
             return Err(queue::QueueError::Approved(id.to_owned()).into());
         }
         Ok(entry)
+    }
+
+    async fn entry(&self, id: &str) -> anyhow::Result<QueueEntry> {
+        Ok(self.store.run(QueueStore::load).await?.entry(id)?.clone())
     }
 
     /// Approves the entry `seen`, as the operator saw it. `agent` is the agent
@@ -161,6 +256,22 @@ impl<'a> QueueOps<'a> {
         Ok(changed.await?)
     }
 
+    /// Pauses or resumes the entry of `id` alone. Gives false when it has this
+    /// state.
+    pub async fn set_run_paused(&self, id: &str, paused: bool) -> anyhow::Result<bool> {
+        let what = if paused {
+            queue::PAUSE_RUN
+        } else {
+            queue::RESUME_RUN
+        };
+        let caller = self.caller_of(what).await?;
+        let id = id.to_owned();
+        let changed = self
+            .store
+            .run(move |s| s.set_run_paused(&caller, &id, paused));
+        Ok(changed.await?)
+    }
+
     /// Checks a stage that the operator confirmed in a window, as `bdm start`
     /// does before its question ([`Runtime::check_promotion`]).
     pub async fn check_stage(&self, id: &str, stage: &ConfirmedStage) -> anyhow::Result<()> {
@@ -171,6 +282,16 @@ impl<'a> QueueOps<'a> {
         };
         Ok(self.runtime.check_promotion(id, &options).await?)
     }
+}
+
+/// The workflow of `entry` started, also when its driver did not.
+pub async fn has_voyage(env: &Delegation<'_>, entry: &QueueEntry) -> anyhow::Result<bool> {
+    let Some(workflow) = &entry.workflow else {
+        return Ok(false);
+    };
+    let store = CourseStore::for_workspace(env.paths, env.workspace);
+    let run = workflow.run.clone();
+    Ok(store.run(move |store| Ok(store.has_voyage(&run))).await?)
 }
 
 /// The live agent session of the bead `id`.
@@ -184,3 +305,6 @@ pub fn live_session(runtime: &Runtime, id: &str) -> Option<String> {
 pub fn no_stage_text(id: &str, error: &anyhow::Error) -> String {
     format!("the entry of {id} gets the stage none: {error:#}")
 }
+
+#[cfg(test)]
+mod tests;

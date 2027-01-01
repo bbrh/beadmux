@@ -1865,6 +1865,7 @@ async fn start_coordinator(
         unlock: false,
         slot: None,
         voyage: None,
+        run: None,
     };
     let view = runtime.start_project_session_with(options).await?;
     Ok(SessionIdentity::of(&view.session))
@@ -1935,6 +1936,7 @@ pub(crate) fn worker_options(
         unlock: false,
         slot: None,
         voyage: None,
+        run: None,
     }
 }
 

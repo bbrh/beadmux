@@ -21,7 +21,7 @@ use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runs::session_run;
 use beadmux_core::runtime::{Runtime, SessionView, StartOptions};
 use beadmux_core::start::{
-    AgentPreview, AgentRequest, Consent, How, Mode, Preview, Publishing, Request, Work,
+    AgentPreview, AgentRequest, Consent, How, Mode, Preview, Publishing, Request, StartError, Work,
     WorkflowPreview, WorkflowRequest,
 };
 use beadmux_core::{Config, CoreError};
@@ -227,17 +227,43 @@ impl<'a> Starter<'a> {
         preview: Preview,
         consent: Option<&Consent>,
     ) -> anyhow::Result<Started> {
+        self.start_as(preview, consent, None).await
+    }
+
+    /// [`Starter::start`] for the queued run `run` (ARCHITECTURE 8.30). The run
+    /// keeps its id, and an agent does not start without the claim of its bead
+    /// ([`StartError::NoClaim`]).
+    pub async fn start_queued(
+        &self,
+        preview: Preview,
+        consent: Option<&Consent>,
+        run: String,
+    ) -> anyhow::Result<Started> {
+        self.start_as(preview, consent, Some(run)).await
+    }
+
+    async fn start_as(
+        &self,
+        preview: Preview,
+        consent: Option<&Consent>,
+        run: Option<String>,
+    ) -> anyhow::Result<Started> {
         let (runtime, caller) = self.host()?;
         match preview.authorize(consent)? {
-            Work::Agent(plan) => self.start_agent(runtime, *plan).await,
-            Work::Workflow(start, how) => start_workflow(runtime, caller, start, how)
+            Work::Agent(plan) => self.start_agent(runtime, *plan, run).await,
+            Work::Workflow(start, how) => start_workflow(runtime, caller, start, how, run)
                 .await
                 .map(|voyage| Started::Workflow(Box::new(voyage))),
         }
     }
 
     /// Claims the bead, then starts its agent.
-    async fn start_agent(&self, runtime: &Runtime, plan: AgentPreview) -> anyhow::Result<Started> {
+    async fn start_agent(
+        &self,
+        runtime: &Runtime,
+        plan: AgentPreview,
+        run: Option<String>,
+    ) -> anyhow::Result<Started> {
         let AgentPreview {
             bead,
             title,
@@ -256,6 +282,10 @@ impl<'a> Starter<'a> {
             Some(detail) => brief::prepare_detail(self.beads, detail).await,
             None => brief::prepare(self.beads, &bead, &title).await,
         };
+        if run.is_some() && !prepared.brief.claimed {
+            return Err(StartError::NoClaim(prepared.warnings.join("; ")).into());
+        }
+        options.run = run;
         let started = runtime
             .start_agent_with(bead.as_str(), &prepared.brief, options)
             .await?;
@@ -294,10 +324,14 @@ async fn start_workflow(
     caller: &StepCaller,
     start: CheckedStart,
     how: How,
+    run: Option<String>,
 ) -> anyhow::Result<Voyage> {
     caller.check_operator("start a workflow")?;
     let operator = bd_actor(&runtime.options().project_root).await;
-    let runner = Runner::new(runtime);
+    let mut runner = Runner::new(runtime);
+    if let Some(run) = run {
+        runner = runner.for_run(run);
+    }
     let voyage = match how {
         How::Simulation => runner.begin(caller, operator, start).await?,
         How::Local => runner.begin_real(caller, operator, start).await?,

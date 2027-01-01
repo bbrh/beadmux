@@ -9,7 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::{App, Cmd, Level, Overlay, ProjectRow};
 use crate::tui::layout::{self, Panel};
 use crate::tui::queue::{
-    Add, Back, Change, Event, FormKind, QueueField, QueueForm, Request, live_session,
+    Add, Back, Change, Event, FormKind, QueueField, QueueForm, Request, Target, live_session,
 };
 use crate::tui::view::queue::{PanelRows, scrolled};
 
@@ -136,7 +136,7 @@ impl App {
             state.cursor.select(entries, index);
         }
         self.overlay.take_if(|overlay| match overlay {
-            Overlay::QueueRemove(bead) => entries.iter().all(|entry| entry.bead != *bead),
+            Overlay::QueueRemove(target) => entries.iter().all(|entry| entry.run() != target.run),
             _ => false,
         });
     }
@@ -178,6 +178,13 @@ impl App {
                 let paused = !self.queue.record.paused;
                 self.change_queue(Change::SetPaused(paused), cmds);
             }
+            KeyCode::Char('P') => match entry {
+                Some(entry) => {
+                    let change = Change::SetRunPaused(Target::from(&entry), !entry.paused);
+                    self.change_queue(change, cmds);
+                }
+                None => self.flash(Level::Info, "The queue is empty."),
+            },
             KeyCode::Char('R') => {
                 self.queue.reload_room();
                 self.flash(Level::Info, "Counting the agent slots…");
@@ -195,11 +202,24 @@ impl App {
     fn on_entry_key(&mut self, key: KeyCode, entry: QueueEntry) {
         let id = BeadId::from(entry.bead.as_str());
         match key {
-            KeyCode::Char('x') => self.overlay = Some(Overlay::QueueRemove(entry.bead)),
+            KeyCode::Char('x') => {
+                self.overlay = Some(Overlay::QueueRemove(Target::from(&entry)));
+            }
             KeyCode::Enter => {
                 if self.open_bead(&id) {
                     self.used(Feature::QueueSource);
                 }
+            }
+            _ if entry.workflow.is_some() => {
+                let command = match entry.approved_at {
+                    Some(_) => "start",
+                    None => "approve",
+                };
+                let text = format!(
+                    "Look at the plan of the workflow in a shell: bdm queue {command} {}",
+                    entry.bead
+                );
+                self.flash(Level::Info, text);
             }
             _ if entry.approved_at.is_some() => {
                 let text = format!("The entry of {} is approved.", entry.bead);
@@ -215,17 +235,17 @@ impl App {
     /// The answer to the question of `x`.
     pub(super) fn on_queue_remove_key(
         &mut self,
-        bead: String,
+        target: Target,
         key: KeyCode,
         cmds: &mut Vec<Cmd>,
     ) -> Option<Overlay> {
         match key {
             KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
-                self.change_queue(Change::Remove(bead), cmds);
+                self.change_queue(Change::Remove(target), cmds);
                 None
             }
             KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
-            _ => Some(Overlay::QueueRemove(bead)),
+            _ => Some(Overlay::QueueRemove(target)),
         }
     }
 
@@ -237,8 +257,8 @@ impl App {
         if position == 0 || position > entries.len() {
             return;
         }
-        let bead = entries[index].bead.clone();
-        self.change_queue(Change::Move { bead, position }, cmds);
+        let target = Target::from(&entries[index]);
+        self.change_queue(Change::Move { target, position }, cmds);
     }
 
     fn change_queue(&mut self, change: Change, cmds: &mut Vec<Cmd>) {

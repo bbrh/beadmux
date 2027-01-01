@@ -215,11 +215,33 @@ impl CourseStore {
         start: CheckedStart,
         now: DateTime<Utc>,
     ) -> Result<StartSnapshot> {
+        self.record_start_as(caller, start, None, now)
+    }
+
+    /// [`CourseStore::record_start`] for the id of a queued run. The caller
+    /// checked that no voyage has the id. A start that stopped before its first
+    /// state can leave the directory, and this start uses it.
+    pub(super) fn record_start_as(
+        &self,
+        caller: &StepCaller,
+        start: CheckedStart,
+        id: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<StartSnapshot> {
         check_operator(caller)?;
         self.update(|library| {
             let snapshot = StartSnapshot {
                 version: SNAPSHOT_VERSION,
-                id: self.make_voyage_dir()?,
+                id: match id {
+                    Some(id) => {
+                        let dir = self.voyage_dir(&id)?;
+                        fs::create_dir_all(&dir)
+                            .map_err(io_err("create directory", &dir))
+                            .map_err(DelegateError::from)?;
+                        id
+                    }
+                    None => self.make_voyage_dir()?,
+                },
                 started_at: now,
                 course: start.course,
                 inputs: start.inputs,
@@ -310,8 +332,7 @@ impl CourseStore {
         let failed = |path: &Path, err| DelegateError::from(io_err("create directory", path)(err));
         fs::create_dir_all(&self.voyages).map_err(|err| failed(&self.voyages, err))?;
         loop {
-            let hex = Uuid::new_v4().simple().to_string();
-            let id = format!("{VOYAGE_PREFIX}{}", &hex[..VOYAGE_HEX]);
+            let id = new_voyage_id();
             let dir = self.voyages.join(&id);
             match fs::create_dir(&dir) {
                 Ok(()) => return Ok(id),
@@ -353,6 +374,12 @@ fn position<T: Named>(entries: &[T], seen: &T) -> Result<usize> {
     entries
         .position(|entry| entry == seen)
         .ok_or_else(|| CourseError::Changed(seen.name().to_owned()))
+}
+
+/// A new id. A queued workflow has it before its start.
+pub fn new_voyage_id() -> String {
+    let hex = Uuid::new_v4().simple().to_string();
+    format!("{VOYAGE_PREFIX}{}", &hex[..VOYAGE_HEX])
 }
 
 /// True for the id of a voyage. The id is the name of a directory.

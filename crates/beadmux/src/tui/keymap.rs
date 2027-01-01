@@ -242,6 +242,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 When::QueueFocus,
             ),
             ("p", "Pause or continue the queue", When::QueueFocus),
+            ("P", "Pause or continue the entry", When::QueueFocus),
             ("⏎", "Select the bead in the tree", When::QueueFocus),
             ("R", "Count the agent slots again", When::QueueFocus),
             (

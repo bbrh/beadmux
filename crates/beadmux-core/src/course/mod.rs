@@ -46,7 +46,7 @@ pub use model::{
     AgentChoice, CiOrder, Course, Exhausted, FailureRules, Navpoint, NavpointDef, Response, Route,
     Settings,
 };
-pub use store::{CourseStore, Library, RecentCourse, StartSnapshot};
+pub use store::{CourseStore, Library, RecentCourse, StartSnapshot, new_voyage_id};
 
 use crate::delegate::DelegateError;
 
@@ -115,6 +115,9 @@ pub enum CourseError {
     /// The project has no snapshot with this id.
     #[error("no voyage {0} in this project")]
     UnknownVoyage(String),
+    /// A queued run starts one time.
+    #[error("the run {0} started already")]
+    Started(String),
 }
 
 /// The result of a course operation.

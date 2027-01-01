@@ -10,6 +10,9 @@
 //! file. Each change checks its caller ([`StepCaller`]) here, so the CLI and
 //! the TUI have the same rule.
 //!
+//! An entry is a queued run. Its id ([`QueueEntry::run`]) stays the id of the
+//! work after the start ([`crate::runs`]).
+//!
 //! Nothing here starts an agent. The TUI does it, with the functions for a start
 //! ([`QueueStore::begin_start`]).
 
@@ -21,6 +24,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::AgentSession;
+use crate::course::publish::Grant;
+use crate::course::{CheckedStart, Course, Fact, StartInputs, new_voyage_id};
 use crate::delegate::run::{SessionIdentity, lock, off_thread, read_versioned, write_record};
 use crate::delegate::select::blockers;
 use crate::delegate::{DelegateError, StepCaller};
@@ -29,18 +34,25 @@ use crate::expected::SessionPaths;
 use crate::flock::Flock;
 use crate::paths::Paths;
 use crate::promote::SessionPromotion;
+use crate::runtime::SessionView;
 use crate::slots::Full;
+use crate::start::{Issue, Mode, Steps, WorkflowRequest};
 
-/// The version of the queue record that this program writes. A new field
-/// needs a new version: an older `bdm` would remove the field at its next
-/// write, and it refuses a newer version.
-pub const QUEUE_VERSION: u32 = 2;
+/// The newest version of the queue record that this program reads and writes. A
+/// new field needs a new version: an older `bdm` would remove the field at its
+/// next write, and it refuses a newer version.
+pub const QUEUE_VERSION: u32 = 3;
+/// The version of a record without a workflow and without a paused entry. An
+/// older `bdm` can read it.
+const PLAIN_VERSION: u32 = 2;
 
 /// The number of starts of one entry that can fail. Then the entry needs the
 /// operator, because each start can cost money.
 pub const MAX_STARTS: u8 = 3;
 /// The wait after a failed start, for each start that failed before.
 const RETRY_WAIT: TimeDelta = TimeDelta::seconds(60);
+/// The longest time of a start by `bdm queue start`.
+const OPERATOR_START: TimeDelta = TimeDelta::seconds(60);
 
 const RECORD_FILE: &str = "queue.json";
 const RECORD_LOCK: &str = "queue.lock";
@@ -97,7 +109,7 @@ pub enum QueueError {
         position: usize,
     },
     /// The bead is not in the queue.
-    #[error("the bead {0} is not in the queue")]
+    #[error("{0} is not in the queue")]
     NotInQueue(String),
     /// The entry has an approval.
     #[error("the entry of the bead {0} is approved")]
@@ -110,6 +122,12 @@ pub enum QueueError {
     /// The queue is paused.
     #[error("the queue is paused")]
     Paused,
+    /// The start of the entry began, so a change of the queue is too late.
+    #[error("the run {0} starts now. Stop it after its start")]
+    Starting(String),
+    /// A workflow has its agents and its stages in its steps.
+    #[error("the entry of the bead {0} is a workflow, so it takes no agent and no stage")]
+    Workflow(String),
 }
 
 type Result<T, E = QueueError> = std::result::Result<T, E>;
@@ -187,6 +205,94 @@ pub struct StartState {
     pub error: Option<String>,
 }
 
+/// What the requester of a workflow asks to publish. It is a wish and never a
+/// permission: a project session can write the queue file (ARCHITECTURE 8.29).
+/// Only the answer of the operator at the start permits it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishWish {
+    pub remote: String,
+    /// Empty: the expected paths of the bead.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub any_path: bool,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub update: bool,
+    #[serde(default)]
+    pub accept_commits: bool,
+}
+
+impl PublishWish {
+    fn grant(&self) -> Grant {
+        Grant {
+            remote: self.remote.clone(),
+            paths: self.paths.clone(),
+            any_path: self.any_path,
+            draft: self.draft,
+            update: self.update,
+            accept_commits: self.accept_commits,
+        }
+    }
+}
+
+impl From<Grant> for PublishWish {
+    fn from(grant: Grant) -> Self {
+        Self {
+            remote: grant.remote,
+            paths: grant.paths,
+            any_path: grant.any_path,
+            draft: grant.draft,
+            update: grant.update,
+            accept_commits: grant.accept_commits,
+        }
+    }
+}
+
+/// The workflow of an entry. It is a copy, so a later edit of the library does
+/// not change the queued run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedWorkflow {
+    /// The id of the run: the voyage gets it at the start.
+    pub run: String,
+    pub course: Course,
+    /// The values of the start, with the bead.
+    pub inputs: StartInputs,
+    #[serde(default)]
+    pub publish: Option<PublishWish>,
+}
+
+impl QueuedWorkflow {
+    /// A new run of the checked `start`.
+    pub fn new(start: &CheckedStart, publish: Option<Grant>) -> Self {
+        Self {
+            run: new_voyage_id(),
+            course: start.course().clone(),
+            inputs: start.inputs().clone(),
+            publish: publish.map(Into::into),
+        }
+    }
+
+    /// The run writes to a remote service, so only an operator who sees its
+    /// plan can start it.
+    pub fn publishes(&self) -> bool {
+        self.publish.is_some() || self.course.publishes()
+    }
+
+    /// The request of the start on `bead`. It permits nothing.
+    pub fn request(&self, bead: &str) -> WorkflowRequest {
+        let mut inputs = self.inputs.clone();
+        inputs.retain(|fact, _| !matches!(fact, Fact::Bead | Fact::LinearIssue));
+        WorkflowRequest {
+            issue: Issue::Bead(bead.to_owned()),
+            steps: Steps::Given(Box::new(self.course.clone())),
+            inputs,
+            mode: Mode::Real(self.publish.as_ref().map(PublishWish::grant)),
+        }
+    }
+}
+
 /// One bead of the queue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueEntry {
@@ -210,13 +316,56 @@ pub struct QueueEntry {
     /// The starts of the queue. `None`: no start yet.
     #[serde(default)]
     pub start: Option<StartState>,
+    /// The operator paused this entry. The other entries continue.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    /// The workflow of the run. `None`: one agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<QueuedWorkflow>,
 }
 
 impl QueueEntry {
+    /// The id of the run, in the queue and after the start. The values behind
+    /// it never change, so an entry of an older `bdm` has one too.
+    pub fn run(&self) -> String {
+        match &self.workflow {
+            Some(workflow) => workflow.run.clone(),
+            None => queue_run(&self.bead, self.added_at),
+        }
+    }
+
+    /// True when the run has an agent: a session of its start, or one that the
+    /// operator resumed. A workflow never has one, because its voyage has the
+    /// agents.
+    pub fn has_agent<'a>(&self, views: impl IntoIterator<Item = &'a SessionView> + Clone) -> bool {
+        let run = self.run();
+        let is_own = |view: &SessionView| view.is_live() && view.session.run.as_ref() == Some(&run);
+        self.is_started(views.clone().into_iter().map(|view| &view.session))
+            || (self.workflow.is_none() && views.into_iter().any(is_own))
+    }
+
+    /// True when `session` is the agent of the start that runs, and a crash lost
+    /// the run id in its record.
+    pub fn adopts(&self, session: &AgentSession) -> bool {
+        session.run.is_none()
+            && self.start.as_ref().is_some_and(|start| start.running)
+            && self.is_started([session])
+    }
+
+    /// True while `bdm queue start` possibly starts the run. That command does
+    /// not have the lock of the process that starts the other entries. A mark
+    /// older than [`OPERATOR_START`] is left from a crash.
+    pub fn operator_starts(&self, now: DateTime<Utc>) -> bool {
+        let publishes = self.workflow.as_ref().is_some_and(|w| w.publishes());
+        let start = self.start.as_ref().filter(|start| start.running);
+        publishes && start.is_some_and(|start| now < start.at + OPERATOR_START)
+    }
+
     /// True when the operator approved the entry and its last start permits
     /// another one now.
     pub fn can_try(&self, now: DateTime<Utc>) -> bool {
         self.approved_at.is_some()
+            && !self.paused
             && self.start.as_ref().is_none_or(|start| {
                 let wait = RETRY_WAIT * i32::from(start.attempts.max(1));
                 !start.running && start.attempts < MAX_STARTS && now >= start.at + wait
@@ -227,7 +376,7 @@ impl QueueEntry {
     /// the approval, from the queue or from another command. Such an entry is
     /// complete: the queue starts a bead one time.
     pub fn is_started<'a>(&self, sessions: impl IntoIterator<Item = &'a AgentSession>) -> bool {
-        let Some(approved) = self.approved_at else {
+        let Some(approved) = self.approved_at.filter(|_| self.workflow.is_none()) else {
             return false;
         };
         let after = |session: &AgentSession| match &self.start {
@@ -267,7 +416,7 @@ pub struct QueueRecord {
 impl Default for QueueRecord {
     fn default() -> Self {
         Self {
-            version: QUEUE_VERSION,
+            version: PLAIN_VERSION,
             paused: false,
             entries: Vec::new(),
         }
@@ -275,9 +424,9 @@ impl Default for QueueRecord {
 }
 
 impl QueueRecord {
-    /// The entry of `bead`.
-    pub fn entry(&self, bead: &str) -> Result<&QueueEntry> {
-        self.index(bead).map(|index| &self.entries[index])
+    /// The entry of `target`: a run id or a bead.
+    pub fn entry(&self, target: &str) -> Result<&QueueEntry> {
+        self.index(target).map(|index| &self.entries[index])
     }
 
     /// Refuses a bead that is in the queue.
@@ -291,9 +440,18 @@ impl QueueRecord {
         }
     }
 
-    fn index(&self, bead: &str) -> Result<usize> {
-        let found = self.entries.iter().position(|entry| entry.bead == bead);
-        found.ok_or_else(|| QueueError::NotInQueue(bead.to_owned()))
+    fn index(&self, target: &str) -> Result<usize> {
+        let mut entries = self.entries.iter();
+        let found = entries.position(|entry| entry.bead == target || entry.run() == target);
+        found.ok_or_else(|| QueueError::NotInQueue(target.to_owned()))
+    }
+
+    fn needed_version(&self) -> u32 {
+        let mut entries = self.entries.iter();
+        match entries.any(|entry| entry.paused || entry.workflow.is_some()) {
+            true => QUEUE_VERSION,
+            false => PLAIN_VERSION,
+        }
     }
 }
 
@@ -318,6 +476,21 @@ pub fn check_bead(id: &str, bead: Option<&Bead>, live: Option<&str>) -> Result<(
 pub enum WaitReason {
     /// The operator did not approve the entry.
     Approval,
+    /// The operator paused the entry.
+    Paused,
+    /// The workflow publishes. The operator must see its plan and start it.
+    Publishing {
+        /// The run.
+        run: String,
+        /// The remote that the requester named.
+        remote: Option<String>,
+        target: Option<String>,
+    },
+    /// Another workflow works on the bead.
+    InUse {
+        /// The run of the workflow.
+        run: String,
+    },
     /// `bd` does not know the bead, for example after a deletion.
     Missing,
     /// The bead is closed.
@@ -354,6 +527,21 @@ impl std::fmt::Display for WaitReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Approval => f.write_str("approval of the operator"),
+            Self::Paused => f.write_str("the operator paused this run"),
+            Self::Publishing {
+                run,
+                remote,
+                target,
+            } => {
+                let text = |value: &Option<String>| value.clone().unwrap_or_else(|| "?".into());
+                write!(
+                    f,
+                    "your permission to publish to {} for {}: bdm queue start {run}",
+                    text(remote),
+                    text(target)
+                )
+            }
+            Self::InUse { run } => write!(f, "the bead is in use by {run}"),
             Self::Missing => f.write_str("bd does not know the bead"),
             Self::Closed => f.write_str("the bead is closed"),
             Self::Live { session } => write!(f, "live session {session}"),
@@ -392,6 +580,16 @@ pub fn wait_reasons<'a>(
     let mut reasons = Vec::new();
     if entry.approved_at.is_none() {
         reasons.push(WaitReason::Approval);
+    }
+    if entry.paused {
+        reasons.push(WaitReason::Paused);
+    }
+    if let Some(workflow) = entry.workflow.as_ref().filter(|w| w.publishes()) {
+        reasons.push(WaitReason::Publishing {
+            run: workflow.run.clone(),
+            remote: workflow.publish.as_ref().map(|wish| wish.remote.clone()),
+            target: workflow.inputs.get(&Fact::Target).cloned(),
+        });
     }
     if let Some(session) = live {
         reasons.push(WaitReason::Live {
@@ -483,7 +681,7 @@ impl QueueStore {
         let mut record = before.clone();
         let value = change(&mut record)?;
         if record != before {
-            record.version = QUEUE_VERSION;
+            record.version = record.needed_version();
             write_record(&self.record_file(), &record)?;
         }
         Ok(value)
@@ -501,17 +699,45 @@ impl QueueStore {
         now: DateTime<Utc>,
     ) -> Result<usize> {
         let is_operator = added_by == Adder::Operator;
+        self.push(QueueEntry {
+            bead: bead.to_owned(),
+            agent,
+            added_by,
+            added_at: now,
+            approved_at: is_operator.then_some(now),
+            confirmed: confirmed.filter(|_| is_operator),
+            start: None,
+            paused: false,
+            workflow: None,
+        })
+    }
+
+    /// Adds a workflow on `bead` at the end, as [`QueueStore::add`]. The
+    /// approval of the operator does not permit its publishing.
+    pub fn add_workflow(
+        &self,
+        added_by: Adder,
+        bead: &str,
+        workflow: QueuedWorkflow,
+        now: DateTime<Utc>,
+    ) -> Result<usize> {
+        self.push(QueueEntry {
+            bead: bead.to_owned(),
+            agent: None,
+            approved_at: (added_by == Adder::Operator).then_some(now),
+            added_by,
+            added_at: now,
+            confirmed: None,
+            start: None,
+            paused: false,
+            workflow: Some(workflow),
+        })
+    }
+
+    fn push(&self, entry: QueueEntry) -> Result<usize> {
         self.update(|record| {
-            record.check_new(bead)?;
-            record.entries.push(QueueEntry {
-                bead: bead.to_owned(),
-                agent,
-                added_by,
-                added_at: now,
-                approved_at: is_operator.then_some(now),
-                confirmed: confirmed.filter(|_| is_operator),
-                start: None,
-            });
+            record.check_new(&entry.bead)?;
+            record.entries.push(entry);
             Ok(record.entries.len())
         })
     }
@@ -533,6 +759,9 @@ impl QueueStore {
         self.update(|record| {
             let index = record.index(&seen.bead)?;
             let entry = &mut record.entries[index];
+            if seen.workflow.is_some() && (agent.is_some() || confirmed.is_some()) {
+                return Err(QueueError::Workflow(seen.bead.clone()));
+            }
             if entry.approved_at.is_some() {
                 return Err(QueueError::Approved(seen.bead.clone()));
             }
@@ -546,40 +775,70 @@ impl QueueStore {
         })
     }
 
-    /// Moves the entry of `bead` to `position`, from 1. A position after the
-    /// end is the end. Gives the new position.
-    pub fn move_to(&self, caller: &StepCaller, bead: &str, position: usize) -> Result<usize> {
+    /// Moves the entry of `target` (a run id or a bead) to `position`, from 1. A
+    /// position after the end is the end. Gives the new position.
+    pub fn move_to(&self, caller: &StepCaller, target: &str, position: usize) -> Result<usize> {
         caller.check_operator(MOVE)?;
         self.update(|record| {
-            let entry = record.entries.remove(record.index(bead)?);
+            let entry = record.entries.remove(record.index(target)?);
             let index = position.saturating_sub(1).min(record.entries.len());
             record.entries.insert(index, entry);
             Ok(index + 1)
         })
     }
 
-    /// Removes the entry of `bead`. An agent session can remove only an entry
-    /// that it added.
-    pub fn remove(&self, caller: &StepCaller, bead: &str) -> Result<()> {
+    /// Removes the entry of `target` (a run id or a bead), so it does not start.
+    /// An agent session can remove only an entry that it added. A start that
+    /// began refuses the removal.
+    pub fn remove(&self, caller: &StepCaller, target: &str) -> Result<()> {
         if let StepCaller::Unknown(name) = caller {
             let who = "the operator or the session that added it";
             return Err(unknown(who, "remove a bead from the queue", name));
         }
         self.update(|record| {
-            let index = record.index(bead)?;
+            let index = record.index(target)?;
             if let StepCaller::Session(session) = caller {
                 match &record.entries[index].added_by {
                     Adder::Session(adder) if adder.is_same(session) => {}
                     _ => {
                         return Err(QueueError::NotYours {
-                            bead: bead.to_owned(),
+                            bead: record.entries[index].bead.clone(),
                             session: session.name.clone(),
                         });
                     }
                 }
             }
+            self.check_not_starting(&record.entries[index])?;
             record.entries.remove(index);
             Ok(())
+        })
+    }
+
+    /// Refuses an entry whose start runs. Without a process that starts
+    /// entries, the mark of a start is left from a crash, except a new mark of
+    /// `bdm queue start`.
+    fn check_not_starting(&self, entry: &QueueEntry) -> Result<()> {
+        let is_marked = entry.start.as_ref().is_some_and(|start| start.running);
+        let starts = entry.operator_starts(Utc::now());
+        if is_marked && (starts || self.try_starter()?.is_none()) {
+            return Err(QueueError::Starting(entry.run()));
+        }
+        Ok(())
+    }
+
+    /// Pauses or resumes the entry of `target` (a run id or a bead) alone. Gives
+    /// false when it has this state.
+    pub fn set_run_paused(&self, caller: &StepCaller, target: &str, paused: bool) -> Result<bool> {
+        caller.check_operator(if paused { PAUSE_RUN } else { RESUME_RUN })?;
+        self.update(|record| {
+            let index = record.index(target)?;
+            if paused {
+                self.check_not_starting(&record.entries[index])?;
+            }
+            let entry = &mut record.entries[index];
+            let changed = entry.paused != paused;
+            entry.paused = paused;
+            Ok(changed)
         })
     }
 
@@ -596,7 +855,8 @@ impl QueueStore {
     /// Records the begin of a start of the entry `seen`, before the claim of
     /// its bead. A paused queue and an entry that changed give an error, and
     /// then nothing starts. The caller holds the lock of
-    /// [`QueueStore::try_starter`] and a slot.
+    /// [`QueueStore::try_starter`] and a slot. Only `bdm queue start` does not:
+    /// its entry never starts in another way.
     pub fn begin_start(&self, seen: &QueueEntry, now: DateTime<Utc>) -> Result<()> {
         self.update(|record| {
             if record.paused {
@@ -618,27 +878,31 @@ impl QueueStore {
         })
     }
 
-    /// Removes the entry of a bead whose agent started.
-    pub fn finish_start(&self, bead: &str) -> Result<()> {
+    /// Removes the entry of `target` (a run id or a bead) after its start.
+    pub fn finish_start(&self, target: &str) -> Result<()> {
         self.update(|record| {
-            record.entries.retain(|entry| entry.bead != bead);
+            if let Ok(index) = record.index(target) {
+                record.entries.remove(index);
+            }
             Ok(())
         })
     }
 
-    /// Records that the start of `bead` failed. The entry keeps its place.
+    /// Records that the start of `target` (a run id or a bead) failed. The entry
+    /// keeps its place.
     /// `counts` is false when no agent can have started, for example because
     /// another person has the bead. Such a start does not use an attempt.
     pub fn fail_start(
         &self,
-        bead: &str,
+        target: &str,
         error: String,
         counts: bool,
         now: DateTime<Utc>,
     ) -> Result<()> {
         self.update(|record| {
-            let entry = record.entries.iter_mut().find(|entry| entry.bead == bead);
-            // The operator can remove the entry during its start.
+            let index = record.index(target).ok();
+            let entry = index.map(|index| &mut record.entries[index]);
+            // The operator can remove the entry of a crash.
             if let Some(start) = entry.and_then(|entry| entry.start.as_mut()) {
                 start.running = false;
                 start.at = now;
@@ -691,6 +955,17 @@ pub const MOVE: &str = "move an entry of the queue";
 pub const PAUSE: &str = "pause the queue";
 /// See [`APPROVE`].
 pub const RESUME: &str = "resume the queue";
+/// See [`APPROVE`].
+pub const PAUSE_RUN: &str = "pause an entry of the queue";
+/// See [`APPROVE`].
+pub const RESUME_RUN: &str = "resume an entry of the queue";
+/// See [`APPROVE`].
+pub const START: &str = "start an entry of the queue that publishes";
+
+/// The id of the queued run that started to wait at `at`.
+fn queue_run(bead: &str, at: DateTime<Utc>) -> String {
+    crate::runs::id("queue", bead, at)
+}
 
 #[cfg(test)]
 mod tests {
@@ -1057,14 +1332,177 @@ mod tests {
         assert_eq!(order(&store), ["c", "b", "a"]);
     }
 
+    fn workflow(course: Course, publish: Option<Grant>) -> QueuedWorkflow {
+        QueuedWorkflow {
+            run: new_voyage_id(),
+            course,
+            inputs: [(Fact::Bead, "w-1".to_owned())].into(),
+            publish: publish.map(Into::into),
+        }
+    }
+
+    fn version(store: &QueueStore) -> u32 {
+        store.load().unwrap().version
+    }
+
+    #[test]
+    fn an_old_record_keeps_its_entries_and_gives_each_one_a_run() {
+        let (_dir, store) = store();
+        std::fs::create_dir_all(&store.dir).unwrap();
+        let session = json!({"session": {"name": "bdm-root"}});
+        let old = json!({"version": 2, "paused": false, "entries": [
+            {"bead": "x-2", "agent": "codex", "added_by": session, "added_at": at(1),
+             "approved_at": null, "confirmed": null, "start": null},
+            {"bead": "x-1", "agent": null, "added_by": "operator", "added_at": at(2),
+             "approved_at": at(2), "confirmed": stage(),
+             "start": {"attempts": 1, "running": false, "at": at(3), "error": "no tmux"}},
+        ]});
+        std::fs::write(store.record_file(), old.to_string()).unwrap();
+        let before = store.load().unwrap().entries;
+        let runs: Vec<String> = before.iter().map(QueueEntry::run).collect();
+        assert_eq!(runs[0], queue_run("x-2", at(1)));
+        assert_ne!(runs[0], runs[1]);
+
+        // An older `bdm` reads the record again after the pause of one entry.
+        let operator = StepCaller::Operator;
+        assert!(store.set_run_paused(&operator, &runs[1], true).unwrap());
+        assert_eq!(version(&store), QUEUE_VERSION);
+        assert!(store.set_run_paused(&operator, "x-1", false).unwrap());
+        assert_eq!(version(&store), PLAIN_VERSION);
+        assert_eq!(store.load().unwrap().entries, before);
+        let text = std::fs::read_to_string(store.record_file()).unwrap();
+        assert!(!text.contains("workflow"), "{text}");
+    }
+
+    #[test]
+    fn a_change_of_a_run_does_not_reach_a_later_entry_of_its_bead() {
+        let (_dir, store) = store();
+        let operator = StepCaller::Operator;
+        let old = add(&store, "x-1").run();
+        store.remove(&operator, &old).unwrap();
+        store
+            .add(Adder::Operator, "x-1", None, None, at(1))
+            .unwrap();
+        for error in [
+            store.remove(&operator, &old).unwrap_err(),
+            store.move_to(&operator, &old, 1).unwrap_err(),
+            store.set_run_paused(&operator, &old, true).unwrap_err(),
+        ] {
+            assert!(matches!(error, QueueError::NotInQueue(_)), "{error}");
+        }
+        assert_eq!(order(&store), ["x-1"]);
+    }
+
+    #[test]
+    fn a_pause_of_one_entry_holds_only_this_entry() {
+        let (_dir, store) = store();
+        let (one, two) = (add(&store, "x-1"), add(&store, "x-2"));
+        let agent = StepCaller::Session(identity("bdm-root", 1));
+        for paused in [true, false] {
+            let error = store.set_run_paused(&agent, "x-1", paused).unwrap_err();
+            assert!(error.to_string().contains("only the operator can"));
+        }
+        assert!(
+            store
+                .set_run_paused(&StepCaller::Operator, "x-1", true)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .set_run_paused(&StepCaller::Operator, "x-1", true)
+                .unwrap()
+        );
+        let record = store.load().unwrap();
+        let held = record.entry("x-1").unwrap();
+        assert!(!held.can_try(at(9)));
+        let beads = [bead("x-1", "open", &[]), bead("x-2", "open", &[])];
+        assert_eq!(wait_reasons(held, &beads, None), [WaitReason::Paused]);
+        assert!(matches!(
+            store.begin_start(&one, at(9)),
+            Err(QueueError::Changed(_))
+        ));
+        store.begin_start(&two, at(9)).unwrap();
+    }
+
+    #[test]
+    fn a_start_that_runs_refuses_its_removal_and_a_crash_does_not() {
+        let (_dir, store) = store();
+        let operator = StepCaller::Operator;
+        let entry = add(&store, "x-1");
+        let starter = store.try_starter().unwrap().unwrap();
+        store.begin_start(&entry, at(1)).unwrap();
+        for error in [
+            store.remove(&operator, "x-1").unwrap_err(),
+            store.set_run_paused(&operator, "x-1", true).unwrap_err(),
+        ] {
+            assert!(matches!(error, QueueError::Starting(_)), "{error}");
+        }
+        drop(starter);
+        until_free(|| store.remove(&operator, "x-1").ok());
+
+        // `bdm queue start` has no lock, so its mark decides for a short time.
+        let work = workflow(crate::course::examples::ci_before_pr(), None);
+        store
+            .add_workflow(Adder::Operator, "w-1", work, at(0))
+            .unwrap();
+        let entry = store.load().unwrap().entries.remove(0);
+        store.begin_start(&entry, Utc::now()).unwrap();
+        let refused = store.remove(&operator, "w-1");
+        assert!(matches!(refused, Err(QueueError::Starting(_))));
+        let entry = store.load().unwrap().entries.remove(0);
+        assert!(entry.operator_starts(Utc::now()));
+        assert!(!entry.operator_starts(Utc::now() + OPERATOR_START * 2));
+    }
+
+    #[test]
+    fn an_approval_of_a_workflow_permits_no_publishing() {
+        let (_dir, store) = store();
+        let grant = Grant {
+            remote: "origin".to_owned(),
+            any_path: true,
+            ..Grant::default()
+        };
+        let work = workflow(crate::course::examples::ci_before_pr(), Some(grant));
+        let agent = Adder::Session(identity("bdm-root", 1));
+        store.add_workflow(agent, "w-1", work, at(0)).unwrap();
+        assert_eq!(version(&store), QUEUE_VERSION);
+        let seen = store.load().unwrap().entries.remove(0);
+        assert_eq!(seen.approved_at, None);
+        let operator = StepCaller::Operator;
+        for (agent, confirmed) in [(Some("codex".to_owned()), None), (None, Some(stage()))] {
+            let refused = store.approve(&operator, &seen, agent, confirmed, at(1));
+            assert!(matches!(refused, Err(QueueError::Workflow(_))));
+        }
+        store.approve(&operator, &seen, None, None, at(1)).unwrap();
+
+        // A permission that somebody wrote into the file has no effect.
+        let mut value = serde_json::to_value(store.load().unwrap()).unwrap();
+        value["entries"][0]["workflow"]["permission"] = json!({"by": "operator"});
+        std::fs::write(store.record_file(), value.to_string()).unwrap();
+        let entry = store.load().unwrap().entries.remove(0);
+        let reasons = wait_reasons(&entry, &[bead("w-1", "open", &[])], None);
+        assert!(
+            matches!(&reasons[..], [WaitReason::Publishing { run, remote: Some(remote), .. }]
+                if *run == seen.run() && remote == "origin"),
+            "{reasons:?}"
+        );
+        // Without the wish, the steps show that it publishes.
+        let mut hidden = entry;
+        hidden.workflow.as_mut().unwrap().publish = None;
+        assert_eq!(
+            wait_reasons(&hidden, &[bead("w-1", "open", &[])], None).len(),
+            1
+        );
+    }
+
     #[test]
     fn a_newer_record_is_refused_and_stays() {
         let (_dir, store) = store();
         std::fs::create_dir_all(&store.dir).unwrap();
-        let text = r#"{"version": 3, "slots": 3, "entries": "other"}"#;
+        let text = r#"{"version": 4, "slots": 3, "entries": "other"}"#;
         std::fs::write(store.record_file(), text).unwrap();
         let error = store.set_paused(&StepCaller::Operator, true).unwrap_err();
-        assert!(error.to_string().contains("version 3"), "{error}");
+        assert!(error.to_string().contains("version 4"), "{error}");
         assert_eq!(std::fs::read_to_string(store.record_file()).unwrap(), text);
     }
 
@@ -1113,6 +1551,8 @@ mod tests {
                 approved_at: Some(at(0)),
                 confirmed: None,
                 start: None,
+                paused: false,
+                workflow: None,
             };
             let reasons = wait_reasons(&entry, &beads, live);
             let texts: Vec<String> = reasons.iter().map(ToString::to_string).collect();

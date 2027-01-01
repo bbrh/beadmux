@@ -12,7 +12,7 @@ use ratatui::backend::TestBackend;
 use super::*;
 use crate::queue_ops::QueueOps;
 use crate::queue_starter::tests::Fixture;
-use crate::tui::queue::{Change, Event, Outcome, QueueForm, Request, run_change};
+use crate::tui::queue::{Change, Event, Outcome, QueueForm, Request, Target, run_change};
 use crate::tui::testutil::{beads, beads_closed, clock, key, loaded, press, select};
 
 /// The bead that `bdtest-hkd.1` blocks, and a bead without a blocker.
@@ -43,6 +43,8 @@ fn entry(bead: &str) -> QueueEntry {
         approved_at: Some(clock()),
         confirmed: None,
         start: None,
+        paused: false,
+        workflow: None,
     }
 }
 
@@ -308,7 +310,7 @@ fn the_slots_are_counted_only_while_the_panel_is_on_the_screen() {
 fn a_second_change_waits_for_the_first() {
     let mut app = open((100, 20), vec![entry("x-1"), entry("x-2"), entry("x-3")]);
     let to = |position| Change::Move {
-        bead: "x-1".to_owned(),
+        target: Target::from(&entry("x-1")),
         position,
     };
     assert_eq!(changes(&press(&mut app, 'J')), [to(2)]);
@@ -492,7 +494,7 @@ fn a_form_that_is_higher_than_the_screen_scrolls() {
         }
         // The smallest screen divides the paths into parts of a word.
         let paths = ["part-1", "part-5"].into_iter().filter(|_| size.0 > 24);
-        for text in ["Added by", "Agent", "Promote"].into_iter().chain(paths) {
+        for text in ["Added by", "Agent", "Finish at"].into_iter().chain(paths) {
             assert!(seen.contains(text), "{size:?}: no {text} in {seen}");
         }
         assert!(draw(&app).contains(" ↑ "), "{size:?}");
@@ -1165,13 +1167,15 @@ async fn a_change_that_the_command_refuses_changes_nothing() {
     env.caller = Some("bdm-nope".to_owned());
     let ops = QueueOps::new(env.delegation(), env.runtime.as_ref().unwrap());
     let before = store.load().unwrap();
+    let target = Target::from(&before.entries[0]);
     for change in [
         approve,
         Change::Add(vec![add("x-3")]),
         Change::SetPaused(true),
-        Change::Remove("x-1".to_owned()),
+        Change::Remove(target.clone()),
+        Change::SetRunPaused(target.clone(), true),
         Change::Move {
-            bead: "x-1".to_owned(),
+            target,
             position: 2,
         },
     ] {

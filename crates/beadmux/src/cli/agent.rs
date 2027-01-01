@@ -201,6 +201,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         unlock: false,
         slot: None,
         voyage: None,
+        run: None,
     };
     let beads = ctx.beads.as_ref();
     let (bead, title) = match &args.target {
@@ -363,8 +364,7 @@ pub(super) async fn confirm_stage(
         None => "not set".to_owned(),
     };
     let question = format!(
-        "Expected paths: {paths}.\nPromote the finished work of {id} to {}: {}? \
-         No keeps it on the session branch.",
+        "Expected paths: {paths}.\nFinish at {} ({}) for {id}? No keeps the work on its own branch.",
         found.to,
         promotion::route_of(found)
     );
@@ -409,6 +409,7 @@ async fn start_project(
         unlock: args.unlock,
         slot: None,
         voyage: None,
+        run: None,
     };
     // Only a helper session uses a slot.
     let options = match runtime.check_caller(options.caller.as_deref())? {
@@ -989,6 +990,7 @@ mod tests {
                 start_commit: None,
                 root_start: None,
                 root_lock: None,
+                run: None,
             },
             status,
             attached: false,

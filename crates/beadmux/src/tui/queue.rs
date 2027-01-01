@@ -73,12 +73,31 @@ pub enum Change {
         confirmed: Option<ConfirmedStage>,
     },
     Move {
-        bead: String,
+        target: Target,
         /// The new position, from 1.
         position: usize,
     },
-    Remove(String),
+    Remove(Target),
     SetPaused(bool),
+    /// Pauses or resumes one entry.
+    SetRunPaused(Target, bool),
+}
+
+/// The entry that the operator selected. A new entry of the same bead has
+/// another run, so a late change does not reach it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub run: String,
+    pub bead: String,
+}
+
+impl From<&QueueEntry> for Target {
+    fn from(entry: &QueueEntry) -> Self {
+        Self {
+            run: entry.run(),
+            bead: entry.bead.clone(),
+        }
+    }
 }
 
 impl Change {
@@ -89,8 +108,8 @@ impl Change {
             Self::Approve { .. } => Feature::QueueApprove,
             Self::Move { .. } => Feature::QueueMove,
             Self::Remove(_) => Feature::QueueRemove,
-            Self::SetPaused(true) => Feature::QueuePause,
-            Self::SetPaused(false) => Feature::QueueResume,
+            Self::SetPaused(true) | Self::SetRunPaused(_, true) => Feature::QueuePause,
+            Self::SetPaused(false) | Self::SetRunPaused(_, false) => Feature::QueueResume,
         }
     }
 }
@@ -133,12 +152,23 @@ pub async fn run_change(ops: &QueueOps<'_>, change: Change) -> Outcome {
             let approved = approve(ops, *seen, agent, confirmed).await;
             approved.map(|()| format!("Approved {bead}."))
         }
-        Change::Move { bead, position } => {
-            let moved = ops.move_to(&bead, position).await;
+        Change::Move {
+            target: Target { run, bead },
+            position,
+        } => {
+            let moved = ops.move_to(&run, position).await;
             moved.map(|position| format!("Moved {bead} to position {position}."))
         }
-        Change::Remove(bead) => {
-            let removed = ops.remove(&bead).await;
+        Change::SetRunPaused(Target { run, bead }, paused) => {
+            let changed = ops.set_run_paused(&run, paused).await;
+            let text = if paused { "is paused" } else { "continues" };
+            changed.map(|changed| {
+                used.take_if(|_| !changed);
+                format!("The entry of {bead} {text}.")
+            })
+        }
+        Change::Remove(Target { run, bead }) => {
+            let removed = ops.remove(&run).await;
             removed.map(|()| format!("Removed {bead} from the queue."))
         }
         Change::SetPaused(paused) => {

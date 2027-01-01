@@ -265,6 +265,9 @@ pub struct StartOptions {
     /// The voyage that starts this worker (ARCHITECTURE 8.41). It must own the
     /// bead. `None`: a start on a bead of a voyage fails.
     pub voyage: Option<String>,
+    /// The id of the queued run that this start executes (ARCHITECTURE 8.30).
+    /// The record of the session keeps it.
+    pub run: Option<String>,
 }
 
 impl StartOptions {
@@ -1762,6 +1765,7 @@ impl Runtime {
             start_commit,
             root_start,
             root_lock: project.then(|| lock_state(root_lock.as_ref())),
+            run: options.run.clone(),
         };
         let made = self.new_session(&record, plan, size).await;
         if self.can_have_session(&name, &made).await {
@@ -2517,6 +2521,23 @@ impl Runtime {
             return Err(CoreError::UnknownSession(name.to_owned()));
         }
         tracing::info!(session = name, "agent session renamed");
+        self.tick(&mut state, false).await
+    }
+
+    /// Gives the session `name` the id of its queued run. A crash between the
+    /// start of the session and its record loses the id, and the queue knows it.
+    pub async fn adopt_run(&self, name: &str, run: String) -> Result<()> {
+        let mut state = self.inner.state.lock().await;
+        let target = name.to_owned();
+        self.inner
+            .store
+            .update_async(move |records| {
+                let record = records.iter_mut().find(|r| r.name == target);
+                if let Some(record) = record.filter(|record| record.run.is_none()) {
+                    record.run = Some(run);
+                }
+            })
+            .await?;
         self.tick(&mut state, false).await
     }
 
@@ -3613,6 +3634,7 @@ mod tests {
             start_commit: None,
             root_start: None,
             root_lock: None,
+            run: None,
         }
     }
 

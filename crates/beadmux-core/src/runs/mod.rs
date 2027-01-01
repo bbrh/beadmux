@@ -34,6 +34,7 @@ use crate::queue::WaitReason;
 use crate::session::model::AgentStatus;
 
 pub use crate::course::status::{Step, StepState};
+pub(crate) use direct::id;
 pub use direct::session_run;
 pub use read::Work;
 

@@ -7546,19 +7546,29 @@ the session that added an entry.
 | `approved_at` | The time of the approval. `null`: the entry waits for it. |
 | `confirmed` | The promotion (8.25) and the expected paths (8.26) that the operator saw and confirmed. `null`: the stage `none`. |
 | `start` | The starts of the queue: `attempts`, `running`, the time `at` and the last `error`. `null`: no start yet. |
+| `paused` | The operator paused this entry. The others continue. |
+| `workflow` | The workflow (`QueuedWorkflow`): the id of its run, a copy of its steps, its inputs, and in `publish` what the requester wants to publish. Absent: one agent. |
+
+**The run.** An entry is a queued run. `QueueEntry::run` is its id (8.47), and the commands take
+this id or the bead. An entry of an agent has no field for the id: it comes from the bead and
+`added_at`, so an entry of an older `bdm` has one too. At the start, the id goes into
+`AgentSession::run`. A workflow has the id of its voyage from the add, and the voyage starts with it
+(`Runner::for_run`). Only a bead can be in the queue, not an issue of Linear.
 
 - `QueueStore` uses the functions of the run record (8.21): `lock`,
   `read_versioned` and `write_record`. Each write takes an exclusive lock on
   `queue.lock`, reads the file, changes the record, writes a temporary file and
   renames it. Thus two processes that write at the same time lose no change.
 - A new field needs a new `QUEUE_VERSION`. An older `bdm` refuses the newer
-  record and does not write it. Else it would remove the field.
+  record and does not write it. Else it would remove the field. A record without a
+  paused entry and without a workflow gets version 2, which an older `bdm` reads.
 - The reason why an entry waits is not in the record. `wait_reasons` finds it at
-  each read from `bd` and from the live sessions: `approval`, `live`, `missing`,
-  `closed`, `blocked` with the open blockers, and `deferred`. A blocker that
+  each read from `bd` and from the live sessions: `approval`, `paused`, `publishing`,
+  `live`, `missing`, `closed`, `blocked` with the open blockers, and `deferred`. A blocker that
   `bd` does not know blocks, as in the tree (7.4). `all_reasons` adds
   `starting`, `failed` with the error, and `slot` with the reason of 8.33 when
-  nothing else holds the entry. `bdm queue list` shows these reasons.
+  nothing else holds the entry. `in_use` names the workflow that works on the bead.
+  `bdm queue list` shows these reasons.
 
 **The add.** `check_bead` and `QueueRecord::check_new` refuse a bead that `bd`
 does not know, that is closed, that has a live session or that is in the queue.
@@ -7574,7 +7584,7 @@ of each change.
 | `list` | Yes | Yes | Yes | Yes |
 | `add` | Yes. The entry is approved. | Yes. The entry waits for the approval. | Refused | Refused |
 | `remove` | Yes | Only an entry that the same session added | Refused | Refused |
-| `approve`, `move`, `pause`, `resume` | Yes | Refused | Refused | Refused |
+| `approve`, `start`, `move`, `pause`, `resume` | Yes | Refused | Refused | Refused |
 
 - A caller without a proven identity is never the operator. Each change needs
   the runtime: without it, `bdm` cannot look for the agent pane, and the command
@@ -7585,7 +7595,17 @@ of each change.
   session with the same name cannot remove the entry.
 - As in 8.21, the check is a guard, not a security barrier. The limits there
   also apply here. With the default settings, the sandbox does not let a bead
-  agent write the record (8.13).
+  agent write the record (8.13). A project session can write it (8.29). Thus
+  `bdm` trusts an `approved_at` and a `confirmed` stage that such a session wrote
+  into the file.
+
+**The publishing.** The record never holds a permission to publish, because a
+project session can write it. `publish` is only a wish. An entry whose steps
+publish, or that has this wish, waits with the reason `publishing`, also after
+its approval, and the starter never starts it. `bdm queue start` starts it:
+`QueueOps::check_start` makes a new preview (8.49) with the present settings, the
+operator answers the question for this preview, and `QueueOps::start` starts it
+with this `Consent`. An entry that changed after the preview does not start.
 
 **The stage.** The operator confirms the promotion stage on the terminal at the
 add or at the approval, with the question of `bdm start` (`confirm_stage`), or in
@@ -7661,7 +7681,7 @@ last line the bead that `+` adds.
   values of `App::start_values` and starts at the stage `none`, as the start
   window (9.5). `QueueOps::check_stage` checks a stage that the operator chose. A
   stage that a session cannot use gives a warning and the stage `none`.
-- The form of an approval has the same fields `Agent` and `Promote` as the form
+- The form of an approval has the same fields `Agent` and `Finish at` as the form
   of an add. It starts at the agent of the entry. An agent without a definition
   is one more choice, so the form does not change it.
 - `FormRows` wraps each text of the form. When the form is higher than the
@@ -7686,17 +7706,20 @@ seconds. A TUI that runs in an agent session starts nothing.
    TUI of the project does nothing until it gets the lock. Thus only one process
    starts entries, and the end of this process needs no repair.
 2. It removes each approved entry whose bead got an agent session after the
-   approval, also from `bdm start` (`QueueEntry::is_started`).
+   approval, also from `bdm start` (`QueueEntry::has_agent`), and each entry whose
+   voyage exists.
 3. For each entry without a wait reason, in the order of the queue, it reserves
    an agent slot (`Runtime::try_slot`, 8.33). Without a free slot, the step ends.
    Nothing has a claim or an attempt then.
 4. `QueueStore::begin_start` marks the entry as `running`. It refuses a paused
    queue and an entry that changed after the read.
-5. The checks, the claim and the first prompt are those of `bdm start`. The stage
-   is `confirmed`. An entry without a confirmed stage gets the values of the
-   bead without the confirmation, as a start of an agent. Without the claim,
-   nothing starts.
-6. When the agent runs, the entry leaves the queue. The queue does nothing after
+5. `start::Starter::start_queued` (8.49) checks everything again and starts the run
+   with the id of the entry. The stage is `confirmed`, and only this stage of an
+   approved entry gives a consent. An entry without it gets the values of the bead without the
+   confirmation. Without the claim, no agent starts (`StartError::NoClaim`). A
+   workflow releases the slot before its start, because its driver takes the slot
+   of each agent. Then the step ends, and the next one counts again.
+6. When the run started, the entry leaves the queue. The queue does nothing after
    the work: the promotion of 8.27 applies as for each other session.
 
 | Event | Result |
@@ -7704,12 +7727,17 @@ seconds. A TUI that runs in an agent session starts nothing.
 | Another person has the bead | The entry keeps its place and shows the error. The start uses no attempt. The next try is after 60 seconds. |
 | The start fails, or the agent exits in the first 0.5 seconds | The entry keeps its place and shows the error. The next try is after 60 seconds, then after 120 seconds. After 3 attempts, the entry waits for the operator: remove it and add it again. |
 | A crash before the session exists | The kernel releases the slot. The next step finds `running` without a session, and counts a failed attempt. The bead can have the claim, which the next try takes again. |
-| A crash after the session exists | The next step finds the session and removes the entry. The bead does not start two times. |
+| A crash after the session exists | The next step finds the session and removes the entry. The bead does not start two times. A session whose record lost the id gets it again (`Runtime::adopt_run`). |
+| A crash after the voyage exists | The next step finds the voyage and removes the entry. `CourseStore` refuses a second voyage with this id. |
 
 An entry that cannot start does not stop the entries after it.
 
-**The limits.** Without an open TUI, nothing starts. A pause does not stop a
-start that began.
+**The limits.** Without an open TUI, nothing starts, except with
+`bdm queue start`. A pause of the queue does not stop a start that began. `remove`
+and the pause of one entry refuse an entry whose start runs
+(`QueueError::Starting`), so a removed entry never starts. The mark of a start
+counts while a process has the starter lock. `bdm queue start` does not have this
+lock, so its mark counts for 60 seconds.
 
 ### 8.31 The slot for heavy commands
 
@@ -9097,14 +9125,14 @@ all records again. A reader that did not see a run start still finds it.
 | --- | --- | --- | --- |
 | A voyage (8.39) | `source: voyage` | The id of the voyage, `voyage-…` | The navpoints of the present course |
 | A delegated run (8.20) | `source: delegated` | The id of the run, `run-…` | Plan: Plan, Accept the plan. Implement: one step, and the progress counts verified beads. Deliver: Integrate, Review, Run tests, and Publish when the operator permitted it |
-| An agent session that no run owns | `source: session` | `agent-` and a hash of the session name and `created_at` | One step for its task |
-| A queue entry without a session (8.30) | `source: queue` | `queue-` and a hash of the bead and `added_at` | One step, Implement |
+| An agent session that no run owns | `source: session` | The id of its queue entry, else `agent-` and a hash of the session name and `created_at` | One step for its task |
+| A queue entry that did not start (8.30) | `source: queue` | `queue-` and a hash of the bead and `added_at`. A workflow: the id of its later voyage | One step, Implement, or the steps of the workflow |
 
 - The ids come from values that a record never changes, so each process gives the same id for
   the same work. A resume keeps the id. A second session with the same name has a different
   `created_at`, so it has a different id.
-- When the queue starts an entry, the entry leaves the list and the session is a new run with
-  a new id. The bead connects the two.
+- When the queue starts an entry, the session or the voyage has the id of the entry, so the run
+  continues in the same row. A failed start and the next one are the same run, with two agents.
 - When a live session lost its record, tmux gives its time of start. Then the id of a direct
   run changes one time.
 
@@ -9276,7 +9304,10 @@ the start takes one.
 session (`runs::session_run`). `bdm start` prints it. The session is a detail of the run: the
 commands for the output, the attachment, the stop and the resume use the session as before.
 
-**The other starts.** The queue (8.30), the coordinators and the workers of the delegated runs
+**The queue.** `Starter::start_queued` starts a queued run (8.30) with its id. Without the claim of the
+bead, it starts no agent.
+
+**The other starts.** The coordinators and the workers of the delegated runs
 (8.21), the review agents (8.17) and the project sessions (8.12) have their own starts.
 
 ## 9. TUI
@@ -11457,7 +11488,8 @@ escape applies to the system prompt of a project session.
 | Unit | The usage counts of the commands (8.34, `cli/count.rs`): the entry and the rule of each command, the result of each rule, and an audit that finds a new command. | The definition of the command line, and temporary directories. |
 | Unit | The usage report (8.34, `cli/usage.rs`): ten uses on one day, three uses on three days, a measured zero, an unmeasured feature, a new feature, the order, the ends of the period, the gaps, the conditions, `--unused`, and no measured day. | Temporary directories and a fixed clock. |
 | Integration | The usage counts of the commands (8.34, `crates/beadmux/tests/usage.rs`): successful, failed and cancelled commands, a batch, a long attach, pipes, probes and agents, a save that fails or hangs, the same output with and without the counts, and the content of the file. The report and the reset: a key of the TUI and a command in one row, no change by an agent, a probe, a hook and the report, no project, no program, a fresh install, the collection off, a damaged file and a newer version. | The binary on a pseudoterminal with a fake `bd`, a fake agent and a fake `tmux`. No tmux server. |
-| Unit | The start of the queue entries (8.30, `queue_starter/tests.rs`): an agent that ends, an idle moment, starts of other processes, little memory, a pause, two TUIs, a failed start, a claim of another person, and a crash before and after the start. | A fake `tmux` script that keeps its sessions in files. No agent and no tmux server. |
+| Unit | The start of the queue entries (8.30, `queue_starter/tests.rs`): an agent that ends, an idle moment, starts of other processes, little memory, a pause, two TUIs, a failed start, a claim of another person, a crash before and after the start, the id of the run, and a workflow. | A fake `tmux` script that keeps its sessions in files. No agent and no tmux server. |
+| Unit | `bdm queue start` (8.30, `queue_ops/tests.rs`): a workflow that publishes, an agent, a changed entry, the answer to another plan, and a remote that is gone. | The fake `tmux` script. No driver runs, so nothing is published. |
 | Unit | The Queue row and panel (8.30, `tui/app/queue_tests.rs`): snapshots of each state, the row, the focus, the mouse, `Alt-Tab`, the way back after `Q`, the one-panel layout, the bead of `+`, the form, the approvals in the status bar, a change of another process, each key against the record, and the refused changes. | `TestBackend`, and the fake `tmux` script of the starter. No tmux server. |
 | Integration | The caller checks (8.20, `crates/beadmux/tests/caller.rs`): a helper session and a bead agent that remove or change `BDM_SESSION`, an agent of a different project, a tmux that does not work, `BDM_SOCKET` and `BDM_BD`, and the operator in a shell and in a terminal of `bdm`. | The binary with a fake `bd` script and a fake `tmux` script, as for `bdm queue`. No tmux server. |
 | Integration | `bdm set --path` (8.26, `crates/beadmux/tests/set.rs`): the warning for a path that the last commit does not have, a caller and a workspace in a subdirectory, a project without a repository, and the saved value. | The binary with a temporary git repository, a fake `bd` and a fake `tmux`. No tmux server. |

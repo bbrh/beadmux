@@ -101,6 +101,12 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
         When::QueueFocus,
         counts(&[QueuePause, QueueResume]),
     ),
+    (
+        "Queue",
+        "P",
+        When::QueueFocus,
+        counts(&[QueuePause, QueueResume]),
+    ),
     ("Queue", "⏎", When::QueueFocus, counts(&[QueueSource])),
     ("Queue", "R", When::QueueFocus, LOADS),
     ("Queue", "Q  esc", When::QueueFocus, BACK),
@@ -1423,6 +1429,8 @@ fn queue_record(paused: bool) -> Msg {
         approved_at: approved.then(clock),
         confirmed: None,
         start: None,
+        paused: false,
+        workflow: None,
     };
     let record = QueueRecord {
         paused,
@@ -1438,7 +1446,12 @@ fn queue_window() -> BTreeSet<Feature> {
     tui.send(queue_record(false));
     tui.keys("Q");
     tui.used(&[QueueList]);
-    for (keys, feature) in [("J", QueueMove), ("K", QueueMove), ("p", QueuePause)] {
+    for (keys, feature) in [
+        ("J", QueueMove),
+        ("K", QueueMove),
+        ("p", QueuePause),
+        ("P", QueuePause),
+    ] {
         tui.keys("g");
         if keys == "K" {
             tui.keys("j");

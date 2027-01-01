@@ -126,6 +126,12 @@ impl CourseStore {
         })
     }
 
+    /// True when the voyage `id` started. A record that `bdm` cannot read counts
+    /// too: nothing proves that its voyage did not start.
+    pub fn has_voyage(&self, id: &str) -> bool {
+        !matches!(self.status(id), Err(CourseError::UnknownVoyage(_)))
+    }
+
     pub fn history(&self) -> Result<Vec<Voyage>> {
         let mut voyages = Vec::new();
         for start in self.snapshots()? {
@@ -190,6 +196,8 @@ pub struct Runner<'a, B = BdCli> {
     /// Without an inbox, or before there is a bead, a question stays on the
     /// voyage.
     pub(super) inbox: Option<Decisions<B>>,
+    /// The id of the next voyage, when it was in the queue.
+    run: Option<String>,
 }
 
 impl<'a> Runner<'a> {
@@ -199,6 +207,7 @@ impl<'a> Runner<'a> {
             store,
             runtime: None,
             inbox: None,
+            run: None,
         }
     }
 
@@ -207,6 +216,7 @@ impl<'a> Runner<'a> {
             store: CourseStore::for_workspace(runtime.paths(), &runtime.options().workspace),
             runtime: Some(runtime),
             inbox: None,
+            run: None,
         }
     }
 }
@@ -217,7 +227,15 @@ impl<'a, B: Backend> Runner<'a, B> {
             store: self.store,
             runtime: self.runtime,
             inbox: Some(inbox),
+            run: self.run,
         }
+    }
+
+    /// The next voyage gets the id `run` of its queue entry. A voyage that has
+    /// this id refuses the start, so a queued run starts one time.
+    pub fn for_run(mut self, run: String) -> Self {
+        self.run = Some(run);
+        self
     }
 
     /// The selection lock orders a new owner with manual and delegated
@@ -305,12 +323,17 @@ impl<'a, B: Backend> Runner<'a, B> {
         let selection = self
             .reserve(start.inputs.get(&Fact::Bead).map(String::as_str), &[])
             .await?;
-        let caller = caller.clone();
+        let (caller, run) = (caller.clone(), self.run.clone());
         self.store
             .run(move |store| {
                 let _selection = selection;
+                if let Some(run) = &run
+                    && store.has_voyage(run)
+                {
+                    return Err(CourseError::Started(run.clone()));
+                }
                 store.check_owner(fact, &issue, None)?;
-                let start = store.record_start(&caller, start, Utc::now())?;
+                let start = store.record_start_as(&caller, start, run, Utc::now())?;
                 if let Some(permission) = permission {
                     let by = operator.clone();
                     store.save_permission(&start.id, &Permission { by, ..permission })?;

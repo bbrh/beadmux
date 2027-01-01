@@ -479,7 +479,7 @@ fn a_stage_that_the_operator_did_not_confirm_is_none_with_a_warning() {
 fn only_the_operator_confirms_the_stage_on_a_terminal() {
     let fx = Fixture::new();
     fx.with_stage(&["t-1", "t-2", "t-3"]);
-    let question = "Promote the finished work of";
+    let question = "Finish at main";
     // An agent gets no question, also on a terminal.
     let text = fx.on_terminal(Some(ROOT), &["add", "t-1"], "y");
     assert!(!text.contains(question), "{text}");
@@ -602,4 +602,46 @@ fn a_full_machine_shows_in_the_list_and_warns_at_a_start_that_continues() {
     );
     let updates = std::fs::read_to_string(fx.base.join("updates")).expect("claims");
     assert_eq!(updates.matches("--claim").count(), 2, "{updates}");
+}
+
+#[test]
+fn a_run_id_selects_its_entry_and_a_pause_holds_one_entry() {
+    let fx = Fixture::new();
+    for id in ["t-1", "t-2"] {
+        fx.ok(None, &["add", id]);
+    }
+    let list = fx.list();
+    let run = list["entries"][1]["run"].as_str().expect("run").to_owned();
+    fx.ok(None, &["move", &run, "1"]);
+    assert_eq!(fx.order(), ["t-2", "t-1"]);
+    fx.refused(Some(ROOT), &["pause", &run], "only the operator can");
+    fx.ok(None, &["pause", &run]);
+    let list = fx.list();
+    assert_eq!(
+        list["entries"][0]["waits_for"],
+        json!([{"reason": "paused"}])
+    );
+    assert_eq!(list["entries"][1]["waits_for"], json!([]));
+    fx.ok(None, &["resume", &run]);
+    fx.refused(None, &["start", &run], "bdm starts");
+    fx.ok(None, &["remove", &run]);
+    assert_eq!(fx.order(), ["t-1"]);
+}
+
+#[test]
+fn a_workflow_of_an_agent_waits_for_its_approval_and_starts_nothing() {
+    let fx = Fixture::new();
+    let add = ["add", "t-1", "--workflow", "Check requirements"];
+    let (out, _) = fx.ok(Some(ROOT), &add);
+    assert!(out.contains("bdm queue approve t-1"), "{out}");
+    let list = fx.list();
+    let entry = &list["entries"][0];
+    assert_eq!(entry["workflow"], "Check requirements");
+    assert_eq!(entry["waits_for"], json!([{"reason": "approval"}]));
+    fx.refused(Some(ROOT), &["approve", "t-1"], "only the operator can");
+    fx.refused(None, &["approve", "t-1", "--agent", "codex"], "--agent");
+    fx.ok(None, &["approve", "t-1"]);
+    assert_eq!(fx.list()["entries"][0]["run"], entry["run"]);
+    assert!(!fx.base.join("updates").exists());
+    fx.refused(None, &["add", "t-2", "--workflow", "nope"], "nope");
 }

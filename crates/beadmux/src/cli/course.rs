@@ -169,7 +169,7 @@ pub(super) struct Publish {
 
 impl Publish {
     /// The choices of the operator. `None`: the voyage is local.
-    fn grant(self) -> Option<Grant> {
+    pub(super) fn grant(self) -> Option<Grant> {
         Some(Grant {
             remote: self.publish_remote?,
             paths: self.publish_path,
@@ -264,22 +264,7 @@ impl Plan {
             (None, Some(key)) => Issue::Linear(key),
             (None, None) => bail!("give one --bead or --linear"),
         };
-        let mut inputs = StartInputs::new();
-        if let Some(target) = self.target {
-            inputs.insert(Fact::Target, target);
-        }
-        for item in self.input {
-            let (name, value) = item.split_once('=').context("use --input FACT=VALUE")?;
-            let fact: Fact = serde_json::from_value(json!(name)).context("unknown input")?;
-            ensure!(
-                !matches!(fact, Fact::Bead | Fact::LinearIssue | Fact::Target),
-                "use --bead, --linear or --target for this input"
-            );
-            ensure!(
-                inputs.insert(fact, value.into()).is_none(),
-                "duplicate input"
-            );
-        }
+        let inputs = inputs(self.target, self.input)?;
         Ok(Request::Workflow(WorkflowRequest {
             issue,
             steps,
@@ -289,8 +274,33 @@ impl Plan {
     }
 }
 
+/// The values of a start from `--target` and `--input`.
+pub(super) fn inputs(target: Option<String>, items: Vec<String>) -> anyhow::Result<StartInputs> {
+    let mut inputs = StartInputs::new();
+    if let Some(target) = target {
+        inputs.insert(Fact::Target, target);
+    }
+    for item in items {
+        let (name, value) = item.split_once('=').context("use --input FACT=VALUE")?;
+        let fact: Fact = serde_json::from_value(json!(name)).context("unknown input")?;
+        ensure!(
+            !matches!(fact, Fact::Bead | Fact::LinearIssue | Fact::Target),
+            "use --bead, --linear or --target for this input"
+        );
+        ensure!(
+            inputs.insert(fact, value.into()).is_none(),
+            "duplicate input"
+        );
+    }
+    Ok(inputs)
+}
+
 /// Asks the operator for what `preview` needs. An error: nothing starts.
-async fn consent(preview: &Preview, yes: bool, json: bool) -> anyhow::Result<Option<Consent>> {
+pub(super) async fn consent(
+    preview: &Preview,
+    yes: bool,
+    json: bool,
+) -> anyhow::Result<Option<Consent>> {
     preview.check()?;
     let Some(Ask::Publish(publishing)) = preview.asks() else {
         return Ok(None);
