@@ -16,12 +16,12 @@ Press `?` in `bdm` to see and search these keys.
 | `s` | Select the next sort mode of the beads: `default`, `priority`, `updated`, `created`, then `default` again. `bdm` keeps the sort mode for the next start of the workspace. A change of the setting `beads.sort` replaces the kept sort mode. See [The sort modes](#the-sort-modes) |
 | `M` | Show your pull requests or those of all authors in the section `Pull requests` and in the Activity panel |
 | `n` `N` | Go to the next or previous agent that waits for input |
-| `Alt-Tab` | Go to the agent, the terminal, the [Activity panel](#the-activity-panel), the [Queue panel](#the-queue-panel) or the [Deployments panel](#the-deployments-panel) that you used before the current one. A second `Alt-Tab` goes back. When one of them has the focus, the focus goes with the selection. When there is nothing to go back to, the focused program gets the key. See [The last pane](#the-last-pane) |
+| `Alt-Tab` | Go to the agent, the terminal, the [Activity panel](#the-activity-panel), the [Queue panel](#the-queue) or the [Deployments panel](#the-deployments-panel) that you used before the current one. A second `Alt-Tab` goes back. When one of them has the focus, the focus goes with the selection. When there is nothing to go back to, the focused program gets the key. See [The last pane](#the-last-pane) |
 | `Tab` | Change the right panel between Details and Agent. On the title row `⌂ Project root`, the right panel shows only the project summary. On a project session row, Details is the project summary |
 | `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d` | Scroll the right panel: `PgUp` `PgDn` 3 lines, `Ctrl-u` `Ctrl-d` a half page. When Claude Code uses the alternate screen (Claude Code setting `"tui": "fullscreen"`), the keys go to the agent, and Claude Code scrolls its own output: `PgUp` `PgDn` send one wheel step, and `Ctrl-u` `Ctrl-d` send `PgUp` `PgDn` (a half screen). `/scroll-speed` in Claude Code sets the lines of one wheel step. `Esc` goes back to the live end |
 | `d` | Show the diff in the right panel: of the selected pull request (`gh pr diff`), or of the branch of the selected agent with a worktree (`git diff <base>...HEAD`). In the diff view: `j` `k` scroll one line, `g` `G` go to the start or the end, `]` `[` go to the next or previous file, `d` or `Esc` closes the view. The view also closes when the selection changes |
 | `Enter` on `◷ Activity` | Give the focus to the [Activity panel](#the-activity-panel) |
-| `Enter` on `≡ Queue` | Give the focus to the [Queue panel](#the-queue-panel) |
+| `Enter` on `≡ Queue` | Open the queue in [the runs](#the-queue) |
 | `Enter` on `▲ Deployments` | Give the focus to the [Deployments panel](#the-deployments-panel). The row shows only in a project with a link to a Vercel project |
 | `Ctrl-z` | Change the full-screen mode on or off (setting `ui.full_screen_key`). The active panel fills the screen, and `bdm` hides the other panel. The same key shows the two panels again. Also during the focus on an agent or a terminal: the agent does not get the key. Only on a screen of 100 columns or more. See [The full-screen mode](#the-full-screen-mode) |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdm` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
@@ -31,7 +31,7 @@ Press `?` in `bdm` to see and search these keys.
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
 | `V` | Open the workflow editor: build, preview, save and reuse a workflow for the selected bead or a Linear issue, or select one step. `r` only simulates, and `t` opens the start window for real work. The key itself starts nothing. See [The workflow editor](#the-workflow-editor) |
 | `W` | Show the runs of the selected bead or the project: their progress, their questions and their controls. The key itself starts nothing. See [The runs](#the-runs) |
-| `O` | Show the delegated run of the project. Without an open run, open the start window with `Work` at `Coordinate`, for the selected epic or bead, or for the picked beads. This is an opt-in start: `t`, then `Enter`, does not change. See [The Delegate window](#the-delegate-window) |
+| `O` | Show the details of the delegated run that is not ended. Without such a run, open the start window with `Work` at `Coordinate`, for the selected epic or bead, or for the picked beads. This is an opt-in start: `t`, then `Enter`, does not change. See [The Delegate window](#the-delegate-window) |
 | `T` | Start a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` starts the terminal and gives it the keyboard, `w` opens the directory in a window outside `bdm`, `Esc` closes the menu |
 | `[` `]` | Select the previous or next agent session of the bead |
 | `Enter` | Focus the selected agent or terminal: the keys go to it in the right panel. Only `Ctrl-q`, `Ctrl-z`, `Alt-Tab` and `Alt-0` to `Alt-9` stay in `bdm`. An `Alt` digit without a root bead also goes to the agent or the terminal |
@@ -55,8 +55,8 @@ Press `?` in `bdm` to see and search these keys.
 | `y` | Copy the id of the selected bead to the clipboard. With picked beads, copy the ids of all picked beads on one line |
 | `Esc` | Close a dialog. In the tree, one press does the first of these steps that applies: go back to the live end of the agent output, remove all beads from the picked beads, clear the filter |
 | `Y` | Copy the path of the directory of the selected agent or terminal to the clipboard. On a row without an agent or a terminal, copy the path of the project root |
-| `i` | Open the decision inbox: the questions of agents for the operator, and the agent sessions that show a dialog. See [The decision inbox](#the-decision-inbox) |
-| `Q` | Go to the queue: the beads that `bdm` starts next. A second `Q` or `Esc` goes back. See [The queue panel](#the-queue-panel) |
+| `i` | Show what waits for you: the questions, the agent sessions that show a dialog, the approvals and the stops. These are [the runs](#the-runs) with the filter `Needs attention`. On a decision record, the key opens its question. See [The questions](#the-questions) |
+| `Q` | Show the queue: the work that `bdm` starts next. These are [the runs](#the-runs) with the filter `Queued`. A second `Q` or `Esc` goes back. See [The queue](#the-queue) |
 | `%` | Show the usage limits of Claude Code and Codex, and the number of agent sessions that work. While the window is open, `bdm` asks Codex for new values one time in 1 minute. `j` `k`, `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d`, `g` and `G` scroll, `Esc`, `Enter`, `q` or `%` closes the window. See [capacity.md](capacity.md) |
 | `B` | Open the browser of the conversation history: the past prompts and the visible replies of the agents in this project. In the list: `j` `k` move, `Enter` opens a conversation, `/` searches, `p` `b` `d` filter by provider, bead and period, `r` reads again, `Esc` closes. In a conversation: `j` `k` select an entry, `]` `[` go to the next or previous exchange, `g` shows the generated text, space and `x` mark entries, `s` opens the share window, `Esc` goes back. The history is off by default (setting `history.enabled`): then the key shows how to turn it on. See [The conversation history](history.md) |
 | `?` | Show all key bindings in groups. Type a key or a word to search: the rows that do not match become gray. A search of one character finds only that key, so `s` and `S` are different. The keys that do nothing on the selected row are gray also without a search. `↑` `↓` `PgUp` `PgDn` scroll, `Ctrl-u` clears the search, `Esc` or `?` closes the help |
@@ -81,63 +81,57 @@ also work before you give the panel the focus. See
 | `Alt-Tab` after `Enter` on an item | Go back from the tree to the panel. See [The last pane](#the-last-pane) |
 | `Esc` or the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. Keep `◷ Activity` selected |
 
-## The decision inbox
+## The questions
 
-Press `i` to open the inbox. [decisions.md](decisions.md) gives the
-rules. The keys of the tree do not work while the inbox is open.
+The window has the decision records: the questions of agents for the operator, also
+those with an answer and those about a closed bead. `i` in [the runs](#the-runs) opens
+it on the question of the selected run, or with all records. `i` on a decision record in the
+tree opens it on this record. [decisions.md](decisions.md) gives the rules.
 
 | Key | Action |
 | --- | --- |
-| `j` `k` or `↓` `↑`, `g` `G` | Select a row |
+| `j` `k` or `↓` `↑`, `g` `G` | Select a record |
 | `1`-`9` | Choose the option with this number. Type an optional reason, then `Enter` |
 | `a` | Answer in free text |
 | `d` | Defer the record, with an optional reason |
 | `u` | End the deferral |
 | `x` | Reject the proposal. The reason is necessary |
 | `t` | Take over the work, with an optional reason |
-| `Enter` | Go to the source: the target bead of a record, or the session of a dialog |
+| `Enter` | Go to the target bead of the record |
 | `s` | Go to the session that asked |
 | `PgUp` `PgDn` or `Ctrl-u` `Ctrl-d` | Scroll the lower part |
 | `Tab` | Show all records, or only the current records |
 | `R` | Load the records again |
-| `Esc`, `q` or `i` | Close the inbox. In the input line, `Esc` goes back to the list |
+| `Esc`, `q` or `i` | Go back to the runs, or close the window. In the input line, `Esc` goes back to the list |
 
-A row of a session that shows a dialog accepts no answer key. Only the
-operator answers a dialog, in the session. `Enter` selects the session.
+An answer changes only the record. It types nothing into a session, starts nothing and
+permits no publishing. When the selected record goes away, no other record gets the keys.
 
-## The queue panel
+## The queue
 
-Select `≡ Queue` in `⌂ Project root` to see the queue in the right panel, or
-press `Q` on any row. [guide.md](guide.md#the-queue) gives the rules. The panel
-shows the used [agent slots](guide.md#agent-slots) and their recommended number,
-if the queue is paused, and the beads in their order. Each bead has its title,
-the reason why it waits, its agent, who added it and its promotion stage. The
-selected bead shows these texts in full. The last line shows what `+` adds.
+`Q` on any row, and `Enter` on `≡ Queue` or a click on its panel, open
+[the runs](#the-runs) with the filter `Queued`. The list has the work in the order of the
+queue, with the place, the reason of the wait, the agent, who added it and the promotion
+stage. Above the list are the used [agent slots](guide.md#agent-slots) and the pause of the
+queue. [guide.md](guide.md#the-queue) gives the rules. When you select `≡ Queue` in
+`⌂ Project root`, the right panel shows the same list, only to read.
 
-The keys in the table work while the panel has the focus. Before that, the tree
-has the keys. Each key does the same as its command, with the same rules for the
-caller.
+Each key does the same as its command, with the same rules for the caller. The keys of
+[the runs](#the-runs) work too.
 
 | Key | Action | Command |
 | --- | --- | --- |
-| `Enter` on the tree row, or a click in the panel | Give the focus to the panel | |
-| `Q` on any row | Select `≡ Queue` and give the focus to the panel. When the selected bead is in the queue, select it in the panel | |
-| `j` `k` or `↓` `↑`, `g` `G` or `Home` `End` | Select a bead of the queue | |
-| `PgUp` `PgDn` | Move the selection up or down 3 beads | |
-| `Ctrl-u` `Ctrl-d` | Move the selection up or down half a page | |
-| `+` | Add the picked beads. Without picked beads, add the bead that you selected in the tree before you went to the queue. The key opens [the start window](#the-start-window) with `When` at `Queue` | `bdm queue add` |
-| `a` | Approve the entry of an agent. The form has the agent and the promotion stage. For a workflow, the panel shows the command for a shell | `bdm queue approve` |
-| `J` `K` or `Shift-↓` `Shift-↑` | Move the bead one place down or up | `bdm queue move` |
-| `x` | Remove the bead from the queue after a confirmation (`y` or `Enter`) | `bdm queue remove` |
-| `p` | Pause the queue, or continue it | `bdm queue pause`, `bdm queue resume` |
-| `P` | Pause the selected entry, or continue it. The others continue | `bdm queue pause <bead>`, `bdm queue resume <bead>` |
-| `Enter` | Select the bead in the tree | |
-| `R` | Count the agent slots again. While the panel is on the screen, `bdm` also counts them each 5 seconds | |
-| `Esc`, `Q` or the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. After `Q`, go back to the row that you selected before `Q`. After `Enter` or a click, keep `≡ Queue` selected | |
-| `Alt-Tab` | Go back to the panel, or from the panel. See [The last pane](#the-last-pane) | |
+| `+` | Add the picked beads. Without picked beads, add the bead that you selected last in the tree. The key opens [the start window](#the-start-window) with `When` at `Queue`. After it, the queue shows again | `bdm queue add` |
+| `a` | Approve the entry of an agent. First the form selects the agent and the promotion stage, and `Enter` shows the plan. A workflow has no form. Only `y` at the end of the plan permits it | `bdm queue approve` |
+| `a` on approved work that publishes | Show its plan now. `y` starts the work and permits this publishing | `bdm queue start` |
+| `J` `K` or `Shift-↓` `Shift-↑` | Move the work one place down or up | `bdm queue move` |
+| `x` | Remove the work from the queue after a confirmation (`y`) | `bdm queue remove` |
+| `p`, `r` | Pause the selected work, or continue it. The other work continues | `bdm queue pause <bead>`, `bdm queue resume <bead>` |
+| `P` | Pause the queue, or continue it | `bdm queue pause`, `bdm queue resume` |
+| `Q` or `Esc` | Go back to the row that you selected before | |
 
 In the form of an approval, `Tab` and `↑` `↓` select a field, and `←` `→` or space
-change its value. `Enter` approves the bead. `Esc` or `q` closes the form without
+change its value. `Enter` shows the plan. `Esc` or `q` closes the form without
 a change. Long text continues in the next row. When the form is higher than the
 screen, it shows the active field, and `PgUp` `PgDn` show the other rows.
 
@@ -463,22 +457,31 @@ changes nothing. [The guide](guide.md#runs) tells the groups and the states.
 | `Enter` | Show the steps, the attempts, the agents, the checks and the pull request of the run |
 | `s` | Go to the agent of the run and its live pane |
 | `b` | Go to the bead of the run in the tree |
-| `i` | Go to the decision in the inbox |
-| `a` | Answer: a dialog in its session, a question of the inbox in the inbox, the question of a voyage here. For a queue entry and a delegated run, it does the same as `o` |
-| `o` | Open the place that has the controls of the run: the Queue panel, the Delegate window, or the agent |
+| `i` | Show the question of the run, or all questions |
+| `a` | Do the next action: open a dialog in its session, answer a question, read the plan of an approval. When the run has several requests or several possible actions, a menu shows them |
+| `p`, `r` | Pause the run, or resume it. An action that runs continues. For an agent that ended, `r` resumes its session |
+| `R` | Run the step that failed last one more time |
+| `T` | Continue manually: you take the remaining work and the run ends. For a delegated run, a menu has the whole run, one bead, and the rejection of a proposal. No session stops |
+| `x` | Stop one agent. The run does not end. In the queue, remove the work |
+| `D` | Remove the record and the worktree of an agent that ended. The branch stays |
+| `c` | Show the report and the repairs of a delegated run. See [The Delegate window](#the-delegate-window) |
+| `e` | Change the remaining steps of a paused voyage |
+| `f` | Give the agent the whole screen (`tmux attach`) |
+| `J` `K`, `P`, `+` | Change the queue. See [The queue](#the-queue) |
+| `Q` | Select the filter `Queued` |
+| `t` | Open [the start window](#the-start-window) |
 | `y` | Copy the address of the pull request, else the evidence of the last attempt |
 | `Esc` | Go back to the list, or close it |
 
-These keys are for a voyage. For a different run, a message tells the place of its
-controls:
+The status bar and the details show only the keys that the run has now. Another key tells
+why its action is not possible. An action with a consequence asks first, and only `y`
+confirms it. For a voyage, the pause, the answer and the takeover ask for an optional text, and
+`Enter` sends them. When the run changes during the question, the question closes and `bdm` sends
+nothing. When a selected run goes away, no other run gets its keys.
 
-| Key | Action |
-| --- | --- |
-| `p` | Pause it. An action that runs continues |
-| `r` | Resume it. The question names the step |
-| `R` | Run the action that failed last one more time |
-| `T` | Take over the remaining work. This ends the voyage |
-| `e` | Change the remaining steps of a paused voyage |
+A dialog of an agent CLI gets its answer only in the session: `a` opens the
+session of this agent, and `bdm` types nothing. An answer to a question does not resume a run.
+When the run then waits for you, press `r`.
 
 In the editor of the remaining steps, the keys are those of the
 [workflow editor](#the-workflow-editor), without `i`, `n`, `S`, `p` and `r`. `s` shows the change. `y` saves it. When the change does more outside the
@@ -487,11 +490,13 @@ machine, only `A` saves it.
 ## The Delegate window
 
 A project has one delegated run that is not ended. When the project has such a run,
-`O` opens the Delegate window with this run. If not, `O` opens
+`O` opens its details in [the runs](#the-runs). There, `p` pauses it, `T` takes over the run or
+one bead, `a` shows the plan of a proposal, and `c` opens the Delegate window with the report
+and the repairs. Without such a run, `O` opens
 [the start window](#the-start-window) with `Work` at `Coordinate`. See
 [Delegated runs](delegation.md) for the three modes and their limits.
 
-`O` needs tmux. With `delegate.enabled = false`, `O` opens no window and
+The start needs tmux. With `delegate.enabled = false`, `O` opens no window and
 the status bar tells you why.
 
 ### The run view
@@ -516,25 +521,20 @@ steps. The view does not change with time. Press `r` to read the run again.
 | `g` `G` or `Home` `End` | Go to the first or last line |
 | `r` | Read the run again |
 | `Tab` | Show the report, or the summary again |
-| `p` | Pause the run, or continue a paused run. A paused run starts no session. The sessions that run continue |
-| `a` | Plan run: show what the accept of the proposal writes. `y` then writes the beads and dependencies, `n` writes nothing |
-| `m` | Implement run or deliver run: take over the bead of the selected tree row. `y` confirms. The run does not touch the bead again. The proposal of a deliver run waits until you give the bead back |
-| `X` | Deliver run: reject the proposal and end the run. `y` confirms, `n` cancels. All branches, worktrees and sessions stay, and a pull request stays open |
-| `H` | End the run. `y` confirms. `bdm` stops no session and removes no worktree |
 | `c` | Give the run a new coordinator when the earlier one is gone (`bdm delegate replace-coordinator`) |
-| `t` | Implement run: start a worker again on the bead of the selected tree row, in the worktree of the worker that is gone (`bdm delegate restart`) |
+| `t` | Implement run: start a worker again on the bead of the window, in the worktree of the worker that is gone (`bdm delegate restart`) |
 | `w` | Implement run: record the session of a start that stopped before its end as the worker of the bead (`bdm delegate adopt`) |
 | `s` | Implement run: give a stopped step or an abandoned claim of the bead a clear state (`bdm delegate settle`) |
-| `n` | Ended run: open the start window for a new run |
-| `Esc` or `q` | Close the window. The run continues |
+| `[` `]` | Go to another bead that has a repair |
+| `Esc` or `q` | Go back to the details of the run. The run continues |
 
 The keys `c`, `t`, `w` and `s` do the recovery actions. Below the summary, the
 window shows the actions that are possible now. Each key first reads the state
 again. When the action is not possible, the status bar tells you why. Else the
 window shows what the action does and asks: `y` or `Enter` confirms, `n` or
 `Esc` cancels. When the state changes during the question, nothing happens: the
-status bar shows the error, and the summary loads again. For another bead, close
-the window, select the bead in the tree and press `O`.
+status bar shows the error, and the summary loads again. The bead of the window is the
+bead that you selected in the tree. Without it, the window takes the first bead with a repair.
 [Recover a run](delegation.md#recover-a-run) gives the full procedure and the
 meaning of each finding.
 
@@ -604,7 +604,7 @@ Activity panel.
   the Activity panel, the Queue panel or the Deployments panel, `Alt-Tab`
   selects its row
   and shows it in the right panel.
-- When an agent, a terminal, the Activity panel, the Queue panel or the
+- When an agent, a terminal, the Activity panel or the
   Deployments panel has the focus, the focus goes with the selection. The
   agent does not get the key.
 - `Alt-Tab` skips an agent that exited, a terminal that ended, and a row
@@ -628,12 +628,12 @@ A second `Ctrl-z` shows the two panels again.
 
 - The right panel is the active panel while it has the keys: during the
   focus on an agent or a terminal, in the diff view, and during the focus
-  on the Activity panel, the Queue panel or the Deployments panel. In
+  on the Activity panel or the Deployments panel. In
   all other conditions, the tree panel is the active panel.
 - In the full-screen mode, the keys work as on a screen of less than 100
   columns. `Tab` shows the other panel on the full screen. In the right
   panel, `Tab` changes the view first, and `Esc` goes back to the tree
-  panel. In the Activity panel, in the Queue panel or in the
+  panel. In the Activity panel or in the
   Deployments panel, `Tab` ends the focus and shows the tree panel. `Enter`
   on an agent shows the right panel and gives the focus to the agent. The
   mode stays on until the next `Ctrl-z`.
@@ -665,8 +665,7 @@ mode, the panel stays in `bdm`, with its status bar and its keys.
 | Click in the Agent view of the right panel | Focus the agent or the terminal, as `Enter` does. The click does not resume an agent that exited |
 | Click in the Activity panel | Give the focus to the panel. A click on an item also highlights it |
 | Wheel over the Activity panel during the focus | Move the highlight 3 items for each wheel step |
-| Click in the Queue panel | Give the focus to the panel. A click on a bead also selects it |
-| Wheel over the Queue panel during the focus | Move the selection 3 beads for each wheel step |
+| Click in the Queue panel | Open [the queue](#the-queue) in the runs |
 | Click in the Deployments panel | Give the focus to the panel. A click on a heading or a deployment also highlights it |
 | Wheel over the Deployments panel during the focus | Move the highlight 3 headings or deployments for each wheel step |
 | Drag in a panel | Select text in the panel. A drag past the top or the bottom edge scrolls the Details view or the agent output. The release copies the text to the clipboard |

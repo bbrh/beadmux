@@ -1,27 +1,23 @@
-//! The queue (ARCHITECTURE 8.30): the state of its panel, its changes and its
-//! text. The changes are those of `bdm queue` ([`QueueOps`]).
-
-use std::ops::Range;
+//! The queue (ARCHITECTURE 8.30): its state, its changes and its text. The runs
+//! ([`super::runs`]) have its keys. The changes are those of `bdm queue` ([`QueueOps`]).
 
 use beadmux_beads::BeadId;
 use beadmux_core::decisions::clean_line;
 use beadmux_core::promote::StartValues;
-use beadmux_core::queue::{ConfirmedStage, QueueEntry, QueueRecord, WaitReason, all_reasons};
+use beadmux_core::queue::{ConfirmedStage, QueueEntry, QueueRecord};
 use beadmux_core::slots::{Full, Room};
 use beadmux_core::usage::Feature;
 use chrono::{DateTime, TimeDelta, Utc};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::app::{App, Level, ProjectRow, SubRow};
-use super::layout::Panel;
-use super::text::{self, DocLine};
-use super::{theme, view};
-use crate::cli::queue::{adder_text, agent_text};
+use super::app::{App, Level};
+use super::text::DocLine;
+use super::theme;
 use crate::cli::slots::used_text;
 use crate::queue_ops::{QueueOps, no_stage_text};
 
-/// The time from a count of the agent slots to the next one while the panel
+/// The time from a count of the agent slots to the next one while the queue
 /// is on the screen.
 const ROOM_INTERVAL: TimeDelta = TimeDelta::seconds(5);
 
@@ -291,27 +287,17 @@ pub struct QueueState {
     /// A change runs. The next one waits for its record, because a position
     /// is a place in the list on the screen.
     pub changing: bool,
-    /// The Queue panel has the keys.
-    pub focus: bool,
-    /// The selected entry of the panel.
-    pub cursor: Cursor,
     /// The bead that the tree selected last. `+` adds it, because the Queue
     /// row has no bead.
     pub bead: Option<BeadId>,
-    /// The row before `Q`. `Esc` and `Q` go back to it.
-    pub back: Option<Back>,
-}
-
-/// The place that `Q` left.
-#[derive(Debug)]
-pub struct Back {
-    pub row: Option<ProjectRow>,
-    pub sub_row: Option<SubRow>,
-    /// The panel on the screen, when the screen shows one panel.
-    pub panel: Panel,
 }
 
 impl QueueState {
+    /// The entry of the run `run`.
+    pub fn entry(&self, run: &str) -> Option<&QueueEntry> {
+        self.record.entries.iter().find(|entry| entry.run() == run)
+    }
+
     /// The number of entries that wait for the approval of the operator.
     pub fn approvals(&self) -> usize {
         let entries = self.record.entries.iter();
@@ -360,32 +346,6 @@ impl QueueState {
                 error: error.clone(),
             }),
         }
-    }
-}
-
-/// The selected entry of the Queue panel.
-#[derive(Debug, Default)]
-pub struct Cursor {
-    /// The bead of the selected entry.
-    pub selected: Option<String>,
-    /// The last place of the selected entry, from 0: when the entry leaves the
-    /// queue, the entry at its place is selected.
-    index: usize,
-}
-
-impl Cursor {
-    /// The place of the selected entry, from 0. `None`: the queue is empty.
-    pub fn index(&self, entries: &[QueueEntry]) -> Option<usize> {
-        let last = entries.len().checked_sub(1)?;
-        let selected = self.selected.as_deref();
-        let found = selected.and_then(|bead| entries.iter().position(|e| e.bead == bead));
-        Some(found.unwrap_or(self.index.min(last)))
-    }
-
-    /// Selects the entry at `index`, or the last one.
-    pub fn select(&mut self, entries: &[QueueEntry], index: usize) {
-        self.index = index.min(entries.len().saturating_sub(1));
-        self.selected = entries.get(self.index).map(|entry| entry.bead.clone());
     }
 }
 
@@ -542,7 +502,7 @@ pub fn header(queue: &QueueState) -> Vec<DocLine> {
         lines.push(styled(text, theme::error()));
     }
     if queue.record.paused {
-        let text = "The queue is paused. p continues it.";
+        let text = "The queue is paused. P continues it.";
         lines.push(styled(text.to_owned(), theme::work()));
     }
     let slots = match &queue.room {
@@ -571,93 +531,6 @@ pub fn header(queue: &QueueState) -> Vec<DocLine> {
     };
     lines.push(styled(slots, style));
     lines
-}
-
-/// The lines of all entries in `width` columns, and the range of the lines of
-/// each entry. An entry has two lines: the bead with its title, and why it
-/// waits, the agent, who added it and the stage. The reason is first, because
-/// a narrow panel cuts the line. The selected entry shows these texts in full.
-pub fn entry_lines(
-    app: &App,
-    selected: Option<usize>,
-    width: usize,
-) -> (Vec<Line<'static>>, Vec<Range<usize>>) {
-    let entries = &app.queue.record.entries;
-    let full = app.queue.full();
-    let number_width = entries.len().to_string().len();
-    let indent = 2 + number_width + 1;
-    let mut lines = Vec::new();
-    let mut ranges = Vec::with_capacity(entries.len());
-    for (index, entry) in entries.iter().enumerate() {
-        let is_selected = selected == Some(index);
-        let bead = app.tree.as_ref();
-        let bead = bead.and_then(|tree| tree.bead(&BeadId::from(entry.bead.as_str())));
-        let (pointer, style) = if is_selected {
-            ("› ", theme::accent_bold())
-        } else {
-            ("  ", theme::accent())
-        };
-        // An agent can write the title and the ids.
-        let first = DocLine::new(vec![
-            Span::styled(pointer, theme::accent_bold()),
-            Span::styled(format!("{:>number_width$} ", index + 1), theme::dim()),
-            Span::styled(clean_line(&entry.bead), style),
-            Span::raw("  "),
-            Span::raw(bead.map_or(String::new(), |bead| clean_line(&bead.title))),
-        ]);
-        let facts = format!(
-            "agent {} · added by {} · stage {}",
-            agent_text(entry),
-            adder_text(&entry.added_by),
-            entry.stage()
-        );
-        let (state, state_style) = state(app, entry, full.as_ref());
-        let second = DocLine::new(vec![
-            Span::raw(" ".repeat(indent)),
-            Span::styled(state, state_style),
-            Span::styled(" · ", theme::faint()),
-            Span::styled(clean_line(&facts), theme::dim()),
-        ]);
-        let start = lines.len();
-        if is_selected {
-            let docs = [first, second].map(|line| line.indented(indent));
-            lines.extend(text::wrap(&docs, width));
-        } else {
-            let columns = u16::try_from(width).unwrap_or(u16::MAX);
-            let short = [first, second].map(|line| view::fit(Line::from(line.spans), columns));
-            lines.extend(short);
-        }
-        ranges.push(start..lines.len());
-    }
-    (lines, ranges)
-}
-
-/// Why the entry waits, or that it can start.
-fn state(app: &App, entry: &QueueEntry, full: Option<&Full>) -> (String, Style) {
-    let Some(tree) = &app.tree else {
-        return ("the beads are not loaded".to_owned(), theme::dim());
-    };
-    let live = live_session(app, &entry.bead);
-    let reasons = all_reasons(entry, tree.beads(), live, full);
-    if reasons.is_empty() {
-        return if app.queue.record.paused {
-            ("waits: the queue is paused".to_owned(), theme::work())
-        } else if app.queue.room.is_none() {
-            ("waits: counting the agent slots".to_owned(), theme::dim())
-        } else {
-            ("ready to start".to_owned(), theme::sent())
-        };
-    }
-    let style = if reasons
-        .iter()
-        .any(|reason| matches!(reason, WaitReason::Failed { .. } | WaitReason::Missing))
-    {
-        theme::error()
-    } else {
-        theme::work()
-    };
-    let texts: Vec<String> = reasons.iter().map(ToString::to_string).collect();
-    (clean_line(&format!("waits: {}", texts.join("; "))), style)
 }
 
 /// The live agent session of the work on a bead, as

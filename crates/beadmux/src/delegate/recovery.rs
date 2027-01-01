@@ -80,6 +80,11 @@ pub struct RecoveryPlan {
 }
 
 impl RecoveryPlan {
+    /// The id of the run.
+    pub fn run(&self) -> &str {
+        &self.run
+    }
+
     /// The action that the operator asked for.
     pub fn request(&self) -> &RecoveryRequest {
         &self.request
@@ -430,7 +435,7 @@ fn bead_needs_operator(found: &Reconciliation, report: &BeadReport) -> bool {
 
 /// True when a run that is not ended needs the operator: its coordinator
 /// does not work, or a bead needs the operator.
-pub fn needs_attention(found: &Reconciliation) -> bool {
+fn needs_attention(found: &Reconciliation) -> bool {
     let is_coordinated = matches!(
         found.coordinator.finding,
         CoordinatorFinding::Live(_) | CoordinatorFinding::InStep

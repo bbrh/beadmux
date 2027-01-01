@@ -349,7 +349,7 @@ features! {
     DelegateStep("delegate.step", "Do a step of a run by hand", DELEGATE),
 
     // The queue. An automatic start of the queue is not an action of the operator.
-    /// The Queue panel gets the focus, or `bdm queue list` runs.
+    /// The TUI shows the queue (`Q`), or `bdm queue list` runs.
     QueueList("queue.list", "Show the queue", ALWAYS),
     /// The operator adds beads, also some picked beads.
     QueueAdd("queue.add", "Add a bead to the queue", ALWAYS),
@@ -363,7 +363,7 @@ features! {
     QueuePause("queue.pause", "Pause the queue", ALWAYS),
     /// The queue continues.
     QueueResume("queue.resume", "Continue the queue", ALWAYS),
-    /// The operator goes from an entry of the Queue panel to its bead in the tree.
+    /// The operator goes from an entry of the queue to its bead in the tree.
     QueueSource("queue.source", "Go to the bead of a queue entry", ALWAYS),
 
     // The machine.

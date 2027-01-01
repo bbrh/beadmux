@@ -3,8 +3,8 @@ use beadmux_core::delegate::deliver::{
     CheckResult, Finding, FindingState, ProposalDecision, PullRequestRef, Severity,
 };
 use beadmux_core::delegate::{
-    HoldReason, HostMerge, ManualBlocker, OpenBlocker, RunStatus, SeparateWork, UnmergedBranch,
-    UnmergedWork,
+    HoldReason, HostMerge, ManualBlocker, OpenBlocker, Reconciliation, RunStatus, SeparateWork,
+    UnmergedBranch, UnmergedWork,
 };
 use beadmux_core::start::Preview;
 use crossterm::event::KeyCode;
@@ -20,7 +20,7 @@ use crate::delegate::fixtures::{
 use crate::delegate::recovery::RecoveryRequest;
 use crate::tui::app::{App, DelegateMsg, Msg, Overlay, RunData, update};
 use crate::tui::start::Event;
-use crate::tui::testutil::{key, loaded, press, select, type_text};
+use crate::tui::testutil::{key, loaded, press, select, type_text, with_team_run};
 use crate::tui::view::render;
 
 fn draw(app: &App) -> String {
@@ -57,15 +57,27 @@ fn advanced(app: &mut App) {
     press(app, 'l');
 }
 
-/// `O` on the bead `id`, then the answer of the executor: `run`.
+/// `O` on the bead `id`, then the report of the run, or the answer of the
+/// executor for the start window.
 fn open(app: &mut App, id: &str, run: Option<RunStatus>) {
+    match run {
+        Some(status) => report(app, id, status, None),
+        None => {
+            select(app, id);
+            press(app, 'O');
+            answer(app, 1, None);
+        }
+    }
+}
+
+/// `O` on the bead `id`, `c` in the details of the run, and its report.
+fn report(app: &mut App, id: &str, status: RunStatus, found: Option<Reconciliation>) {
+    with_team_run(app, &status.run);
+    app.flash = None;
     select(app, id);
     press(app, 'O');
-    let run = run.map(|status| RunData {
-        status,
-        found: None,
-    });
-    answer(app, 1, run);
+    press(app, 'c');
+    answer(app, 1, Some(RunData { status, found }));
 }
 
 /// The executor answers the command `request`, a read of the run.
@@ -92,20 +104,19 @@ fn offer(app: &mut App, deliver: Option<DeliverOptions>) {
 
 /// `O` on the bead `id` of the run after a reboot.
 fn open_recovery(app: &mut App, id: &str) {
-    select(app, id);
-    press(app, 'O');
     let found = reconciliation();
     let mut status = implement_status();
     status.run = found.run.clone();
-    let found = Some(found);
-    answer(app, 1, Some(RunData { status, found }));
+    report(app, id, status, Some(found));
 }
 
 #[test]
-fn the_window_while_the_executor_reads_the_runs() {
+fn the_window_while_the_executor_reads_the_run() {
     let mut app = loaded(110, 24);
+    with_team_run(&mut app, &implement_status().run);
     select(&mut app, "bdtest-hkd");
     press(&mut app, 'O');
+    press(&mut app, 'c');
     assert_snapshot!(draw(&app));
 }
 
@@ -150,9 +161,6 @@ fn a_run_with_independent_held_and_verified_beads() {
     let mut app = loaded(120, 44);
     open(&mut app, "bdtest-hkd.2", Some(implement_status()));
     assert_snapshot!("implement_run", draw(&app));
-    // The question before the end of the run.
-    press(&mut app, 'H');
-    assert_snapshot!("implement_run_handoff_question", draw(&app));
 }
 
 #[test]
@@ -207,17 +215,10 @@ fn a_long_report_shows_the_number_of_hidden_lines() {
 }
 
 #[test]
-fn a_plan_run_with_the_accept_question() {
+fn a_plan_run() {
     let mut app = loaded(110, 24);
     open(&mut app, "bdtest-hkd", Some(plan_status()));
     assert_snapshot!("plan_run", draw(&app));
-    press(&mut app, 'a');
-    let preview = DelegateMsg::Preview {
-        text: "[[bead]]\n".to_owned(),
-        summary: "Beads: 2 (2 to make)\n  parser [make] P2 task: Parse the list\n      parent: bdtest-hkd\n  docs [make] P2 chore: Document the list\n      parent: bdtest-hkd\n      after: parser\nQuestions: 1\n  1. Which format?\n".to_owned(),
-    };
-    update(&mut app, Msg::Delegate(2, preview));
-    assert_snapshot!("plan_run_accept_question", draw(&app));
 }
 
 /// The sizes of the snapshots of a deliver run: a usual screen and a screen
@@ -324,8 +325,6 @@ fn a_deliver_run_with_a_ready_proposal() {
             Some(deliver_status(true, |_, _| {})),
         );
         assert_snapshot!(format!("deliver_run_ready{suffix}"), draw(&app));
-        press(&mut app, 'X');
-        assert_snapshot!(format!("deliver_run_reject{suffix}"), draw(&app));
     }
 }
 
@@ -448,8 +447,7 @@ fn a_small_screen_wraps_the_summary_and_keeps_the_close_hint() {
 #[test]
 fn the_notice_of_a_run_that_needs_the_operator() {
     let mut app = loaded(80, 24);
-    let run = "run-0123abcd".to_owned();
-    update(&mut app, Msg::RunNeedsAttention(run));
+    with_team_run(&mut app, &implement_status().run);
     let screen = draw(&app);
     let expected = "! Press O: the delegated run run-0123abcd needs you.";
     assert!(screen.contains(expected), "{screen}");

@@ -1,22 +1,20 @@
-//! The Queue panel (ARCHITECTURE 8.30): the use of the agent slots, the
-//! entries, and the bead that `+` adds. The form of an approval is a dialog.
+//! The panel of the Queue row (ARCHITECTURE 8.30), and the form of an approval.
 
 use std::ops::Range;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use beadmux_core::decisions::clean_line;
 
-use super::decisions::rule;
 use super::fields::{label, radio};
 use super::overlay::{dialog, mark_hidden};
 use super::start::promotion;
 use crate::cli::queue::adder_text;
 use crate::tui::app::App;
-use crate::tui::queue::{QueueField, QueueForm, entry_lines, header, title};
+use crate::tui::queue::{QueueField, QueueForm, header, title};
+use crate::tui::runs::{Filter, Window, list};
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
 
@@ -24,132 +22,32 @@ use crate::tui::theme;
 const FORM_WIDTH: u16 = 76;
 /// The columns before a value of the form: the pointer and the label.
 const LABEL: usize = 12;
-/// With fewer rows, the panel has no footer and no rules.
-const FOOTER_ROWS: u16 = 8;
-
-/// The parts of the panel in its area.
-pub struct PanelRows {
-    header: Vec<Line<'static>>,
-    /// The panel has the rules and the line of `+`.
-    roomy: bool,
-    /// The rows of the entries.
-    list: Rect,
-    lines: Vec<Line<'static>>,
-    /// The lines of each entry.
-    entries: Vec<Range<usize>>,
-    /// The selected entry. `None` without the focus.
-    selected: Option<usize>,
-    /// The first line on the screen.
-    first: usize,
-}
-
-impl PanelRows {
-    pub fn new(app: &App, area: Rect) -> Self {
-        let width = usize::from(area.width);
-        let roomy = area.height >= FOOTER_ROWS;
-        let header = header(&app.queue);
-        // The entries keep at least one row, and half of a panel with room.
-        let (mut header, most) = if roomy {
-            (text::wrap(&header, width), area.height / 2)
-        } else {
-            let cut = |line: DocLine| super::fit(Line::from(line.spans), area.width);
-            let lines = header.into_iter().map(cut).collect();
-            (lines, area.height.saturating_sub(1))
-        };
-        header.truncate(usize::from(most));
-        // Two rules and the line of `+`.
-        let above = header.len() + usize::from(roomy);
-        let above = u16::try_from(above).unwrap_or(area.height);
-        let below = if roomy { 2 } else { 0 };
-        let list = Rect::new(
-            area.x,
-            area.y + above,
-            area.width,
-            area.height.saturating_sub(above + below),
-        );
-        let queue = &app.queue;
-        let selected = queue.cursor.index(&queue.record.entries);
-        let selected = selected.filter(|_| queue.focus);
-        let (lines, entries) = entry_lines(app, selected, width);
-        // The selected entry stays on the screen, from its first line.
-        let first = selected
-            .and_then(|index| entries.get(index))
-            .map_or(0, |entry| {
-                let height = usize::from(list.height);
-                entry.end.saturating_sub(height).min(entry.start)
-            });
-        Self {
-            header,
-            roomy,
-            list,
-            lines,
-            entries,
-            selected,
-            first,
-        }
-    }
-
-    /// The entry on the screen row `y`.
-    pub fn entry_at(&self, y: u16) -> Option<usize> {
-        if !(self.list.y..self.list.bottom()).contains(&y) {
-            return None;
-        }
-        let line = self.first + usize::from(y - self.list.y);
-        self.entries.iter().position(|entry| entry.contains(&line))
-    }
-}
-
-/// Draws the panel and its title. During the focus, a band shows the selected
-/// entry.
+/// Draws the panel of the Queue row: the use of the agent slots and the queued
+/// runs of the model. The keys for them are in the runs (`Q`).
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
     let title = text::truncate(&title(&app.queue), usize::from(area.width) + 1);
     let title = Line::styled(title, theme::accent());
     buf.set_line(area.x - 1, area.y - 1, &title, area.width + 1);
-    let rows = PanelRows::new(app, area);
-    let list = rows.list;
-    for (y, line) in (area.y..).zip(&rows.header) {
+    let mut docs = vec![DocLine::new(vec![
+        Span::styled("⏎", theme::accent()),
+        Span::styled(" or Q opens the queue and its keys.", theme::dim()),
+    ])];
+    docs.extend(header(&app.queue));
+    docs.push(DocLine::blank());
+    if let Some(found) = &app.runs {
+        let rows = Window::of_filter(None, Filter::QUEUED, None).rows(found);
+        if rows.is_empty() {
+            let text = "The queue is empty.";
+            docs.push(DocLine::new(vec![Span::styled(text, theme::dim())]));
+        }
+        docs.extend(list(app, &rows, None).into_iter().flatten());
+    }
+    let lines = text::wrap(&docs, usize::from(area.width));
+    for (y, line) in (area.y..area.bottom()).zip(&lines) {
         buf.set_line(area.x, y, line, area.width);
     }
-    if rows.roomy {
-        rule(area.x, list.y - 1, area.width, buf);
-        rule(area.x, list.bottom(), area.width, buf);
-        let line = super::fit(add_line(app), area.width);
-        buf.set_line(area.x, list.bottom() + 1, &line, area.width);
-    }
-    if rows.lines.is_empty() && list.height > 0 {
-        let line = Line::styled("The queue is empty.", theme::dim());
-        buf.set_line(list.x, list.y, &line, list.width);
-    }
-    let selected = rows.selected.and_then(|index| rows.entries.get(index));
-    let shown = rows.lines.iter().enumerate().skip(rows.first);
-    for (y, (index, line)) in (list.y..list.bottom()).zip(shown) {
-        if selected.is_some_and(|entry| entry.contains(&index)) {
-            let band = Rect::new(list.x - 1, y, list.width + 2, 1);
-            buf.set_style(band, Style::new().bg(theme::SELECTION_BG));
-        }
-        buf.set_line(list.x, y, line, list.width);
-    }
-    let end = rows.first + usize::from(list.height);
-    super::more(rows.lines.len().saturating_sub(end), list, buf);
-}
-
-/// The line that tells what `+` adds.
-fn add_line(app: &App) -> Line<'static> {
-    let (name, title) = match (app.picked_count(), app.queue_bead()) {
-        (0, None) => {
-            let text = "Select a bead in the tree, or pick beads, to add them here.";
-            return Line::styled(text, theme::dim());
-        }
-        (0, Some(bead)) => (bead.id.to_string(), clean_line(&bead.title)),
-        (1, _) => ("1 picked bead".to_owned(), String::new()),
-        (count, _) => (format!("{count} picked beads"), String::new()),
-    };
-    Line::from(vec![
-        Span::styled("+", theme::accent()),
-        Span::styled(" adds ", theme::dim()),
-        Span::raw(name),
-        Span::styled(format!("  {title}"), theme::dim()),
-    ])
+    let hidden = lines.len().saturating_sub(usize::from(area.height));
+    super::more(hidden, area, buf);
 }
 
 /// The rows of a form in the width of the screen.

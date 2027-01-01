@@ -86,10 +86,8 @@ pub enum When {
     Activity,
     ActivityRow,
     ActivityFocus,
-    /// The Queue row is selected, without the focus on the panel.
+    /// The Queue row is selected.
     QueueRow,
-    /// The Queue panel has the focus.
-    QueueFocus,
     /// The Deployments row is selected, without the focus on the panel.
     DeploymentsRow,
     /// The Deployments panel has the focus.
@@ -163,12 +161,12 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             (
                 "i",
-                "Open the decision inbox: the questions for the operator",
+                "Show what waits for you: questions, dialogs, approvals",
                 When::Always,
             ),
             (
                 "Q",
-                "Go to the queue: the beads that bdm starts next",
+                "Show the queue: approve, order, pause or remove work",
                 When::Always,
             ),
             (
@@ -213,44 +211,60 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
     ),
     (
         "Queue",
+        &[("⏎", "Open the queue in the runs", When::QueueRow)],
+    ),
+    (
+        "Runs",
         &[
-            ("⏎", "Give the focus to the queue", When::QueueRow),
-            ("j k  ↓ ↑", "Select an entry", When::QueueFocus),
-            (
-                "g G",
-                "Select the first or the last entry",
-                When::QueueFocus,
-            ),
-            (
-                "+",
-                "Add the picked beads, or the bead selected before",
-                When::QueueFocus,
-            ),
+            ("⏎", "Show the details of the run", When::Always),
             (
                 "a",
-                "Approve the entry of an agent, with its agent and stage",
-                When::QueueFocus,
+                "Do the next action: answer, approve, open the dialog",
+                When::Always,
             ),
+            ("p r", "Pause or resume the run", When::Always),
+            ("R", "Try the failed step again", When::Always),
             (
-                "J K  ⇧↓ ⇧↑",
-                "Move the entry one place down or up",
-                When::QueueFocus,
+                "T",
+                "Continue manually: the run, or one of its beads",
+                When::Always,
             ),
             (
                 "x",
-                "Remove the entry after a confirmation",
-                When::QueueFocus,
+                "Stop one agent, or remove the work from the queue",
+                When::Always,
             ),
-            ("p", "Pause or continue the queue", When::QueueFocus),
-            ("P", "Pause or continue the entry", When::QueueFocus),
-            ("⏎", "Select the bead in the tree", When::QueueFocus),
-            ("R", "Count the agent slots again", When::QueueFocus),
+            ("D", "Remove the agent that ended", When::Always),
             (
-                "Q  esc",
-                "Go back to the row before Q, or to the tree",
-                When::QueueFocus,
+                "c",
+                "Show the report and the repairs of a delegated run",
+                When::Always,
             ),
-            (EXIT_KEY, "The same as esc", When::QueueFocus),
+            ("e", "Edit the remaining steps", When::Always),
+            (
+                "s f",
+                "Show the agent, or give it the whole screen",
+                When::Always,
+            ),
+            (
+                "J K  ⇧↓ ⇧↑",
+                "Move the work one place in the queue",
+                When::Always,
+            ),
+            ("P", "Pause or continue the queue, after Q", When::Always),
+            (
+                "+",
+                "Add the picked beads, or the bead selected before",
+                When::Always,
+            ),
+            ("b", "Select the bead in the tree", When::Always),
+            ("i", "Show the question, or all questions", When::Always),
+            ("← →", "Change the filter", When::Always),
+            (
+                "tab",
+                "Show the runs of the bead or the project",
+                When::Always,
+            ),
         ],
     ),
     (
@@ -669,36 +683,19 @@ pub const DECISIONS_HINTS: &[(&str, &str)] = &[
 /// The hints for the Queue row. `tab` shows only when the screen shows one
 /// panel.
 pub const QUEUE_ROW_HINTS: &[(&str, &str)] = &[
-    ("⏎", "focus the queue"),
+    ("⏎", "open the queue"),
     ("tab", "view"),
     ("/", "filter"),
     ("q", "quit"),
 ];
 
-/// The hints while the Queue panel has the focus. The last one stays on a
-/// narrow screen, also in the two sets of the form.
-pub const QUEUE_HINTS: &[(&str, &str)] = &[
-    ("a", "approve"),
-    ("+", "add"),
-    ("x", "remove"),
-    ("J K", "move"),
-    ("p", "pause"),
-    ("⏎", "bead"),
-    ("j k", "select"),
-    ("R", "count"),
-    ("esc", "back"),
-];
-
 /// The hints of the form that approves an entry of the queue.
 pub const QUEUE_APPROVE_HINTS: &[(&str, &str)] = &[
-    ("⏎", "approve"),
+    ("⏎", "show the plan"),
     ("←→", "change"),
     ("tab ↑↓", "field"),
     ("esc", "cancel"),
 ];
-
-/// The hints of the question before the removal of an entry of the queue.
-pub const QUEUE_REMOVE_HINTS: &[(&str, &str)] = &[("y", "remove"), ("n", "cancel")];
 
 /// The hints of the list of the workflow editor (`V`). The last
 /// one of each set of the window stays on a narrow screen.
@@ -810,72 +807,20 @@ pub const COURSE_REVISE_HINTS: &[(&str, &str)] = &[("y", "save the steps"), ("n"
 /// The hints of the question before a run gets more external scope.
 pub const COURSE_AUTHORIZE_HINTS: &[(&str, &str)] = &[("A", "permit and save"), ("n", "back")];
 
-/// The hints of the runs (`W`). The selected run is not a voyage, so its
-/// controls are in another window.
-pub const RUNS_HINTS: &[(&str, &str)] = &[
-    ("⏎", "details"),
-    ("←→", "filter"),
-    ("tab", "bead or project"),
-    ("a", "answer"),
-    ("o", "controls"),
-    ("s", "agent"),
-    ("b", "bead"),
-    ("esc", "close"),
-];
+/// The hints of a yes or no question about a run.
+pub const RUN_CONFIRM_HINTS: &[(&str, &str)] = &[("y", "yes"), ("n", "no")];
 
-/// The hints of the runs with a voyage selected.
-pub const RUNS_VOYAGE_HINTS: &[(&str, &str)] = &[
-    ("⏎", "details"),
-    ("←→", "filter"),
-    ("p", "pause"),
-    ("r", "resume"),
-    ("R", "retry"),
-    ("a", "answer"),
-    ("T", "take over"),
-    ("e", "edit steps"),
-    ("s", "agent"),
-    ("tab", "bead or project"),
-    ("b", "bead"),
-    ("y", "copy the result"),
-    ("esc", "close"),
-];
+/// The hints of a choice for a run.
+pub const RUN_CHOICE_HINTS: &[(&str, &str)] = &[("j k", "move"), ("⏎", "select"), ("esc", "back")];
 
-/// The hints of the details of a run.
-pub const RUN_HINTS: &[(&str, &str)] = &[
-    ("a", "answer"),
-    ("o", "controls"),
-    ("s", "agent"),
-    ("b", "bead"),
-    ("i", "inbox"),
-    ("y", "copy the result"),
-    ("j k", "scroll"),
-    ("esc", "list"),
-];
+/// The hints of an input about a run.
+pub const RUN_INPUT_HINTS: &[(&str, &str)] = &[("⏎", "send"), ("esc", "back")];
 
-/// The hints of the details of a voyage.
-pub const RUN_VOYAGE_HINTS: &[(&str, &str)] = &[
-    ("p", "pause"),
-    ("r", "resume"),
-    ("R", "retry"),
-    ("a", "answer"),
-    ("T", "take over"),
-    ("e", "edit steps"),
-    ("s", "agent"),
-    ("b", "bead"),
-    ("y", "copy the result"),
-    ("j k", "scroll"),
-    ("esc", "list"),
-];
+/// The hints while `bdm` makes a plan.
+pub const RUN_READING_HINTS: &[(&str, &str)] = &[("esc", "cancel")];
 
-/// The hints of the questions about a voyage.
-pub const VOYAGE_CONFIRM_HINTS: &[(&str, &str)] = &[("y", "yes"), ("n", "no")];
-
-/// The hints of the options of a question of a voyage.
-pub const VOYAGE_CHOICE_HINTS: &[(&str, &str)] =
-    &[("j k", "move"), ("⏎", "select"), ("esc", "back")];
-
-/// The hints of an input about a voyage.
-pub const VOYAGE_INPUT_HINTS: &[(&str, &str)] = &[("⏎", "send"), ("esc", "back")];
+/// The hints of the plan of an approval.
+pub const RUN_PLAN_HINTS: &[(&str, &str)] = &[("j k", "scroll"), ("y", "permit"), ("n", "cancel")];
 
 /// The hints of the Capacity window (`%`).
 pub const CAPACITY_HINTS: &[(&str, &str)] =

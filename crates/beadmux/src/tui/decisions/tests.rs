@@ -5,7 +5,7 @@ use beadmux_core::AgentStatus;
 use beadmux_core::decisions::{HUMAN_LABEL, ISSUE_TYPE, LABEL};
 use chrono::TimeDelta;
 
-use super::fixture::{ASKER, WAITING, backend, choose, later, load, question, records, service};
+use super::fixture::{ASKER, backend, choose, later, load, question, records, service};
 use super::*;
 use crate::tui::testutil::{session, sessions};
 
@@ -29,16 +29,12 @@ fn doc_text(lines: &[DocLine]) -> String {
 
 fn inbox(items: Vec<Inspection>) -> Inbox {
     let mut inbox = Inbox::default();
-    inbox.set(Ok(items));
+    inbox.set(Ok(items), Utc::now());
     inbox
 }
 
-fn keys(rows: &[Row<'_>]) -> Vec<RowKey> {
-    rows.iter().map(Row::key).collect()
-}
-
-fn record_key(id: &str) -> RowKey {
-    RowKey::Record(BeadId::from(id))
+fn ids<'a>(rows: &[&'a Inspection]) -> Vec<&'a str> {
+    rows.iter().map(|row| row.record.id.as_str()).collect()
 }
 
 #[test]
@@ -196,43 +192,30 @@ fn the_mark_changes_with_a_record_and_not_with_a_different_bead() {
 }
 
 #[tokio::test]
-async fn the_rows_are_the_current_records_and_the_sessions_that_wait() {
+async fn the_rows_are_the_current_records() {
     let backend = backend();
     let mut inbox = inbox(records(&backend).await);
-    let sessions = sessions();
     let now = later(&backend);
+    let selected = |inbox: &Inbox| inbox.index(&inbox.rows(now));
 
-    let rows = inbox.rows(&sessions, now);
-    let all = keys(&rows);
-    assert_eq!(
-        all,
-        [
-            record_key("d-1"),
-            record_key("d-2"),
-            record_key("d-3"),
-            RowKey::Session(WAITING.to_owned()),
-        ]
-    );
-    assert_eq!(
-        title(&inbox, &sessions),
-        " Decisions · 1 open · 1 deferred · 1 dialog "
-    );
-    assert_eq!(inbox.index(&all), 0);
-    inbox.move_by(&all, 1);
-    assert_eq!(inbox.selected, Some(record_key("d-2")));
+    assert_eq!(ids(&inbox.rows(now)), ["d-1", "d-2", "d-3"]);
+    assert_eq!(title(&inbox), " Questions · 1 open · 1 deferred ");
+    assert_eq!(selected(&inbox), Some(0));
+    inbox.move_by(now, 1);
+    assert_eq!(inbox.selected, Some(BeadId::from("d-2")));
     inbox.scroll = 4;
-    inbox.move_by(&all, isize::MAX);
-    assert_eq!(inbox.index(&all), 3);
+    inbox.move_by(now, isize::MAX);
+    assert_eq!(selected(&inbox), Some(2));
     assert_eq!(inbox.scroll, 0);
-    inbox.move_by(&all, 1);
-    assert_eq!(inbox.index(&all), 3);
-    inbox.move_by(&all, isize::MIN);
-    assert_eq!(inbox.index(&all), 0);
-    // A selected row that is gone gives the first row.
-    inbox.selected = Some(record_key("d-9"));
-    assert_eq!(inbox.index(&all), 0);
-    inbox.move_by(&[], 1);
-    assert_eq!(inbox.selected, Some(record_key("d-9")));
+    inbox.move_by(now, 1);
+    assert_eq!(selected(&inbox), Some(2));
+    inbox.move_by(now, isize::MIN);
+    assert_eq!(selected(&inbox), Some(0));
+    // A selected record that is gone gives no other record.
+    inbox.selected = Some(BeadId::from("d-9"));
+    assert_eq!(selected(&inbox), None);
+    inbox.move_by(now, 1);
+    assert_eq!(selected(&inbox), Some(0));
 
     // After the delivery and 8 days, the answer is only in the list of all
     // records.
@@ -245,27 +228,17 @@ async fn the_rows_are_the_current_records_and_the_sessions_that_wait() {
         .deliver(&BeadId::from("d-3"), &receiver)
         .await
         .unwrap();
-    inbox.set(Ok(load(&decisions).await));
     let now = backend.now() + TimeDelta::days(8);
-    let no_sessions = [session("bdtest-hkd.2", AgentStatus::Running)];
-    assert_eq!(
-        keys(&inbox.rows(&no_sessions, now)),
-        [record_key("d-1"), record_key("d-2")]
-    );
-    assert_eq!(
-        title(&inbox, &no_sessions),
-        " Decisions · 1 open · 1 deferred "
-    );
+    inbox.set(Ok(load(&decisions).await), now);
+    assert_eq!(ids(&inbox.rows(now)), ["d-1", "d-2"]);
     inbox.all = true;
-    assert_eq!(inbox.rows(&no_sessions, now).len(), 3);
-    assert_eq!(
-        title(&inbox, &no_sessions),
-        " Decisions · 1 open · 1 deferred · all records "
-    );
+    assert_eq!(inbox.rows(now).len(), 3);
+    let all = " Questions · 1 open · 1 deferred · all records ";
+    assert_eq!(title(&inbox), all);
 
     // A failed load keeps the records and has the error.
     inbox.loading = true;
-    inbox.set(Err("bd stopped".to_owned()));
+    inbox.set(Err("bd stopped".to_owned()), now);
     assert!(!inbox.loading);
     assert_eq!(inbox.items.len(), 3);
     assert_eq!(inbox.error.as_deref(), Some("bd stopped"));
@@ -275,26 +248,26 @@ async fn the_rows_are_the_current_records_and_the_sessions_that_wait() {
 fn an_inbox_without_rows_tells_why() {
     let mut inbox = Inbox::default();
     assert_eq!(empty_text(&inbox).0, "Loading the decision records…");
-    inbox.set(Ok(Vec::new()));
+    inbox.set(Ok(Vec::new()), Utc::now());
     assert_eq!(
         empty_text(&inbox).0,
         "No decision waits for the operator. Tab shows all records."
     );
     inbox.all = true;
     assert_eq!(empty_text(&inbox).0, "No decision records.");
-    inbox.set(Err("bd stopped".to_owned()));
+    inbox.set(Err("bd stopped".to_owned()), Utc::now());
     assert_eq!(
         empty_text(&inbox).0,
         "Cannot load the decision records: bd stopped"
     );
     // The records are from the load before the error.
     assert_eq!(
-        title(&inbox, &[]),
-        " Decisions · 0 open · 0 deferred · all records · stale "
+        title(&inbox),
+        " Questions · 0 open · 0 deferred · all records · stale "
     );
     assert_eq!(
-        title(&Inbox::default(), &[]),
-        " Decisions · 0 open · 0 deferred · loading… "
+        title(&Inbox::default()),
+        " Questions · 0 open · 0 deferred · loading… "
     );
 }
 
@@ -328,32 +301,28 @@ async fn a_row_and_its_detail_have_the_facts_of_the_record() {
     let inbox = inbox(records(&backend).await);
     let sessions = sessions();
     let now = later(&backend);
-    let rows = inbox.rows(&sessions, now);
+    let rows = inbox.rows(now);
     let width = id_width(&rows);
-    assert_eq!(width, WAITING.len());
+    assert_eq!(width, 3);
     let line = |index: usize, selected: bool| {
-        text_of(&list_line(&rows[index], selected, width, &sessions, now))
+        text_of(&list_line(rows[index], selected, width, &sessions, now))
     };
     assert_eq!(
         line(0, true),
-        "› ○ open      d-1               12m    Store the sessions in redis or in the database?"
+        "› ○ open      d-1  12m    Store the sessions in redis or in the database?"
     );
     assert_eq!(
         line(1, false),
-        "  ◌ deferred  d-2               12m    Remove the old logout page?"
+        "  ◌ deferred  d-2  12m    Remove the old logout page?"
     );
     assert_eq!(
         line(2, false),
-        "  ✓ answered  d-3               12m    Keep the password rules?  → option db: Use the \
+        "  ✓ answered  d-3  12m    Keep the password rules?  → option db: Use the \
          database  (not taken yet)"
-    );
-    assert_eq!(
-        line(3, false),
-        "  ◆ dialog    bdm-bdtest-hkd_1  16d    The agent on bdtest-hkd.1 shows a dialog"
     );
 
     assert_eq!(
-        doc_text(&detail(&rows[0], &sessions, now)),
+        doc_text(&record_detail(rows[0], &sessions, now)),
         "Store the sessions in redis or in the database?
 State: open, asked 12m ago, Trade-off
 Target: bdtest-hkd.2 [open] Session store
@@ -375,12 +344,12 @@ Work that can continue: The login form.
 Evidence
   - src/session/store.rs:12"
     );
-    let deferred = doc_text(&detail(&rows[1], &sessions, now));
+    let deferred = doc_text(&record_detail(rows[1], &sessions, now));
     assert!(
         deferred.ends_with("\n\nDeferred: 12m ago by Operator. Reason: After the release."),
         "{deferred}"
     );
-    let answered = doc_text(&detail(&rows[2], &sessions, now));
+    let answered = doc_text(&record_detail(rows[2], &sessions, now));
     assert!(
         answered.contains("\n  redis  Use redis (recommended)\n"),
         "an answered record has no option keys: {answered}"
@@ -394,16 +363,6 @@ Evidence
              Delivery: bdm-bdtest-hkd_2 did not take the answer yet"
         ),
         "{answered}"
-    );
-    assert_eq!(
-        doc_text(&detail(&rows[3], &sessions, now)),
-        "The agent session bdm-bdtest-hkd_1 shows a dialog
-Bead: bdtest-hkd.1
-Agent: claude
-Waits: 16d
-
-Only the operator answers a dialog, in the session. Enter opens the session.
-The inbox sends no answer to a dialog, and no timeout confirms a dialog."
     );
 }
 
@@ -422,8 +381,8 @@ async fn a_row_shows_the_problems_of_its_record() {
     newer.session.created_at = backend.now() + TimeDelta::minutes(1);
     let sessions = [newer];
     let now = later(&backend);
-    let rows = inbox.rows(&sessions, now);
-    let line = text_of(&list_line(&rows[0], false, 3, &sessions, now));
+    let rows = inbox.rows(now);
+    let line = text_of(&list_line(rows[0], false, 3, &sessions, now));
     assert!(
         line.ends_with(
             "  ! the target bead is closed; a newer session has the name of the session that \
@@ -431,7 +390,7 @@ async fn a_row_shows_the_problems_of_its_record() {
         ),
         "{line}"
     );
-    let detail = doc_text(&detail(&rows[0], &sessions, now));
+    let detail = doc_text(&record_detail(rows[0], &sessions, now));
     assert!(
         detail.contains(
             "\nTarget: bdtest-hkd.2 [closed] Session [31m store\n\
@@ -442,12 +401,12 @@ async fn a_row_shows_the_problems_of_its_record() {
         "{detail}"
     );
     assert_eq!(
-        asker(&rows_record(&rows[0]), &sessions).map(|v| &v.session.name),
+        asker(&rows[0].record, &sessions).map(|v| &v.session.name),
         None
     );
     let older = [session("bdtest-hkd.2", AgentStatus::Idle)];
     assert_eq!(
-        asker(&rows_record(&rows[0]), &older).map(|v| v.session.name.as_str()),
+        asker(&rows[0].record, &older).map(|v| v.session.name.as_str()),
         Some(ASKER)
     );
 }
@@ -475,10 +434,10 @@ async fn a_row_and_its_detail_show_no_hidden_character() {
     let inbox = inbox(load(&decisions).await);
     let sessions = sessions();
     let now = later(&backend);
-    let rows = inbox.rows(&sessions, now);
-    let line = text_of(&list_line(&rows[0], true, 3, &sessions, now));
+    let rows = inbox.rows(now);
+    let line = text_of(&list_line(rows[0], true, 3, &sessions, now));
     assert!(line.ends_with("  Store the sessions in redis?"), "{line}");
-    let detail = doc_text(&detail(&rows[0], &sessions, now));
+    let detail = doc_text(&record_detail(rows[0], &sessions, now));
     assert!(
         detail.starts_with("Store the sessions in redis?\n"),
         "{detail}"
@@ -510,29 +469,22 @@ async fn a_row_and_its_detail_show_no_hidden_character() {
     );
 }
 
-fn rows_record(row: &Row<'_>) -> Record {
-    match row {
-        Row::Record(inspection) => inspection.record.clone(),
-        Row::Session(_) => panic!("the row is a session"),
-    }
-}
-
 #[tokio::test]
 async fn the_scroll_limit_is_the_part_of_the_detail_below_the_area() {
     let backend = backend();
     let mut inbox = inbox(records(&backend).await);
     let sessions = sessions();
     let now = later(&backend);
-    // The detail of d-1 has 20 lines. The area has 21 rows.
+    // The detail of d-1 has 20 lines. The area has 22 rows.
     let screen = Rect::new(0, 0, 110, 32);
     assert_eq!(detail_lines(&inbox, &sessions, now, screen).len(), 20);
     assert_eq!(max_scroll(&inbox, &sessions, now, screen), 0);
-    // A short screen has 9 rows for the detail, or 7 with the input line.
+    // A short screen has 10 rows for the detail, or 8 with the input line.
     let short = Rect::new(0, 0, 110, 20);
-    assert_eq!(layout(short, 4, false).detail.height, 9);
-    assert_eq!(max_scroll(&inbox, &sessions, now, short), 11);
+    assert_eq!(layout(short, 3, false).detail.height, 10);
+    assert_eq!(max_scroll(&inbox, &sessions, now, short), 10);
     inbox.prompt = Some(Prompt::new(BeadId::from("d-1"), PromptKind::Text));
-    assert_eq!(max_scroll(&inbox, &sessions, now, short), 13);
+    assert_eq!(max_scroll(&inbox, &sessions, now, short), 12);
     // A narrow area wraps the lines.
     let narrow = Rect::new(0, 0, 44, 20);
     assert!(detail_lines(&inbox, &sessions, now, narrow).len() > 20);

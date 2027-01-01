@@ -91,13 +91,7 @@ fn plan_features(order: &Order) -> &'static [Feature] {
 /// The features of a command of the Delegate window. Empty: it only reads.
 fn delegate_features(cmd: &DelegateCmd) -> &'static [Feature] {
     match cmd {
-        DelegateCmd::Open | DelegateCmd::Preview(_) | DelegateCmd::PlanRecovery(_) => &[],
-        DelegateCmd::Pause(_) => &[Feature::DelegatePause],
-        DelegateCmd::Resume(_) => &[Feature::DelegateResume],
-        DelegateCmd::Handoff(_) => &[Feature::DelegateHandoff],
-        DelegateCmd::Takeover { .. } => &[Feature::DelegateTakeover],
-        DelegateCmd::Apply { .. } => &[Feature::DelegateApply],
-        DelegateCmd::Reject(_) => &[Feature::DelegateReject],
+        DelegateCmd::Open(_) | DelegateCmd::PlanRecovery { .. } => &[],
         DelegateCmd::Recover { plan, .. } => match plan.request() {
             RecoveryRequest::ReplaceCoordinator => &[Feature::DelegateReplaceCoordinator],
             RecoveryRequest::Restart(_) => &[Feature::DelegateRestart],
@@ -332,15 +326,6 @@ impl App {
         self.highlight_deployment(click);
         if self.deployments.focus && !had_focus {
             self.used(Feature::DeploymentsOpen);
-        }
-    }
-
-    /// As [`App::open_activity`], for the Queue panel.
-    pub(super) fn focus_queue(&mut self, click: Option<u16>) {
-        let had_focus = self.queue.focus;
-        self.highlight_queue(click);
-        if self.queue.focus && !had_focus {
-            self.used(Feature::QueueList);
         }
     }
 

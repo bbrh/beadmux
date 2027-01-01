@@ -525,7 +525,10 @@ impl App {
         if form.work == Work::Coordinated && team.enabled && team.runs == RunsState::NotRead {
             self.delegate_requests += 1;
             team.runs = RunsState::Reading(self.delegate_requests);
-            cmds.push(Cmd::Delegate(self.delegate_requests, DelegateCmd::Open));
+            cmds.push(Cmd::Delegate(
+                self.delegate_requests,
+                DelegateCmd::Open(None),
+            ));
         }
     }
 

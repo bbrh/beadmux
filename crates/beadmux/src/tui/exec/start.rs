@@ -24,10 +24,13 @@ pub(super) async fn run(env: &DelegateEnv, request: Request) -> Event {
             order,
             seen,
             consent,
-        } => Event::Started {
-            id,
-            result: start(env, *order, *seen, &consent).await.map_err(text),
-        },
+        } => {
+            let (result, run) = match start(env, *order, *seen, &consent).await {
+                Ok((text, run)) => (Ok(text), run),
+                Err(error) => (Err(text(error)), None),
+            };
+            Event::Started { id, result, run }
+        }
     }
 }
 
@@ -63,24 +66,25 @@ async fn preview(env: &DelegateEnv, order: Order) -> anyhow::Result<Preview> {
     Ok(preview)
 }
 
-/// Starts exactly the plan `seen` and gives the message.
+/// Starts exactly the plan `seen`. Gives the message, and the coordinated run.
 async fn start(
     env: &DelegateEnv,
     order: Order,
     seen: Preview,
     consent: &Consent,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<(String, Option<String>)> {
     let now = preview(env, order.clone()).await?;
     ensure!(seen.is_current(&now), StartError::Changed);
     if order.timing == Timing::Queue {
-        return add(env, &order, &seen).await;
+        return Ok((add(env, &order, &seen).await?, None));
     }
     let what = match &seen {
         Preview::Workflow(plan) if plan.is_simulation => "the simulation of ",
         Preview::Workflow(_) | Preview::Agent(_) | Preview::Coordinated(_) => "",
     };
     let starter = env.delegation().starter().await?;
-    Ok(match starter.start(seen, Some(consent)).await? {
+    let started = starter.start(seen, Some(consent)).await?;
+    let text = match &started {
         Started::Agent { view, .. } => format!("Started the agent session {}.", view.session.name),
         Started::Workflow(voyage) => {
             let name = clean_line(&voyage.course().name);
@@ -91,7 +95,12 @@ async fn start(
             run.id,
             run.coordinator_session.as_deref().unwrap_or_default()
         ),
-    })
+    };
+    let run = match started {
+        Started::Coordinated(run) => Some(run.id.clone()),
+        Started::Agent { .. } | Started::Workflow(_) => None,
+    };
+    Ok((text, run))
 }
 
 /// Adds the workflow. The permission to publish comes later: the operator gives
@@ -114,9 +123,7 @@ async fn add(env: &DelegateEnv, order: &Order, seen: &Preview) -> anyhow::Result
         text.push_str(" The operator must approve it.");
     }
     if publishes {
-        text.push_str(&format!(
-            " You permit its publishing at the start: bdm queue start {bead}"
-        ));
+        text.push_str(" You permit its publishing at the start: Q, then a.");
     }
     Ok(text)
 }
@@ -179,7 +186,7 @@ mod tests {
             seen,
         };
         match run(env, request).await {
-            Event::Started { id: 2, result } => result,
+            Event::Started { id: 2, result, .. } => result,
             other => panic!("{other:?}"),
         }
     }

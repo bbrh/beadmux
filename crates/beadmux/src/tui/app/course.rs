@@ -110,9 +110,10 @@ impl App {
             }
             Proposal::Steps { run, plan } => {
                 let authorized = plan.scope().to_vec();
-                Cmd::Voyage(runs::Request {
+                let work = runs::Work::Voyage(Control::Revise(plan, authorized));
+                Cmd::Runs(runs::Request::Do {
                     id: run,
-                    control: Control::Revise(plan, authorized),
+                    work: Box::new(work),
                 })
             }
         }

@@ -255,8 +255,7 @@ fn usable(app: &App, when: When) -> bool {
         When::Activity => app.activity_selected(),
         When::ActivityRow => app.activity_selected() && !app.activity.focus,
         When::ActivityFocus => app.activity.focus,
-        When::QueueRow => app.queue_selected() && !app.queue.focus,
-        When::QueueFocus => app.queue.focus,
+        When::QueueRow => app.queue_selected(),
         When::DeploymentsRow => app.deployments_selected() && !app.deployments.focus,
         When::DeploymentsFocus => app.deployments.focus,
         When::DeploymentsHeading => app.deployments.focus && app.deployments_heading(),
@@ -415,8 +414,8 @@ mod tests {
             key_color(&app, "worktree", "Claim the bead"),
             Some(theme::FAINT)
         );
-        assert_eq!(build(&app, "stop agent").matches, Some(1));
-        assert_eq!(build(&app, "x").matches, Some(2), "Agents and Queue");
+        assert_eq!(build(&app, "stop agent").matches, Some(2));
+        assert_eq!(build(&app, "x").matches, Some(2), "Agents and Runs");
         assert_eq!(build(&app, "  ").matches, None, "spaces are no query");
         let none = build(&app, "zzz");
         assert_eq!((none.matches, none.first_match), (Some(0), None));

@@ -33,10 +33,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::{Input, InputRequest};
 
 pub use coordinated::{CoordinatedField, CoordinatedForm, DeliverForm, MODES, RunsState};
-pub use question::StartQuestion;
+pub use question::{Reader, StartQuestion, workflow_text};
 pub use workflow::WorkflowForm;
 
-use super::delegate::{READ_FIRST, scrolled};
+use super::delegate::READ_FIRST;
 use super::prs::not_listed_text;
 use super::task::StartTask;
 use super::terminals::terminal_label;
@@ -47,6 +47,7 @@ use super::{
 use crate::tui::course::{self, Issue, Window};
 use crate::tui::fields::{choice_key, cycle, field_key, next_field};
 use crate::tui::queue::{Add, Change, live_session};
+use crate::tui::runs;
 use crate::tui::start::{Event, Order, Request, Timing};
 use crate::tui::{textarea, view};
 
@@ -357,6 +358,9 @@ pub struct StartForm {
     pub scroll: Option<usize>,
     /// The workflow editor that opened the window. `Esc` goes back to it.
     editor: Option<Box<Window>>,
+    /// The runs that opened the window. `Esc` and an add to the queue go back to
+    /// them.
+    pub(super) back: Option<Box<runs::Window>>,
 }
 
 impl StartForm {
@@ -1081,7 +1085,7 @@ impl App {
         }
     }
 
-    /// `+` in the Queue panel: the start window with `When` on the queue, for
+    /// `+` in the runs: the start window with `When` on the queue, for
     /// the picked beads, else for [`App::queue_bead`].
     pub(super) fn open_queue_start(&mut self, cmds: &mut Vec<Cmd>) {
         if self.picked_count() > 0 {
@@ -1309,6 +1313,7 @@ impl App {
             problems: Vec::new(),
             scroll: None,
             editor: None,
+            back: None,
         });
         form.select_start(start);
         if let Some(stage) = form.stage_of_bead() {
@@ -1514,7 +1519,7 @@ impl App {
                 }
             }
             StartView::Question(question) => match key.code {
-                KeyCode::Char('y' | 'Y') if question.at_end(self.screen) => {
+                KeyCode::Char('y' | 'Y') if question.text.at_end(self.screen) => {
                     self.start_requests += 1;
                     let id = self.start_requests;
                     let request = Request::Start {
@@ -1528,10 +1533,7 @@ impl App {
                 }
                 KeyCode::Char('y' | 'Y') => self.flash(Level::Info, READ_FIRST),
                 KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => form.view = StartView::Form,
-                code => {
-                    let last = question.last(self.screen);
-                    question.scroll = scrolled(code, question.scroll, last);
-                }
+                code => question.text.on_key(code, self.screen),
             },
         }
         Some(Overlay::StartForm(form))
@@ -1660,8 +1662,8 @@ impl App {
 
     /// An answer of the executor. The result of a start shows also when the
     /// window is closed.
-    pub(super) fn on_start_event(&mut self, event: Event, cmds: &mut Vec<Cmd>) {
-        if let Event::Started { id, result } = &event {
+    pub(super) fn on_start_event(&mut self, event: Event) {
+        if let Event::Started { id, result, .. } = &event {
             self.used_plan(*id, result.is_ok());
         }
         let form = match &mut self.overlay {
@@ -1688,17 +1690,16 @@ impl App {
                     }
                 }
             }
-            Event::Started { id, result } => {
+            Event::Started { id, result, run } => {
                 let form =
                     form.filter(|form| matches!(form.view, StartView::Starting(w) if w == id));
                 let text = match result {
                     Ok(text) => {
-                        let coordinated = form.map(|form| form.team().is_some());
-                        if coordinated.is_some() {
+                        if form.is_some() {
                             self.overlay = None;
-                        }
-                        if coordinated == Some(true) {
-                            self.show_started_run(cmds);
+                            if let Some(run) = run {
+                                self.open_runs(Some(&run));
+                            }
                         }
                         self.flash(Level::Info, text);
                         return;

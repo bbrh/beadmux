@@ -329,7 +329,6 @@ impl Executor {
             }
             Cmd::Delegate(request, cmd) => self.run_delegate(request, cmd),
             Cmd::RecordVisit(seen) => self.record_visit(seen),
-            Cmd::CheckRun => self.check_run(),
             Cmd::LoadSummary => {
                 // A full channel already holds a request.
                 let _ = self.summary.try_send(());
@@ -555,19 +554,10 @@ impl Executor {
             }
             Cmd::ResumeAgent { name, size } => {
                 self.spawn_agent_job(move |rt, tx| async move {
-                    let plain = rt
-                        .find_session(&name)
-                        .is_some_and(|view| view.session.is_project() && !view.session.is_helper());
-                    // A project session without an owner uses no slot.
-                    let slot = if plain {
-                        None
-                    } else {
-                        Some(rt.take_slot().await)
-                    };
-                    let msg = match rt.resume_agent(&name, size, None).await {
-                        Ok(view) => Msg::AgentStarted {
+                    let msg = match resume_session(&rt, &name, size).await {
+                        Ok((view, warnings)) => Msg::AgentStarted {
                             view: Box::new(view),
-                            warnings: slot.iter().filter_map(StartSlot::warning).collect(),
+                            warnings,
                         },
                         Err(e) => Msg::ActionFailed(format!("Cannot resume {name}: {e}")),
                     };
@@ -782,12 +772,17 @@ impl Executor {
             }
             Cmd::Start(request) => {
                 let (env, tx) = (self.delegate.clone(), self.tx.clone());
+                let source = self.run_source.clone();
                 tokio::spawn(async move {
+                    let is_start = matches!(request, crate::tui::start::Request::Start { .. });
                     let event = start::run(&env, request).await;
+                    if is_start {
+                        runs::refresh(&source, &tx).await;
+                    }
                     let _ = tx.send(Msg::Start(Box::new(event)));
                 });
             }
-            Cmd::Voyage(request) => {
+            Cmd::Runs(request) => {
                 let (env, bd, tx) = (self.delegate.clone(), self.bd.clone(), self.tx.clone());
                 let source = self.run_source.clone();
                 tokio::spawn(runs::run(env, bd, source, request, tx));
@@ -1033,10 +1028,11 @@ impl Executor {
             .ok_or_else(|| CoreError::UnknownAgent(id.to_owned()).to_string())
     }
 
-    /// Runs a request of the Queue panel. The answer to a change has the
-    /// record after it, so the window does not wait for [`queue_records`].
+    /// Runs a request for the queue. The answer to a change has the record and
+    /// the runs after it, so the screen does not wait for their next read.
     fn run_queue(&self, request: queue::Request) {
         let (env, tx) = (self.delegate.clone(), self.tx.clone());
+        let source = self.run_source.clone();
         tokio::spawn(async move {
             let event = match request {
                 queue::Request::LoadRoom => {
@@ -1051,6 +1047,7 @@ impl Executor {
                         }
                         None => queue::Outcome::failed("tmux is not available.".to_owned()),
                     };
+                    runs::refresh(&source, &tx).await;
                     queue::Event::Done {
                         outcome,
                         record: read_queue(&queue_store(&env)).await,
@@ -1077,6 +1074,25 @@ impl Executor {
             }
         }
     }
+}
+
+/// Resumes the agent session `name` in a free slot. Gives the session and the
+/// warnings about the slot.
+async fn resume_session(
+    runtime: &Runtime,
+    name: &str,
+    size: (u16, u16),
+) -> beadmux_core::Result<(SessionView, Vec<String>)> {
+    let view = runtime.find_session(name);
+    let is_plain = view.is_some_and(|v| v.session.is_project() && !v.session.is_helper());
+    // A project session without an owner uses no slot.
+    let slot = match is_plain {
+        true => None,
+        false => Some(runtime.take_slot().await),
+    };
+    let view = runtime.resume_agent(name, size, None).await?;
+    let warnings = slot.iter().filter_map(StartSlot::warning).collect();
+    Ok((view, warnings))
 }
 
 fn queue_store(env: &DelegateEnv) -> QueueStore {

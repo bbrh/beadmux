@@ -9,13 +9,17 @@ use beadmux_beads::{Bead, BeadId, BeadStatus, BeadsClient, DepKind, TreeSort};
 use beadmux_core::config::{
     AgentSection, CheckConfig, DelegateConfig, PanelView, PrScope, UiConfig,
 };
+use beadmux_core::course::status::Fleet;
+use beadmux_core::delegate::deliver::ProposalStore;
+use beadmux_core::delegate::{RunMode, RunRecord, RunStatus, RunStore};
 use beadmux_core::pr_list::{Checks, OpenPullRequest, ReviewDecision};
 use beadmux_core::promote::PromoteConfig;
+use beadmux_core::queue::{QueueRecord, QueueStore};
 use beadmux_core::routing::{Profile, RoutingConfig};
 use beadmux_core::runtime::SessionView;
 use beadmux_core::terminal::{TerminalDir, TerminalView};
 use beadmux_core::{
-    AgentRegistry, AgentSession, AgentStatus, Config, ModelEntry, UiState, Worktree,
+    AgentRegistry, AgentSession, AgentStatus, Config, ModelEntry, Paths, UiState, Worktree,
     session_name_for_bead,
 };
 use chrono::{DateTime, Offset, TimeZone, Utc};
@@ -24,6 +28,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::app::{AgentChoice, App, AppInit, Cmd, LoadedDetail, Msg, ProjectInfo, update};
 use super::course::Machine;
 use super::editor::Editor;
+use super::queue;
+use super::runs::{self, Found};
 use crate::context::{ToolReport, ToolState};
 
 pub fn clock() -> DateTime<Utc> {
@@ -341,6 +347,62 @@ pub fn loaded(width: u16, height: u16) -> App {
     update(&mut app, Msg::BeadsLoaded(Ok(beads())));
     update(&mut app, Msg::Sessions(sessions()));
     app
+}
+
+/// The executor read the runs: the record `run` of a delegated run and the
+/// sessions of the app. A plan run has its proposal.
+pub fn with_team_run(app: &mut App, run: &RunRecord) {
+    with_runs(app, |paths, workspace| {
+        let store = RunStore::for_workspace(paths, workspace);
+        if run.mode == RunMode::Plan {
+            write(&store.proposal_file(&run.id).unwrap(), "");
+        }
+        let text = serde_json::to_string(run).unwrap();
+        write(&store.record_file(&run.id).unwrap(), &text);
+    });
+}
+
+/// As [`with_team_run`], for a deliver run with its proposal.
+pub fn with_deliver_run(app: &mut App, status: &RunStatus) {
+    let Some(Ok(deliver)) = &status.deliver else {
+        panic!("{status:?}");
+    };
+    with_runs(app, |paths, workspace| {
+        let store = RunStore::for_workspace(paths, workspace);
+        let id = &status.run.id;
+        let proposal = ProposalStore::new(&store).record_file(id).unwrap();
+        let text = serde_json::to_string(&deliver.facts.proposal).unwrap();
+        write(&proposal, &text);
+        let text = serde_json::to_string(&status.run).unwrap();
+        write(&store.record_file(id).unwrap(), &text);
+    });
+}
+
+/// The executor read the queue `record`, and the runs with it.
+pub fn with_queue(app: &mut App, record: QueueRecord) {
+    with_runs(app, |paths, workspace| {
+        let file = QueueStore::for_workspace(paths, workspace).record_file();
+        write(&file, &serde_json::to_string(&record).unwrap());
+    });
+    update(app, Msg::Queue(Box::new(queue::Event::Record(Ok(record)))));
+}
+
+fn write(file: &Path, text: &str) {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+}
+
+/// `write` makes the records of a workspace, and the app gets their runs.
+fn with_runs(app: &mut App, write: impl FnOnce(&Paths, &Path)) {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(dir.path().join("config"), dir.path().join("data"));
+    let workspace = dir.path().join("demo/.beads");
+    write(&paths, &workspace);
+    let beads = app.tree.as_ref().unwrap().beads().cloned().collect();
+    let sessions = Ok(app.sessions.to_vec());
+    let work = beadmux_core::runs::Work::read(&paths, &workspace, sessions, Ok(beads));
+    let found = Found::new(work.runs(), Fleet::default());
+    update(app, Msg::Runs(Box::new(runs::Event::Found(found))));
 }
 
 pub fn key(code: KeyCode) -> Msg {

@@ -102,7 +102,7 @@ fn start_hints(form: &StartForm, screen: Rect) -> Vec<(&'static str, &'static st
         StartView::Starting(_) => return keymap::START_RUNS_HINTS.to_vec(),
         StartView::Question(question) => {
             let back = ("n", "back to the form");
-            return match question.at_end(screen) {
+            return match question.text.at_end(screen) {
                 true => vec![("y", question.yes_hint()), ("j k", "scroll"), back],
                 false => vec![("j k", "scroll to the end"), back],
             };
@@ -142,10 +142,11 @@ fn hint_set(app: &App) -> Hints {
             keymap::DECISION_PROMPT_HINTS
         }
         Some(Overlay::Decisions(_)) => keymap::DECISIONS_HINTS,
-        Some(Overlay::QueueForm(_)) => return keep_last(keymap::QUEUE_APPROVE_HINTS.to_vec()),
         Some(Overlay::Course(ref window)) => return keep_last(window.hints().to_vec()),
-        Some(Overlay::Runs(ref window)) => return keep_last(window.hints(app.runs.as_ref())),
-        Some(Overlay::QueueRemove(_)) => keymap::QUEUE_REMOVE_HINTS,
+        Some(Overlay::Runs(ref window)) => {
+            let hints = window.hints(app.runs.as_ref(), app.queue.record.paused);
+            return keep_last(hints);
+        }
         Some(Overlay::Capacity(_)) => keymap::CAPACITY_HINTS,
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
         Some(Overlay::StartForm(ref form)) => return keep_last(start_hints(form, app.screen)),
@@ -194,25 +195,16 @@ fn hint_set(app: &App) -> Hints {
     Hints::of(set)
 }
 
-/// The hints of the Queue row, or of the panel during its focus.
+/// The hints of the Queue row.
 fn queue_hints(app: &App) -> Hints {
-    if !app.queue.focus {
-        let mut set = keymap::QUEUE_ROW_HINTS.to_vec();
-        if !app.one_panel() {
-            set.retain(|(key, _)| *key != "tab");
-        }
-        return Hints {
-            set,
-            last: Some(keymap::HELP_HINT),
-        };
+    let mut set = keymap::QUEUE_ROW_HINTS.to_vec();
+    if !app.one_panel() {
+        set.retain(|(key, _)| *key != "tab");
     }
-    let mut set = keymap::QUEUE_HINTS.to_vec();
-    if app.queue.record.paused
-        && let Some(hint) = set.iter_mut().find(|(key, _)| *key == "p")
-    {
-        hint.1 = "continue";
+    Hints {
+        set,
+        last: Some(keymap::HELP_HINT),
     }
-    keep_last(set)
 }
 
 /// Hints whose last one, `esc`, stays also on a narrow screen.

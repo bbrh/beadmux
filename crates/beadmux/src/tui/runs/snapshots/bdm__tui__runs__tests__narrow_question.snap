@@ -1,0 +1,28 @@
+---
+source: crates/beadmux/src/tui/runs/tests.rs
+expression: tui.draw()
+---
+"╭ beads · demo · 7 open · 2 agents ────────╮"
+"│ ╭ Runs ────────────────────────────────╮ │"
+"│ │ The project                          │ │"
+"│ │  All 3   Needs attention 1           │ │"
+"│ │  Running 0  ›Queued 3   Finished 0   │ │"
+"│ │ Agent slots: counting…               │ │"
+"│ │                                      │ │"
+"│ │ › bdtest-hkd.1  Implement  queued    │ │"
+"│ │     place 1 in the queue · added by  │ │"
+"│ ╭ remove ──────────────────────────────╮ │"
+"│ │ Remove bdtest-hkd.1 from the queue?  │ │"
+"│ │ y/n                                  │ │"
+"│ │ This removes the entry from the      │ │"
+"│ │ queue. The bead stays.               │ │"
+"│ ╰──────────────────────────────────────╯ │"
+"│ │     place 2 in the queue · added by  │ │"
+"│ │     bdm-root-demo · agent default ·  │ │"
+"│ │     stage none                       │ │"
+"│ │     approval of the operator;        │ │"
+"│ │     blocked by bdtest-hkd.1          │ │"
+"│ │   bdtest-k2m.1  Implement  queued    │ │"
+"├─│     place 3 in the queue · added by  │─┤"
+"│ ╰─────────────────────────── ↓ 4 more ─╯ │"
+"╰──────────────────────────────────────────╯"

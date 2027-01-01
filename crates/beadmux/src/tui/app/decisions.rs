@@ -1,5 +1,5 @@
-//! The keys of the decision inbox (`i`, ARCHITECTURE 8.22), and the links
-//! from a row to its bead and to its agent session.
+//! The key `i` and the keys of the questions (ARCHITECTURE 8.22), and the links
+//! to a bead and to an agent session.
 
 use std::sync::Arc;
 
@@ -11,33 +11,23 @@ use beadmux_core::usage::Feature;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{App, Cmd, Level, Overlay, PROJECT_ID, review_number, row_key_of};
-use crate::tui::decisions::{
-    DIALOG_TEXT, DecisionAction, Inbox, Prompt, PromptKind, Row, RowKey, asker, mark, max_scroll,
-};
+use crate::tui::decisions::{DecisionAction, Inbox, Prompt, PromptKind, asker, mark, max_scroll};
+use crate::tui::runs::{Filter, Window};
 use crate::tui::textarea;
 
-/// The selected row of the inbox, without a borrow of the inbox.
-enum Picked {
-    Record(Box<Inspection>),
-    /// A session that waits at a dialog, by its session name.
-    Session(String),
-    None,
-}
-
 impl App {
-    /// `i`: opens the decision inbox. When the selected bead is a decision
-    /// record, the inbox selects it.
+    /// `i`: what waits for the operator in this project. When the selected bead
+    /// is a decision record, its question opens.
     pub(super) fn open_inbox(&mut self) {
-        let mut inbox = Inbox::default();
-        if let Some(bead) = self
-            .selected_bead()
-            .filter(|bead| decisions::is_record(bead))
-        {
-            inbox.selected = Some(RowKey::Record(bead.id.clone()));
-            // A closed record is only in the list of all records.
-            inbox.all = true;
+        let bead = self.selected_bead();
+        let record = bead.filter(|bead| decisions::is_record(bead));
+        match record.map(|bead| bead.id.clone()) {
+            Some(id) => self.overlay = Some(Overlay::Decisions(Box::new(Inbox::of_record(id)))),
+            None => {
+                let bead = bead.map(|bead| bead.id.to_string());
+                self.show_runs(Window::of_filter(bead, Filter::ATTENTION, None));
+            }
         }
-        self.overlay = Some(Overlay::Decisions(Box::new(inbox)));
         self.used(Feature::DecisionsOpen);
     }
 
@@ -64,7 +54,7 @@ impl App {
             return;
         };
         let error = result.as_ref().err().cloned();
-        inbox.set(result);
+        inbox.set(result, self.clock);
         // A reload can make the detail shorter.
         let max = max_scroll(inbox, &self.sessions, self.clock, self.screen);
         inbox.scroll = inbox.scroll.min(max);
@@ -108,15 +98,10 @@ impl App {
             return Some(Overlay::Decisions(inbox));
         }
         let sessions = Arc::clone(&self.sessions);
-        let (keys, picked) = {
-            let rows = inbox.rows(&sessions, self.clock);
-            let keys: Vec<RowKey> = rows.iter().map(Row::key).collect();
-            let picked = match rows.get(inbox.index(&keys)) {
-                Some(Row::Record(inspection)) => Picked::Record(Box::new((*inspection).clone())),
-                Some(Row::Session(view)) => Picked::Session(view.session.name.clone()),
-                None => Picked::None,
-            };
-            (keys, picked)
+        let now = self.clock;
+        let picked = {
+            let rows = inbox.rows(now);
+            inbox.index(&rows).map(|at| rows[at].clone())
         };
         let page = isize::try_from(self.screen.height / 3).unwrap_or(1).max(1);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -127,11 +112,15 @@ impl App {
             // A different character with Ctrl or Alt is not a key of the
             // inbox: it must not start an answer.
             KeyCode::Char(_) if ctrl || alt => {}
-            KeyCode::Esc | KeyCode::Char('q' | 'i') => return None,
-            KeyCode::Char('j') | KeyCode::Down => inbox.move_by(&keys, 1),
-            KeyCode::Char('k') | KeyCode::Up => inbox.move_by(&keys, -1),
-            KeyCode::Char('g') | KeyCode::Home => inbox.move_by(&keys, isize::MIN),
-            KeyCode::Char('G') | KeyCode::End => inbox.move_by(&keys, isize::MAX),
+            KeyCode::Esc | KeyCode::Char('q' | 'i') => {
+                let window = *inbox.back?;
+                self.show_runs(window);
+                return self.overlay.take();
+            }
+            KeyCode::Char('j') | KeyCode::Down => inbox.move_by(now, 1),
+            KeyCode::Char('k') | KeyCode::Up => inbox.move_by(now, -1),
+            KeyCode::Char('g') | KeyCode::Home => inbox.move_by(now, isize::MIN),
+            KeyCode::Char('G') | KeyCode::End => inbox.move_by(now, isize::MAX),
             KeyCode::PageDown => self.scroll_inbox(&mut inbox, page),
             KeyCode::PageUp => self.scroll_inbox(&mut inbox, -page),
             KeyCode::Tab => {
@@ -142,20 +131,24 @@ impl App {
                 inbox.mark = None;
                 self.flash(Level::Info, "Reloading the decision records…");
             }
-            KeyCode::Enter => {
-                if self.open_source(&picked) {
+            KeyCode::Enter | KeyCode::Char('s' | 'a' | 'd' | 'u' | 'x' | 't' | '1'..='9') => {
+                // No other record gets the key of a record that is gone.
+                let Some(picked) = &picked else {
+                    return Some(Overlay::Decisions(inbox));
+                };
+                let is_open = match key.code {
+                    KeyCode::Enter => self.open_source(picked),
+                    KeyCode::Char('s') => self.open_asker(picked, &sessions),
+                    KeyCode::Char(c) => {
+                        self.on_answer_key(&mut inbox, picked, c, cmds);
+                        false
+                    }
+                    _ => false,
+                };
+                if is_open {
                     self.used(Feature::DecisionsSource);
                     return None;
                 }
-            }
-            KeyCode::Char('s') => {
-                if self.open_asker(&picked, &sessions) {
-                    self.used(Feature::DecisionsSource);
-                    return None;
-                }
-            }
-            KeyCode::Char(c @ ('1'..='9' | 'a' | 'd' | 'u' | 'x' | 't')) => {
-                self.on_answer_key(&mut inbox, &picked, c, cmds);
             }
             _ => {}
         }
@@ -169,22 +162,14 @@ impl App {
 
     /// The keys that change a record: a digit chooses an option, `a` is a
     /// free text answer, `d` defers, `u` ends the deferral, `x` rejects and
-    /// `t` takes over. A session row accepts none of them.
+    /// `t` takes over.
     fn on_answer_key(
         &mut self,
         inbox: &mut Inbox,
-        picked: &Picked,
+        inspection: &Inspection,
         key: char,
         cmds: &mut Vec<Cmd>,
     ) {
-        let inspection = match picked {
-            Picked::Record(inspection) => inspection,
-            Picked::Session(_) => {
-                self.flash(Level::Info, DIALOG_TEXT);
-                return;
-            }
-            Picked::None => return,
-        };
         let record = &inspection.record;
         let id = record.id.clone();
         let refusal = match record.state() {
@@ -257,43 +242,26 @@ impl App {
         }
     }
 
-    /// `Enter`: goes to the source of the row. A record goes to its target
-    /// bead, else to its own bead. A session row goes to the session.
-    /// Returns true when the inbox closes.
-    fn open_source(&mut self, picked: &Picked) -> bool {
-        match picked {
-            Picked::Record(inspection) => {
-                let record = &inspection.record;
-                let id = record
-                    .data
-                    .target
-                    .clone()
-                    .unwrap_or_else(|| record.id.clone());
-                self.open_bead(&id)
-            }
-            Picked::Session(name) => self.open_session_link(name),
-            Picked::None => false,
-        }
+    /// `Enter`: goes to the target bead of the record, else to its own bead.
+    /// Returns true when the window closes.
+    fn open_source(&mut self, inspection: &Inspection) -> bool {
+        let record = &inspection.record;
+        let target = record.data.target.clone();
+        self.open_bead(&target.unwrap_or_else(|| record.id.clone()))
     }
 
-    /// `s`: goes to the session that asked. Returns true when the inbox
+    /// `s`: goes to the session that asked. Returns true when the window
     /// closes.
-    fn open_asker(&mut self, picked: &Picked, sessions: &[SessionView]) -> bool {
-        match picked {
-            Picked::Record(inspection) => match asker(&inspection.record, sessions) {
-                Some(view) => self.open_session_link(&view.session.name),
-                None => {
-                    let text = match &inspection.record.data.session {
-                        Some(name) => format!("bdm has no session {name} that asked."),
-                        None => format!("The decision {} names no session.", inspection.record.id),
-                    };
-                    self.flash(Level::Info, text);
-                    false
-                }
-            },
-            Picked::Session(name) => self.open_session_link(name),
-            Picked::None => false,
+    fn open_asker(&mut self, inspection: &Inspection, sessions: &[SessionView]) -> bool {
+        if let Some(view) = asker(&inspection.record, sessions) {
+            return self.open_session_link(&view.session.name);
         }
+        let text = match &inspection.record.data.session {
+            Some(name) => format!("bdm has no session {name} that asked."),
+            None => format!("The decision {} names no session.", inspection.record.id),
+        };
+        self.flash(Level::Info, text);
+        false
     }
 
     /// Selects a bead in the tree and shows its details.

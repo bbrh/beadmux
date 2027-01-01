@@ -58,7 +58,7 @@ fn snapshot_builds_the_tree_and_loads_the_first_detail() {
     );
     assert_eq!(selected(&app), "bdtest-hkd");
     let detail = Cmd::LoadDetail(BeadId::from("bdtest-hkd"));
-    assert_eq!(cmds, [Cmd::CheckRun, detail]);
+    assert_eq!(cmds, [detail]);
     assert!(app.take_dirty());
     assert!(!app.take_dirty());
 }
@@ -532,17 +532,17 @@ fn a_worktree_removal_shows_the_branch_or_the_error_of_git() {
     };
     let cases = [
         (
-            BranchOutcome::Kept,
+            beadmux_core::runtime::BranchOutcome::Kept,
             Level::Info,
             "Removed the worktree of bdm-bdtest-hkd_2. The branch bead/bdtest-hkd.2 stays.",
         ),
         (
-            BranchOutcome::Deleted,
+            beadmux_core::runtime::BranchOutcome::Deleted,
             Level::Info,
             "Removed the worktree of bdm-bdtest-hkd_2 and deleted the branch bead/bdtest-hkd.2.",
         ),
         (
-            BranchOutcome::NotDeleted("not fully merged".to_owned()),
+            beadmux_core::runtime::BranchOutcome::NotDeleted("not fully merged".to_owned()),
             Level::Warn,
             "Removed the worktree of bdm-bdtest-hkd_2. The branch bead/bdtest-hkd.2 stays: \
              not fully merged",
@@ -3086,7 +3086,7 @@ fn help_scrolls_when_it_does_not_fit() {
     press(&mut app, '?');
     assert!(app.overlay.is_none());
 
-    let mut tall = loaded(110, 142);
+    let mut tall = loaded(110, 150);
     press(&mut tall, '?');
     assert_eq!(help::max_scroll(&tall), 0);
     update(&mut tall, key(KeyCode::Down));

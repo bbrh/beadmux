@@ -695,7 +695,7 @@ pub async fn attach(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> 
 
 /// Refuses a command that the operator gave for another start of the session
 /// `view`. `None`: the command names no start.
-fn check_attempt(view: &SessionView, seen: Option<&str>) -> anyhow::Result<()> {
+pub fn check_attempt(view: &SessionView, seen: Option<&str>) -> anyhow::Result<()> {
     let name = &view.session.name;
     match seen {
         Some(seen) if seen != session_mark(&view.session) => bail!(

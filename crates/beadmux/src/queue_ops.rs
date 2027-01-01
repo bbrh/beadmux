@@ -1,5 +1,5 @@
 //! The changes of the queue (ARCHITECTURE 8.30), for `bdm queue` and for the
-//! Queue panel of the TUI. Both have the same callers, checks and effects.
+//! queue of the TUI. Both have the same callers, checks and effects.
 //! They differ only in the question for the promotion stage.
 
 use anyhow::Context as _;

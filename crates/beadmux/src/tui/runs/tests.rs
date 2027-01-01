@@ -5,30 +5,36 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
+use beadmux_beads::{Bead, fake::bead};
 use beadmux_core::course::control::{Hold, HoldKind};
 use beadmux_core::course::plan::ScopeChange;
-use beadmux_core::course::question::{Cause, Place, Question, Revision};
+use beadmux_core::course::publish::Grant;
+use beadmux_core::course::question::{Cause, Choice, Place, Question, Revision};
 use beadmux_core::course::runner::{Attempt, Next, Outcome as Ended, Progress, State};
 use beadmux_core::course::{
     AgentChoice, CourseStore, Environment, Fact, FailureKind, StartInputs, examples,
 };
 use beadmux_core::delegate::{RunStore, StepCaller};
-use beadmux_core::queue::QueueStore;
-use beadmux_core::runs::Work;
+use beadmux_core::queue::{QueueStore, QueuedWorkflow};
+use beadmux_core::runs::Work as Records;
 use beadmux_core::runtime::SessionView;
+use beadmux_core::start::WorkflowPreview;
 use beadmux_core::{AgentStatus, Paths};
-use chrono::TimeDelta;
+use chrono::{DateTime, TimeDelta, Utc};
 use insta::assert_snapshot;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde::Serialize;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::*;
-use crate::tui::app::{Cmd, DelegateCmd, Msg, Overlay, update};
-use crate::tui::decisions::RowKey;
+use crate::delegate::fixtures::{deliver_status, plan_status};
+use crate::tui::app::{App, Cmd, DelegateCmd, Msg, Overlay, update};
+use crate::tui::queue::{self, Target};
 use crate::tui::testutil::{
-    beads, clock, extra_session, key, loaded, open_pr, select, session, with_prs,
+    beads, clock, extra_session, key, loaded, open_pr, select, session, with_deliver_run, with_prs,
+    with_team_run,
 };
 
 const BEAD: &str = "bdtest-hkd.3";
@@ -168,6 +174,7 @@ struct Space {
     paths: Paths,
     workspace: PathBuf,
     sessions: Vec<SessionView>,
+    beads: Vec<Bead>,
 }
 
 impl Space {
@@ -177,6 +184,7 @@ impl Space {
             paths: Paths::new(dir.path().join("config"), dir.path().join("data")),
             workspace: dir.path().join("demo/.beads"),
             sessions: Vec::new(),
+            beads: beads(),
             _dir: dir,
         }
     }
@@ -205,20 +213,20 @@ impl Space {
             drivers.push(driver);
         }
         let sessions = Ok(self.sessions.clone());
-        let work = Work::read(&self.paths, &self.workspace, sessions, Ok(beads()));
-        Found {
-            runs: work.runs(),
-            fleet: store.fleet().unwrap(),
-        }
+        let work = Records::read(
+            &self.paths,
+            &self.workspace,
+            sessions,
+            Ok(self.beads.clone()),
+        );
+        Found::new(work.runs(), store.fleet().unwrap())
     }
 
     fn queue(&self, beads: &[&str]) {
-        let entry = |bead: &&str| {
-            json!({
-                "bead": bead, "added_by": "operator", "added_at": clock(), "approved_at": clock(),
-            })
-        };
-        let entries: Vec<Value> = beads.iter().map(entry).collect();
+        self.entries(beads.iter().map(|bead| entry(bead, true)).collect());
+    }
+
+    fn entries(&self, entries: Vec<Value>) {
         let file = QueueStore::for_workspace(&self.paths, &self.workspace).record_file();
         self.write(&file, &json!({ "version": 2, "entries": entries }));
     }
@@ -253,6 +261,19 @@ impl Space {
     }
 }
 
+/// An entry of the queue. An agent added the one without an approval.
+fn entry(bead: &str, is_approved: bool) -> Value {
+    json!({
+        "bead": bead,
+        "added_by": match is_approved {
+            true => json!("operator"),
+            false => json!({ "session": { "name": "bdm-root-demo", "started_at": started() } }),
+        },
+        "added_at": clock(),
+        "approved_at": is_approved.then(clock),
+    })
+}
+
 /// The time of the sessions of the test data.
 fn started() -> DateTime<Utc> {
     session(BEAD, AgentStatus::Running).session.created_at
@@ -264,6 +285,10 @@ struct Tui {
     /// The voyages of the last read.
     voyages: Vec<Voyage>,
     sent: Vec<Request>,
+    /// The changes of the queue.
+    changes: Vec<Change>,
+    /// The sessions that got the whole screen.
+    attached: Vec<String>,
     copied: Vec<String>,
 }
 
@@ -279,6 +304,8 @@ impl Tui {
             space,
             voyages: Vec::new(),
             sent: Vec::new(),
+            changes: Vec::new(),
+            attached: Vec::new(),
             copied: Vec::new(),
         };
         tui.fleet(voyages);
@@ -289,6 +316,9 @@ impl Tui {
     fn fleet(&mut self, voyages: Vec<Voyage>) {
         let found = self.space.read(&voyages);
         self.voyages = voyages;
+        let queue = QueueStore::for_workspace(&self.space.paths, &self.space.workspace);
+        let record = queue::Event::Record(Ok(queue.load().unwrap()));
+        self.send(Msg::Queue(Box::new(record)));
         self.send(Msg::Runs(Box::new(Event::Found(found))));
     }
 
@@ -312,7 +342,7 @@ impl Tui {
     fn go(&mut self, id: &str) {
         self.keys("g");
         for _ in 0..20 {
-            if self.selected().unwrap().id == id {
+            if self.selected().is_some_and(|run| run.id == id) {
                 return;
             }
             self.keys("j");
@@ -323,7 +353,9 @@ impl Tui {
     /// The labels of the runs in the list.
     fn labels(&self) -> Vec<&'static str> {
         let rows = self.window().rows(self.found());
-        rows.iter().map(|run| run.label()).collect()
+        rows.iter()
+            .map(|row| row.run().map_or("question", Run::label))
+            .collect()
     }
 
     fn selected(&self) -> Option<&Run> {
@@ -333,13 +365,15 @@ impl Tui {
     fn send(&mut self, msg: Msg) {
         for cmd in update(&mut self.app, msg) {
             match cmd {
-                Cmd::Voyage(request) => self.sent.push(request),
+                Cmd::Runs(request) => self.sent.push(request),
+                Cmd::Attach(name) => self.attached.push(name),
+                Cmd::Queue(queue::Request::Change(change)) => self.changes.push(change),
                 Cmd::Copy { text, .. } => self.copied.push(text),
                 // They change no run.
                 Cmd::LoadDetail(_) | Cmd::StreamPane(_) | Cmd::LoadSummary | Cmd::Bell => {}
                 Cmd::DropInputQueue(_) | Cmd::LoadDecisions => {}
-                Cmd::Queue(crate::tui::queue::Request::LoadRoom) => {}
-                Cmd::Delegate(_, DelegateCmd::Open) => {}
+                Cmd::Queue(queue::Request::LoadRoom) => {}
+                Cmd::Delegate(_, DelegateCmd::Open(_)) => {}
                 cmd => panic!("{cmd:?}"),
             }
         }
@@ -360,8 +394,39 @@ impl Tui {
     }
 
     fn done(&mut self, result: Result<String, String>) {
-        let id = self.sent.last().unwrap().id.clone();
-        self.send(Msg::Runs(Box::new(Event::Done { id, result })));
+        let id = self.id(self.sent.len() - 1).to_owned();
+        let used = None;
+        self.send(Msg::Runs(Box::new(Event::Done { id, result, used })));
+    }
+
+    /// The run of the command `at`.
+    fn id(&self, at: usize) -> &str {
+        match &self.sent[at] {
+            Request::Do { id, .. } | Request::Plan { id, .. } => id,
+        }
+    }
+
+    fn work(&self, at: usize) -> &Work {
+        match &self.sent[at] {
+            Request::Do { work, .. } => work,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn control(&self, at: usize) -> &Control {
+        match self.work(at) {
+            Work::Voyage(control) => control,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The executor made this plan for the last request.
+    fn planned(&mut self, result: Result<Plan, String>) {
+        let Some(Request::Plan { seq, .. }) = self.sent.last() else {
+            panic!("{:?}", self.sent);
+        };
+        let (seq, result) = (*seq, result.map(Box::new));
+        self.send(Msg::Runs(Box::new(Event::Planned { seq, result })));
     }
 
     fn draw(&self) -> String {
@@ -442,7 +507,7 @@ fn the_detail_tells_why_the_work_returned_and_resume_names_its_step() {
     tui.keys("y");
     assert_eq!(tui.copied, ["reports/verify-completeness-1.txt"]);
     tui.keys("r");
-    assert!(tui.words().contains("Resume the voyage at Implement? y/n"));
+    assert!(tui.words().contains("Resume the run at Implement? y/n"));
     assert_eq!(tui.sent, []);
     tui.code(KeyCode::Enter);
     assert_eq!(tui.sent, [], "Enter does not resume");
@@ -452,8 +517,8 @@ fn the_detail_tells_why_the_work_returned_and_resume_names_its_step() {
     let seen = Control::Resume {
         attempt: Some(Uuid::from_u128(3).to_string()),
     };
-    assert_eq!(tui.sent[0].control, seen);
-    assert_eq!(tui.sent[0].id, id_of(BEAD));
+    assert_eq!(*tui.control(0), seen);
+    assert_eq!(tui.id(0), id_of(BEAD));
     // One command at a time.
     tui.keys("r");
     assert!(tui.message().contains("still runs"));
@@ -497,13 +562,13 @@ fn pause_retry_answer_and_takeover_go_to_the_selected_voyage() {
     tui.fleet(vec![asked, tui.voyages[0].clone()]);
     tui.code(KeyCode::Enter);
     let reason = Some("not now".to_owned());
-    assert_eq!(tui.sent[0].control, Control::Pause { reason });
-    assert_eq!(tui.sent[0].id, id_of(BEAD));
+    assert_eq!(*tui.control(0), Control::Pause { reason });
+    assert_eq!(tui.id(0), id_of(BEAD));
     tui.done(Ok("paused".into()));
     tui.keys("T");
-    assert!(tui.words().contains("This ends the voyage."));
+    assert!(tui.words().contains("This ends the run."));
     tui.code(KeyCode::Enter);
-    assert_eq!(tui.sent[1].control, Control::TakeOver { reason: None });
+    assert_eq!(*tui.control(1), Control::TakeOver { reason: None });
     tui.done(Ok("done".into()));
 
     tui.keys("gr");
@@ -513,8 +578,8 @@ fn pause_retry_answer_and_takeover_go_to_the_selected_voyage() {
     tui.keys("y");
     let navpoint = "read-bead".to_owned();
     let attempt = Some(Uuid::from_u128(1).to_string());
-    assert_eq!(tui.sent[2].control, Control::Retry { navpoint, attempt });
-    assert_eq!(tui.sent[2].id, id_of(OTHER));
+    assert_eq!(*tui.control(2), Control::Retry { navpoint, attempt });
+    assert_eq!(tui.id(2), id_of(OTHER));
     tui.done(Ok("done".into()));
     tui.keys("a");
     tui.code(KeyCode::Enter);
@@ -525,7 +590,7 @@ fn pause_retry_answer_and_takeover_go_to_the_selected_voyage() {
         choice: Choice::Retry,
         text: Some("use the API".into()),
     };
-    assert_eq!(tui.sent[3].control, Control::Answer(decided));
+    assert_eq!(*tui.control(3), Control::Answer(decided));
 }
 
 #[test]
@@ -542,13 +607,14 @@ fn a_dialog_goes_to_its_session_and_a_decision_to_the_inbox() {
     tui.keys("gWa");
     match &tui.app.overlay {
         Some(Overlay::Decisions(inbox)) => {
-            let record = RowKey::Record(BeadId::new("bdtest-dec"));
-            assert_eq!(inbox.selected, Some(record));
+            assert_eq!(inbox.selected, Some(BeadId::new("bdtest-dec")));
         }
         other => panic!("{other:?}"),
     }
+    // `Esc` goes back to the same run.
     tui.code(KeyCode::Esc);
-    tui.keys("gWgjr");
+    assert_eq!(tui.selected().unwrap().id, id_of("bdtest-3"));
+    tui.keys("jr");
     assert!(tui.message().contains("answer the dialog in the session"));
     tui.keys("a");
     assert!(tui.app.overlay.is_none());
@@ -579,7 +645,7 @@ fn an_edit_changes_only_the_remaining_steps() {
     assert_eq!(tui.sent, []);
     tui.keys("y");
     assert_eq!(tui.sent.len(), 1);
-    let Control::Revise(plan, authorized) = &tui.sent[0].control else {
+    let Control::Revise(plan, authorized) = tui.control(0) else {
         panic!("{:?}", tui.sent);
     };
     assert_eq!(plan.course().navpoints.len(), 3);
@@ -615,7 +681,7 @@ fn more_external_scope_needs_its_own_key() {
     tui.keys("y");
     assert_eq!(tui.sent, [], "y permits nothing");
     tui.keys("A");
-    let Control::Revise(_, authorized) = &tui.sent[0].control else {
+    let Control::Revise(_, authorized) = tui.control(0) else {
         panic!("{:?}", tui.sent);
     };
     assert_eq!(*authorized, [ScopeChange::Agent("codex".into())]);
@@ -746,7 +812,7 @@ fn a_coordinated_run_opens_from_each_of_its_beads() {
         select(&mut tui.app, bead);
         tui.keys("W");
         let rows = tui.window().rows(tui.found());
-        let ids: Vec<&str> = rows.iter().map(|run| run.id.as_str()).collect();
+        let ids: Vec<&str> = rows.iter().map(|row| row.id()).collect();
         assert_eq!(ids, [DELEGATED], "{bead}");
         // The other runs are one key away, and the selection stays.
         assert!(tui.words().contains("tab: the project · needs attention 1"));
@@ -802,8 +868,8 @@ fn the_reasons_differ_and_browsing_changes_nothing() {
             let found = run.reason.as_deref();
             found.is_some_and(|text| text.contains(reason))
         };
-        let with: Vec<&&Run> = rows.iter().filter(|run| has(run)).collect();
-        assert_eq!(with.len(), 1, "{reason}");
+        let with = rows.iter().filter_map(|row| row.run()).filter(has);
+        assert_eq!(with.count(), 1, "{reason}");
         assert!(tui.words().contains(reason), "{reason}");
     }
     // `Tui::send` stops the test at a command that is not a read.
@@ -834,6 +900,8 @@ fn a_project_without_runs_tells_how_to_start() {
         space: Space::new(),
         voyages: Vec::new(),
         sent: Vec::new(),
+        changes: Vec::new(),
+        attached: Vec::new(),
         copied: Vec::new(),
     };
     assert!(tui.words().contains("Reading the runs…"));
@@ -841,6 +909,8 @@ fn a_project_without_runs_tells_how_to_start() {
     tui.code(KeyCode::Enter);
     tui.fleet(Vec::new());
     assert_snapshot!("empty", tui.draw());
+    tui.code(KeyCode::Right);
+    assert!(tui.words().contains("Nothing waits for you."));
     tui.code(KeyCode::Right);
     assert!(tui.words().contains("No run here."));
     tui.keys("jkaprsob");
@@ -913,51 +983,6 @@ fn a_new_agent_with_an_old_name_is_not_the_agent_of_the_old_run() {
 }
 
 #[test]
-fn the_keys_open_the_present_places_of_the_other_runs() {
-    let mut tui = mixed(loaded(110, 50));
-    let to = |tui: &mut Tui, source: Source, label: &str| {
-        tui.app.overlay = None;
-        tui.keys("gWg");
-        for _ in 0..6 {
-            let run = tui.selected().unwrap();
-            if run.source == source && run.label() == label {
-                return;
-            }
-            tui.keys("j");
-        }
-        panic!("no {label}");
-    };
-    let views = tui.space.sessions.clone();
-    tui.send(Msg::Sessions(std::sync::Arc::new(views)));
-    to(&mut tui, Source::Session, "dialog in the session");
-    tui.keys("p");
-    assert!(tui.message().contains("press s"));
-    tui.keys("a");
-    assert!(tui.app.overlay.is_none());
-    let shown = tui.app.selected_session().unwrap();
-    assert_eq!(shown.session.name, "bdm-bdtest-q7d-2");
-
-    to(&mut tui, Source::Queue, "queued");
-    tui.keys("r");
-    assert!(tui.message().contains("press o"));
-    tui.keys("b");
-    let bead = tui.app.selected_bead().unwrap();
-    assert_eq!(bead.id.as_str(), "bdtest-k2m.1");
-    to(&mut tui, Source::Queue, "queued");
-    tui.keys("o");
-    assert!(tui.app.overlay.is_none());
-    assert!(tui.app.queue.focus);
-    tui.code(KeyCode::Esc);
-
-    to(&mut tui, Source::Delegated, "running");
-    tui.keys("T");
-    assert!(tui.message().contains("press o"));
-    tui.keys("o");
-    assert!(matches!(tui.app.overlay, Some(Overlay::Delegate(_))));
-    assert_eq!(tui.sent, []);
-}
-
-#[test]
 fn the_details_show_the_checks_of_the_pull_request() {
     let mut app = with_prs(110, 50);
     app.set_machine(crate::tui::testutil::machine());
@@ -989,4 +1014,525 @@ fn a_record_that_bdm_cannot_read_does_not_hide_the_others() {
     let text = format!("bdm cannot read {DELEGATED}: ");
     assert!(tui.words().contains(&text), "{}", tui.words());
     assert!(tui.labels().contains(&"queued"));
+}
+
+/// The keys of the present dialog, as the status bar shows them.
+fn hints(tui: &Tui) -> Vec<&'static str> {
+    let hints = tui.window().hints(Some(tui.found()), false);
+    hints.into_iter().map(|(key, _)| key).collect()
+}
+
+/// An open question without a run. Its bead is closed.
+fn old_question() -> Bead {
+    let data = json!({
+        "v": 1, "kind": "trade_off", "title": "Keep the old footer?",
+        "target": "bdtest-a91", "options": [{ "id": "yes", "label": "Keep it" }],
+        "recommended": "yes",
+    });
+    let mut record = bead("bdtest-dec", "Keep the old footer?");
+    record.issue_type = beadmux_core::decisions::ISSUE_TYPE.into();
+    record.labels = vec![beadmux_core::decisions::LABEL.into()];
+    record.created_at = clock();
+    let key = beadmux_core::decisions::METADATA_KEY;
+    record.metadata.insert(key.into(), data.to_string());
+    record
+}
+
+#[test]
+fn each_key_of_the_screen_is_an_action_of_the_model() {
+    let mut tui = mixed(loaded(110, 50));
+    tui.keys("gW");
+    let runs = tui.found().runs.runs.clone();
+    for run in &runs {
+        tui.go(&run.id);
+        let shown = hints(&tui);
+        let kinds = [
+            ("p", ActionKind::Pause),
+            ("r", ActionKind::Resume),
+            ("R", ActionKind::Retry),
+            ("T", ActionKind::TakeOver),
+            ("f", ActionKind::Attach),
+        ];
+        for (key, kind) in kinds {
+            let has = run.action(kind).is_ok();
+            assert_eq!(shown.contains(&key), has, "{} {kind:?}", run.id);
+            if let Err(other) = run.action(kind) {
+                // The key tells the reason of the model and sends nothing.
+                tui.app.flash = None;
+                tui.keys(key);
+                assert!(tui.message().contains(other.reason.as_ref() as &str));
+            }
+        }
+    }
+    assert_eq!(tui.sent, []);
+}
+
+#[test]
+fn a_coordinated_run_pauses_and_gives_up_one_bead_or_all() {
+    let mut tui = mixed(loaded(110, 50));
+    select(&mut tui.app, "bdtest-hkd");
+    tui.keys("W");
+    tui.keys("p");
+    assert_eq!(*tui.work(0), Work::Team(TeamChange::Pause));
+    assert_eq!(tui.id(0), DELEGATED);
+    tui.done(Ok("paused".into()));
+    assert_eq!(tui.message(), "paused");
+
+    tui.keys("T");
+    let screen = tui.words();
+    assert!(screen.contains("› the whole run"), "{screen}");
+    tui.keys("j");
+    tui.code(KeyCode::Enter);
+    assert!(tui.words().contains("Take the bead bdtest-hkd.1 over? y/n"));
+    tui.keys("n");
+    assert_eq!(tui.sent.len(), 1);
+    tui.keys("Tj");
+    tui.code(KeyCode::Enter);
+    tui.keys("y");
+    let bead = "bdtest-hkd.1".to_owned();
+    assert_eq!(*tui.work(1), Work::Team(TeamChange::TakeBead(bead)));
+    tui.done(Ok("done".into()));
+    tui.keys("T");
+    tui.code(KeyCode::Enter);
+    let screen = tui.words();
+    assert!(screen.contains("manually? y/n"), "{screen}");
+    assert!(screen.contains("ends the run"), "{screen}");
+    tui.keys("y");
+    assert_eq!(*tui.work(2), Work::Team(TeamChange::HandOff));
+}
+
+/// The accept writes the text that the operator read to its end. The
+/// rejection has a question of its own.
+#[test]
+fn a_proposal_has_its_plan_and_its_rejection() {
+    let mut tui = Tui::new(|_| Vec::new());
+    with_team_run(&mut tui.app, &plan_status().run);
+    select(&mut tui.app, "bdtest-hkd");
+    // The coordinator is gone, so the run has two requests.
+    tui.keys("Wa");
+    tui.code(KeyCode::Enter);
+    let Some(Request::Plan { work, id, .. }) = tui.sent.last() else {
+        panic!("{:?}", tui.sent);
+    };
+    assert_eq!((work, id.as_str()), (&PlanWork::Proposal, "run-0123abcd"));
+    let plan = Plan::Proposal {
+        proposal: "[[bead]]".into(),
+        text: "1 bead to make\n".repeat(60),
+    };
+    tui.planned(Ok(plan.clone()));
+    tui.keys("y");
+    tui.code(KeyCode::Enter);
+    assert_eq!(tui.sent.len(), 1, "the end of the text is not visible");
+    tui.keys("Gy");
+    let permit = Work::Permit {
+        plan: Box::new(plan),
+        consent: None,
+    };
+    assert_eq!(*tui.work(1), permit);
+
+    let mut tui = Tui::new(|_| Vec::new());
+    with_deliver_run(&mut tui.app, &deliver_status(true, |_, _| {}));
+    select(&mut tui.app, "bdtest-hkd.1");
+    tui.keys("WTG");
+    assert!(tui.words().contains("› reject the proposal"));
+    tui.code(KeyCode::Enter);
+    tui.keys("n");
+    assert_eq!(tui.sent, []);
+    tui.keys("TG");
+    tui.code(KeyCode::Enter);
+    tui.keys("y");
+    assert_eq!(*tui.work(0), Work::Team(TeamChange::Reject));
+}
+
+#[test]
+fn a_stop_is_for_one_start_of_one_agent() {
+    let mut tui = mixed(loaded(110, 50));
+    select(&mut tui.app, "bdtest-hkd");
+    tui.keys("Wx");
+    let screen = tui.words();
+    assert!(screen.contains("Stop one agent"), "{screen}");
+    assert!(screen.contains("The run does not end"), "{screen}");
+    tui.code(KeyCode::Enter);
+    let Some(Dialog::Confirm(action, _)) = &tui.window().dialog else {
+        panic!("{:?}", tui.window().dialog);
+    };
+    let seen = action.clone();
+    assert!(seen.attempt.is_some());
+    let name = seen.session.clone().unwrap();
+    assert!(tui.words().contains(&format!("Stop the agent {name}? y/n")));
+    // The agent starts again while the question is open.
+    let old = tui.space.sessions.clone();
+    for view in &mut tui.space.sessions {
+        view.session.resumed_at = Some(clock());
+    }
+    tui.refresh();
+    assert!(tui.message().contains("sent nothing"));
+    tui.keys("y");
+    assert_eq!(tui.sent, []);
+    tui.space.sessions = old;
+    tui.refresh();
+    tui.keys("x");
+    tui.code(KeyCode::Enter);
+    tui.keys("y");
+    let Work::Agent { action, .. } = tui.work(0) else {
+        panic!("{:?}", tui.sent);
+    };
+    assert_eq!(*action, seen);
+}
+
+#[test]
+fn an_agent_that_ended_resumes_or_goes_away_after_a_yes() {
+    let mut space = Space::new();
+    let mut ended = session("bdtest-q7d", AgentStatus::Exited { code: Some(0) });
+    ended.session.agent_session_id = Some("0b0e1e5a".into());
+    let name = ended.session.name.clone();
+    space.sessions = vec![ended];
+    let mut tui = Tui::with(loaded(110, 50), space, |_| Vec::new());
+    select(&mut tui.app, "bdtest-q7d");
+    tui.keys("Wr");
+    let Work::Agent { action, .. } = tui.work(0) else {
+        panic!("{:?}", tui.sent);
+    };
+    assert_eq!(action.kind, ActionKind::Resume);
+    assert_eq!(action.session.as_deref(), Some(name.as_str()));
+    tui.done(Ok("resumed".into()));
+    tui.keys("D");
+    let screen = tui.words();
+    assert!(screen.contains(&format!("Remove the agent {name}? y/n")));
+    assert!(screen.contains("The branch stays"), "{screen}");
+    assert_eq!(tui.sent.len(), 1);
+    tui.keys("y");
+    let Work::Agent { action, .. } = tui.work(1) else {
+        panic!("{:?}", tui.sent);
+    };
+    assert_eq!(action.kind, ActionKind::Remove);
+}
+
+#[test]
+fn a_provider_dialog_opens_its_own_agent_and_types_nothing() {
+    let mut tui = mixed(loaded(110, 50));
+    let views = tui.space.sessions.clone();
+    tui.send(Msg::Sessions(std::sync::Arc::new(views)));
+    // `i` has only what waits for the operator.
+    tui.keys("gi");
+    assert_eq!(tui.window().filter, Filter::ATTENTION);
+    assert_eq!(tui.labels(), ["dialog in the session"]);
+    tui.code(KeyCode::Enter);
+    let screen = tui.words();
+    assert!(screen.contains("Needs attention"), "{screen}");
+    assert!(screen.contains("a open the dialog"), "{screen}");
+    // Nothing answers the dialog from here: `Tui::send` stops at an input.
+    tui.keys("a");
+    assert!(tui.app.overlay.is_none());
+    let shown = tui.app.selected_session().unwrap();
+    assert_eq!(shown.session.name, "bdm-bdtest-q7d-2");
+    assert_eq!(tui.sent, []);
+    tui.keys("gif");
+    assert_eq!(tui.attached, ["bdm-bdtest-q7d-2"]);
+}
+
+#[test]
+fn a_question_without_a_run_stays_when_its_bead_is_closed() {
+    let mut tui = mixed(loaded(110, 50));
+    tui.space.beads.push(old_question());
+    tui.refresh();
+    tui.keys("gi");
+    assert_eq!(tui.labels(), ["dialog in the session", "question"]);
+    tui.keys("j");
+    let screen = tui.words();
+    assert!(screen.contains("› bdtest-a91 Question"), "{screen}");
+    assert!(screen.contains("bead closed"), "{screen}");
+    // The keys of a run do nothing here.
+    tui.keys("prxDT");
+    assert!(tui.message().contains("No run of the list"));
+    tui.keys("a");
+    let Some(Overlay::Decisions(inbox)) = &tui.app.overlay else {
+        panic!("{:?}", tui.app.overlay);
+    };
+    assert_eq!(inbox.selected, Some(BeadId::new("bdtest-dec")));
+    tui.code(KeyCode::Esc);
+    assert_eq!(
+        tui.window().selected.as_deref(),
+        Some("decision:bdtest-dec")
+    );
+    // Its answer takes it away. The dialog does not get the keys.
+    tui.space.beads.pop();
+    tui.refresh();
+    tui.keys("a");
+    assert!(matches!(tui.app.overlay, Some(Overlay::Runs(_))));
+    assert_eq!(tui.sent, []);
+}
+
+#[test]
+fn a_closed_bead_with_checks_left_is_in_the_list() {
+    let mut tui = mixed(loaded(110, 50));
+    tui.keys("gW");
+    tui.go(&id_of("bdtest-a91"));
+    assert!(tui.words().contains("bdtest-a91"));
+    let text = "running simulation bead closed";
+    assert!(tui.words().contains(text), "{}", tui.words());
+    // The bead itself leads to it too.
+    tui.code(KeyCode::Esc);
+    let window = Window::new(Some("bdtest-a91".into()));
+    let mut window = window;
+    window.sync(tui.found());
+    assert!(window.only_bead);
+    assert_eq!(window.target(tui.found()).unwrap().id, id_of("bdtest-a91"));
+}
+
+/// Three entries: two of the operator and one of an agent.
+fn queued() -> Tui {
+    let space = Space::new();
+    space.entries(vec![
+        entry("bdtest-hkd.1", true),
+        entry("bdtest-hkd.3", false),
+        entry("bdtest-k2m.1", true),
+    ]);
+    Tui::with(loaded(110, 50), space, |_| Vec::new())
+}
+
+fn target(bead: &str, tui: &Tui) -> Target {
+    let entries = &tui.app.queue.record.entries;
+    Target::from(entries.iter().find(|entry| entry.bead == bead).unwrap())
+}
+
+/// The executor ended the change of the queue.
+fn changed(tui: &mut Tui) {
+    let outcome = queue::Outcome {
+        level: Level::Info,
+        text: "done".into(),
+        used: None,
+    };
+    let record = Ok(tui.app.queue.record.clone());
+    let done = queue::Event::Done { outcome, record };
+    tui.send(Msg::Queue(Box::new(done)));
+}
+
+#[test]
+fn the_queue_is_a_filter_with_its_order_and_its_keys() {
+    let mut tui = queued();
+    // `Q` selects the entry of the selected bead.
+    select(&mut tui.app, "bdtest-k2m.1");
+    tui.keys("Q");
+    assert_snapshot!("queued", tui.draw());
+    assert_eq!(tui.window().filter, Filter::QUEUED);
+    assert!(!tui.window().only_bead);
+    assert_eq!(tui.selected().unwrap().scope.beads[0].id, "bdtest-k2m.1");
+    tui.keys("K");
+    let last = target("bdtest-k2m.1", &tui);
+    let moved = Change::Move {
+        target: last.clone(),
+        position: 2,
+    };
+    assert_eq!(tui.changes, [moved]);
+    // The next change waits for the record of this one.
+    tui.keys("p");
+    assert_eq!(tui.changes.len(), 1);
+    assert!(tui.message().contains("still runs"));
+    changed(&mut tui);
+    // The last entry has no place below it.
+    tui.keys("J");
+    tui.keys("p");
+    assert_eq!(tui.changes[1..], [Change::SetRunPaused(last.clone(), true)]);
+    changed(&mut tui);
+    tui.keys("P");
+    assert_eq!(tui.changes[2..], [Change::SetPaused(true)]);
+    changed(&mut tui);
+    tui.keys("x");
+    assert!(
+        tui.words()
+            .contains("Remove bdtest-k2m.1 from the queue? y/n")
+    );
+    assert_eq!(tui.changes.len(), 3);
+    tui.keys("y");
+    assert_eq!(tui.changes[3..], [Change::Remove(last)]);
+    changed(&mut tui);
+
+    // The entry goes away while its question is open.
+    tui.keys("x");
+    tui.space.queue(&["bdtest-hkd.1"]);
+    tui.refresh();
+    assert!(tui.message().contains("sent nothing"));
+    tui.keys("ypJKx");
+    assert_eq!(tui.changes.len(), 4);
+    assert_eq!(tui.sent, []);
+    // `Q` closes what it opened.
+    tui.keys("Q");
+    assert!(tui.app.overlay.is_none());
+    assert_eq!(tui.app.selected_bead().unwrap().id.as_str(), "bdtest-k2m.1");
+}
+
+#[test]
+fn an_approval_needs_the_yes_at_the_end_of_its_plan() {
+    let mut tui = queued();
+    select(&mut tui.app, "bdtest-hkd.3");
+    tui.keys("Qa");
+    assert!(matches!(tui.window().dialog, Some(Dialog::Form(..))));
+    tui.code(KeyCode::Enter);
+    assert!(tui.words().contains("Making the plan…"));
+    let Some(Request::Plan { work, id, .. }) = tui.sent.last().cloned() else {
+        panic!("{:?}", tui.sent);
+    };
+    let PlanWork::Entry {
+        seen,
+        agent,
+        confirmed,
+    } = work
+    else {
+        panic!("{work:?}");
+    };
+    assert_eq!((seen.run(), &confirmed), (id, &None));
+    let lines: Vec<String> = (0..80).map(|n| format!("line {n}")).collect();
+    let plan = Plan::Entry {
+        seen,
+        agent,
+        confirmed,
+        text: lines.join("\n"),
+    };
+    tui.planned(Ok(plan.clone()));
+    assert!(tui.words().contains("Scroll to the end to answer."));
+    tui.keys("y");
+    tui.code(KeyCode::Enter);
+    assert_eq!(tui.sent.len(), 1, "the end is not visible");
+    tui.keys("G");
+    assert!(
+        tui.words()
+            .contains("Permit this plan for bdtest-hkd.3? y/n")
+    );
+    tui.code(KeyCode::Enter);
+    assert_eq!(tui.sent.len(), 1, "Enter permits nothing");
+    tui.keys("y");
+    let permit = Work::Permit {
+        plan: Box::new(plan),
+        consent: None,
+    };
+    assert_eq!(*tui.work(1), permit);
+    tui.done(Ok("Approved".into()));
+
+    // A late plan does not come back after a cancel.
+    tui.keys("a");
+    tui.code(KeyCode::Enter);
+    tui.code(KeyCode::Esc);
+    tui.planned(Err("too late".into()));
+    assert!(tui.window().dialog.is_none());
+    assert_eq!(tui.message(), "Approved");
+    // An error of the plan changes nothing.
+    tui.keys("a");
+    tui.code(KeyCode::Enter);
+    tui.planned(Err("the bead is closed".into()));
+    assert_eq!(tui.message(), "Nothing changed: the bead is closed");
+}
+
+#[test]
+fn a_workflow_that_publishes_has_an_approval_and_then_a_start() {
+    let mut tui = queued();
+    let machine = tui.app.machine.as_ref().unwrap();
+    let env = Environment {
+        agents: &machine.agents,
+        config: &machine.config,
+        project_root: &machine.project_root,
+    };
+    let inputs: StartInputs = [(Fact::Bead, "bdtest-hkd.1".to_owned())].into();
+    let start = examples::local().start(inputs, &env).unwrap();
+    let grant = Grant::default();
+    let workflow = QueuedWorkflow::new(&start, Some(grant));
+    let mut value = entry("bdtest-hkd.1", false);
+    value["workflow"] = serde_json::to_value(&workflow).unwrap();
+    tui.space.entries(vec![value.clone()]);
+    tui.refresh();
+    tui.keys("gQa");
+    let Some(Request::Plan { work, .. }) = tui.sent.last() else {
+        panic!("{:?}", tui.sent);
+    };
+    assert!(matches!(work, PlanWork::Entry { seen, .. } if seen.workflow.is_some()));
+    tui.code(KeyCode::Esc);
+
+    // After the approval, the same key permits the publishing.
+    value["approved_at"] = json!(clock());
+    tui.space.entries(vec![value]);
+    tui.refresh();
+    assert_eq!(tui.labels().len(), 1);
+    tui.keys("a");
+    let Some(Request::Plan { work, .. }) = tui.sent.last() else {
+        panic!("{:?}", tui.sent);
+    };
+    assert_eq!(*work, PlanWork::Publish);
+    let preview = Box::new(Preview::Workflow(Box::new(WorkflowPreview {
+        start,
+        is_simulation: false,
+        publishing: None,
+        refusal: None,
+    })));
+    let plan = Plan::Publish {
+        entry: Box::new(tui.app.queue.record.entries[0].clone()),
+        preview: preview.clone(),
+        text: "the plan".into(),
+    };
+    tui.planned(Ok(plan.clone()));
+    assert!(
+        tui.words().contains("permits this publishing. y/n"),
+        "{}",
+        tui.words()
+    );
+    tui.keys("y");
+    let permit = Work::Permit {
+        plan: Box::new(plan),
+        consent: Some(Box::new(preview.accept())),
+    };
+    assert_eq!(*tui.work(2), permit);
+}
+
+#[test]
+fn an_entry_that_waits_for_the_approval_is_in_both_lists() {
+    let mut tui = queued();
+    tui.keys("gi");
+    assert_eq!(tui.selected().unwrap().scope.beads[0].id, "bdtest-hkd.3");
+    tui.keys("Q");
+    assert_eq!(tui.labels().len(), 3);
+    assert_eq!(tui.app.queue.approvals(), 1);
+}
+
+#[test]
+fn the_old_keys_open_the_same_data() {
+    let mut tui = mixed(loaded(110, 50));
+    select(&mut tui.app, "bdtest-hkd.1");
+    tui.keys("O");
+    assert!(tui.window().detail);
+    assert_eq!(tui.selected().unwrap().id, DELEGATED);
+    // The report belongs to this run, and `Esc` goes back to it.
+    tui.keys("c");
+    let Some(Overlay::Delegate(report)) = &tui.app.overlay else {
+        panic!("{:?}", tui.app.overlay);
+    };
+    assert_eq!(report.run, DELEGATED);
+    assert_eq!(report.bead.as_deref(), Some("bdtest-hkd.1"));
+    assert!(report.refusal.is_some(), "the model has no repair");
+    tui.code(KeyCode::Esc);
+    assert_eq!(tui.selected().unwrap().id, DELEGATED);
+    tui.code(KeyCode::Esc);
+    tui.code(KeyCode::Esc);
+    assert!(tui.app.overlay.is_none());
+    assert_eq!(tui.app.selected_bead().unwrap().id.as_str(), "bdtest-hkd.1");
+    // The history of the questions is one key away.
+    tui.keys("Wi");
+    let Some(Overlay::Decisions(inbox)) = &tui.app.overlay else {
+        panic!("{:?}", tui.app.overlay);
+    };
+    assert!(inbox.all);
+    tui.code(KeyCode::Esc);
+    assert!(matches!(tui.app.overlay, Some(Overlay::Runs(_))));
+    assert_eq!(tui.sent, []);
+}
+
+#[test]
+fn a_small_window_keeps_the_details_and_the_question() {
+    let mut tui = mixed(loaded(44, 24));
+    tui.keys("gi");
+    tui.code(KeyCode::Enter);
+    assert_snapshot!("narrow_detail", tui.draw());
+    let mut tui = queued();
+    tui.app = loaded(44, 24);
+    tui.refresh();
+    tui.keys("gQx");
+    assert_snapshot!("narrow_question", tui.draw());
 }

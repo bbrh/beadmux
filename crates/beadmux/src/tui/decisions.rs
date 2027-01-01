@@ -1,7 +1,6 @@
-//! The decision inbox (`i`, ARCHITECTURE 8.22): the state of the dialog, its
-//! rows and its text. The inbox shows the decision records, and the agent
-//! sessions that wait at a dialog. A session row is a link to the session:
-//! the inbox has no answer for a dialog.
+//! The questions (ARCHITECTURE 8.22): the decision records with their details
+//! and their answers, also of closed and of old records. What waits for the
+//! operator now is in the runs ([`super::runs`]), and it opens its record here.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -25,35 +24,6 @@ use super::theme;
 
 /// The largest width of the inbox.
 const MAX_WIDTH: u16 = 104;
-/// The text of each row of a session, and of each answer key on that row.
-pub const DIALOG_TEXT: &str =
-    "Only the operator answers a dialog, in the session. Enter opens the session.";
-
-/// The key of a row of the inbox.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RowKey {
-    /// A decision record, by its bead id.
-    Record(BeadId),
-    /// An agent session that waits at a dialog, by its session name.
-    Session(String),
-}
-
-/// One row of the inbox.
-#[derive(Debug, Clone, Copy)]
-pub enum Row<'a> {
-    Record(&'a Inspection),
-    Session(&'a SessionView),
-}
-
-impl Row<'_> {
-    pub fn key(&self) -> RowKey {
-        match self {
-            Self::Record(inspection) => RowKey::Record(inspection.record.id.clone()),
-            Self::Session(view) => RowKey::Session(view.session.name.clone()),
-        }
-    }
-}
-
 /// A change of a decision record that the operator asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecisionAction {
@@ -232,8 +202,9 @@ pub struct Inbox {
     pub error: Option<String>,
     /// `Tab`: the list has all records, also the closed and the old records.
     pub all: bool,
-    /// The selected row. `None`: the first row.
-    pub selected: Option<RowKey>,
+    /// The selected record. `None`: the first load selects the first one. It
+    /// can be a record that is not in the list any more: then no key acts.
+    pub selected: Option<BeadId>,
     /// The first visible line of the detail.
     pub scroll: usize,
     /// The input line, while the operator types an answer or a reason.
@@ -243,41 +214,50 @@ pub struct Inbox {
     pub mark: Option<u64>,
     /// A load runs.
     pub loading: bool,
+    /// The runs that opened the record. `Esc` goes back to them.
+    pub back: Option<Box<super::runs::Window>>,
 }
 
 impl Inbox {
-    /// The rows: the records, then the sessions that wait at a dialog.
-    pub fn rows<'a>(&'a self, sessions: &'a [SessionView], now: DateTime<Utc>) -> Vec<Row<'a>> {
-        let records = self
-            .items
-            .iter()
-            .filter(|inspection| self.all || inspection.record.is_current(now));
-        let mut rows: Vec<Row<'a>> = records.map(Row::Record).collect();
-        rows.extend(sessions::waiting(sessions).into_iter().map(Row::Session));
-        rows
+    /// The record `id`. A closed record is only in the list of all records.
+    pub fn of_record(id: BeadId) -> Self {
+        Self {
+            selected: Some(id),
+            all: true,
+            ..Self::default()
+        }
     }
 
-    /// The index of the selected row in `keys`. A selected row that is gone
-    /// gives the first row.
-    pub fn index(&self, keys: &[RowKey]) -> usize {
-        let selected = self.selected.as_ref();
-        selected
-            .and_then(|key| keys.iter().position(|k| k == key))
-            .unwrap_or(0)
+    /// The records of the list.
+    pub fn rows(&self, now: DateTime<Utc>) -> Vec<&Inspection> {
+        let items = self.items.iter();
+        items
+            .filter(|inspection| self.all || inspection.record.is_current(now))
+            .collect()
+    }
+
+    /// The place of the selected record in `rows`.
+    pub fn index(&self, rows: &[&Inspection]) -> Option<usize> {
+        let selected = self.selected.as_ref()?;
+        rows.iter().position(|row| row.record.id == *selected)
     }
 
     /// Moves the selection by `delta` rows. The detail starts at its top.
-    pub fn move_by(&mut self, keys: &[RowKey], delta: isize) {
-        let Some(last) = keys.len().checked_sub(1) else {
+    pub fn move_by(&mut self, now: DateTime<Utc>, delta: isize) {
+        let rows = self.rows(now);
+        let Some(last) = rows.len().checked_sub(1) else {
             return;
         };
-        let index = self.index(keys).saturating_add_signed(delta).min(last);
-        self.selected = Some(keys[index].clone());
+        let index = match self.index(&rows) {
+            Some(index) => index.saturating_add_signed(delta).min(last),
+            None => 0,
+        };
+        self.selected = Some(rows[index].record.id.clone());
         self.scroll = 0;
     }
 
     /// Stores the result of a load.
-    pub fn set(&mut self, result: Result<Vec<Inspection>, String>) {
+    pub fn set(&mut self, result: Result<Vec<Inspection>, String>, now: DateTime<Utc>) {
         self.loading = false;
         self.loaded = true;
         match result {
@@ -285,6 +265,9 @@ impl Inbox {
                 items.sort_by_key(|inspection| inspection.record.list_order());
                 self.items = items;
                 self.error = None;
+                if self.selected.is_none() {
+                    self.move_by(now, 0);
+                }
             }
             // The error can contain text of a bead.
             Err(error) => self.error = Some(clean_line(&error)),
@@ -325,7 +308,7 @@ pub fn activity_line(app: &App) -> Option<Line<'static>> {
         Span::styled("Decisions", theme::heading()),
         Span::styled(text, theme::dim()),
         Span::styled("  i", theme::accent()),
-        Span::styled(" opens the inbox", theme::dim()),
+        Span::styled(" shows them", theme::dim()),
     ]))
 }
 
@@ -387,21 +370,16 @@ pub fn layout(screen: Rect, rows: usize, prompt: bool) -> InboxLayout {
 }
 
 /// The title of the box: the counts of the records that wait.
-pub fn title(inbox: &Inbox, sessions: &[SessionView]) -> String {
+pub fn title(inbox: &Inbox) -> String {
     let count = |state: State| {
         let of_state = inbox.items.iter().filter(|i| i.record.state() == state);
         of_state.count()
     };
     let mut title = format!(
-        " Decisions · {} open · {} deferred ",
+        " Questions · {} open · {} deferred ",
         count(State::Open),
         count(State::Deferred)
     );
-    match sessions::waiting(sessions).len() {
-        0 => {}
-        1 => title.push_str("· 1 dialog "),
-        n => title.push_str(&format!("· {n} dialogs ")),
-    }
     if inbox.all {
         title.push_str("· all records ");
     }
@@ -472,17 +450,14 @@ fn flag_texts(inspection: &Inspection, sessions: &[SessionView]) -> Vec<&'static
 }
 
 /// The widths of the id column of the rows.
-pub fn id_width(rows: &[Row<'_>]) -> usize {
-    let width = |row: &Row<'_>| match row {
-        Row::Record(inspection) => text::width(inspection.record.id.as_str()),
-        Row::Session(view) => text::width(&view.session.name),
-    };
-    rows.iter().map(width).max().unwrap_or(0)
+pub fn id_width(rows: &[&Inspection]) -> usize {
+    let widths = rows.iter().map(|row| text::width(row.record.id.as_str()));
+    widths.max().unwrap_or(0)
 }
 
 /// One row of the list.
 pub fn list_line(
-    row: &Row<'_>,
+    inspection: &Inspection,
     selected: bool,
     id_width: usize,
     sessions: &[SessionView],
@@ -495,56 +470,34 @@ pub fn list_line(
         Style::new()
     };
     let mut spans = vec![pointer];
-    match row {
-        Row::Record(inspection) => {
-            let record = &inspection.record;
-            let (glyph, state, style) = state_cell(record);
-            let since = match record.answer() {
-                Some(answer) => answer.at,
-                None => record.created_at,
-            };
-            spans.extend([
-                Span::styled(format!("{glyph} {state:<9} "), style),
-                Span::styled(text::pad(record.id.as_str(), id_width + 2), theme::dim()),
-                Span::styled(format!("{:<7}", age(since, now)), theme::dim()),
-                Span::styled(clean_line(&record.title), title_style),
-            ]);
-            if let Some(answer) = record.answer() {
-                let summary = answer.summary(&record.data.options);
-                spans.push(Span::styled(
-                    format!("  → {}", one_line(&summary)),
-                    theme::dim(),
-                ));
-            }
-            if record.delivery() == DeliveryState::Pending {
-                spans.push(Span::styled("  (not taken yet)", theme::dim()));
-            }
-            let flags = flag_texts(inspection, sessions);
-            if !flags.is_empty() {
-                spans.push(Span::styled(
-                    format!("  ! {}", flags.join("; ")),
-                    theme::error(),
-                ));
-            }
-        }
-        Row::Session(view) => {
-            let bead = match view.session.bead_id.as_str() {
-                "" => String::new(),
-                bead => format!(" on {}", clean_line(bead)),
-            };
-            spans.extend([
-                Span::styled(
-                    format!("{} {:<9} ", view.status.glyph(), "dialog"),
-                    theme::agent(view.status),
-                ),
-                Span::styled(
-                    text::pad(&clean_line(&view.session.name), id_width + 2),
-                    theme::dim(),
-                ),
-                Span::styled(format!("{:<7}", age(view.last_activity, now)), theme::dim()),
-                Span::styled(format!("The agent{bead} shows a dialog"), title_style),
-            ]);
-        }
+    let record = &inspection.record;
+    let (glyph, state, style) = state_cell(record);
+    let since = match record.answer() {
+        Some(answer) => answer.at,
+        None => record.created_at,
+    };
+    spans.extend([
+        Span::styled(format!("{glyph} {state:<9} "), style),
+        Span::styled(text::pad(record.id.as_str(), id_width + 2), theme::dim()),
+        Span::styled(format!("{:<7}", age(since, now)), theme::dim()),
+        Span::styled(clean_line(&record.title), title_style),
+    ]);
+    if let Some(answer) = record.answer() {
+        let summary = answer.summary(&record.data.options);
+        spans.push(Span::styled(
+            format!("  → {}", one_line(&summary)),
+            theme::dim(),
+        ));
+    }
+    if record.delivery() == DeliveryState::Pending {
+        spans.push(Span::styled("  (not taken yet)", theme::dim()));
+    }
+    let flags = flag_texts(inspection, sessions);
+    if !flags.is_empty() {
+        spans.push(Span::styled(
+            format!("  ! {}", flags.join("; ")),
+            theme::error(),
+        ));
     }
     Line::from(spans)
 }
@@ -575,37 +528,7 @@ fn status_text(status: Option<BeadStatus>) -> &'static str {
     status.map_or("not found", BeadStatus::as_str)
 }
 
-/// The detail of a row.
-pub fn detail(row: &Row<'_>, sessions: &[SessionView], now: DateTime<Utc>) -> Vec<DocLine> {
-    match row {
-        Row::Record(inspection) => record_detail(inspection, sessions, now),
-        Row::Session(view) => session_detail(view, now),
-    }
-}
-
-fn session_detail(view: &SessionView, now: DateTime<Utc>) -> Vec<DocLine> {
-    let session = &view.session;
-    let mut out = vec![styled(
-        format!(
-            "The agent session {} shows a dialog",
-            clean_line(&session.name)
-        ),
-        theme::heading(),
-    )];
-    if !session.bead_id.is_empty() {
-        out.push(field("Bead", clean_line(&session.bead_id)));
-    }
-    out.push(field("Agent", clean_line(&session.agent)));
-    out.push(field("Waits", age(view.last_activity, now)));
-    out.push(DocLine::blank());
-    out.push(plain(DIALOG_TEXT));
-    out.push(styled(
-        "The inbox sends no answer to a dialog, and no timeout confirms a dialog.",
-        theme::dim(),
-    ));
-    out
-}
-
+/// The detail of a record.
 fn record_detail(
     inspection: &Inspection,
     sessions: &[SessionView],
@@ -813,13 +736,12 @@ pub fn detail_lines(
     now: DateTime<Utc>,
     screen: Rect,
 ) -> Vec<Line<'static>> {
-    let rows = inbox.rows(sessions, now);
-    let keys: Vec<RowKey> = rows.iter().map(Row::key).collect();
-    let Some(row) = rows.get(inbox.index(&keys)) else {
+    let rows = inbox.rows(now);
+    let Some(row) = inbox.index(&rows).map(|at| rows[at]) else {
         return Vec::new();
     };
     let area = layout(screen, rows.len(), inbox.prompt.is_some()).detail;
-    text::wrap(&detail(row, sessions, now), usize::from(area.width))
+    text::wrap(&record_detail(row, sessions, now), usize::from(area.width))
 }
 
 /// The largest scroll position of the detail.
@@ -829,7 +751,7 @@ pub fn max_scroll(
     now: DateTime<Utc>,
     screen: Rect,
 ) -> usize {
-    let rows = inbox.rows(sessions, now).len();
+    let rows = inbox.rows(now).len();
     let area = layout(screen, rows, inbox.prompt.is_some()).detail;
     detail_lines(inbox, sessions, now, screen)
         .len()
