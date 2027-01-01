@@ -679,12 +679,13 @@ bdm course status voyage-0123456789ab --json
 bdm course preview --reuse voyage-0123456789ab --bead demo-3
 ```
 
-In the TUI, press `V` on a bead to chart a course. Build a course from the
-navpoint library, or change a copy of a saved or recent one. You can also
-run one action. A change of a recent course applies to one run until you save
-it. The start question shows the exact plan, and only `y` starts the
-simulation. See [The window Chart a course](keys.md#the-window-chart-a-course).
-The window cannot remove a saved course or save a changed navpoint in the
+In the TUI, press `V` on a bead to open the workflow editor. The TUI calls a
+course a workflow and a navpoint a step. Build a workflow from the step library,
+or change a copy of a saved or recent one. You can also select one step. A change
+of a recent workflow applies to one run until you save it. `p` shows the exact
+plan and starts nothing. `r` asks, and then only `y` starts the simulation. See
+[The workflow editor](keys.md#the-workflow-editor).
+The editor cannot remove a saved workflow or save a changed step in the
 library. Press `W` for the progress of a voyage, or use `bdm course status`.
 See [Watch the voyages](#watch-the-voyages).
 

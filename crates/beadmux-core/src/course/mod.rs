@@ -59,7 +59,7 @@ pub enum CourseError {
     /// The definition or the start is not valid. `bdm` wrote nothing.
     #[error("{what} is not valid: {}", join(problems))]
     Invalid {
-        /// For example `the course "Local"`.
+        /// For example `the workflow "Local"`.
         what: String,
         /// All problems, in the order of the navpoints.
         problems: Vec<Problem>,
@@ -81,7 +81,7 @@ pub enum CourseError {
     Publication,
     /// The operator gave no permission for this voyage.
     #[error(
-        "the course writes to a remote service, and the operator did not permit this voyage to \
+        "the workflow writes to a remote service, and the operator did not permit this run to \
          publish"
     )]
     NotPermitted,
@@ -110,7 +110,7 @@ pub enum CourseError {
     Decision(#[from] crate::decisions::DecisionError),
     #[error("invalid voyage record: {0}")]
     InvalidRecord(String),
-    #[error("the guest cannot run this course: {0}")]
+    #[error("the guest cannot run this workflow: {0}")]
     Guest(#[from] crate::CoreError),
     /// The project has no snapshot with this id.
     #[error("no voyage {0} in this project")]

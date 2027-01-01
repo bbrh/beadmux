@@ -1,5 +1,5 @@
-//! The form of one navpoint: its agent, its instructions, its limits and its
-//! responses to failures. The course changes only when the form closes with
+//! The form of one step: its agent, its instructions, its limits and its
+//! responses to failures. The workflow changes only when the form closes with
 //! `Enter`.
 
 use beadmux_core::course::check::{TIMEOUT_MINUTES_MAX, TIMES_MAX};
@@ -12,6 +12,7 @@ use tui_input::Input;
 
 use super::{Machine, capital, insert};
 use crate::tui::app::is_newline;
+use crate::tui::fields::{choice_key, cycle, next_field};
 use crate::tui::keymap;
 use crate::tui::textarea::{self, TextArea};
 
@@ -136,7 +137,7 @@ pub(super) enum Done {
 
 #[derive(Debug, Clone)]
 pub struct StepForm {
-    /// The navpoint at the open.
+    /// The step at the open.
     before: Navpoint,
     pub action: &'static Action,
     /// One action alone has no response to a failure.
@@ -150,7 +151,7 @@ pub struct StepForm {
     /// `None`: the default of the agent.
     pub effort: Option<String>,
     pub instructions: TextArea,
-    /// The configured checks, each with `true` when the navpoint names it.
+    /// The configured checks, each with `true` when the step names it.
     pub checks: Vec<(String, bool)>,
     /// The selected check.
     pub check: usize,
@@ -159,12 +160,12 @@ pub struct StepForm {
     pub defect: Rule,
     pub trouble: Rule,
     pub exhausted: Exhausted,
-    /// The ids and the names of the earlier navpoints.
+    /// The ids and the names of the earlier steps.
     pub earlier: Vec<(String, String)>,
 }
 
 impl StepForm {
-    /// The form of the navpoint at `at`. `None`: this `bdm` does not know the
+    /// The form of the step at `at`. `None`: this `bdm` does not know the
     /// action.
     pub(super) fn new(course: &Course, at: usize, single: bool, machine: &Machine) -> Option<Self> {
         let before = course.navpoints.get(at)?.clone();
@@ -244,7 +245,7 @@ impl StepForm {
     }
 
     /// The effort levels of the selected agent, with the level of the
-    /// navpoint.
+    /// step.
     pub fn efforts(&self) -> Vec<String> {
         let mut levels = self
             .chosen_agent()
@@ -352,14 +353,7 @@ impl StepForm {
 
     /// Selects the next or the previous field. The order wraps around.
     fn step(&mut self, forward: bool) {
-        let fields = self.fields();
-        let at = fields.iter().position(|f| *f == self.field).unwrap_or(0);
-        let next = if forward {
-            at + 1
-        } else {
-            at + fields.len() - 1
-        };
-        self.field = fields[next % fields.len()];
+        self.field = next_field(&self.fields(), self.field, forward);
     }
 
     pub(super) fn on_key(&mut self, key: KeyEvent) -> Done {
@@ -386,12 +380,8 @@ impl StepForm {
                     if let Some((_, named)) = self.checks.get_mut(self.check) {
                         *named = !*named;
                     }
-                } else {
-                    match code {
-                        KeyCode::Right | KeyCode::Char('l' | 'j' | ' ') => self.change(true),
-                        KeyCode::Left | KeyCode::Char('h' | 'k') => self.change(false),
-                        _ => {}
-                    }
+                } else if let Some(forward) = choice_key(code) {
+                    self.change(forward);
                 }
             }
         }
@@ -400,10 +390,7 @@ impl StepForm {
 
     /// Selects the next or the previous choice of the active field.
     fn change(&mut self, forward: bool) {
-        let cycle = |at: usize, count: usize| {
-            let count = count.max(1);
-            (at + if forward { 1 } else { count - 1 }) % count
-        };
+        let cycle = |at, count| cycle(at, count, forward);
         match self.field {
             StepField::Agent => {
                 self.agent = cycle(self.agent, self.agents.len() + 1);
@@ -452,7 +439,7 @@ impl StepForm {
                 let at = kinds.iter().position(|kind| *kind == rule.kind);
                 rule.kind = kinds[cycle(at.unwrap_or(0), kinds.len())];
                 if rule.kind == RuleKind::Return && rule.to.is_none() {
-                    // The nearest earlier navpoint. The operator sees it.
+                    // The nearest earlier step. The operator sees it.
                     rule.to = earlier.last().map(|(id, _)| id.clone());
                 }
             }
@@ -470,7 +457,7 @@ impl StepForm {
         }
     }
 
-    /// The responses that the navpoint can have. The first navpoint has no
+    /// The responses that the step can have. The first step has no
     /// earlier one for a return.
     pub fn kinds(&self) -> Vec<RuleKind> {
         let returns = !self.earlier.is_empty()
@@ -483,7 +470,7 @@ impl StepForm {
             .collect()
     }
 
-    /// The navpoint with the values of the form.
+    /// The step with the values of the form.
     pub(super) fn navpoint(&self) -> Result<Navpoint, String> {
         let mut navpoint = self.before.clone();
         self.name.value().trim().clone_into(&mut navpoint.def.name);

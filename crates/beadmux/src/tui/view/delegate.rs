@@ -12,7 +12,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::text::{Line, Span};
 
-use super::form::radio;
+use super::fields::{Rows, input_cursor, radio};
 use super::overlay::{dialog, input_span};
 use crate::delegate::{LATER_COMMITS, REJECT_QUESTION, reject_text};
 use crate::tui::app::{
@@ -24,8 +24,6 @@ use crate::tui::{summary, text, theme};
 
 /// The width of the start form, with its border.
 const FORM_WIDTH: u16 = 84;
-/// The width of the pointer `› ` in front of a label.
-const POINTER: usize = 2;
 /// The line below the summary when a bead that is not selected needs a
 /// recovery action.
 const OTHER_BEAD: &str =
@@ -153,24 +151,19 @@ fn form(
         .iter()
         .map(|(label, _)| *label)
         .chain(form.fields().into_iter().map(DelegateField::label));
-    let label_width = labels.map(text::width).max().unwrap_or(0) + 2;
-    let value_x = POINTER + label_width;
-    let field = inner_width.saturating_sub(value_x).max(1);
-    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut rows = Rows::new(labels, inner_width);
+    let field = rows.field;
     // One row for each fact, so the cursor row below is correct.
     for (label, value) in facts {
-        lines.push(Line::from(vec![
-            Span::raw(" ".repeat(POINTER)),
-            Span::styled(text::pad(label, label_width), theme::dim()),
-            Span::raw(text::truncate(&value, field)),
-        ]));
+        let value = Span::raw(text::truncate(&value, field));
+        rows.push(label, false, None, vec![vec![value]]);
     }
-    let mut cursor = None;
     let numbers = |max: u8| (1..=max).map(|n| n.to_string());
     let agents = || form.agents.iter().map(|agent| agent.name.clone());
     for kind in form.fields() {
         let active = kind == form.field && busy.is_none();
         let deliver = form.delivers();
+        let mut cursor = None;
         let values = match kind {
             DelegateField::Mode => {
                 let modes = form.modes();
@@ -181,12 +174,7 @@ fn form(
                 let Some((input, default)) = form.text(kind) else {
                     continue;
                 };
-                if active {
-                    let column = input
-                        .visual_cursor()
-                        .saturating_sub(input.visual_scroll(field));
-                    cursor = Some((lines.len(), value_x + column));
-                }
+                cursor = Some(input_cursor(input, field));
                 vec![vec![input_span(input, &one_line(&default), field)]]
             }
             DelegateField::Source => {
@@ -234,34 +222,18 @@ fn form(
                 field,
             ),
         };
-        for (i, value) in values.into_iter().enumerate() {
-            let mut spans = if i == 0 {
-                let (pointer, style) = if active {
-                    ("› ", theme::accent_bold())
-                } else {
-                    ("  ", theme::dim())
-                };
-                vec![
-                    Span::styled(pointer, theme::accent_bold()),
-                    Span::styled(text::pad(kind.label(), label_width), style),
-                ]
-            } else {
-                vec![Span::raw(" ".repeat(value_x))]
-            };
-            spans.extend(value);
-            lines.push(Line::from(spans));
-        }
+        rows.push(kind.label(), active, cursor, values);
     }
     // The dialog wraps the note. The note is below the fields, so the
     // cursor row stays correct.
-    lines.extend(publishing(form));
-    lines.push(Line::default());
-    lines.push(Line::styled(note(form.mode), theme::dim()));
+    rows.lines.extend(publishing(form));
+    rows.lines.push(Line::default());
+    rows.lines.push(Line::styled(note(form.mode), theme::dim()));
     if form.routes() {
-        lines.push(Line::styled(ROUTES, theme::dim()));
+        rows.lines.push(Line::styled(ROUTES, theme::dim()));
     }
     if let Some(busy) = busy {
-        lines.push(Line::styled(busy, theme::accent_bold()));
+        rows.lines.push(Line::styled(busy, theme::accent_bold()));
     }
     let inner = dialog(
         area,
@@ -269,12 +241,9 @@ fn form(
         " Delegate ",
         theme::ACCENT_BRIGHT,
         FORM_WIDTH,
-        &lines,
+        &rows.lines,
     );
-    let (row, column) = cursor?;
-    let row = u16::try_from(row).ok().filter(|r| *r < inner.height)?;
-    let column = u16::try_from(column).ok().filter(|c| *c < inner.width)?;
-    Some(Position::new(inner.x + column, inner.y + row))
+    rows.position(inner)
 }
 
 /// The name of a mode in the form.

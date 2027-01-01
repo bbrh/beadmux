@@ -1,4 +1,4 @@
-//! Tests of the window Chart a course. The answers come from a course library
+//! Tests of the workflow editor. The answers come from a course library
 //! in a temporary directory. No test starts a driver, an agent or `bd`.
 
 use std::path::Path;
@@ -26,8 +26,12 @@ const OTHER: &str = "bdtest-k2m.1";
 struct Tui {
     app: App,
     store: CourseStore,
-    /// The starts that the operator confirmed.
+    /// The simulations that the operator confirmed.
     starts: Vec<CheckedStart>,
+    /// The number of saves.
+    saves: usize,
+    /// The commands that are not for the editor.
+    other: Vec<String>,
     voyages: Vec<Voyage>,
     /// The next start fails with this text.
     fail: Option<String>,
@@ -42,6 +46,8 @@ impl Tui {
             app: loaded(width, height),
             store: CourseStore::for_workspace(&paths, Path::new("/home/test/demo/.beads")),
             starts: Vec::new(),
+            saves: 0,
+            other: Vec::new(),
             voyages: Vec::new(),
             fail: None,
             _dir: dir,
@@ -61,16 +67,14 @@ impl Tui {
         while !cmds.is_empty() {
             let mut next = Vec::new();
             for cmd in cmds {
-                assert!(
-                    !matches!(
-                        cmd,
-                        Cmd::StartAgent { .. } | Cmd::StartAgents { .. } | Cmd::StartProject { .. }
-                    ),
-                    "{cmd:?}"
-                );
-                if let Cmd::Course(request) = cmd {
-                    let event = self.answer(request);
-                    next.extend(update(&mut self.app, Msg::Course(Box::new(event))));
+                match cmd {
+                    Cmd::Course(request) => {
+                        let event = self.answer(request);
+                        next.extend(update(&mut self.app, Msg::Course(Box::new(event))));
+                    }
+                    // The commands of a change of the selection or the beads.
+                    Cmd::LoadDetail { .. } | Cmd::ReloadBeads => {}
+                    cmd => self.other.push(format!("{cmd:?}")),
                 }
             }
             cmds = next;
@@ -88,14 +92,15 @@ impl Tui {
                 window,
                 course,
                 seen,
-            } => Event::Saved {
-                window,
-                result: self
-                    .store
-                    .save_course(&operator, &course, seen.as_deref())
-                    .map_err(|e| e.to_string()),
-                course,
-            },
+            } => {
+                self.saves += 1;
+                let saved = self.store.save_course(&operator, &course, seen.as_deref());
+                Event::Saved {
+                    window,
+                    course,
+                    result: saved.map_err(|e| e.to_string()),
+                }
+            }
             Request::Start { window, start } => Event::Started {
                 window,
                 name: start.course().name.clone(),
@@ -318,7 +323,7 @@ fn chart_repeat_adjust_save_run_a_copy_and_reuse_on_another_issue() {
     tui.press('s');
     tui.text("Two reviews");
     tui.enter();
-    assert_eq!(tui.message(), "Saved the course Two reviews.");
+    assert_eq!(tui.message(), "Saved the workflow Two reviews.");
     let saved = tui.store.load().unwrap().courses;
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0], tui.editor().course);
@@ -386,7 +391,7 @@ fn a_move_that_changes_a_return_asks_first() {
     tui.press('r');
     assert!(tui.window().dialog.is_none());
     assert!(
-        tui.message().starts_with("Cannot start: "),
+        tui.message().starts_with("Not ready: "),
         "{}",
         tui.message()
     );
@@ -408,7 +413,7 @@ fn a_move_that_changes_a_return_asks_first() {
     tui.press('x');
     assert_eq!(tui.ids()[0], "implement");
     tui.press('x');
-    assert!(tui.words().contains("implement is not in the course"));
+    assert!(tui.words().contains("implement is not in the workflow"));
 }
 
 #[test]
@@ -422,7 +427,7 @@ fn a_wrong_order_names_the_missing_input() {
     let problems = tui.editor().check.clone().unwrap_err();
     assert_eq!(
         problems,
-        ["verify-completeness needs a commit: only the later navpoint implement gives it."]
+        ["verify-completeness needs a commit: only the later step implement gives it."]
     );
     tui.press('r');
     assert!(tui.window().dialog.is_none());
@@ -432,11 +437,14 @@ fn a_wrong_order_names_the_missing_input() {
 fn one_action_runs_alone_after_its_prerequisites() {
     let mut tui = Tui::open(BEAD);
     tui.row(Section::Navpoints, "Read bead");
-    assert!(tui.words().contains("Ready: r shows the start."));
+    assert!(
+        tui.words()
+            .contains("Ready: p shows the plan, r simulates it.")
+    );
     tui.press('r');
     let screen = tui.words();
-    assert!(screen.contains("one attempt: each failure ends the voyage"));
-    assert!(screen.contains("nothing leaves the machine"));
+    assert!(screen.contains("one attempt: each failure ends the run"));
+    assert!(screen.contains("nothing leaves the machine"), "{screen}");
     tui.press('y');
     let start = tui.starts.pop().unwrap();
     assert!(start.course().is_standalone());
@@ -476,7 +484,7 @@ fn one_action_runs_alone_after_its_prerequisites() {
     let order = "push the branch → wait for the CI of the branch → open the PR";
     assert!(tui.words().contains(order));
     tui.press('r');
-    assert!(tui.message().contains("cannot start such a course"));
+    assert!(tui.message().starts_with("Cannot simulate: it writes"));
     assert_eq!(tui.starts.len(), 1);
 }
 
@@ -522,10 +530,10 @@ fn a_bead_that_changes_closes_the_start_question() {
     let mut tui = Tui::open(BEAD);
     tui.row(Section::Start, "Local implementation");
     tui.press('r');
-    assert!(matches!(tui.window().dialog, Some(Dialog::Confirm { .. })));
+    assert!(matches!(tui.window().dialog, Some(Dialog::Confirm(_))));
     // A reload without a change keeps the question.
     tui.send(Msg::BeadsLoaded(Ok(beads())));
-    assert!(matches!(tui.window().dialog, Some(Dialog::Confirm { .. })));
+    assert!(matches!(tui.window().dialog, Some(Dialog::Confirm(_))));
 
     let without = |id: &str| {
         let mut all = beads();
@@ -573,7 +581,7 @@ fn cancel_keeps_the_library_and_starts_nothing() {
     assert!(!tui.editor().changed());
     tui.press('c');
     tui.code(KeyCode::Esc);
-    assert!(tui.words().contains("Drop the changes of this course?"));
+    assert!(tui.words().contains("Drop the changes of this workflow?"));
     tui.press('n');
     assert!(tui.editor().changed());
     tui.code(KeyCode::Esc);
@@ -610,7 +618,7 @@ fn an_error_of_a_save_or_of_a_start_keeps_the_edit() {
     tui.press('V');
     tui.row(Section::Navpoints, "Read bead");
     tui.press('r');
-    assert_eq!(tui.message(), "Cannot start: tmux is not installed.");
+    assert_eq!(tui.message(), "Cannot simulate: tmux is not installed.");
 }
 
 #[test]
@@ -655,7 +663,7 @@ fn a_course_from_actions_has_no_retry_and_no_value() {
     };
     assert_eq!(runs(&tui), 3, "only the actions of this issue");
     tui.press('s');
-    assert!(tui.message().starts_with("Mark two or more actions"));
+    assert!(tui.message().starts_with("Mark two or more steps"));
     tui.press('G');
     for _ in 0..3 {
         tui.press(' ');
@@ -715,6 +723,10 @@ fn a_long_name_and_a_small_terminal_keep_the_selection_visible() {
     tui.row(Section::Saved, &long);
     tui.press('r');
     assert!(tui.words().contains("↓"));
+    tui.press('p');
+    assert!(tui.words().contains("only a preview"));
+    tui.press('r');
+    assert!(tui.words().contains("? y/n"));
     let mut seen = String::new();
     for _ in 0..12 {
         seen.push_str(&tui.words());
@@ -724,7 +736,7 @@ fn a_long_name_and_a_small_terminal_keep_the_selection_visible() {
         "read-bead",
         "run-tests",
         "What may leave the machine",
-        "only simulates",
+        "starts no agent and no check",
     ] {
         assert!(seen.contains(text), "{text}");
     }
@@ -779,4 +791,218 @@ fn the_window_shows_the_list_the_editor_the_form_and_the_question() {
     tui.code(KeyCode::Esc);
     tui.press('r');
     insta::assert_snapshot!("question", tui.draw());
+    tui.press('p');
+    insta::assert_snapshot!("preview", tui.draw());
+}
+
+/// A library file of an earlier `bdm`: one workflow with a repeated check and
+/// a correction route.
+const OLD_LIBRARY: &str = r#"{
+  "version": 1,
+  "courses": [{
+    "name": "Two checks",
+    "starts_with": ["bead"],
+    "navpoints": [
+      {"id": "implement", "def": {"name": "Implement", "action": "implement"}},
+      {"id": "verify-completeness",
+       "def": {"name": "First", "action": "verify-completeness",
+               "settings": {"instructions": "Be strict.", "agent": {"agent": "codex"}}},
+       "on_failure": {"defect": {"return-to": {"navpoint": "implement", "times": 3}},
+                      "trouble": {"retry": {"times": 2}}, "exhausted": "stop"},
+       "timeout_minutes": 30},
+      {"id": "run-tests", "def": {"name": "Run tests", "action": "run-tests"}},
+      {"id": "verify-completeness-2",
+       "def": {"name": "Second", "action": "verify-completeness"},
+       "on_failure": {"defect": {"return-to": {"navpoint": "implement", "times": 1}},
+                      "trouble": "ask", "exhausted": "ask"}}
+    ]
+  }],
+  "recent": [],
+  "navpoints": []
+}"#;
+
+#[test]
+fn an_old_course_opens_as_a_workflow_and_a_copy_keeps_the_original_and_the_run() {
+    let mut tui = Tui::new(110, 60);
+    let file = tui.store.library_file();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, OLD_LIBRARY).unwrap();
+    let old = tui.store.load().unwrap().courses;
+    select(&mut tui.app, BEAD);
+    tui.press('V');
+    assert!(tui.words().contains("Saved workflows"));
+    tui.row(Section::Saved, "Two checks");
+    tui.enter();
+    let screen = tui.words();
+    assert!(screen.contains("Edit workflow"), "{screen}");
+    assert!(screen.contains("Workflow Two checks saved"), "{screen}");
+    assert!(screen.contains("defect → return to implement up to 3 times"));
+    assert_eq!(tui.editor().course, old[0]);
+
+    // A run has a snapshot of this workflow.
+    tui.keys("ry");
+    let id = tui.store.snapshots().unwrap()[0].id.clone();
+    let running = tui.store.voyage_dir(&id).unwrap().join("start.json");
+    let snapshot = std::fs::read(&running).unwrap();
+
+    // A copy of the saved one: the first check goes after the tests.
+    tui.press('V');
+    tui.row(Section::Saved, "Two checks");
+    tui.enter();
+    tui.keys("jJ");
+    assert!(tui.words().contains("after runs implement, run-tests"));
+    tui.press('y');
+    let ids = [
+        "implement",
+        "run-tests",
+        "verify-completeness",
+        "verify-completeness-2",
+    ];
+    assert_eq!(tui.ids(), ids);
+    tui.press('S');
+    tui.text("Tests first");
+    tui.enter();
+    let courses = tui.store.load().unwrap().courses;
+    assert_eq!(courses.len(), 2);
+    assert_eq!(courses[0], old[0]);
+    // The steps keep their settings, limits and destinations.
+    for step in &old[0].navpoints {
+        assert_eq!(courses[1].navpoint(&step.id), Some(step));
+    }
+
+    // A change of the recent one changes neither.
+    tui.code(KeyCode::Esc);
+    tui.row(Section::Recent, "Two checks");
+    tui.enter();
+    assert_eq!(tui.editor().course, old[0]);
+    tui.keys("Gx");
+    assert_eq!(tui.ids().len(), 3);
+    tui.keys("ry");
+    let library = tui.store.load().unwrap();
+    assert_eq!(library.courses, courses);
+    assert_eq!(library.recent.len(), 2);
+    assert_eq!(library.recent[1].course, old[0]);
+    assert_eq!(std::fs::read(&running).unwrap(), snapshot);
+}
+
+#[test]
+fn a_preview_and_a_simulation_change_into_each_other() {
+    let mut tui = Tui::open(BEAD);
+    tui.row(Section::Start, "Local implementation");
+    tui.press('p');
+    let preview = tui.words();
+    assert!(preview.contains("This is only a preview. Nothing starts."));
+    assert!(preview.contains("The plan of Local implementation on bdtest-hkd.3"));
+    // No key that confirms works in the preview.
+    tui.keys("yA");
+    tui.enter();
+    assert_eq!(tui.words(), preview);
+    assert!(tui.starts.is_empty());
+    tui.press('r');
+    let question = tui.words();
+    assert!(question.contains("Simulate Local implementation on bdtest-hkd.3? y/n"));
+    assert!(!question.contains("only a preview"));
+    tui.press('p');
+    assert_eq!(tui.words(), preview);
+    tui.code(KeyCode::Esc);
+    assert!(tui.window().dialog.is_none());
+    assert!(tui.starts.is_empty());
+
+    // A preview of an issue that changes goes away.
+    tui.press('p');
+    tui.send(Msg::BeadsLoaded(Ok(beads_closed(&[BEAD]))));
+    assert!(tui.window().dialog.is_none());
+    assert!(tui.message().contains("nothing started"));
+    tui.send(Msg::BeadsLoaded(Ok(beads())));
+    tui.keys("pry");
+    assert_eq!(tui.starts.len(), 1);
+}
+
+#[test]
+fn a_workflow_that_publishes_has_a_preview_and_no_simulation() {
+    let mut tui = Tui::open(BEAD);
+    tui.row(Section::Start, "Branch CI before PR");
+    tui.press('p');
+    assert!(tui.message().contains("It needs a target branch"));
+    tui.press('G');
+    tui.enter();
+    tui.keys("main");
+    tui.enter();
+    tui.press('p');
+    let screen = tui.words();
+    assert!(screen.contains("push-branch writes to a remote service. Each run needs"));
+    tui.press('r');
+    assert!(tui.window().dialog.is_none());
+    assert!(tui.message().starts_with("Cannot simulate: "));
+    tui.press('y');
+    assert!(tui.starts.is_empty());
+
+    // The value is only for this issue, and no save keeps it.
+    tui.press('S');
+    tui.text("Mine");
+    tui.enter();
+    let file = std::fs::read_to_string(tui.store.library_file()).unwrap();
+    assert!(!file.contains("main") && !file.contains(BEAD), "{file}");
+    tui.press('i');
+    tui.keys(OTHER);
+    tui.enter();
+    assert!(tui.editor().values.is_empty());
+    tui.press('p');
+    assert!(tui.message().contains("It needs a target branch"));
+}
+
+#[test]
+fn the_editor_gives_a_plan_and_starts_nothing() {
+    let mut tui = Tui::open(BEAD);
+    tui.row(Section::Navpoints, "Read bead");
+    let machine = tui.app.machine.clone().unwrap();
+    let screen = tui.app.screen;
+    let mut window = tui.window().clone();
+    let find = |_: &str| None;
+    let press = |window: &mut Window, c: char| {
+        let ctx = Ctx {
+            screen,
+            machine: &machine,
+            find: &find,
+        };
+        window.on_key(KeyEvent::from(KeyCode::Char(c)), &ctx)
+    };
+    let out = press(&mut window, 'r');
+    let Some(Proposal::Start(start)) = out.proposal else {
+        panic!("{out:?}");
+    };
+    assert!(start.course().is_standalone());
+    assert_eq!(start.inputs()[&Fact::Bead], BEAD);
+    assert!(out.requests.is_empty() && out.confirmed.is_none());
+    assert!(window.dialog.is_none(), "the opener asks, not the editor");
+    // Without a question, no key confirms the plan.
+    let out = press(&mut window, 'y');
+    assert!(out.confirmed.is_none() && out.requests.is_empty());
+    window.ask(Proposal::Start(start.clone()));
+    let out = press(&mut window, 'y');
+    assert_eq!(out.confirmed, Some(Proposal::Start(start)));
+    assert!(out.requests.is_empty());
+}
+
+#[test]
+fn an_open_an_edit_and_a_save_send_only_library_requests() {
+    let mut tui = Tui::open(BEAD);
+    tui.row(Section::Start, "Draft PR before CI");
+    tui.enter();
+    tui.keys("c");
+    tui.enter();
+    tui.text("Again");
+    tui.enter();
+    tui.press('S');
+    tui.text("Mine");
+    tui.enter();
+    tui.press('n');
+    tui.text("Mine too");
+    tui.enter();
+    tui.press('s');
+    assert_eq!(tui.saves, 2);
+    assert_eq!(tui.store.load().unwrap().courses[0].name, "Mine too");
+    assert!(tui.starts.is_empty());
+    assert!(tui.store.snapshots().unwrap().is_empty());
+    assert_eq!(tui.other, Vec::<String>::new());
 }

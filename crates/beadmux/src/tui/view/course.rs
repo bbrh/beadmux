@@ -1,6 +1,6 @@
-//! Draws the window Chart a course (ARCHITECTURE 9.17): the start list, the
-//! editor, the form of a navpoint and the start question. The text of the
-//! start question comes from the [`CheckedStart`] that `y` sends.
+//! Draws the workflow editor (ARCHITECTURE 9.17): the list, the editor, the
+//! form of a step, the preview and the question about a plan. The text of the
+//! preview and of the question comes from the [`CheckedStart`] of the plan.
 
 use std::ops::Range;
 
@@ -15,10 +15,11 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::form::radio;
+use super::fields::{Rows, input_cursor, radio};
 use super::overlay::{dialog, input_dialog, input_span, mark_hidden};
 use crate::tui::course::{
-    Ask, Change, Dialog, Editor, Issue, Machine, Row, Rule, StepField, StepForm, Window, recovery,
+    Ask, Change, Dialog, Editor, Issue, Machine, Proposal, Row, Rule, StepField, StepForm, Window,
+    recovery,
 };
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
@@ -27,8 +28,6 @@ use crate::tui::theme;
 const WIDTH: u16 = 92;
 /// The width of a question over the window.
 const QUESTION_WIDTH: u16 = 76;
-/// The columns of a label in the form of a navpoint.
-const LABEL: usize = 16;
 /// The most rows of the instructions.
 const TEXT_ROWS: usize = 6;
 
@@ -116,8 +115,13 @@ fn page_height(screen: Rect) -> usize {
 /// The page that `PgUp` and `PgDn` scroll: the top one.
 fn page(window: &Window, machine: &Machine, screen: Rect) -> Page {
     match (&window.dialog, &window.editor) {
-        (Some(Dialog::Confirm { start, issue }), _) => confirm(start, issue, screen),
-        (Some(Dialog::Revise(plan)), _) => revise(plan, window.fixed(), screen),
+        (Some(Dialog::Preview(start)), _) => plan(start, &window.issue, false, screen),
+        (Some(Dialog::Confirm(Proposal::Start(start))), _) => {
+            plan(start, &window.issue, true, screen)
+        }
+        (Some(Dialog::Confirm(Proposal::Steps { plan, .. })), _) => {
+            revise(plan, window.fixed(), screen)
+        }
         (Some(Dialog::Add(at)), _) => library(window, *at, screen),
         (Some(Dialog::Change(change)), Some(editor)) => question(editor, change, screen),
         (_, Some(editor)) => edit(window, editor, screen),
@@ -155,21 +159,21 @@ pub fn render(
                     "A bead id, or ENG-123",
                     "Type a bead id, a Linear key or the address of a Linear issue.",
                 ),
-                Ask::Rename => (" Name of the course ", "Required", ""),
+                Ask::Rename => (" Name of the workflow ", "Required", ""),
                 Ask::SaveAs => (
                     " Save as ",
                     "Required",
-                    "The library gets the navpoints and their settings: no issue and no value.",
+                    "The library gets the steps and their settings: no issue and no value.",
                 ),
                 Ask::Value(Fact::Target) => (
                     " Target branch ",
                     "For example main",
-                    "Only for this voyage. A save does not keep it.",
+                    "Only for this run. A save does not keep it.",
                 ),
                 Ask::Value(_) => (
                     " Start value ",
                     "A commit id or a reference",
-                    "Only for this voyage. A save does not keep it.",
+                    "Only for this run. A save does not keep it.",
                 ),
             };
             let title = match ask {
@@ -184,7 +188,7 @@ pub fn render(
         }
         Some(Dialog::Step(form)) => step(form, area).draw(None, area, buf),
         Some(Dialog::Discard) => {
-            let line = Line::raw("Drop the changes of this course? y/n");
+            let line = Line::raw("Drop the changes of this workflow? y/n");
             let color = theme::ACCENT_BRIGHT;
             dialog(area, buf, " Changes ", color, QUESTION_WIDTH, &[line]);
             None
@@ -206,7 +210,7 @@ fn name_style(active: bool) -> Style {
 }
 
 fn issue_line(page: &mut Page, issue: &Issue) {
-    let mut spans = vec![Span::styled("Issue   ", theme::dim())];
+    let mut spans = vec![Span::styled("Issue     ", theme::dim())];
     match issue {
         Issue::None => spans.push(Span::styled("none: press i", theme::work())),
         Issue::Bead { id, title, .. } => {
@@ -218,21 +222,21 @@ fn issue_line(page: &mut Page, issue: &Issue) {
             spans.push(Span::styled("  a Linear issue", theme::dim()));
         }
     }
-    page.push(spans, 8);
+    page.push(spans, 10);
     if let Some(problem) = issue.problem().filter(|_| *issue != Issue::None) {
-        page.push(vec![Span::styled(problem, theme::error())], 8);
+        page.push(vec![Span::styled(problem, theme::error())], 10);
     }
 }
 
 fn steps_text(count: usize) -> String {
     match count {
-        1 => "1 navpoint".to_owned(),
-        count => format!("{count} navpoints"),
+        1 => "1 step".to_owned(),
+        count => format!("{count} steps"),
     }
 }
 
 fn list(window: &Window, machine: &Machine, screen: Rect) -> Page {
-    let mut page = Page::new(" Chart a course ".to_owned(), WIDTH, screen);
+    let mut page = Page::new(" Workflows ".to_owned(), WIDTH, screen);
     issue_line(&mut page, &window.issue);
     let rows = window.rows();
     let mut section = None;
@@ -253,7 +257,7 @@ fn list(window: &Window, machine: &Machine, screen: Rect) -> Page {
             }
             spans.push(Span::styled(row.name(), name_style(active)));
             let note = match row {
-                Row::New => "  chart it from the navpoint library".to_owned(),
+                Row::New => "  build it from the step library".to_owned(),
                 Row::Example(course) | Row::Saved(course) => {
                     format!("  {}", steps_text(course.navpoints.len()))
                 }
@@ -285,14 +289,14 @@ fn list(window: &Window, machine: &Machine, screen: Rect) -> Page {
         }
         Some(Ok(found)) => {
             if let Err(error) = &found.voyages {
-                let text = format!("Cannot read the voyages: {}", clean_line(error));
+                let text = format!("Cannot read the runs: {}", clean_line(error));
                 page.text(text, theme::error());
             }
         }
     }
     let runs = rows.iter().filter(|r| matches!(r, Row::Run { .. })).count();
     if runs > 1 {
-        let text = "Space marks actions. s charts a new course from them.";
+        let text = "Space marks steps. s makes a new workflow from them.";
         page.text(text, theme::dim());
     }
     page
@@ -320,7 +324,10 @@ fn details(page: &mut Page, window: &Window, row: &Row, machine: &Machine) {
     }
     let (text, style) = match window.reason(row, machine) {
         Some(reason) => (format!("    Not ready: {reason}"), theme::work()),
-        None => ("    Ready: r shows the start.".to_owned(), theme::dim()),
+        None => (
+            "    Ready: p shows the plan, r simulates it.".to_owned(),
+            theme::dim(),
+        ),
     };
     page.push(vec![Span::styled(text, style)], 4);
 }
@@ -328,11 +335,11 @@ fn details(page: &mut Page, window: &Window, row: &Row, machine: &Machine) {
 fn edit(window: &Window, editor: &Editor, screen: Rect) -> Page {
     let fixed = window.fixed();
     let title = if window.revision.is_some() {
-        " Change the remaining steps "
+        " Edit workflow: the remaining steps "
     } else if editor.single {
-        " Run one action "
+        " One step "
     } else {
-        " Chart a course "
+        " Edit workflow "
     };
     let mut page = Page::new(title.to_owned(), WIDTH, screen);
     issue_line(&mut page, &window.issue);
@@ -342,9 +349,9 @@ fn edit(window: &Window, editor: &Editor, screen: Rect) -> Page {
         origin.push_str(", changed");
     }
     let label = if editor.single {
-        "Action  "
+        "Step      "
     } else {
-        "Course  "
+        "Workflow  "
     };
     page.push(
         vec![
@@ -352,12 +359,12 @@ fn edit(window: &Window, editor: &Editor, screen: Rect) -> Page {
             Span::styled(clean_line(&course.name), theme::accent()),
             Span::styled(origin, theme::dim()),
         ],
-        8,
+        10,
     );
     page.lines.push(Line::default());
     if course.navpoints.is_empty() {
         page.text(
-            "No navpoint. Press a to add one from the library.",
+            "No step. Press a to add one from the library.",
             theme::dim(),
         );
     }
@@ -398,17 +405,17 @@ fn edit(window: &Window, editor: &Editor, screen: Rect) -> Page {
     // The start on a Linear issue has an import, so the checked start decides.
     let shown = editor.check.as_ref().map_or(course, |s| s.course());
     if shown.navpoints.len() > course.navpoints.len() {
-        let text =
-            "  The start on this Linear issue adds Import from Linear as the first navpoint.";
+        let text = "  The start on this Linear issue adds Import from Linear as the first step.";
         page.text(text, theme::work());
     }
-    leaves(&mut page, shown, window.revision.is_none());
+    leaves(&mut page, shown);
     match &editor.check {
         Ok(_) => {
             page.heading("Ready");
             let text = match window.revision {
-                Some(_) => "  s shows the change before the voyage gets it.",
-                None => "  r shows the start before anything runs.",
+                Some(_) => "  s shows the change before the run gets it.",
+                None if shown.publishes() => "  p shows the plan. Nothing starts here.",
+                None => "  p shows the plan. r simulates it, after a question.",
             };
             page.text(text, theme::dim());
         }
@@ -425,7 +432,7 @@ fn edit(window: &Window, editor: &Editor, screen: Rect) -> Page {
     page
 }
 
-/// A navpoint: its settings, then its recovery.
+/// A step: its settings, then its recovery.
 fn navpoint_lines(page: &mut Page, at: usize, navpoint: &Navpoint, active: bool, single: bool) {
     let mut spans = vec![
         pointer(active),
@@ -443,7 +450,7 @@ fn navpoint_lines(page: &mut Page, at: usize, navpoint: &Navpoint, active: bool,
         page.push(vec![Span::styled(line, theme::dim())], 5);
     }
     let recovery = if single {
-        "one attempt: each failure ends the voyage".to_owned()
+        "one attempt: each failure ends the run".to_owned()
     } else {
         recovery(&navpoint.on_failure)
     };
@@ -477,14 +484,14 @@ fn settings(navpoint: &Navpoint) -> String {
 }
 
 /// What can leave the machine.
-fn leaves(page: &mut Page, course: &Course, simulates: bool) {
+fn leaves(page: &mut Page, course: &Course) {
     if let Some(order) = course.ci_order() {
         page.heading("Order of the CI and the pull request");
         page.push(vec![Span::raw(format!("  {order}"))], 4);
         let needs = format!("  {}", order.needs());
         page.push(vec![Span::styled(needs, theme::dim())], 4);
     }
-    page.heading("What may leave the machine");
+    page.heading("What may leave the machine in a real run");
     let mut agents = Vec::new();
     for navpoint in &course.navpoints {
         let Some(action) = navpoint.def.action() else {
@@ -497,9 +504,9 @@ fn leaves(page: &mut Page, course: &Course, simulates: bool) {
         let text = match action.effect {
             Effect::Local => continue,
             Effect::ReadsRemote => format!("  {id} reads a remote service."),
-            Effect::Publishes => format!(
-                "  {id} writes to a remote service. Each voyage needs your permission for it."
-            ),
+            Effect::Publishes => {
+                format!("  {id} writes to a remote service. Each run needs your permission for it.")
+            }
         };
         page.push(vec![Span::styled(text, theme::work())], 4);
     }
@@ -511,33 +518,36 @@ fn leaves(page: &mut Page, course: &Course, simulates: bool) {
         );
         page.push(vec![Span::raw(text)], 4);
     }
-    if !simulates {
-        return;
-    }
-    let text = "  This version only simulates: it starts no agent and no check, and nothing \
-                leaves the machine.";
-    page.push(vec![Span::styled(text, theme::dim())], 4);
 }
 
-/// The start question. It shows the plan of `start` and nothing else.
-fn confirm(start: &CheckedStart, issue: &Issue, screen: Rect) -> Page {
+/// The plan of `start` and nothing else: the preview, or with `asks` the
+/// question before the simulation.
+fn plan(start: &CheckedStart, issue: &Issue, asks: bool, screen: Rect) -> Page {
     let course = start.course();
-    let mut page = Page::new(" Start the voyage ".to_owned(), WIDTH, screen);
+    let (title, verb, end) = if asks {
+        (" Simulation ", "Simulate ", "? y/n")
+    } else {
+        (" Preview ", "The plan of ", "")
+    };
+    let mut page = Page::new(title.to_owned(), WIDTH, screen);
     let id = clean_line(issue.id().unwrap_or_default());
     page.push(
         vec![
-            Span::raw("Start "),
+            Span::raw(verb),
             Span::styled(clean_line(&course.name), theme::accent()),
             Span::raw(" on "),
             Span::styled(id, theme::accent()),
-            Span::raw("? y/n"),
+            Span::raw(end),
         ],
         0,
     );
-    page.text(
-        "This is a simulation. Only this plan runs, one time.",
-        theme::dim(),
-    );
+    let text = if asks {
+        "The simulation follows these steps one time. It starts no agent and no check, and nothing \
+         leaves the machine."
+    } else {
+        "This is only a preview. Nothing starts."
+    };
+    page.text(text, theme::work());
     page.lines.push(Line::default());
     issue_line(&mut page, issue);
     let branch = match start.inputs().get(&Fact::Bead) {
@@ -545,40 +555,40 @@ fn confirm(start: &CheckedStart, issue: &Issue, screen: Rect) -> Page {
         None => "after the import".to_owned(),
     };
     page.push(
-        vec![Span::styled("Branch  ", theme::dim()), Span::raw(branch)],
-        8,
+        vec![Span::styled("Branch    ", theme::dim()), Span::raw(branch)],
+        10,
     );
     for (fact, value) in start.inputs() {
         if !matches!(fact, Fact::Bead | Fact::LinearIssue) {
-            page.push(vec![Span::raw(format!("        {fact}: {value}"))], 8);
+            page.push(vec![Span::raw(format!("          {fact}: {value}"))], 10);
         }
     }
     page.lines.push(Line::default());
     for (at, navpoint) in course.navpoints.iter().enumerate() {
         navpoint_lines(&mut page, at, navpoint, false, course.is_standalone());
     }
-    leaves(&mut page, course, true);
+    leaves(&mut page, course);
     page
 }
 
-/// The question before a paused voyage gets new steps. It names each new
+/// The question before a paused run gets new steps. It names each new
 /// thing that leaves the machine.
 fn revise(plan: &CheckedPlan, fixed: usize, screen: Rect) -> Page {
     let mut page = Page::new(" Save the remaining steps ".to_owned(), WIDTH, screen);
     if plan.scope().is_empty() {
-        page.text("Give the voyage these steps? y/n", Style::new());
+        page.text("Give the run these steps? y/n", Style::new());
     } else {
         page.text("The new steps do more outside this machine:", theme::work());
         for change in plan.scope() {
             page.push(vec![Span::styled(format!("  {change}"), theme::work())], 4);
         }
         page.text(
-            "A permits exactly this for this voyage and saves the steps. n goes back.",
+            "A permits exactly this for this run and saves the steps. n goes back.",
             Style::new(),
         );
     }
     page.text(
-        "The voyage stays paused. The completed steps and the attempts stay.",
+        "The run stays paused. The completed steps and the attempts stay.",
         theme::dim(),
     );
     page.lines.push(Line::default());
@@ -596,7 +606,7 @@ fn revise(plan: &CheckedPlan, fixed: usize, screen: Rect) -> Page {
 }
 
 fn library(window: &Window, at: usize, screen: Rect) -> Page {
-    let mut page = Page::new(" Add a navpoint ".to_owned(), QUESTION_WIDTH, screen);
+    let mut page = Page::new(" Add a step ".to_owned(), QUESTION_WIDTH, screen);
     for (index, def) in window.navpoints().iter().enumerate() {
         let active = index == at;
         page.row(active, |page| {
@@ -653,58 +663,43 @@ fn way(route: &Route, removes: bool) -> String {
         return format!("runs {} again", route.repeats.join(", "));
     }
     let why = if removes {
-        "is not in the course"
+        "is not in the workflow"
     } else {
         "is not earlier"
     };
     format!("not valid: {} {why}. Select another destination.", route.to)
 }
 
-/// The form of a navpoint.
+/// The form of a step.
 fn step(form: &StepForm, screen: Rect) -> Page {
-    let title = format!(" Navpoint {} ", clean_line(form.id()));
+    let title = format!(" Step {} ", clean_line(form.id()));
     let mut page = Page::new(title, WIDTH, screen);
     page.text(form.action.summary, theme::dim());
     if form.reviews() {
         let text = "The reviewer is always a fresh session, also with the agent of the work.";
         page.text(text, theme::dim());
     }
-    let field = page.inner.saturating_sub(LABEL).max(1);
+    // The labels of all steps, so that each form has the same columns.
+    let labels = [StepField::Instructions, StepField::Exhausted];
+    let labels = labels.into_iter().chain(form.fields());
+    let mut rows = Rows::new(labels.map(StepField::label), page.inner);
+    let field = rows.field;
     for kind in form.fields() {
+        let cursor = if kind == StepField::Instructions {
+            let (row, column) = form.instructions.wrap(field).cursor;
+            Some((row - first_row(row), column))
+        } else {
+            form.input().map(|input| input_cursor(input, field))
+        };
         let active = kind == form.field;
-        let values = values(form, kind, field);
-        if active {
-            let column = |input: &tui_input::Input| {
-                let scroll = input.visual_scroll(field);
-                input.visual_cursor().saturating_sub(scroll)
-            };
-            page.cursor = form
-                .input()
-                .map(|input| (page.lines.len(), LABEL + column(input)));
-            if kind == StepField::Instructions {
-                let wrapped = form.instructions.wrap(field);
-                let first = first_row(wrapped.cursor.0);
-                let (row, column) = wrapped.cursor;
-                page.cursor = Some((page.lines.len() + row - first, LABEL + column));
-            }
-        }
-        page.row(active, |page| {
-            for (at, value) in values.into_iter().enumerate() {
-                let label = if at == 0 { kind.label() } else { "" };
-                let style = if active {
-                    theme::accent_bold()
-                } else {
-                    theme::dim()
-                };
-                let mut spans = vec![
-                    pointer(active && at == 0),
-                    Span::styled(text::pad(label, LABEL - 2), style),
-                ];
-                spans.extend(value);
-                page.lines.push(Line::from(spans));
-            }
-        });
+        rows.push(kind.label(), active, cursor, values(form, kind, field));
     }
+    let top = page.lines.len();
+    page.cursor = rows.cursor.map(|(row, column)| (top + row, column));
+    if let Some(active) = rows.active {
+        page.active = top + active.start..top + active.end;
+    }
+    page.lines.extend(rows.lines);
     page
 }
 

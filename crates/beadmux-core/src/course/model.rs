@@ -205,7 +205,7 @@ impl CiOrder {
             "The project needs a workflow that runs for a pull request."
         } else {
             "The project needs a workflow that runs for a push of the branch. If its CI runs only \
-             for pull requests, use the course \"Draft PR before CI\"."
+             for pull requests, use the workflow \"Draft PR before CI\"."
         }
     }
 }

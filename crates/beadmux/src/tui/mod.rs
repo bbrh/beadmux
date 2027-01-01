@@ -12,6 +12,7 @@ mod details;
 mod diff;
 mod editor;
 mod exec;
+mod fields;
 mod help;
 mod hidden;
 mod history;

@@ -475,7 +475,7 @@ fn pause_retry_answer_and_takeover_go_to_the_selected_voyage() {
     tui.keys("gWR");
     assert!(tui.message().contains("failed last"));
     tui.keys("e");
-    assert!(tui.message().contains("pause the voyage first"));
+    assert!(tui.message().contains("pause the run first"));
     tui.keys("pnot now");
     // Another voyage gets the first place. The command keeps its voyage.
     let mut asked = voyage(&tui.app, OTHER, State::Running, "read-bead");
@@ -546,7 +546,7 @@ fn a_dialog_goes_to_its_session_and_a_decision_to_the_inbox() {
 fn an_edit_changes_only_the_remaining_steps() {
     let mut tui = Tui::new(|app| vec![returned(app)]);
     tui.keys("We");
-    assert!(tui.words().contains("Change the remaining steps"));
+    assert!(tui.words().contains("Edit workflow: the remaining steps"));
     // The cursor is on the first step that can change.
     tui.keys("kx");
     assert!(tui.message().contains("did this step already"));
@@ -560,11 +560,8 @@ fn an_edit_changes_only_the_remaining_steps() {
     tui.keys("Gx");
     tui.keys("s");
     let screen = tui.words();
-    assert!(
-        screen.contains("Give the voyage these steps? y/n"),
-        "{screen}"
-    );
-    assert!(screen.contains("The voyage stays paused"));
+    assert!(screen.contains("Give the run these steps? y/n"), "{screen}");
+    assert!(screen.contains("The run stays paused"));
     assert_eq!(tui.sent, []);
     tui.keys("y");
     assert_eq!(tui.sent.len(), 1);
@@ -620,7 +617,7 @@ fn an_edit_of_a_voyage_that_continues_cannot_go_out() {
     tui.fleet(vec![resumed]);
     tui.keys("s");
     assert!(
-        tui.message().contains("pause the voyage first"),
+        tui.message().contains("pause the run first"),
         "{}",
         tui.message()
     );

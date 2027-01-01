@@ -308,7 +308,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             (
                 "V",
-                "Chart a course for the bead or a Linear issue, or run one action",
+                "Edit workflow: preview or simulate steps for the bead or a Linear issue",
                 When::Always,
             ),
             (
@@ -488,7 +488,7 @@ pub const HELP_HINT: (&str, &str) = ("?", "help");
 /// The hints for a bead without an agent session.
 pub const BEAD_HINTS: &[(&str, &str)] = &[
     ("t", "start"),
-    ("V", "course"),
+    ("V", "workflow"),
     ("w", "no worktree"),
     ("S", "next ready"),
     ("c", "claim"),
@@ -613,7 +613,7 @@ pub const SESSIONS_HINT: (&str, &str) = ("[ ]", "agent");
 pub const EXITED_HINTS: &[(&str, &str)] = &[
     ("r", "resume"),
     ("t", "start"),
-    ("V", "course"),
+    ("V", "workflow"),
     ("tab", "view"),
     ("c", "claim"),
     ("C", "close"),
@@ -707,57 +707,69 @@ pub const QUEUE_APPROVE_HINTS: &[(&str, &str)] = &[
 /// The hints of the question before the removal of an entry of the queue.
 pub const QUEUE_REMOVE_HINTS: &[(&str, &str)] = &[("y", "remove"), ("n", "cancel")];
 
-/// The hints of the start list of the window Chart a course (`V`). The last
+/// The hints of the list of the workflow editor (`V`). The last
 /// one of each set of the window stays on a narrow screen.
 pub const COURSE_LIST_HINTS: &[(&str, &str)] = &[
     ("⏎", "open"),
-    ("r", "run"),
+    ("p", "preview"),
+    ("r", "simulate"),
     ("i", "issue"),
     ("tab", "section"),
     ("space", "mark"),
-    ("s", "course from marks"),
+    ("s", "workflow from marks"),
     ("esc", "close"),
 ];
 
-/// The hints of the editor of a course.
+/// The hints of the editor of a workflow.
 pub const COURSE_EDIT_HINTS: &[(&str, &str)] = &[
     ("⏎", "edit"),
     ("a", "add"),
-    ("c", "repeat"),
     ("x", "remove"),
     ("J K", "move"),
-    ("r", "run"),
     ("s", "save"),
     ("S", "save as"),
+    ("p", "preview"),
+    ("r", "simulate"),
+    ("c", "repeat"),
     ("n", "name"),
     ("i", "issue"),
     ("esc", "back"),
 ];
 
-/// The hints of the editor of one action alone.
-pub const COURSE_ACTION_HINTS: &[(&str, &str)] =
-    &[("⏎", "edit"), ("r", "run"), ("i", "issue"), ("esc", "back")];
+/// The hints of the editor of one step alone.
+pub const COURSE_ACTION_HINTS: &[(&str, &str)] = &[
+    ("⏎", "edit"),
+    ("p", "preview"),
+    ("r", "simulate"),
+    ("i", "issue"),
+    ("esc", "back"),
+];
 
 /// The hints of an input of the window.
 pub const COURSE_INPUT_HINTS: &[(&str, &str)] = &[("⏎", "done"), ("esc", "cancel")];
 
-/// The hints of the list of the navpoints to add.
+/// The hints of the list of the steps to add.
 pub const COURSE_ADD_HINTS: &[(&str, &str)] = &[("j k", "move"), ("⏎", "add"), ("esc", "cancel")];
 
 /// The hints of the question before a return gets another meaning.
 pub const COURSE_CHANGE_HINTS: &[(&str, &str)] = &[("y", "make the change"), ("n", "cancel")];
 
-/// The hints of the question before the changes of a course go away.
+/// The hints of the question before the changes of a workflow go away.
 pub const COURSE_DISCARD_HINTS: &[(&str, &str)] = &[("y", "drop the changes"), ("n", "back")];
 
-/// The hints of the start question.
+/// The hints of the preview of a plan.
+pub const COURSE_PREVIEW_HINTS: &[(&str, &str)] =
+    &[("r", "simulate"), ("PgUp PgDn", "scroll"), ("esc", "back")];
+
+/// The hints of the question before a simulation.
 pub const COURSE_CONFIRM_HINTS: &[(&str, &str)] = &[
-    ("y", "start this plan"),
+    ("y", "simulate this plan"),
+    ("p", "preview"),
     ("PgUp PgDn", "scroll"),
     ("n", "cancel"),
 ];
 
-/// The hints of a choice in the form of a navpoint.
+/// The hints of a choice in the form of a step.
 pub const COURSE_CHOICE_HINTS: &[(&str, &str)] = &[
     ("←→", "change"),
     ("tab ↑↓", "field"),
@@ -765,7 +777,7 @@ pub const COURSE_CHOICE_HINTS: &[(&str, &str)] = &[
     ("esc", "cancel"),
 ];
 
-/// The hints of the checks in the form of a navpoint.
+/// The hints of the checks in the form of a step.
 pub const COURSE_CHECKS_HINTS: &[(&str, &str)] = &[
     ("←→", "select"),
     ("space", "mark"),
@@ -774,11 +786,11 @@ pub const COURSE_CHECKS_HINTS: &[(&str, &str)] = &[
     ("esc", "cancel"),
 ];
 
-/// The hints of a one-line field in the form of a navpoint.
+/// The hints of a one-line field in the form of a step.
 pub const COURSE_LINE_HINTS: &[(&str, &str)] =
     &[("tab ↑↓", "field"), ("⏎", "done"), ("esc", "cancel")];
 
-/// The hints of the instructions in the form of a navpoint.
+/// The hints of the instructions in the form of a step.
 pub const COURSE_TEXT_HINTS: &[(&str, &str)] = &[
     ("^j ⇧⏎", "new line"),
     ("tab", "field"),
@@ -786,7 +798,7 @@ pub const COURSE_TEXT_HINTS: &[(&str, &str)] = &[
     ("esc", "cancel"),
 ];
 
-/// The hints of the editor of the remaining steps of a voyage.
+/// The hints of the editor of the remaining steps of a run.
 pub const COURSE_REVISION_HINTS: &[(&str, &str)] = &[
     ("⏎", "edit"),
     ("a", "add"),
@@ -796,10 +808,10 @@ pub const COURSE_REVISION_HINTS: &[(&str, &str)] = &[
     ("esc", "back"),
 ];
 
-/// The hints of the question before a voyage gets new steps.
+/// The hints of the question before a run gets new steps.
 pub const COURSE_REVISE_HINTS: &[(&str, &str)] = &[("y", "save the steps"), ("n", "back")];
 
-/// The hints of the question before a voyage gets more external scope.
+/// The hints of the question before a run gets more external scope.
 pub const COURSE_AUTHORIZE_HINTS: &[(&str, &str)] = &[("A", "permit and save"), ("n", "back")];
 
 /// The hints of the runs (`W`). The selected run is not a voyage, so its

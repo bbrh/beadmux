@@ -12,6 +12,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Widget};
 
+use super::fields::{POINTER, Rows, input_cursor, label, radio};
 use super::overlay::input_span;
 use crate::promotion::paths_of;
 use crate::tui::app::{App, BeadForm, FormField, status_label};
@@ -26,8 +27,6 @@ const RIGHT_WIDTH: (u16, u16) = (40, 54);
 /// The columns between the left and the right column: a space, a line and a
 /// space.
 const GAP: u16 = 3;
-/// The width of the pointer `› ` in front of a label.
-const POINTER: usize = 2;
 /// The rows that the active multi-line field gets at least, also when its
 /// text is shorter, unless this is more than half of the rows.
 const ACTIVE_MIN_ROWS: usize = 5;
@@ -193,31 +192,14 @@ fn rule_line(buf: &mut Buffer, inner: Rect, y: u16, join: Option<u16>) {
     }
 }
 
-/// The pointer and the label of a field. The pointer `› ` marks the active
-/// field.
-fn label(field: FormField, active: bool, width: usize) -> [Span<'static>; 2] {
-    let (pointer, style) = if active {
-        ("› ", theme::accent_bold())
-    } else {
-        ("  ", theme::dim())
-    };
-    [
-        Span::styled(pointer, theme::accent_bold()),
-        Span::styled(text::pad(field.label(), width), style),
-    ]
-}
-
 /// The title row over the full width.
 fn header(form: &BeadForm, width: usize) -> Part {
     let active = form.field == FormField::Title;
     let label_width = text::width(FormField::Title.label()) + 2;
     let field = width.saturating_sub(POINTER + label_width);
-    let mut spans = label(FormField::Title, active, label_width).to_vec();
+    let mut spans = label(FormField::Title.label(), active, label_width).to_vec();
     spans.push(input_span(&form.title, "Required", field));
-    let column = form
-        .title
-        .visual_cursor()
-        .saturating_sub(form.title.visual_scroll(field));
+    let (_, column) = input_cursor(&form.title, field);
     Part {
         lines: vec![Line::from(spans)],
         cursor: active.then_some((0, POINTER + label_width + column)),
@@ -262,7 +244,7 @@ fn texts(form: &BeadForm, width: usize, height: usize) -> Part {
             (false, false) => String::new(),
         };
         let room = width.saturating_sub(POINTER + text::width(&more));
-        let mut heading = label(*field, is_active, room).to_vec();
+        let mut heading = label(field.label(), is_active, room).to_vec();
         heading.push(Span::styled(more, theme::faint()));
         lines.push(Line::from(heading));
         if is_active {
@@ -332,14 +314,8 @@ fn body_rows(wants: &[usize], active: usize, total: usize) -> Vec<usize> {
 /// has no Status row. The top labels follow the labels field, in `height`
 /// rows at most: `● ` marks a label that the field contains.
 fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
-    let label_width = FormField::PROPERTIES
-        .iter()
-        .map(|f| text::width(f.label()))
-        .max()
-        .unwrap_or(0)
-        + 2;
-    let value_x = POINTER + label_width;
-    let field = width.saturating_sub(value_x).max(1);
+    let mut lines = Rows::new(FormField::PROPERTIES.map(FormField::label), width);
+    let field = lines.field;
     let kind = form.kind;
     let status = form.status;
     let statuses = form.statuses.iter().map(|s| status_label(*s).to_owned());
@@ -391,87 +367,33 @@ fn properties(form: &BeadForm, width: usize, height: usize) -> Part {
             vec![vec![input_span(&form.labels, LABELS_HINT, field)]],
         ),
     ];
-    let mut lines = Vec::new();
-    let mut cursor = None;
-    let mut active_end = None;
     for (field_kind, values) in rows {
         if !form.has_field(field_kind) {
             continue;
         }
-        let active = field_kind == form.field;
         let input = match field_kind {
             FormField::Assignee => Some(&form.assignee),
             FormField::Feature => Some(&form.feature_branch),
             FormField::Labels => Some(&form.labels),
             _ => None,
         };
-        if active && let Some(input) = input {
-            let column = input
-                .visual_cursor()
-                .saturating_sub(input.visual_scroll(field));
-            cursor = Some((lines.len(), value_x + column));
-        }
-        for (i, value) in values.into_iter().enumerate() {
-            let mut spans = if i == 0 {
-                label(field_kind, active, label_width).to_vec()
-            } else {
-                vec![Span::raw(" ".repeat(value_x))]
-            };
-            spans.extend(value);
-            lines.push(Line::from(spans));
-        }
-        if active {
-            active_end = Some(lines.len());
-        }
+        let cursor = input.map(|input| input_cursor(input, field));
+        let active = field_kind == form.field;
+        lines.push(field_kind.label(), active, cursor, values);
     }
     if !form.top_labels.is_empty() {
         let names = form.top_labels.iter().cloned();
         let marked = |i: usize| form.top_labels.get(i).is_some_and(|l| form.has_label(l));
-        let room = height.saturating_sub(lines.len());
+        let room = height.saturating_sub(lines.lines.len());
         for value in radio(names, marked, field).into_iter().take(room) {
-            let mut spans = vec![Span::raw(" ".repeat(value_x))];
-            spans.extend(value);
-            lines.push(Line::from(spans));
+            lines.more(value);
         }
     }
     Part {
-        lines,
-        cursor,
-        active_end,
+        active_end: lines.active.map(|active| active.end),
+        lines: lines.lines,
+        cursor: lines.cursor,
     }
-}
-
-/// The choices of a field as radio buttons: `● ` before the selected
-/// choice, `○ ` before the others. A choice that does not fit in `width`
-/// columns goes to the next row.
-pub(super) fn radio(
-    names: impl Iterator<Item = String>,
-    selected: impl Fn(usize) -> bool,
-    width: usize,
-) -> Vec<Vec<Span<'static>>> {
-    let mut rows: Vec<Vec<Span<'static>>> = vec![Vec::new()];
-    let mut used = 0;
-    for (i, name) in names.enumerate() {
-        let (text, style) = if selected(i) {
-            (format!("● {name}"), theme::accent_bold())
-        } else {
-            (format!("○ {name}"), theme::dim())
-        };
-        let size = text::width(&text);
-        if used > 0 && used + 2 + size > width {
-            rows.push(Vec::new());
-            used = 0;
-        }
-        if let Some(row) = rows.last_mut() {
-            if used > 0 {
-                row.push(Span::raw("  "));
-                used += 2;
-            }
-            row.push(Span::styled(text, style));
-            used += size;
-        }
-    }
-    rows
 }
 
 #[cfg(test)]

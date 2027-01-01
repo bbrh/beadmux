@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span};
 use beadmux_core::decisions::clean_line;
 
 use super::decisions::rule;
-use super::form::radio;
+use super::fields::{label, radio};
 use super::overlay::{dialog, mark_hidden};
 use super::start::promotion;
 use crate::cli::queue::adder_text;
@@ -214,7 +214,7 @@ impl FormRows {
 
     /// Adds a field with its label. A value that is too wide continues in the
     /// next rows.
-    fn push(&mut self, label: &str, active: bool, values: Vec<Vec<Span<'static>>>) {
+    fn push(&mut self, name: &str, active: bool, values: Vec<Vec<Span<'static>>>) {
         let start = self.lines.len();
         for value in values {
             let has = |glyph: char| value.iter().any(|span| span.content.starts_with(glyph));
@@ -224,15 +224,7 @@ impl FormRows {
             let first = self.lines.len();
             for line in text::wrap(&[DocLine::new(value).indented(indent)], self.field) {
                 let mut spans = if self.lines.len() == start {
-                    let (pointer, style) = if active {
-                        ("› ", theme::accent_bold())
-                    } else {
-                        ("  ", theme::dim())
-                    };
-                    vec![
-                        Span::styled(pointer, style),
-                        Span::styled(text::pad(label, LABEL - 2), style),
-                    ]
+                    label(name, active, LABEL - 2).to_vec()
                 } else {
                     vec![Span::raw(" ".repeat(LABEL))]
                 };

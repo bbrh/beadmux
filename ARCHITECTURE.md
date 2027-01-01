@@ -278,6 +278,7 @@ beadmux/
 │               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), paths.rs (folder picker and paths window, 8.26), promote.rs (the promotion at the end of an agent, 8.27), terminals.rs (terminal rows and menu, 8.14), usage.rs (the uses of the features, 8.34), tests.rs, mouse_tests.rs, terminal_tests.rs
 │               ├── exec.rs     # runs Cmd values, owns background tasks
 │               ├── usage.rs    # the task that saves the usage counts (8.34)
+│               ├── fields.rs   # the navigation of the forms: the next field, the next choice and their keys
 │               ├── editor.rs   # the editor of Ctrl-g: the command, the temporary file, the run
 │               ├── screen.rs   # the vt100 screen of a pane mirror to ratatui text
 │               ├── input.rs    # keys to tmux key names for the live focus
@@ -288,7 +289,7 @@ beadmux/
 │               ├── queue.rs    # the Queue row and panel: the state, the changes and the text (8.30); the keys are in app/queue.rs, the drawing in view/queue.rs
 │               ├── history/    # the browser of the conversation history (8.23): mod.rs (state and keys), view.rs, jobs.rs. The hooks of App are in app/history.rs
 │               ├── deployments.rs # the Deployments row, the panel and its loads (9.16). The keys are in app/deployments.rs
-│               ├── course.rs   # the window Chart a course (9.17): the state and the keys, with the form of a navpoint in course/step.rs. The hooks of App are in app/course.rs, the drawing in view/course.rs, the requests in exec/course.rs
+│               ├── course.rs   # the workflow editor (9.17): the state and the keys, with the form of a step in course/step.rs. The hooks of App are in app/course.rs, the drawing in view/course.rs, the requests in exec/course.rs
 │               ├── runs.rs     # the runs (9.18): the state, the keys and the text. The hooks of App are in app/runs.rs, the drawing in view/runs.rs, the reads and the commands in exec/runs.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
@@ -299,7 +300,7 @@ beadmux/
 │               ├── terminal.rs # raw mode, the alternate screen, the mouse capture and the terminal title (9.9, 9.10)
 │               ├── keymap.rs
 │               ├── theme.rs
-│               └── view/       # tree.rs, agent.rs, status.rs, overlay.rs, form.rs (the bead form)
+│               └── view/       # tree.rs, agent.rs, status.rs, overlay.rs, form.rs (the bead form), fields.rs (the rows of each form)
 ```
 
 Each crate keeps its test fixtures in `crates/<crate>/tests/fixtures/`: `bd`
@@ -10946,36 +10947,50 @@ group `Deployments` after the group `Activity`.
 build logs and has no action on a deployment. The filter of the tree does
 not change the panel.
 
-### 9.17 The window Chart a course
+### 9.17 The workflow editor
 
-`V` opens the window (8.39). `tui/course.rs` has its state and its keys, and
-`tui/course/step.rs` has the form of a navpoint. `tui/app/course.rs` connects
-it to `App`, `tui/view/course.rs` draws it, and `tui/exec/course.rs` runs its
-requests. The window uses the catalog, the checks and the store of
-`beadmux-core`, and the start function of `bdm course`. It has no recovery
-logic: the runner selects each next navpoint.
+`V` opens the editor (8.39). The texts for the operator say workflow, step and run. The types,
+the files, the keys of the records and `bdm course` keep the names course, navpoint and voyage.
+`tui/course.rs` has the state and the keys, and `tui/course/step.rs` has the form of a step.
+`tui/app/course.rs` is the opener for `V`, `tui/view/course.rs` draws the window, and
+`tui/exec/course.rs` runs its requests. The editor uses the catalog, the checks and the store of
+`beadmux-core`. It has no recovery logic: the runner selects each next step.
 
 **The issue.** The window keeps the issue of its open, and not the selection
 of the tree. `Window::sync` reads the bead again after each message. When the
 bead changes, closes or goes away, or when an agent starts on it, an open
-start question closes.
+preview or question closes.
 
-**The start.** The question holds a `CheckedStart` and draws its text from
-this value. `y` sends the same value to the executor. No other key starts
-work. The runner checks the issue again under its lock.
+**The editor and its opener.** `Window::on_key` starts nothing and permits nothing. Its `Outcome`
+has the requests for the library and at most one `Proposal`: a `CheckedStart` for a new run, or a
+`CheckedPlan` for the remaining steps of a paused run (`Window::revise`). The opener decides what
+follows. An opener that asks gives the proposal to `Window::ask`, and the answer comes as
+`Outcome::confirmed` with the same value. The question draws its text from this value.
+
+- The opener for `V` refuses a proposal that publishes, and asks before it sends
+  `Request::Start`. This request starts only a simulation. The runner checks the issue again under
+  its lock.
+- The opener for a paused run asks, and then sends `Control::Revise` (8.42).
+
+**The preview.** `Dialog::Preview` has the same plan text without a question. No key of it starts
+work. `r` proposes exactly the plan that it shows. A workflow that publishes has a preview too.
 
 **The edit.** The editor has a copy of the definition. A save sends the
 entry that the operator saw, so an old view cannot replace a newer entry. An
-error keeps the edit. An answer for another window or another course does not
+error keeps the edit. An answer for another window or another workflow does not
 change the open editor. When a move or a remove changes the meaning of a
-return, the window asks first.
+return, the window asks first. The start values are not a part of the definition: a save does not
+keep them, and another issue removes them.
 
-**One action.** The editor of one action has no recovery fields and cannot
-add a navpoint. The start list shows the prerequisite that is missing.
+**One step.** The editor of one step has no recovery fields and cannot
+add a step. The list shows the prerequisite that is missing.
 
-**Not in this version.** The window cannot remove a saved course, save a
-navpoint in the library or show the progress of a voyage. Only simulations
-start from the window, and a course that publishes cannot start.
+**The forms.** `tui/fields.rs` has the order of the fields, the choices and the keys for them, and
+`tui/view/fields.rs` has the rows with the pointer, the label, the values and the cursor. The bead
+form, the start window, the Delegate window and the form of a step use them.
+
+**Not in this version.** The editor cannot remove a saved workflow or save a
+step in the library. Only simulations start from `V`.
 
 ### 9.18 The runs
 
@@ -11005,7 +11020,7 @@ status, the group and the order of each run, and the TUI does not decide them ag
   later session can have its name.
 - The checks in the details are those of the pull request list (8.16), when it has the pull
   request of the run. They are only for the display.
-- `e` opens the editor of the window Chart a course with a `Revision`. The editor then
+- `e` opens the workflow editor (9.17) with a `Revision`. The editor then
   has only the remaining steps, and `s` shows the change. `y` saves it. With more
   external scope, only `A` saves it, and the question names each new item.
 - The details of a bead have its runs that are not finished, else the last one. The Activity
@@ -11428,7 +11443,7 @@ escape applies to the system prompt of a project session.
 | Contract | `bd linear pull` in `beadmux-beads`, and both actions with the binary (`beadmux/tests/intake.rs`). | The real `bd` in a temporary workspace, a fake Linear server, a fake agent and a fake `tmux`. |
 | Unit | The runs in the TUI (9.18): a mixed project in each filter, one run from each of its beads, the reasons, a narrow window, no run, a new order, a run that goes away, a reused session name, the places of the controls, and a broken record. | Records of the test that `Work::read` reads, and `update`. |
 | Unit | The voyages (8.42, 9.18): a return, a pause, a question, a dialog, a finished pull request, a change of the steps with and without more scope, a stale change, and a read that changes no file. | The fake actions of the runner tests, and `update` with records of the test. |
-| Unit | The window Chart a course (9.17): a course from the empty one, a repeated check, a save, a changed copy, another issue, one action alone, a Linear key, a bead that goes away, a wrong order, a changed return, a cancel, a late answer, a long name and a small terminal. | `update` with a `CourseStore` in a temporary directory. No driver, no agent and no `bd`. |
+| Unit | The workflow editor (9.17): a workflow from the empty one, a library file of an older `bdm`, a repeated check, a save, a changed copy next to its original and a run, another issue, one step alone, a preview and a simulation, a plan that publishes, the requests of an edit, a Linear key, a bead that goes away, a wrong order, a changed return, a cancel, a late answer, a long name and a small terminal. | `update` with a `CourseStore` in a temporary directory. No driver, no agent and no `bd`. |
 | Unit | A profile for each bead of a run (8.38): two profiles, a fallback, a hold and its end, the shared limit, a changed configuration, a retry, a restart, an interrupted launch, the callers, old records, and a run without the opt-in. | The fixture of the delegated runs with reports of a fixed clock, and snapshots from the code before the change. |
 | Integration | `bdm status-line` (8.35, `crates/beadmux/tests/status_line.rs`): the input, the output and the exit code of the command of the user, also when the record fails. | The binary with small shell commands. |
 | Integration | The start of a session with and without the recorder of the usage limits (8.35, `crates/beadmux-core/tests/capacity.rs`). | A fake `tmux` that keeps its sessions in files. |
