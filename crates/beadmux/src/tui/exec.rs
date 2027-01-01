@@ -480,6 +480,7 @@ impl Executor {
                     unlock,
                     slot: None,
                     voyage: None,
+                    run: None,
                 };
                 self.spawn_agent_job(move |rt, tx| async move {
                     if let Err(error) = check_cli(cli).await {
@@ -2214,6 +2215,7 @@ mod tests {
             unlock: false,
             slot: None,
             voyage: None,
+            run: None,
         };
         let start = |agent: Option<&str>| Cmd::StartAgent {
             bead: BeadId::from("x-1"),
@@ -2548,6 +2550,7 @@ mod tests {
                 unlock: false,
                 slot: None,
                 voyage: None,
+                run: None,
             },
         };
 

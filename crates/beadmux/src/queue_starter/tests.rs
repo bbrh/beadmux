@@ -8,8 +8,9 @@ use beadmux_beads::BeadStatus;
 use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead};
 use beadmux_core::agent::root_lock::LockProgram;
 use beadmux_core::config::QueueConfig;
+use beadmux_core::course::{Course, CourseStore, examples, new_voyage_id};
 use beadmux_core::delegate::{SessionIdentity, StepCaller};
-use beadmux_core::queue::{Adder, QueueEntry};
+use beadmux_core::queue::{Adder, QueueEntry, QueuedWorkflow};
 use beadmux_core::runtime::RuntimeOptions;
 use beadmux_core::{AgentRegistry, Config, Paths};
 use beadmux_testutil::until_free_async;
@@ -111,6 +112,36 @@ impl Fixture {
                 .add(Adder::Operator, id, None, None, Utc::now())
                 .unwrap();
         }
+    }
+
+    /// Adds the steps `course` on the bead `id`. Gives the id of the run.
+    fn add_workflow(&self, id: &str, course: Course) -> String {
+        let run = new_voyage_id();
+        let workflow = QueuedWorkflow {
+            run: run.clone(),
+            course,
+            inputs: [(beadmux_core::course::Fact::Bead, id.to_owned())].into(),
+            publish: None,
+        };
+        let store = self.store();
+        store
+            .add_workflow(Adder::Operator, id, workflow, Utc::now())
+            .unwrap();
+        run
+    }
+
+    fn voyages(&self) -> CourseStore {
+        CourseStore::for_workspace(&self.paths(), &self.workspace())
+    }
+
+    /// The run of each session record, in the order of the starts.
+    fn session_runs(&self) -> Vec<String> {
+        let store = beadmux_core::SessionStore::for_workspace(&self.paths(), &self.workspace());
+        let sessions = store.load().unwrap();
+        sessions
+            .iter()
+            .map(beadmux_core::runs::session_run)
+            .collect()
     }
 
     pub(crate) fn entry(&self, id: &str) -> QueueEntry {
@@ -367,10 +398,77 @@ async fn a_crash_after_the_start_does_not_start_the_bead_again() {
         .unwrap();
     // The agent ended before the next `bdm`.
     fx.write("bdm-x-1.dead", "");
+    let run = fx.entry("x-1").run();
     let mut starter = fx.starter().await;
     assert!(starter.step().await.unwrap().is_empty());
     assert!(fx.queue().is_empty());
     assert_eq!(fx.starts(), ["bdm-x-1"]);
+    // The session gets the id that the crash lost.
+    assert_eq!(fx.session_runs(), [run]);
+}
+
+#[tokio::test]
+async fn the_session_has_the_id_of_its_entry() {
+    let fx = Fixture::new();
+    fx.add(&["x-1"]);
+    let run = fx.entry("x-1").run();
+    let mut starter = fx.starter().await;
+    assert_eq!(started(&next_start(&mut starter).await), ["x-1"]);
+    assert_eq!(fx.session_runs(), [run]);
+    assert_eq!(fx.claims(), 1);
+}
+
+#[tokio::test]
+async fn a_queued_workflow_becomes_its_voyage_one_time() {
+    let mut fx = Fixture::new();
+    fx.config.queue.max_agents = 5;
+    let run = fx.add_workflow("x-1", examples::requirements());
+    let entry = fx.entry("x-1");
+    let (mut a, mut b) = (fx.starter().await, fx.starter().await);
+    let (first, second) = tokio::join!(a.step(), b.step());
+    let events = [first.unwrap(), second.unwrap()].concat();
+    assert_eq!(started(&events), ["x-1"]);
+    assert!(fx.queue().is_empty());
+    assert!(fx.voyages().has_voyage(&run));
+    assert_eq!(fx.starts(), std::slice::from_ref(&run));
+
+    // A stop before the removal of the entry does not start it again.
+    drop((a, b));
+    let workflow = entry.workflow.unwrap();
+    fx.store()
+        .add_workflow(Adder::Operator, "x-1", workflow, Utc::now())
+        .unwrap();
+    let mut starter = fx.starter().await;
+    until_free_async(async || {
+        assert!(starter.step().await.unwrap().is_empty());
+        fx.queue().is_empty().then_some(())
+    })
+    .await;
+    assert_eq!(fx.starts(), [run]);
+}
+
+#[tokio::test]
+async fn an_entry_that_publishes_or_is_paused_waits_and_the_next_one_starts() {
+    let mut fx = Fixture::new();
+    fx.config.queue.max_agents = 5;
+    fx.add_workflow("x-1", examples::ci_before_pr());
+    fx.add(&["x-2", "x-3"]);
+    fx.store()
+        .set_run_paused(&StepCaller::Operator, "x-2", true)
+        .unwrap();
+    let mut starter = fx.starter().await;
+    assert_eq!(started(&next_start(&mut starter).await), ["x-3"]);
+    assert!(starter.step().await.unwrap().is_empty());
+    assert_eq!(fx.queue(), ["x-1", "x-2"]);
+    assert_eq!(fx.starts(), ["bdm-x-3"]);
+    assert_eq!(fx.entry("x-1").start, None);
+
+    // Cancelled entries start nothing.
+    for id in ["x-1", "x-2"] {
+        fx.store().remove(&StepCaller::Operator, id).unwrap();
+    }
+    assert!(starter.step().await.unwrap().is_empty());
+    assert_eq!((fx.starts().len(), fx.claims()), (1, 1));
 }
 
 #[tokio::test]
@@ -441,4 +539,56 @@ async fn a_new_worktree_gets_the_copy_list_and_the_start_gives_its_warnings() {
     let tree = started.view.session.worktree.unwrap().path;
     assert!(tree.join(".gitignore").is_file());
     assert!(!tree.join(".env").exists());
+}
+
+/// The caller of the starter is the operator, and this is no approval.
+#[tokio::test]
+async fn a_stage_or_a_publishing_without_an_approval_starts_nothing() {
+    let mut fx = Fixture::new();
+    fx.config.queue.max_agents = 5;
+    fx.add(&["x-1", "x-3"]);
+    fx.add_workflow("x-2", examples::ci_before_pr());
+    let file = fx.store().record_file();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    // The file has a stage and a publishing, and no approval for them.
+    let stage = serde_json::json!({"promotion": {"base": "main", "to": "main", "route": []}});
+    value["entries"][0]["confirmed"] = stage;
+    for index in [0, 2] {
+        value["entries"][index]["approved_at"] = serde_json::Value::Null;
+    }
+    std::fs::write(file, value.to_string()).unwrap();
+    let mut starter = fx.starter().await;
+    assert_eq!(started(&next_start(&mut starter).await), ["x-3"]);
+    assert!(starter.step().await.unwrap().is_empty());
+    assert_eq!(fx.queue(), ["x-1", "x-2"]);
+    assert_eq!((fx.starts(), fx.claims()), (vec!["bdm-x-3".to_owned()], 1));
+    for id in ["x-1", "x-2"] {
+        assert_eq!(fx.entry(id).start, None);
+    }
+}
+
+/// The bead has a stage that nobody confirmed at the approval.
+#[tokio::test]
+async fn an_unconfirmed_stage_gives_no_consent_at_the_start() {
+    let mut fx = Fixture::new();
+    let root = fx.base.join("project");
+    fx.write("project/.gitignore", ".beads\n");
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", ".gitignore"]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    fx.config.promote.stages = vec![beadmux_core::promote::Stage {
+        name: "main".to_owned(),
+        branch: "main".to_owned(),
+        via: beadmux_core::promote::Via::Pr,
+    }];
+    let mut staged = bead("x-1", "Title");
+    staged.metadata = [("bdm_promote".to_owned(), "main".to_owned())].into();
+    fx.beads.set_beads(vec![staged]);
+    fx.add(&["x-1"]);
+    let mut starter = fx.starter().await;
+    assert_eq!(started(&next_start(&mut starter).await), ["x-1"]);
+    let sessions = beadmux_core::SessionStore::for_workspace(&fx.paths(), &fx.workspace());
+    let session = sessions.load().unwrap().remove(0);
+    assert!(session.promotion.is_none_or(|found| found.is_none()));
 }

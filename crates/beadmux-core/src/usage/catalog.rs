@@ -573,6 +573,7 @@ commands! {
     "queue move" => Policy::Counts(&[Feature::QueueMove]),
     "queue remove" => Policy::Counts(&[Feature::QueueRemove]),
     "queue approve" => Policy::Counts(&[Feature::QueueApprove]),
+    "queue start" => Policy::Counts(&[Feature::QueueApprove]),
     "queue pause" => Policy::Counts(&[Feature::QueuePause]),
     "queue resume" => Policy::Counts(&[Feature::QueueResume]),
     "slots" => Policy::Counts(&[Feature::MachineSlots]),

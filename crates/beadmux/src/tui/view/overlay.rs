@@ -112,10 +112,10 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
             super::queue::render_form(form, area, buf);
             None
         }
-        Overlay::QueueRemove(bead) => {
+        Overlay::QueueRemove(target) => {
             let line = Line::from(vec![
                 Span::raw("Remove "),
-                Span::styled(clean_line(bead), theme::accent()),
+                Span::styled(clean_line(&target.bead), theme::accent()),
                 Span::raw(" from the queue? y/n"),
             ]);
             let color = theme::ACCENT_BRIGHT;

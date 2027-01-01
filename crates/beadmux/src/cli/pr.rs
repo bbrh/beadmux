@@ -165,6 +165,7 @@ mod tests {
                 start_commit: None,
                 root_start: None,
                 root_lock: None,
+                run: None,
             },
             status: AgentStatus::Exited { code: Some(0) },
             attached: false,

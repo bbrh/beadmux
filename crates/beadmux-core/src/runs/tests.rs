@@ -580,6 +580,89 @@ fn a_queue_entry_keeps_each_reason() {
     assert_eq!(runs.runs[0].source, Source::Session);
 }
 
+/// The queue, the failed start, the next start and the end are one run.
+#[test]
+fn a_queued_run_keeps_its_id_and_its_row() {
+    let mut space = Space::empty();
+    let queue = || fixture(include_str!("fixtures/queue.json"));
+    let one = |space: &Space| {
+        let runs = space.runs();
+        assert_eq!(runs.problems, []);
+        assert_eq!(runs.runs.len(), 1, "{runs:?}");
+        runs.runs[0].clone()
+    };
+    space.queue(&queue());
+    let id = one(&space).id;
+    assert!(id.starts_with("queue-"));
+    let session = |name: &str, minute: u32, run: Option<&str>| -> AgentSession {
+        serde_json::from_value(json!({
+            "name": name, "bead_id": "t-5", "agent": "claude", "workdir": "/work/app",
+            "agent_session_id": null, "run": run,
+            "created_at": format!("2026-12-20T10:{minute}:00Z"),
+        }))
+        .unwrap()
+    };
+    // The first agent exited at once.
+    let first = session("bdm-t-5", 45, Some(&id));
+    space.view(first, AgentStatus::Exited { code: Some(1) });
+    let failed = json!({
+        "attempts": 1, "running": false, "at": "2026-12-20T10:46:00Z", "error": "exited",
+    });
+    space.queue(&with(queue(), [("/entries/0/start", failed)]));
+    let waits = one(&space);
+    assert_eq!((&waits.id, waits.source), (&id, Source::Queue));
+    assert_eq!(waits.agents.len(), 1);
+
+    // The next start runs, and the crash of `bdm` lost the id in the record.
+    let starts = json!({ "attempts": 2, "running": true, "at": "2026-12-20T10:48:00Z" });
+    space.queue(&with(queue(), [("/entries/0/start", starts)]));
+    space.view(session("bdm-t-5-2", 48, None), AgentStatus::Running);
+    let active = one(&space);
+    assert_eq!((&active.id, active.source), (&id, Source::Session));
+    assert_eq!(active.agents.len(), 2);
+
+    space.session("bdm-t-5-2").session.run = Some(id.clone());
+    space.queue(&with(queue(), [("/entries", json!([]))]));
+    let active = one(&space);
+    assert_eq!((&active.id, active.group), (&id, Group::Running));
+    assert_eq!(active.agents[0].session, "bdm-t-5-2");
+}
+
+#[test]
+fn a_queued_workflow_shows_what_waits_for_a_permission_and_becomes_its_voyage() {
+    let mut space = Space::empty();
+    let id = progress()["id"].clone();
+    let course = crate::course::examples::ci_before_pr();
+    let work = json!({
+        "run": id, "course": course, "inputs": {"bead": "t-1", "target": "main"},
+        "publish": {"remote": "origin"},
+    });
+    let entry = |approved: Value| {
+        json!({"version": 3, "entries": [{
+            "bead": "t-1", "added_by": "operator", "added_at": "2026-12-20T10:40:00Z",
+            "approved_at": approved, "workflow": work,
+        }]})
+    };
+    space.queue(&entry(Value::Null));
+    let run = space.runs().runs[0].clone();
+    assert_eq!(needs(&run), [Need::Approval, Need::Approval]);
+    assert_eq!(kinds(&run), [ActionKind::Approve, ActionKind::Remove]);
+    assert_eq!(run.steps.len(), course.navpoints.len());
+    space.queue(&entry(json!("2026-12-20T10:41:00Z")));
+    let run = space.runs().runs[0].clone();
+    assert_eq!(needs(&run), [Need::Approval]);
+    let text = serde_json::to_string(&run).unwrap();
+    assert!(text.contains("publish to origin for main"), "{text}");
+
+    // The voyage has the id of the entry, so a stop before the removal of the
+    // entry gives no second row.
+    space.voyage(&start(), &progress(), true);
+    let runs = space.runs();
+    assert_eq!(runs.runs.len(), 1, "{runs:?}");
+    assert_eq!(json!(runs.runs[0].id), id);
+    assert_ne!(runs.runs[0].source, Source::Queue);
+}
+
 #[test]
 fn a_question_belongs_to_the_run_that_asked() {
     let mut space = Space::mixed();

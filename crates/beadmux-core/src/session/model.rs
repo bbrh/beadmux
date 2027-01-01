@@ -156,6 +156,11 @@ pub struct AgentSession {
     /// run of an older `bdm`. Nothing limits such a project session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_lock: Option<LockState>,
+    /// The id of the queued run that this session executes (ARCHITECTURE 8.30).
+    /// It exists before the session. `None`: the start did not come from the
+    /// queue, or an older `bdm` made the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 /// The pull request of a review session.

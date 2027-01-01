@@ -118,7 +118,10 @@ fn rule(command: &Command) -> Rule {
             QueueCommand::Add { .. } => Success(&[Feature::QueueAdd]),
             QueueCommand::Move { .. } => Success(&[Feature::QueueMove]),
             QueueCommand::Remove { .. } => Success(&[Feature::QueueRemove]),
-            QueueCommand::Approve { .. } | QueueCommand::Pause | QueueCommand::Resume => Reported,
+            QueueCommand::Start { .. } => Success(&[Feature::QueueApprove]),
+            QueueCommand::Approve { .. }
+            | QueueCommand::Pause { .. }
+            | QueueCommand::Resume { .. } => Reported,
         },
         Command::Slots { .. } => Success(&[Feature::MachineSlots]),
         Command::Resources { .. } => Success(&[Feature::MachineResources]),

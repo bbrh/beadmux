@@ -24,7 +24,7 @@ use crate::tui::theme;
 /// The width of the form.
 const FORM_WIDTH: u16 = 76;
 /// The columns before a value of the form: the pointer and the label.
-const LABEL: usize = 11;
+const LABEL: usize = 12;
 /// With fewer rows, the panel has no footer and no rules.
 const FOOTER_ROWS: u16 = 8;
 
@@ -208,7 +208,7 @@ impl FormRows {
         let agents = radio(names, |i| i == form.agent, rows.field);
         rows.push("Agent", form.field == QueueField::Agent, agents);
         let stage = promotion(&form.values, form.promote, rows.field, usize::MAX);
-        rows.push("Promote", form.field == QueueField::Promote, stage);
+        rows.push("Finish at", form.field == QueueField::Promote, stage);
         rows
     }
 

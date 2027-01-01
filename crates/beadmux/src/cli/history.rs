@@ -890,6 +890,7 @@ pub(super) mod tests {
             start_commit: None,
             root_start: None,
             root_lock: None,
+            run: None,
         };
         SessionStore::for_workspace(&env.paths, &env.workspace)
             .update(|sessions| sessions.push(session))

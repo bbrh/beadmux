@@ -148,6 +148,7 @@ fn view(name: &str, bead: &str, status: AgentStatus, created_at: DateTime<Utc>) 
             start_commit: None,
             root_start: None,
             root_lock: None,
+            run: None,
         },
         status,
         attached: false,

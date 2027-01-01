@@ -1,6 +1,9 @@
 //! The work without a run record: an agent session that no run owns, and an
 //! entry of the queue. Each one is a run with one step.
 
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+
 use chrono::{DateTime, Utc};
 
 use super::claims::{Claims, agent, own_role};
@@ -9,6 +12,7 @@ use super::{
     Action, ActionKind, Current, Group, Need, Outcome, Progress, Queued, Request, Role, Run, Scope,
     Source, State, Step, StepState, Unit, scope_beads,
 };
+use crate::course::Fact;
 use crate::paths::fnv1a_64;
 use crate::queue::{QueueEntry, WaitReason, all_reasons};
 use crate::runtime::SessionView;
@@ -16,7 +20,7 @@ use crate::session::model::{AgentSession, AgentStatus};
 
 /// The id from values that no change of the record replaces. The separator
 /// cannot be in a name or in a bead id.
-fn id(prefix: &str, name: &str, at: DateTime<Utc>) -> String {
+pub(crate) fn id(prefix: &str, name: &str, at: DateTime<Utc>) -> String {
     let nanos = at.timestamp_nanos_opt().unwrap_or(i64::MAX);
     format!(
         "{prefix}-{:016x}",
@@ -24,11 +28,21 @@ fn id(prefix: &str, name: &str, at: DateTime<Utc>) -> String {
     )
 }
 
-/// The id of the run of a session that no other run owns. A resume keeps the
-/// name and the first start, so it continues the run. A new session with an old
-/// name has another start.
+/// The id of the run of a session that no other run owns: the id from the queue,
+/// else one from the start. A resume keeps the name and the first start, so it
+/// continues the run. A new session with an old name has another start.
 pub fn session_run(session: &AgentSession) -> String {
-    id("agent", &session.name, session.created_at)
+    let own = || id("agent", &session.name, session.created_at);
+    session.run.clone().unwrap_or_else(own)
+}
+
+/// [`session_run`], also during a start of the queue whose session lost its run.
+fn run_of(session: &AgentSession, work: &Work) -> String {
+    let mut entries = work.queue.entries.iter();
+    match entries.find(|entry| entry.adopts(session)) {
+        Some(entry) => entry.run(),
+        None => session_run(session),
+    }
 }
 
 fn one_step(id: &str, name: &str, state: StepState, attempts: u32) -> (Vec<Step>, Current) {
@@ -55,11 +69,27 @@ const PROGRESS: Progress = Progress {
     unit: Unit::Steps,
 };
 
-pub(super) fn agents<'a>(claims: &'a Claims<'a>, work: &'a Work) -> impl Iterator<Item = Run> + 'a {
-    claims.free.iter().map(|view| direct(view, claims, work))
+/// The runs of the sessions that no run owns. A queued run can have the session
+/// of a failed start too: it is one run, and its newest session is the present
+/// one.
+pub(super) fn agents(claims: &Claims<'_>, work: &Work) -> Vec<Run> {
+    let waiting: BTreeSet<String> = waits(work).map(|(_, entry)| entry.run()).collect();
+    let mut runs: BTreeMap<String, Vec<&SessionView>> = BTreeMap::new();
+    for view in &claims.free {
+        let run = run_of(&view.session, work);
+        if !waiting.contains(&run) {
+            runs.entry(run).or_default().push(view);
+        }
+    }
+    let runs = runs.into_iter().filter_map(|(id, mut views)| {
+        views.sort_by_key(|view| Reverse((view.is_live(), view.session.created_at)));
+        direct(id, &views, claims, work)
+    });
+    runs.collect()
 }
 
-fn direct(view: &SessionView, claims: &Claims<'_>, work: &Work) -> Run {
+fn direct(id: String, views: &[&SessionView], claims: &Claims<'_>, work: &Work) -> Option<Run> {
+    let view = views.first()?;
     let session = &view.session;
     let role = own_role(session);
     let (step, title) = match role {
@@ -70,7 +100,8 @@ fn direct(view: &SessionView, claims: &Claims<'_>, work: &Work) -> Run {
         Role::Validator => ("run-tests", "Run tests"),
         Role::Helper => ("helper", "Helper"),
     };
-    let (steps, current) = one_step(step, title, StepState::Current, 1);
+    let attempts = u32::try_from(views.len()).unwrap_or(u32::MAX);
+    let (steps, current) = one_step(step, title, StepState::Current, attempts);
     let (state, outcome, reason) = match view.status {
         AgentStatus::Starting => (State::Starting, None, None),
         AgentStatus::Running => (State::Running, None, None),
@@ -100,8 +131,8 @@ fn direct(view: &SessionView, claims: &Claims<'_>, work: &Work) -> Run {
         _ => reason.map(str::to_owned),
     };
     let bead = (!session.bead_id.is_empty()).then_some(session.bead_id.as_str());
-    Run {
-        id: session_run(session),
+    Some(Run {
+        id,
         source: Source::Session,
         simulation: false,
         title: title.to_owned(),
@@ -122,14 +153,14 @@ fn direct(view: &SessionView, claims: &Claims<'_>, work: &Work) -> Run {
         steps,
         current: Some(current),
         progress: PROGRESS,
-        agents: vec![agent(role, view)],
+        agents: views.iter().map(|view| agent(role, view)).collect(),
         actions: actions(view),
         parent: parent(session, claims, work),
         pull_request: None,
         started_at: session.created_at,
         updated_at: view.last_activity,
         ended_at: outcome.and(session.ended_at),
-    }
+    })
 }
 
 /// The run of the project session that started `session`.
@@ -159,13 +190,25 @@ fn actions(view: &SessionView) -> Vec<Action> {
     resume.into_iter().chain([remove]).collect()
 }
 
-/// The entries of the queue that have no session. A started entry stays in
-/// the record until the queue looks at it again, and its session is the run.
-pub(super) fn queued(work: &Work) -> impl Iterator<Item = Run> + '_ {
+/// The entries of the queue that did not start, with their positions. A started
+/// entry stays in the record until the queue looks at it again, and its session
+/// or its voyage is the run.
+fn waits(work: &Work) -> impl Iterator<Item = (usize, &QueueEntry)> {
+    let is_voyage = |run: &str| {
+        let mut trips = work.trips.iter();
+        let mut problems = work.problems.iter();
+        trips.any(|trip| trip.voyage.start.id == run)
+            || problems.any(|problem| problem.run.as_deref() == Some(run))
+    };
     let entries = (1..).zip(&work.queue.entries);
-    entries
-        .filter(|(_, entry)| !entry.is_started(work.sessions.iter().map(|view| &view.session)))
-        .map(|(position, entry)| waiting(position, entry, work))
+    entries.filter(move |(_, entry)| {
+        let workflow = entry.workflow.as_ref();
+        !entry.has_agent(&work.sessions) && !workflow.is_some_and(|w| is_voyage(&w.run))
+    })
+}
+
+pub(super) fn queued(work: &Work) -> impl Iterator<Item = Run> + '_ {
+    waits(work).map(|(position, entry)| waiting(position, entry, work))
 }
 
 fn waiting(position: usize, entry: &QueueEntry, work: &Work) -> Run {
@@ -183,9 +226,18 @@ fn waiting(position: usize, entry: &QueueEntry, work: &Work) -> Run {
     if beads.is_none() {
         waits_for.retain(|reason| *reason != WaitReason::Missing);
     }
+    let mut trips = work.trips.iter().map(|trip| &trip.voyage);
+    if let Some(voyage) = trips.find(|voyage| {
+        let progress = &voyage.progress;
+        progress.owns_issue() && progress.facts.get(&Fact::Bead).is_some_and(|id| id == bead)
+    }) {
+        waits_for.push(WaitReason::InUse {
+            run: voyage.start.id.clone(),
+        });
+    }
     let requests = waits_for.iter().filter_map(|reason| {
         let need = match reason {
-            WaitReason::Approval => Need::Approval,
+            WaitReason::Approval | WaitReason::Publishing { .. } => Need::Approval,
             // No other process removes such an entry.
             WaitReason::Missing | WaitReason::Closed => Need::Inspect,
             WaitReason::Failed { stopped: true, .. } => Need::Inspect,
@@ -209,18 +261,50 @@ fn waiting(position: usize, entry: &QueueEntry, work: &Work) -> Run {
     }
     let start = entry.start.as_ref();
     let attempts = start.map_or(0, |start| u32::from(start.attempts));
-    let (steps, current) = one_step("implement", "Implement", StepState::Ahead, attempts);
+    let (title, steps, current) = match &entry.workflow {
+        None => {
+            let (steps, current) = one_step("implement", "Implement", StepState::Ahead, attempts);
+            ("Implement".to_owned(), steps, Some(current))
+        }
+        Some(workflow) => {
+            let steps = workflow.course.navpoints.iter().map(|step| Step {
+                id: step.id.clone(),
+                name: step.def.name.clone(),
+                state: StepState::Ahead,
+                attempts: 0,
+            });
+            (workflow.course.name.clone(), steps.collect(), None)
+        }
+    };
+    let run = entry.run();
     let mut actions = Vec::new();
-    if entry.approved_at.is_none() {
-        let command = ["queue", "approve", bead];
-        actions.push(Action::new(ActionKind::Approve, &command));
+    let mut push = |kind, command: &str| {
+        actions.push(Action::new(kind, &["queue", command, &run]));
+    };
+    let publishes = entry.workflow.as_ref().is_some_and(|w| w.publishes());
+    match entry.approved_at {
+        None => push(ActionKind::Approve, "approve"),
+        // The operator sees the plan and permits it.
+        Some(_) if publishes && !entry.paused => push(ActionKind::Approve, "start"),
+        Some(_) => {}
     }
-    actions.push(Action::new(ActionKind::Remove, &["queue", "remove", bead]));
+    match entry.paused {
+        true => push(ActionKind::Resume, "resume"),
+        false if entry.approved_at.is_some() => push(ActionKind::Pause, "pause"),
+        false => {}
+    }
+    push(ActionKind::Remove, "remove");
+    // The sessions of the starts that failed.
+    let sessions = work.sessions.iter();
+    let agents = sessions.filter(|view| view.session.run.as_ref() == Some(&run));
+    let agents = agents
+        .map(|view| agent(own_role(&view.session), view))
+        .collect();
     Run {
-        id: id("queue", bead, entry.added_at),
+        id: run,
         source: Source::Queue,
         simulation: false,
-        title: "Implement".to_owned(),
+        title,
         scope: Scope {
             beads: scope_beads([bead], beads),
             ..Scope::default()
@@ -239,10 +323,13 @@ fn waiting(position: usize, entry: &QueueEntry, work: &Work) -> Run {
             is_paused: work.queue.paused,
             waits_for,
         }),
+        progress: Progress {
+            total: Some(steps.len()),
+            ..PROGRESS
+        },
         steps,
-        current: Some(current),
-        progress: PROGRESS,
-        agents: Vec::new(),
+        current,
+        agents,
         actions,
         parent: None,
         pull_request: None,

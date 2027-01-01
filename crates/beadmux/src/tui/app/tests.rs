@@ -309,6 +309,7 @@ fn start_produces_a_command_with_the_pane_size() {
             unlock: false,
             slot: None,
             voyage: None,
+            run: None,
         },
     }));
     assert_eq!(app.view, PanelView::Agent);
@@ -2879,6 +2880,7 @@ fn a_second_agent_needs_a_confirmation() {
         unlock: false,
         slot: None,
         voyage: None,
+        run: None,
     };
     assert_eq!(
         start_options(&cmds),
@@ -3083,7 +3085,7 @@ fn help_scrolls_when_it_does_not_fit() {
     press(&mut app, '?');
     assert!(app.overlay.is_none());
 
-    let mut tall = loaded(110, 141);
+    let mut tall = loaded(110, 142);
     press(&mut tall, '?');
     assert_eq!(help::max_scroll(&tall), 0);
     update(&mut tall, key(KeyCode::Down));
@@ -5149,6 +5151,7 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
         unlock: false,
         slot: None,
         voyage: None,
+        run: None,
     };
     assert_eq!(
         start_options(&cmds),
@@ -5731,6 +5734,7 @@ fn t_with_picked_beads_starts_an_agent_on_each_picked_bead() {
         unlock: false,
         slot: None,
         voyage: None,
+        run: None,
     };
     let beads = vec![
         (

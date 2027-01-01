@@ -1180,7 +1180,7 @@ pub enum Overlay {
     /// The form of an add to the queue or of an approval (8.30).
     QueueForm(Box<crate::tui::queue::QueueForm>),
     /// The question before the entry of this bead leaves the queue.
-    QueueRemove(String),
+    QueueRemove(crate::tui::queue::Target),
     /// The usage limits of the providers (`%`, 8.35).
     Capacity(Box<CapacityWindow>),
 }
@@ -3515,7 +3515,7 @@ impl App {
             Overlay::QueueForm(form) => self
                 .on_queue_form_key(*form, key.code, cmds)
                 .map(|form| Overlay::QueueForm(Box::new(form))),
-            Overlay::QueueRemove(bead) => self.on_queue_remove_key(bead, key.code, cmds),
+            Overlay::QueueRemove(target) => self.on_queue_remove_key(target, key.code, cmds),
             Overlay::Capacity(window) => self.on_capacity_key(window, key),
             Overlay::Filter(mut input) => match key.code {
                 KeyCode::Esc => {
@@ -4166,6 +4166,7 @@ impl App {
             unlock: choice.unlock,
             slot: None,
             voyage: None,
+            run: None,
         }
     }
 

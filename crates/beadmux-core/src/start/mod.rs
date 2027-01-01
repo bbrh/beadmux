@@ -39,6 +39,9 @@ pub enum StartError {
     NotAccepted,
     #[error("nothing started: the plan is not the one that you accepted")]
     Changed,
+    /// A queued run needs the claim of its bead. The text has the reason.
+    #[error("{0}")]
+    NoClaim(String),
 }
 
 /// The request for one run.

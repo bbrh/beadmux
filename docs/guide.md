@@ -1099,7 +1099,7 @@ not know.
 
 | Field | Content |
 | --- | --- |
-| `id` | The id. It stays the same for the same work. A queue entry gets a new id when its agent starts. |
+| `id` | The id. It stays the same for the same work, from the queue to the end. |
 | `source` | `session`, `queue`, `voyage` or `delegated` |
 | `simulation` | `true` for a run without a real effect |
 | `title` | The name of the workflow or of the one action |
@@ -1205,6 +1205,16 @@ POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
   [keys.md](keys.md#the-queue-panel).
 - The status bar shows how many beads wait for your approval, for example
   `Q 2 to approve`.
+- `bdm queue add <bead> --workflow <name>` adds a workflow instead of one agent, and
+  `--step <name>` adds one step alone. The options for the publishing are those of
+  `bdm course start`.
+- A workflow that publishes does not start by itself, also when you approved it. `WAITS FOR`
+  shows the remote and the target. `bdm queue start <bead>` shows its plan now, asks you for
+  the permission and starts it.
+- Each entry has the id of its run, which `bdm run list` and `bdm queue list --json` show. The
+  commands of the queue take the bead or this id. The run keeps the id after its start.
+- `bdm queue pause <bead>` pauses one entry, and the others continue. `bdm queue resume <bead>`
+  continues it.
 - `bdm queue pause` stops the starts of the queue. An agent that runs continues.
 - A bead that cannot start keeps its place, and `WAITS FOR` shows the reason. It
   does not stop the beads after it. `bdm` tries a failed start at most 3 times.
@@ -1219,7 +1229,7 @@ POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
 | `list` | You and each agent |
 | `add` | You and the project sessions, but not a helper session or the agent of a bead |
 | `remove` | You. A project session can remove a bead that it added |
-| `approve`, `move`, `pause`, `resume` | Only you |
+| `approve`, `start`, `move`, `pause`, `resume` | Only you |
 
 `bdm` finds an agent from its tmux pane, also when the agent removes or changes
 `BDM_SESSION`. When `bdm` cannot find out who runs a command, for example when
@@ -2058,11 +2068,12 @@ bdm decisions defer <id>        # Answer later (resume ends the deferral; reject
 bdm decisions deliver <id>      # Take the answer one time (the asker runs it; exit 5: no answer yet)
 bdm run list                    # List all work: agents, queue, workflows, delegated runs (--json)
 bdm queue list                  # List the beads to start next, and why each one waits (--json)
-bdm queue add <bead-id>         # Add a bead at the end of the queue (--agent <id>)
+bdm queue add <bead-id>         # Add a bead at the end of the queue (--agent <id>, --workflow <name>)
 bdm queue move <bead-id> 1      # Move a bead to a position, 1 is the next one (only the operator)
 bdm queue remove <bead-id>      # Remove a bead from the queue (alias rm; an agent: only a bead that it added)
 bdm queue approve <bead-id>...  # Approve the entries of agents (--agent <id>; only the operator)
-bdm queue pause                 # Pause the queue (bdm queue resume continues it; only the operator)
+bdm queue start <bead-id>       # Permit and start a workflow that publishes (only the operator)
+bdm queue pause [<bead-id>]     # Pause the queue or one entry (bdm queue resume continues it; only the operator)
 bdm slots                       # Show if the machine has room for one more agent (--json)
 bdm capacity                    # Show the usage limits of Claude Code and Codex, and the agents that work (--json, --cached)
 bdm recommend --type <type> --complexity routine  # Recommend a profile for a task (or --complexity complex; --profile <name>, --json, --cached)

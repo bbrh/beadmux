@@ -126,10 +126,11 @@ caller.
 | `PgUp` `PgDn` | Move the selection up or down 3 beads | |
 | `Ctrl-u` `Ctrl-d` | Move the selection up or down half a page | |
 | `+` | Add the picked beads. Without picked beads, add the bead that you selected in the tree before you went to the queue. The form has the agent and the promotion stage | `bdm queue add` |
-| `a` | Approve the entry of an agent. The form has the agent and the promotion stage | `bdm queue approve` |
+| `a` | Approve the entry of an agent. The form has the agent and the promotion stage. For a workflow, the panel shows the command for a shell | `bdm queue approve` |
 | `J` `K` or `Shift-↓` `Shift-↑` | Move the bead one place down or up | `bdm queue move` |
 | `x` | Remove the bead from the queue after a confirmation (`y` or `Enter`) | `bdm queue remove` |
 | `p` | Pause the queue, or continue it | `bdm queue pause`, `bdm queue resume` |
+| `P` | Pause the selected entry, or continue it. The others continue | `bdm queue pause <bead>`, `bdm queue resume <bead>` |
 | `Enter` | Select the bead in the tree | |
 | `R` | Count the agent slots again. While the panel is on the screen, `bdm` also counts them each 5 seconds | |
 | `Esc`, `Q` or the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. After `Q`, go back to the row that you selected before `Q`. After `Enter` or a click, keep `≡ Queue` selected | |
@@ -140,11 +141,11 @@ value. `Enter` adds or approves the bead. `Esc` or `q` closes the form without
 a change. Long text continues in the next row. When the form is higher than the
 screen, it shows the active field, and `PgUp` `PgDn` show the other rows.
 
-- The field `Promote` starts at `none`, as in the start window. Below it, the
+- The field `Finish at` starts at `none`, as in the start window. Below it, the
   form shows the route of the stage, the base branch and the expected paths.
 - In the form of an approval, the field `Agent` starts at the agent of the
   entry. The approval writes the agent that you select. The active field at the
-  start is `Promote`.
+  start is `Finish at`.
 - With picked beads, the form comes for each bead, for example `1 of 3`,
   because each bead has its own stage. `bdm` adds the beads after the last
   form. `Esc` in one of the forms adds none of them. `bdm` skips a picked bead

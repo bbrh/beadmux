@@ -2,23 +2,28 @@
 //! the project sessions share the list. No command here starts an agent: the TUI
 //! does it ([`crate::queue_starter`]).
 
+use std::collections::BTreeMap;
 use std::process::ExitCode;
 
-use anyhow::Context as _;
+use anyhow::{Context as _, ensure};
 use beadmux_beads::{Bead, BeadId};
+use beadmux_core::course::publish::Grant;
 use beadmux_core::decisions::{clean_line, escape_json};
 use beadmux_core::delegate::StepCaller;
 use beadmux_core::queue::{
-    Adder, ConfirmedStage, QueueEntry, QueueRecord, QueueStore, WaitReason, all_reasons,
+    Adder, ConfirmedStage, QueueEntry, QueueRecord, QueueStore, QueuedWorkflow, WaitReason,
+    all_reasons,
 };
 use beadmux_core::runtime::{Runtime, StartOptions};
 use beadmux_core::slots::Full;
+use beadmux_core::start::{Issue, Mode, Steps, WorkflowRequest};
 use beadmux_core::usage::Feature;
 use chrono::{DateTime, Utc};
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use serde::Serialize;
 
 use super::agent::{self, caller};
+use super::course::{Publish, consent, inputs};
 use super::ls::aligned;
 use crate::context::AppContext;
 use crate::delegate::Delegation;
@@ -46,10 +51,19 @@ pub enum QueueCommand {
         /// agent.default at the start of the agent.
         #[arg(long, value_name = "ID")]
         agent: Option<String>,
+        #[command(flatten)]
+        work: Box<WorkflowArgs>,
+    },
+    /// Show the plan of a workflow that publishes, ask for your permission and
+    /// start it now. Only the operator can do this. bdm starts the other entries
+    /// itself.
+    Start {
+        /// The bead id or the run id.
+        run: String,
     },
     /// Move a bead to another position. Only the operator can do this.
     Move {
-        /// The bead id.
+        /// The bead id or the run id.
         bead: String,
         /// The new position. 1 is the next bead. A position after the end is
         /// the end.
@@ -60,13 +74,13 @@ pub enum QueueCommand {
     /// that it added.
     #[command(visible_alias = "rm")]
     Remove {
-        /// The bead id.
+        /// The bead id or the run id.
         bead: String,
     },
     /// Approve entries of agent sessions. On a terminal, bdm asks for the
     /// promotion stage of each bead. Only the operator can do this.
     Approve {
-        /// The bead ids.
+        /// The bead ids or the run ids.
         #[arg(required = true, value_name = "BEAD")]
         beads: Vec<String>,
         /// The agent id for all these entries, for example codex. Without it,
@@ -74,10 +88,73 @@ pub enum QueueCommand {
         #[arg(long, value_name = "ID")]
         agent: Option<String>,
     },
-    /// Pause the queue. Only the operator can do this.
-    Pause,
-    /// Continue a paused queue. Only the operator can do this.
-    Resume,
+    /// Pause the queue, or one entry of it. Only the operator can do this.
+    Pause {
+        /// The bead id or the run id of one entry. Without it, the whole queue
+        /// pauses.
+        run: Option<String>,
+    },
+    /// Continue a paused queue, or one paused entry of it. Only the operator can
+    /// do this.
+    Resume {
+        /// The bead id or the run id of one entry. Without it, the whole queue
+        /// continues.
+        run: Option<String>,
+    },
+}
+
+/// The workflow of an entry. Without it, the entry starts one agent.
+#[derive(Debug, Args)]
+pub struct WorkflowArgs {
+    /// The name of a saved or built-in workflow.
+    #[arg(
+        long,
+        value_name = "NAME",
+        group = "workflow_or_step",
+        conflicts_with = "agent"
+    )]
+    workflow: Option<String>,
+    /// One step alone: the id of an action or the name of a saved step.
+    #[arg(
+        long,
+        value_name = "NAME",
+        group = "workflow_or_step",
+        conflicts_with = "agent"
+    )]
+    step: Option<String>,
+    /// Target branch for a workflow that needs it.
+    #[arg(long, requires = "workflow_or_step")]
+    target: Option<String>,
+    /// An additional fact, for example commit=<full-id>. Repeat as needed.
+    #[arg(long, value_name = "FACT=VALUE", requires = "workflow_or_step")]
+    input: Vec<String>,
+    #[command(flatten)]
+    publish: Publish,
+}
+
+impl WorkflowArgs {
+    /// The request for `bead`, and what it asks to publish. `None`: one agent.
+    fn request(self, bead: &str) -> anyhow::Result<Option<(WorkflowRequest, Option<Grant>)>> {
+        let wish = self.publish.grant();
+        let steps = match (self.workflow, self.step) {
+            (Some(name), _) => Steps::Named(name),
+            (None, Some(name)) => Steps::Alone(name),
+            (None, None) => {
+                ensure!(
+                    wish.is_none(),
+                    "use --publish-remote with --workflow or --step"
+                );
+                return Ok(None);
+            }
+        };
+        let request = WorkflowRequest {
+            issue: Issue::Bead(bead.to_owned()),
+            steps,
+            inputs: inputs(self.target, self.input)?,
+            mode: Mode::Real(wish.clone()),
+        };
+        Ok(Some((request, wish)))
+    }
 }
 
 /// Runs the command.
@@ -85,7 +162,11 @@ pub async fn run(ctx: &AppContext, command: QueueCommand) -> anyhow::Result<Exit
     let store = QueueStore::for_workspace(&ctx.paths, &ctx.workspace.path);
     match command {
         QueueCommand::List { json } => list(ctx, &store, json).await?,
-        QueueCommand::Add { bead, agent } => add(ctx, bead, agent).await?,
+        QueueCommand::Add { bead, agent, work } => match work.request(&bead)? {
+            Some((request, wish)) => add_workflow(ctx, bead, request, wish).await?,
+            None => add(ctx, bead, agent).await?,
+        },
+        QueueCommand::Start { run } => start(ctx, &run).await?,
         QueueCommand::Move { bead, position } => {
             let index = usize::try_from(position)?;
             let position = ops(ctx)?.move_to(&bead, index).await?;
@@ -98,14 +179,33 @@ pub async fn run(ctx: &AppContext, command: QueueCommand) -> anyhow::Result<Exit
         QueueCommand::Approve { beads, agent } => {
             return approve_all(ctx, &beads, agent.as_deref()).await;
         }
-        QueueCommand::Pause => {
+        QueueCommand::Pause { run: Some(run) } => {
+            let changed = ops(ctx)?.set_run_paused(&run, true).await?;
+            if changed {
+                ctx.usage.record(Feature::QueuePause);
+            }
+            println!("{run} {} paused.", if changed { "is" } else { "was" });
+        }
+        QueueCommand::Resume { run: Some(run) } => {
+            let changed = ops(ctx)?.set_run_paused(&run, false).await?;
+            if changed {
+                ctx.usage.record(Feature::QueueResume);
+            }
+            let text = if changed {
+                "continues"
+            } else {
+                "was not paused"
+            };
+            println!("{run} {text}.");
+        }
+        QueueCommand::Pause { run: None } => {
             let changed = ops(ctx)?.set_paused(true).await?;
             if changed {
                 ctx.usage.record(Feature::QueuePause);
             }
             println!("The queue {} paused.", if changed { "is" } else { "was" });
         }
-        QueueCommand::Resume => {
+        QueueCommand::Resume { run: None } => {
             let changed = ops(ctx)?.set_paused(false).await?;
             if changed {
                 ctx.usage.record(Feature::QueueResume);
@@ -142,6 +242,52 @@ async fn add(ctx: &AppContext, id: String, agent: Option<String>) -> anyhow::Res
         println!("It waits for the approval of the operator: bdm queue approve {id}");
     }
     Ok(())
+}
+
+/// Adds a workflow. Its publishing waits for the operator at the start.
+async fn add_workflow(
+    ctx: &AppContext,
+    id: String,
+    request: WorkflowRequest,
+    wish: Option<Grant>,
+) -> anyhow::Result<()> {
+    let ops = ops(ctx)?;
+    let new = ops.check_add(&id, None).await?;
+    let waits = new.waits();
+    let plan = ops.preview(request).await?;
+    let publishes = plan.publishing.is_some();
+    let position = ops.add_workflow(new, &plan, wish).await?;
+    let name = clean_line(&plan.start.course().name);
+    println!("Added {name} on {id} to the queue at position {position}.");
+    if waits {
+        println!("It waits for the approval of the operator: bdm queue approve {id}");
+    }
+    if publishes {
+        println!("The operator permits its publishing at the start: bdm queue start {id}");
+    }
+    Ok(())
+}
+
+/// Starts an entry that publishes, after the question for its plan.
+async fn start(ctx: &AppContext, id: &str) -> anyhow::Result<()> {
+    let ops = ops(ctx)?;
+    let (entry, preview) = ops.check_start(id).await?;
+    if let Some(workflow) = &entry.workflow {
+        println!("{}", workflow_text(&entry.bead, workflow));
+    }
+    let consent = consent(&preview, false, false).await?;
+    let consent = consent.context("the workflow publishes nothing")?;
+    let started = ops.start(entry, preview, &consent).await?;
+    println!("Started {}.", started.run());
+    Ok(())
+}
+
+/// The steps of a queued workflow, for the operator.
+fn workflow_text(bead: &str, workflow: &QueuedWorkflow) -> String {
+    let steps = workflow.course.navpoints.iter();
+    let steps: Vec<&str> = steps.map(|step| step.def.name.as_str()).collect();
+    let text = format!("{bead}: {}: {}.", workflow.course.name, steps.join(" → "));
+    clean_line(&text)
 }
 
 /// Approves each entry with its own question. An entry that bdm cannot approve
@@ -189,6 +335,20 @@ async fn approve(ctx: &AppContext, id: &str, agent: Option<&str>) -> anyhow::Res
         adder_text(&seen.added_by),
         agent_text(&seen)
     );
+    if let Some(workflow) = &seen.workflow {
+        ensure!(
+            agent.is_none(),
+            "{id} is a workflow, so it takes no --agent"
+        );
+        println!("{}", workflow_text(&seen.bead, workflow));
+        let (publishes, bead) = (workflow.publishes(), seen.bead.clone());
+        ops.approve(caller, seen, None, None).await?;
+        println!("Approved {id}.");
+        if publishes {
+            println!("This permits no publishing. Start it with: bdm queue start {bead}");
+        }
+        return Ok(());
+    }
     let agent = match agent {
         Some(agent) => {
             println!("{id}: starts with the agent {agent}.");
@@ -196,7 +356,8 @@ async fn approve(ctx: &AppContext, id: &str, agent: Option<&str>) -> anyhow::Res
         }
         None => seen.agent.clone(),
     };
-    let confirmed = confirm_stage(ctx, ops.runtime(), &BeadId::from(id), &caller).await;
+    let bead = BeadId::from(seen.bead.as_str());
+    let confirmed = confirm_stage(ctx, ops.runtime(), &bead, &caller).await;
     ops.approve(caller, seen, agent, confirmed).await?;
     println!("Approved {id}.");
     Ok(())
@@ -269,7 +430,16 @@ async fn list(ctx: &AppContext, store: &QueueStore, json: bool) -> anyhow::Resul
     } else {
         None
     };
-    let rows = rows(&record, &beads, live, full.as_ref());
+    let owners = match &ctx.runtime {
+        Some(runtime) if !record.entries.is_empty() => runtime.voyage_owners().await?,
+        _ => BTreeMap::new(),
+    };
+    let mut rows = rows(&record, &beads, live, full.as_ref());
+    for row in &mut rows {
+        if let Some(run) = owners.get(&row.entry.bead) {
+            row.reasons.push(WaitReason::InUse { run: run.clone() });
+        }
+    }
     if json {
         println!("{}", render_json(record.paused, &rows)?);
     } else {
@@ -304,6 +474,8 @@ fn rows<'a>(
 struct JsonEntry<'a> {
     /// The position, from 1.
     position: usize,
+    /// The id in `bdm run list`, in the queue and after the start.
+    run: String,
     bead_id: &'a str,
     /// `null` when `bd` does not know the bead.
     title: Option<&'a str>,
@@ -311,6 +483,8 @@ struct JsonEntry<'a> {
     status: Option<&'static str>,
     /// `null`: the setting `agent.default` at the start decides.
     agent: Option<&'a str>,
+    /// The name of the workflow. `null`: one agent.
+    workflow: Option<&'a str>,
     /// `operator` or `session`.
     added_by: &'static str,
     /// The session that added the entry, else `null`.
@@ -320,6 +494,8 @@ struct JsonEntry<'a> {
     approved_at: Option<DateTime<Utc>>,
     /// The stage that the operator confirmed, else `none`.
     promote: &'a str,
+    /// The operator paused this entry.
+    paused: bool,
     /// The reasons why the entry waits. Empty: the bead can start.
     waits_for: &'a [WaitReason],
 }
@@ -333,16 +509,19 @@ impl<'a> JsonEntry<'a> {
         };
         Self {
             position,
+            run: entry.run(),
             bead_id: &entry.bead,
             title: row.bead.map(|bead| bead.title.as_str()),
             status: row.bead.map(|bead| bead.status.as_str()),
             agent: entry.agent.as_deref(),
+            workflow: entry.workflow.as_ref().map(|w| w.course.name.as_str()),
             added_by,
             session,
             added_at: entry.added_at,
             approved: entry.approved_at.is_some(),
             approved_at: entry.approved_at,
             promote: entry.stage(),
+            paused: entry.paused,
             waits_for: &row.reasons,
         }
     }
@@ -372,9 +551,12 @@ pub(crate) fn adder_text(adder: &Adder) -> &str {
     }
 }
 
-/// The agent of an entry, for the operator.
-pub(crate) fn agent_text(entry: &QueueEntry) -> &str {
-    entry.agent.as_deref().unwrap_or("default")
+/// The agent or the workflow of an entry, for the operator.
+pub(crate) fn agent_text(entry: &QueueEntry) -> String {
+    match &entry.workflow {
+        Some(workflow) => format!("workflow {}", workflow.course.name),
+        None => entry.agent.clone().unwrap_or_else(|| "default".to_owned()),
+    }
 }
 
 fn render_table(paused: bool, rows: &[Row<'_>]) -> String {
@@ -407,7 +589,7 @@ fn render_table(paused: bool, rows: &[Row<'_>]) -> String {
         let cells = [
             position.as_str(),
             row.entry.bead.as_str(),
-            agent_text(row.entry),
+            &agent_text(row.entry),
             adder_text(&row.entry.added_by),
             row.entry.stage(),
             &reasons,
@@ -439,6 +621,8 @@ mod tests {
             added_at: now,
             confirmed: None,
             start: None,
+            paused: false,
+            workflow: None,
         };
         let session = Adder::Session(SessionIdentity::unknown("bdm-root-app"));
         let record = QueueRecord {
