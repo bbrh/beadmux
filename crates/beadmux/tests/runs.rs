@@ -254,3 +254,48 @@ fn the_attention_list_shows_a_question_without_a_run() {
     let text = fx.ok(&["attention"]);
     assert!(text.contains("answer: bdm decisions show t-9"), "{text}");
 }
+
+#[test]
+fn an_action_on_an_agent_has_the_checks_of_the_session_command() {
+    let fx = Fixture::new();
+    let refused = |args: &[&str], text: &str| {
+        let before = fx.files();
+        let output = fx.run(args);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {error}");
+        assert!(error.contains(text), "{args:?}: {error}");
+        let after = fx.files();
+        // Only the log and the records of the ended sessions can change.
+        let kept = |files: &BTreeMap<PathBuf, Vec<u8>>| {
+            let text = files.values().map(|file| String::from_utf8_lossy(file));
+            text.filter(|text| {
+                text.contains("\"name\":\"bdm-t-2\"") || text.contains("\"name\": \"bdm-t-2\"")
+            })
+            .count()
+        };
+        assert_eq!(kept(&before), kept(&after), "{args:?}");
+    };
+    refused(&["pause", "bdm-t-1"], "has no pause");
+    refused(&["resume", "bdm-t-2"], "no conversation that can continue");
+    refused(&["retry", "bdm-t-1", "--yes"], "no run repeats the work");
+    refused(&["answer", "bdm-t-1"], "no open question");
+    // This process is the agent of t-1, and it is no helper session.
+    std::fs::write(fx.base.join("panes"), "").expect("panes");
+    refused(&["remove", "bdm-t-2"], "Give --yes");
+    refused(
+        &["remove", "bdm-t-2", "--yes", "--attempt", "old"],
+        "another attempt",
+    );
+    let text = fx.ok(&["status", "bdm-t-2"]);
+    let command = text
+        .lines()
+        .find_map(|line| line.split_once("remove: bdm run "));
+    let (_, command) = command.expect("the action");
+    let args: Vec<&str> = command.split(' ').chain(["--yes"]).collect();
+    let removed = fx.ok(&args);
+    assert!(
+        removed.contains("Removed the record of bdm-t-2"),
+        "{removed}"
+    );
+    assert!(!fx.run(&["status", "bdm-t-2"]).status.success());
+}

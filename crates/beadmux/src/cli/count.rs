@@ -33,6 +33,9 @@ enum Rule {
 fn rule(command: &Command) -> Rule {
     use Rule::{End, Never, Reported, Success};
     match command {
+        // A preview writes nothing, also not that somebody used bdm today.
+        Command::Start { work, .. } if work.preview => Never,
+        Command::Delegate { command } if command.only_previews() => Never,
         Command::Start { .. }
         | Command::Attach { .. }
         | Command::Send { .. }
@@ -129,8 +132,10 @@ fn rule(command: &Command) -> Rule {
         Command::Capacity { .. } => Success(&[Feature::MachineCapacity]),
         // A hold is an answer, with the exit status 0.
         Command::Recommend { .. } => Success(&[Feature::RoutingRecommend]),
-        // A save after a reset would measure the day again.
+        // A save after a reset would measure the day again. The
+        // command of an action of `bdm run` counts itself.
         Command::Course { .. }
+        | Command::Workflow { .. }
         | Command::Run { .. }
         | Command::Usage(_)
         | Command::PullRoot { .. }

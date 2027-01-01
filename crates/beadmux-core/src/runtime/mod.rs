@@ -703,19 +703,32 @@ impl Runtime {
         Ok(runtime)
     }
 
+    /// Like [`Runtime::open`], for a command that only reads. The open and the
+    /// refresh write nothing: no session record, also not for a session that
+    /// `bdm` finds in tmux without a record, and no tmux configuration. A
+    /// session that ended has no time of its end until a writer records it. Do
+    /// not start an agent with it.
+    pub async fn open_to_read(
+        paths: Paths,
+        config: Config,
+        agents: AgentRegistry,
+        options: RuntimeOptions,
+    ) -> Result<Runtime> {
+        let tmux = Tmux::new(options.tmux_socket.clone());
+        let runtime = Self::assemble(paths, config, agents, options, tmux, true).await?;
+        runtime.refresh().await?;
+        Ok(runtime)
+    }
+
     /// The agent sessions now, with the values of [`Runtime::sessions`]. It
-    /// writes nothing: no session record, also not for a session that `bdm`
-    /// finds in tmux without a record, and no tmux configuration. A session
-    /// that ended has no time of its end until a writer records it.
+    /// writes nothing ([`Runtime::open_to_read`]).
     pub async fn look(
         paths: Paths,
         config: Config,
         agents: AgentRegistry,
         options: RuntimeOptions,
     ) -> Result<Vec<SessionView>> {
-        let tmux = Tmux::new(options.tmux_socket.clone());
-        let runtime = Self::assemble(paths, config, agents, options, tmux, true).await?;
-        runtime.refresh().await?;
+        let runtime = Self::open_to_read(paths, config, agents, options).await?;
         Ok(runtime.current().to_vec())
     }
 

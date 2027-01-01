@@ -19,15 +19,15 @@ use crate::course_worker::tests::{config, runtime};
 
 mod coordinated;
 
-struct World {
+pub(crate) struct World {
     dir: tempfile::TempDir,
-    config: Config,
-    runtime: Runtime,
-    beads: FakeBeadsClient,
+    pub(crate) config: Config,
+    pub(crate) runtime: Runtime,
+    pub(crate) beads: FakeBeadsClient,
 }
 
 impl World {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(dir.path()).unwrap();
         let config = config(&base);
@@ -39,7 +39,7 @@ impl World {
         }
     }
 
-    fn starter(&self) -> Starter<'_> {
+    pub(crate) fn starter(&self) -> Starter<'_> {
         Starter::new(
             &self.runtime,
             &self.config,

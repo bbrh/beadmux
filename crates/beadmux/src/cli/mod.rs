@@ -53,29 +53,37 @@ mod status_line;
 mod usage;
 mod verify;
 mod wait;
+mod workflow;
+
+#[cfg(test)]
+mod same_request_tests;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use beadmux_core::agent::launch::{BD_ENV, SOCKET_ENV};
 use beadmux_core::capacity::status_line::{COMMAND_OPTION, STATUS_LINE_COMMAND};
 use beadmux_core::routing::Task;
+use beadmux_core::start::WorkflowRequest;
 use beadmux_core::usage::Recorder;
 use beadmux_core::{EffortChoice, ModelChoice, show_hidden, strip_ansi};
-use clap::{Parser, Subcommand};
+use clap::{ArgGroup, Parser, Subcommand};
 
 use crate::context::{AppContext, LoadOptions};
 pub(crate) use agent::{NO_CALLER, caller as session_caller, find_caller};
 use agent::{PaneSize, StartArgs, StartTarget};
 use count::Count;
+use decisions::DecisionsCommand;
 use recommend::{RecommendArgs, TaskComplexity};
 use review::{ReviewArgs, ReviewSubject};
+use workflow::{StartOutput, StartWork, WorkflowCommand};
 
 /// A terminal UI for beads that runs coding agents on beads in tmux.
 #[derive(Debug, Parser)]
-#[command(name = "bdm", version)]
+#[command(name = "bdm", version, override_help = include_str!("help.txt"))]
 struct Cli {
     /// The directory where the workspace discovery starts.
     #[arg(short = 'C', long = "dir", value_name = "PATH", global = true)]
@@ -96,10 +104,18 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Start an agent on a bead, without the TUI.
+    /// Start work on a bead, without the TUI: one agent, or with --workflow or
+    /// --step the steps of a workflow. --preview shows the plan only.
+    #[command(group = ArgGroup::new("of_agent")
+        .args([
+            "next", "project", "worktree", "no_worktree", "another", "size", "no_wrapper",
+            "model", "effort", "profile", "branch", "no_prompt",
+        ])
+        .multiple(true)
+        .conflicts_with("workflow_or_step"))]
     Start {
-        /// The bead id. Leave it out with `--next` or `--project`.
-        #[arg(required_unless_present_any = ["next", "project"])]
+        /// The bead id. Leave it out with `--next`, `--project` or `--linear`.
+        #[arg(required_unless_present_any = ["next", "project", "linear"])]
         bead: Option<String>,
         /// Start an agent on the next ready bead (`bd ready`) that is not an
         /// epic, has no assignee and has no live agent session.
@@ -187,9 +203,12 @@ enum Command {
         #[arg(long, conflicts_with = "project")]
         no_prompt: bool,
         /// Write the new session as one JSON object, with the fields of
-        /// `bdm ls --json`, instead of text.
+        /// `bdm ls --json`, instead of text. A workflow gives its run, and
+        /// --preview gives the plan.
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        work: Box<StartWork>,
     },
     /// Start a review agent on an open pull request, or with --branch on a
     /// branch without a pull request, without the TUI.
@@ -479,7 +498,7 @@ enum Command {
     /// operator. Without a subcommand, bdm lists the records.
     Decisions {
         #[command(subcommand)]
-        command: Option<decisions::DecisionsCommand>,
+        command: Option<DecisionsCommand>,
     },
     /// Read the conversation history of the project: the past prompts and
     /// the visible replies of Claude Code and Codex. Off by default
@@ -490,15 +509,23 @@ enum Command {
     },
     /// Check bd, tmux, gh and the agent CLI, and show the paths of bdm.
     Doctor,
-    /// Inspect courses, run a simulation, or start one bead on the navpoint implement.
+    /// The older commands for workflows. They stay for scripts. Use `bdm start
+    /// --workflow`, `bdm workflow` and `bdm run`.
     Course {
+        /// Write JSON instead of text.
         #[arg(long, global = true)]
         json: bool,
         #[command(subcommand)]
         command: course::CourseCommand,
     },
+    /// Show the workflows and the steps that `bdm start` and `bdm queue add` can
+    /// run. It changes nothing.
+    Workflow {
+        #[command(subcommand)]
+        command: WorkflowCommand,
+    },
     /// Show all work of the project in one list: the agents, the queue, the
-    /// workflows and the delegated runs. It changes nothing.
+    /// workflows and the delegated runs. Also act on one run.
     Run {
         #[command(subcommand)]
         command: runs::RunCommand,
@@ -636,6 +663,24 @@ enum Command {
     RunChecks,
 }
 
+impl Command {
+    /// True for a command that must write nothing, also no log and no session
+    /// record.
+    fn only_reads(&self) -> bool {
+        match self {
+            Self::Start { work, .. } => work.preview,
+            Self::Run { command } => command.only_reads(),
+            Self::Workflow { .. } => true,
+            Self::Decisions { command } => matches!(
+                command,
+                None | Some(DecisionsCommand::List { .. } | DecisionsCommand::Show { .. })
+            ),
+            Self::Delegate { command } => command.only_previews(),
+            _ => false,
+        }
+    }
+}
+
 /// Parses the command line and runs the command, or the TUI when there is
 /// no command.
 pub fn main() -> ExitCode {
@@ -664,14 +709,13 @@ pub fn main() -> ExitCode {
         Some(Command::Usage(args)) => return count.end(usage::run(args)),
         _ => {}
     }
-    let _log_guard = if matches!(
-        cli.command,
-        Some(Command::Course { .. } | Command::Run { .. })
-    ) {
-        None
-    } else {
-        logging::init()
+    let logs = match &cli.command {
+        // Its reads write nothing, and its other commands have their records.
+        Some(Command::Course { .. }) => false,
+        Some(command) => !command.only_reads(),
+        None => true,
     };
+    let _log_guard = if logs { logging::init() } else { None };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -713,6 +757,7 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
         agent: None,
         profile: None,
         no_sandbox: cli.no_sandbox,
+        only_reads: false,
         usage,
     };
     let Some(command) = cli.command else {
@@ -720,53 +765,50 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
         crate::tui::run(ctx).await?;
         return Ok(ExitCode::SUCCESS);
     };
+    execute(options, command).await
+}
+
+/// The command of `argv`, the arguments of an action.
+fn parse(argv: &[String]) -> anyhow::Result<Command> {
+    let cli = Cli::try_parse_from(argv).context("bdm cannot run the command of this action")?;
+    cli.command.context("this action has no command")
+}
+
+/// Runs another command in this process, with the workspace and the programs of
+/// `options`. The command does all its checks, as from a shell, and counts its
+/// own use.
+async fn run_as(options: &LoadOptions, command: Command) -> anyhow::Result<ExitCode> {
+    let count = Count::new(Some(&command));
+    let options = LoadOptions {
+        usage: count.recorder().clone(),
+        ..options.clone()
+    };
+    let result = Box::pin(execute(options, command)).await;
+    Ok(count.end(result))
+}
+
+async fn execute(options: LoadOptions, command: Command) -> anyhow::Result<ExitCode> {
+    let options = LoadOptions {
+        only_reads: command.only_reads(),
+        ..options
+    };
     match command {
         Command::Doctor => doctor::run(&options).await,
-        Command::Start {
-            bead,
-            next,
-            project,
-            worktree,
-            no_worktree,
-            another,
-            size,
-            agent,
-            no_wrapper,
-            model,
-            effort,
-            profile,
-            branch,
-            no_prompt,
-            prompt_file,
-            unlock,
-            json,
-        } => {
-            let target = start_target(bead, next, project)?;
-            // The tool check and the runtime then use this agent.
-            let options = LoadOptions {
-                agent: agent.clone(),
-                profile: profile.clone(),
-                ..options
-            };
-            let ctx = AppContext::load(&options).await?;
-            let args = StartArgs {
-                target,
-                worktree: worktree_choice(worktree, no_worktree),
-                another,
-                size,
-                agent,
-                no_wrapper,
-                model: model.map(ModelChoice::Model),
-                effort: effort.map(EffortChoice::Level),
-                profile,
-                branch,
-                no_prompt,
-                prompt_file,
-                unlock,
-                json,
-            };
-            agent::start(&ctx, &args).await
-        }
+        command @ Command::Start { .. } => match start_order(command)? {
+            StartOrder::Workflow { request, output } => {
+                workflow::run_start(&options, *request, output).await
+            }
+            StartOrder::Agent(args) => {
+                // The tool check and the runtime then use this agent.
+                let options = LoadOptions {
+                    agent: args.agent.clone(),
+                    profile: args.profile.clone(),
+                    ..options
+                };
+                let ctx = AppContext::load(&options).await?;
+                agent::start(&ctx, &args).await
+            }
+        },
         Command::Review {
             number,
             branch,
@@ -899,6 +941,7 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
         }
         Command::History { command } => history::run(&options, command).await,
         Command::Course { command, json } => course::run(&options, command, json).await,
+        Command::Workflow { command } => workflow::run(&options, command).await,
         Command::Run { command } => runs::run(&options, command).await,
         Command::Delegate { command } => {
             let ctx = AppContext::load(&options).await?;
@@ -940,6 +983,67 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
         Command::Beads { json } => beads::run(&options, json).await,
         Command::Usage(args) => usage::run(&args),
     }
+}
+
+/// What `bdm start` starts.
+enum StartOrder {
+    Agent(Box<StartArgs>),
+    Workflow {
+        request: Box<WorkflowRequest>,
+        output: StartOutput,
+    },
+}
+
+fn start_order(command: Command) -> anyhow::Result<StartOrder> {
+    let Command::Start {
+        bead,
+        next,
+        project,
+        worktree,
+        no_worktree,
+        another,
+        size,
+        agent,
+        no_wrapper,
+        model,
+        effort,
+        profile,
+        branch,
+        no_prompt,
+        prompt_file,
+        unlock,
+        json,
+        work,
+    } = command
+    else {
+        anyhow::bail!("this command is no start");
+    };
+    let output = StartOutput {
+        preview: work.preview,
+        yes: work.yes,
+        json,
+    };
+    if let Some(request) = work.request(bead.clone())? {
+        let request = Box::new(request);
+        return Ok(StartOrder::Workflow { request, output });
+    }
+    Ok(StartOrder::Agent(Box::new(StartArgs {
+        target: start_target(bead, next, project)?,
+        worktree: worktree_choice(worktree, no_worktree),
+        another,
+        size,
+        agent,
+        no_wrapper,
+        model: model.map(ModelChoice::Model),
+        effort: effort.map(EffortChoice::Level),
+        profile,
+        branch,
+        no_prompt,
+        prompt_file,
+        unlock,
+        json,
+        preview: output.preview,
+    })))
 }
 
 /// The target of `bdm start`. clap makes sure that there is one.
@@ -991,6 +1095,65 @@ pub(crate) mod tests {
         Cli::command().debug_assert();
     }
 
+    /// The help leads with the five words, and it leaves no command out.
+    #[test]
+    fn the_top_help_names_each_command_and_each_command_exists() {
+        let mut cli = Cli::command();
+        let help = cli.render_help().to_string();
+        assert_eq!(help.trim(), include_str!("help.txt").trim());
+        let words: Vec<&str> = ["bead", "agent", "workflow", "run", "step"]
+            .iter()
+            .map(|word| {
+                let line = help
+                    .lines()
+                    .find(|line| line.starts_with(&format!("  {word} ")));
+                line.unwrap_or_else(|| panic!("no line for {word}"))
+            })
+            .collect();
+        let at = |text: &str| help.find(text).expect("a line");
+        assert!(words.is_sorted_by_key(|line| at(line)), "{words:?}");
+        assert!(at(words[4]) < at("  start <bead>"));
+        let names = |text: &str| {
+            let words = text.split(|c: char| !c.is_alphanumeric() && c != '-');
+            words.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let in_help = names(&help);
+        let visible = cli.get_subcommands().filter(|sub| !sub.is_hide_set());
+        for sub in visible {
+            let name = sub.get_name();
+            assert!(in_help.iter().any(|word| word == name), "{name}");
+        }
+        // Each name of the advanced part is a command.
+        let advanced = help.split("Advanced commands:").nth(1).expect("the part");
+        let advanced = advanced.split("\n\n").next().expect("the lines");
+        for line in advanced.lines().filter(|line| line.len() > 17) {
+            let list = line[17..].split(" (").next().unwrap_or_default();
+            for name in list.split(", ") {
+                assert!(cli.find_subcommand(name).is_some(), "{name}");
+            }
+        }
+        for text in [
+            "bdm workflow show <name>",
+            "bdm run take-over <run>",
+            "bdm start <bead> --step <name>",
+        ] {
+            assert_command(text);
+        }
+        for action in [
+            "answer",
+            "approve",
+            "pause",
+            "resume",
+            "retry",
+            "recover",
+            "take-over",
+            "remove",
+        ] {
+            assert!(in_help.iter().any(|word| word == action), "{action}");
+            assert_command(&format!("bdm run {action} <run>"));
+        }
+    }
+
     #[test]
     fn global_args_go_before_and_after_the_command() {
         let cli = Cli::parse_from(["bdm", "-C", "/w", "ls", "--json", "--socket", "s"]);
@@ -1021,7 +1184,9 @@ pub(crate) mod tests {
                 prompt_file,
                 unlock,
                 json,
+                work,
             }) => {
+                assert!(!work.preview && !work.yes);
                 assert_eq!(bead.as_deref(), Some("x-1.2"));
                 assert_eq!(profile, None);
                 assert_eq!(agent, None);

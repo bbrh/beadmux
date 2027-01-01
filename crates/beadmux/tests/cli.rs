@@ -3701,3 +3701,223 @@ fn the_summary_of_the_voyages_needs_no_tmux_and_writes_nothing() {
     let old = fx.bdm(&["course", "no-such-command", "--json"]);
     assert_eq!(old.status.code(), Some(2));
 }
+
+/// Each file below `dir`, with its content.
+fn tree(dir: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.insert(path.clone(), Vec::new());
+                dirs.push(path);
+            } else {
+                found.insert(path.clone(), std::fs::read(path).unwrap_or_default());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_preview_and_the_workflow_list_start_nothing_and_write_nothing() {
+    let fx = course_fixture();
+    // An agent session can read them too.
+    let run = |args: &[&str], caller: &str| {
+        let output = fx.command(args).env("BDM_SESSION", caller).output();
+        let output = output.expect("run bdm");
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{args:?}: {error}");
+        String::from_utf8(output.stdout).expect("utf-8 stdout")
+    };
+    let read = |args: &[&str]| run(args, "");
+    let before = tree(&fx.base);
+
+    let plan = read(&["start", "t-1", "--preview"]);
+    for text in [
+        "Bead: t-1",
+        "Agent: claude",
+        "Finish at: ",
+        "Nothing started.",
+    ] {
+        assert!(plan.contains(text), "{text}: {plan}");
+    }
+    let plan = [
+        "start",
+        "t-1",
+        "--preview",
+        "--agent",
+        "codex",
+        "--model",
+        "m",
+        "--json",
+    ];
+    let plan: serde_json::Value = serde_json::from_str(&read(&plan)).unwrap();
+    assert_eq!(
+        (&plan["bead_id"], &plan["agent"], &plan["model"]),
+        (&"t-1".into(), &"codex".into(), &"m".into())
+    );
+    assert!(plan["finish"].is_object(), "{plan}");
+
+    // The old and the new form give the same plan.
+    let name = "Check requirements";
+    let new = ["start", "t-1", "--workflow", name, "--preview", "--json"];
+    let old = [
+        "course", "preview", "--bead", "t-1", "--course", name, "--json",
+    ];
+    assert_eq!(read(&new), run(&old, "bdm-unknown"));
+    let new = [
+        "start",
+        "--linear",
+        "eng-1",
+        "--step",
+        "import-linear",
+        "--preview",
+    ];
+    let old = [
+        "course",
+        "preview",
+        "--linear",
+        "eng-1",
+        "--navpoint",
+        "import-linear",
+    ];
+    assert_eq!(run(&new, "bdm-unknown"), read(&old));
+
+    let list = read(&["workflow", "list"]);
+    for text in [name, "Local implementation", "verify-completeness"] {
+        assert!(list.contains(text), "{text}: {list}");
+    }
+    let list: serde_json::Value =
+        serde_json::from_str(&read(&["workflow", "list", "--json"])).unwrap();
+    let old: serde_json::Value =
+        serde_json::from_str(&read(&["course", "list", "--json"])).unwrap();
+    assert_eq!(list["steps"], old["navpoints"]);
+    for (new, old) in list["workflows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(old["courses"].as_array().unwrap())
+    {
+        let name = new["name"].as_str().unwrap();
+        assert_eq!(new["name"], old["name"]);
+        let shown = read(&["workflow", "show", name, "--json"]);
+        let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+        assert_eq!(shown["steps"], old["navpoints"]);
+        assert_eq!(shown["is_step"], false);
+    }
+    let step = read(&["workflow", "show", "check-ci"]);
+    assert!(step.contains("--step \"check-ci\" --preview"), "{step}");
+    let unknown = fx.bdm(&["workflow", "show", "nope"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("bdm workflow list"));
+
+    read(&["decisions", "list", "--json"]);
+
+    let after = tree(&fx.base);
+    let changed: Vec<_> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|path| before.get(*path) != after.get(*path))
+        .collect();
+    assert!(changed.is_empty(), "{changed:?}");
+}
+
+/// The new commands on a run that the older `bdm course` knows too.
+#[test]
+fn bdm_start_and_bdm_run_do_the_work_of_the_course_commands() {
+    use beadmux_core::course::runner::State;
+    let fx = course_fixture();
+    let paths = Paths::new(fx.base.join("config"), fx.base.join("data"));
+    let store =
+        beadmux_core::course::CourseStore::for_workspace(&paths, &fx.project.join(".beads"));
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(paths.config_file())
+        .unwrap();
+    writeln!(config, "\n[queue]\nmax_agents = 1\nneed_mib = 0").unwrap();
+    std::fs::create_dir_all(paths.slots_dir()).unwrap();
+    let slot = std::fs::File::create(paths.slots_dir().join("another-project-0")).unwrap();
+    slot.lock().unwrap();
+    let args = [
+        "start",
+        "t-1",
+        "--step",
+        "read-bead",
+        "--simulate",
+        "--json",
+    ];
+    let as_agent = |args: &[&str]| {
+        let output = fx.command(args).env("BDM_SESSION", "bdm-unknown").output();
+        let output = output.unwrap();
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {error}");
+        error
+    };
+    let error = as_agent(&args);
+    assert!(error.contains("only the operator"), "{error}");
+    assert_eq!(fx.bdm_ok(&["course", "history", "--json"]).trim(), "[]");
+
+    let started: serde_json::Value = serde_json::from_str(&fx.bdm_ok(&args)).unwrap();
+    assert_eq!(started["progress"]["simulation"], true);
+    let id = started["start"]["id"].as_str().unwrap();
+    wait_for_course(&store, id, State::Waiting);
+    // A yes is no permission.
+    as_agent(&["run", "pause", id]);
+    as_agent(&["run", "take-over", id, "--yes"]);
+    assert_eq!(store.status(id).unwrap().hold, None);
+    fx.bdm_ok(&["run", "pause", id]);
+    wait_for_course(&store, id, State::Paused);
+
+    let file = store.voyage_dir(id).unwrap().join("progress.json");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let question = "00000000-0000-4000-8000-000000000001";
+    record["state"] = "decision".into();
+    record["question"] = serde_json::json!({
+        "id": question, "cause": "unclear", "navpoint": "read-bead", "attempt": null,
+        "operation": null, "text": "page or API?", "evidence": [],
+        "revision": {"issue": null, "commit": null}, "asked_at": record["updated_at"],
+        "place": "voyage", "answer": null,
+    });
+    std::fs::write(&file, record.to_string()).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let shown = fx.bdm_ok(&["run", "answer", id]);
+    let command = format!("bdm run answer {id} --question {question}");
+    assert!(
+        shown.contains("page or API?") && shown.contains(&command),
+        "{shown}"
+    );
+    assert!(fx.bdm_ok(&["run", "status", id]).contains(&command));
+    as_agent(&["run", "answer", id, "--option", "retry"]);
+    let other = ["run", "answer", id, "--question", "x", "--option", "retry"];
+    assert!(!fx.bdm(&other).status.success());
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    fx.bdm_ok(&[
+        "run", "answer", id, "--option", "retry", "--text", "the API",
+    ]);
+    slot.unlock().unwrap();
+    wait_for_course(&store, id, State::Paused);
+
+    let refused = |args: &[&str], text: &str| {
+        let before = std::fs::read(&file).unwrap();
+        let output = fx.bdm(args);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {error}");
+        assert!(error.contains(text), "{args:?}: {error}");
+        assert_eq!(std::fs::read(&file).unwrap(), before, "{args:?}");
+    };
+    // No terminal answers the question.
+    refused(&["run", "resume", id], "--yes");
+    refused(
+        &["run", "resume", id, "--attempt", "old", "--yes"],
+        "another attempt",
+    );
+    refused(&["run", "retry", id, "--yes"], "retry: ");
+    fx.bdm_ok(&["run", "resume", id, "--yes"]);
+    wait_for_course(&store, id, State::Completed);
+    refused(&["run", "take-over", id, "--yes"], "this run ended");
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert!(!fx.base.join("data/argv").exists());
+}

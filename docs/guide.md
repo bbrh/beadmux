@@ -649,6 +649,11 @@ For files that each task can change, for example `Cargo.lock`, use the setting
 For examples of complete issues, see [Work with courses](courses.md). This section has
 the rules.
 
+`bdm course` is the older form of `bdm workflow`, `bdm start --workflow` and `bdm run`. A
+course is a workflow, a navpoint is a step and a voyage is a run. The older commands do the
+same work, and their options and their JSON do not change. See
+[Workflows in a shell](#workflows-in-a-shell).
+
 In a guest shell, use `bdm course` to check a course or one navpoint.
 A voyage is one run. Each navpoint does real work:
 [Import from Linear and Read bead](#import-from-linear-and-read-bead),
@@ -1048,6 +1053,35 @@ request. The status then gives `bdm attach <session>`. Answer the dialog in the
 session. A dialog is not a question of the voyage, and its time does not count
 for the time limit.
 
+### Workflows in a shell
+
+```sh
+bdm workflow list                                  # the workflows and the steps
+bdm workflow show 'Local implementation'           # its steps, what it needs and if it publishes
+bdm start app-7 --workflow 'Local implementation' --preview  # the plan. It starts nothing
+bdm start app-7 --workflow 'Local implementation'
+bdm start app-7 --step verify-completeness --input commit=<full-id>
+bdm start --linear ENG-123 --workflow 'Local implementation'
+bdm start app-8 --reuse <run>                      # the steps of an earlier run, with new inputs
+bdm start app-7 --step read-bead --simulate        # fake actions only
+bdm queue add app-7 --workflow 'Local implementation'  # later, when a slot is free
+```
+
+| The older command | The command now |
+| --- | --- |
+| `bdm course list` | `bdm workflow list` and `bdm workflow show <name>` |
+| `bdm course preview --bead <bead> --course <name>` | `bdm start <bead> --workflow <name> --preview` |
+| `bdm course start --bead <bead> --course <name>` | `bdm start <bead> --workflow <name>` |
+| `--navpoint <step>` | `--step <step>` |
+| `bdm course status <voyage>`, `history`, `summary` | `bdm run status <run>`, `bdm run list --all`, `bdm run summary` |
+| `bdm course answer`, `pause`, `resume`, `retry`, `take-over` | `bdm run answer`, `pause`, `resume`, `retry`, `take-over` |
+
+- `--workflow`, `--step` and `--reuse` start no single agent, so the options of an agent, for
+  example `--model` or `--branch`, do not go with them.
+- `--publish-remote` and its options permit the publishing of one run, as for `bdm course start`.
+  `bdm` asks you first, or needs `--yes`.
+- `--json` of `bdm start --workflow` and of its `--preview` has the same fields as the older command.
+
 ## Runs
 
 `W` in the TUI and `bdm run` show all work of the project in one list: the agents, the
@@ -1132,7 +1166,27 @@ not know.
 An item of `attention` has `id`, `need`, `text`, `run` (`null`: no run asked), `step`, `session`,
 `attempt`, `decision`, `bead`, `actions` and `unavailable`. Each request is there one time.
 
-**The actions.** Use the command of an action as it is. It names the run, and with `--attempt` also
+**Act on a run.** `bdm run` has one command for each action, for each kind of run:
+
+```sh
+bdm run answer <run>                     # show the open question and its options
+bdm run answer <run> --option <option>   # answer it (--text: a note, or a free text answer)
+bdm run approve <run>                    # read the plan and permit it
+bdm run pause <run>                      # start nothing new
+bdm run resume <run>                     # continue
+bdm run retry <run>                      # run the failed step one more time
+bdm run recover <run>                    # show what is left after a stop
+bdm run take-over <run>                  # continue manually
+bdm run remove <run>                     # remove a queued run, or an agent that exited
+```
+
+`<run>` is a run id, the name of a session, or a bead with only one run. `resume`, `retry`,
+`take-over` and `remove` ask you first when the action needs it. Without a terminal, they need
+`--yes`. `--yes` permits nothing that you cannot do: each command does the checks of the older command
+of this action. When the run does not have the action now, the command tells why and changes nothing.
+To type to one agent or to stop it, use `bdm attach` and `bdm stop`.
+
+**The actions in the JSON.** Use the command of an action as it is. It names the run, and with `--attempt` also
 the attempt that you saw. When the run has another attempt now, or the agent started again, the
 command changes nothing and tells you to look again.
 
@@ -2049,7 +2103,12 @@ bdm start <bead-id> --model <model>  # Start the agent with a model, also with -
 bdm start <bead-id> --effort high  # Start the agent with an effort level, also with --next and --project (setting agents.<id>.effort)
 bdm start <bead-id> --profile <name>  # Start the agent with the agent, the model and the effort of a profile, also with --next and --project (setting routing.profiles)
 bdm start <bead-id> --no-sandbox   # Start the agent without the sandbox (setting agent.sandbox)
+bdm start <bead-id> --preview   # Show the agent, the plan and where the work stops. It starts and changes nothing (also with --next, --json)
 bdm start --next                # Start an agent on the next ready bead
+bdm start <bead-id> --workflow <name>  # Run a workflow on a bead (--step <name>: one step; --linear <key>: on a Linear issue; --reuse <run>; --simulate; --preview)
+bdm workflow list               # List the workflows and the steps (--json)
+bdm workflow show <name>        # Show the steps of one workflow, what it needs and how to start it (--json)
+bdm run <action> <run>          # Act on a run: answer, approve, pause, resume, retry, recover, take-over or remove
 bdm start --project             # Start a project session: the project root, no bead
 bdm start --project --prompt-file task.md  # Start a project session with the text of a file as its first prompt (- reads stdin, at most 8192 bytes)
 bdm start --project --unlock    # Start a project session that can change the project files (only the operator)

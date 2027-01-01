@@ -119,7 +119,8 @@ pub enum Mode {
 }
 
 impl Steps {
-    fn definition(&self, store: &CourseStore) -> Result<Course, StartError> {
+    /// The steps themselves. It only reads.
+    pub fn definition(&self, store: &CourseStore) -> Result<Course, StartError> {
         Ok(match self {
             Self::Given(course) => course.as_ref().clone(),
             Self::OfRun(id) => store.snapshot(id)?.reuse(),

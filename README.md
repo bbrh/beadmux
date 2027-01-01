@@ -139,7 +139,13 @@ all keys, or read [docs/keys.md](docs/keys.md).
 ```sh
 bdm                          # open the TUI
 bdm start <bead>             # start an agent on a bead, without the TUI
+bdm start <bead> --preview   # show the plan and where the work stops, and start nothing
 bdm start --next             # start an agent on the next ready bead
+bdm workflow list            # list the workflows and the single steps that you can start
+bdm workflow show <name>     # show the steps of one workflow
+bdm start <bead> --workflow 'Local implementation'  # implement, review and test one bead on this machine
+bdm start <bead> --step implement  # run one step alone. --simulate runs fake actions only
+bdm start --linear <key> --step import-linear  # import one Linear issue as one bead
 bdm review <number>          # start a review agent on an open pull request
 bdm review --branch <branch> # start a review agent on a branch without a pull request
 bdm ls                       # list the agents, their branches and their git state
@@ -154,6 +160,10 @@ bdm promote <bead|session>   # take the finished work of an agent one step to "F
 bdm prs [--json]             # list the open pull requests with their beads and agents
 bdm decisions                # list the questions of agents that wait for your answer
 bdm run list                 # list all work: agents, queue, workflows, delegated runs
+bdm run attention            # list what waits for you
+bdm run status <run>         # show one run and its possible actions
+bdm run pause <run>          # start nothing new (also: answer, approve, resume, retry, recover, take-over, remove)
+bdm queue add <bead>         # start a bead later, when the machine has room. It takes --workflow and --step too
 bdm queue list               # list the beads to start next, and why each one waits
 bdm slots                    # show if the machine has room for one more agent
 bdm heavy -- <command>       # run a build or a test in the one slot that all projects share
@@ -162,14 +172,6 @@ bdm recommend --type <type> --complexity <routine|complex>  # recommend one of y
 bdm resources [--json]       # show the memory, swap, CPU and disk of the machine and the past OOM kills
 bdm beads [--json]           # show the number of beads of each status
 bdm usage                    # show which features you use: local counts, off by default
-bdm course list              # list courses and navpoints
-bdm course start --linear <key> --navpoint import-linear  # import one Linear issue as one bead
-bdm course start --bead <bead> --course 'Check requirements'  # an agent reads the bead and asks when it is not clear
-bdm course start --bead <bead>  # implement, review and test one bead on this machine
-bdm course start --bead <bead> --navpoint implement  # a worker implements the bead, and a voyage watches it
-bdm course start --bead <bead> --navpoint push-branch --target <branch> --publish-remote origin ...  # permit one voyage to push
-bdm course summary          # list the running and the waiting voyages
-bdm course pause <voyage>    # start no new action (also: resume, retry, answer, take-over)
 bdm delegate plan --epic <epic>       # opt-in: a project agent proposes beads, and you accept them
 bdm delegate implement --epic <epic>  # opt-in: a project agent starts agents on the beads and checks their results
 bdm delegate deliver         # opt-in: a project agent makes one reviewed proposal from the finished beads
@@ -178,7 +180,8 @@ bdm delegate recover         # show what is left of the run after a crash or a r
 bdm doctor                   # check the setup
 ```
 
-[docs/guide.md](docs/guide.md#commands) lists all commands and their options.
+[docs/guide.md](docs/guide.md#commands) lists all commands and their options. `bdm --help` has the
+short form. The older commands `bdm course ...` continue to work.
 
 ## The sandbox
 

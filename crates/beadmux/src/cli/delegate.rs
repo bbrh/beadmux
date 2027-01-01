@@ -606,6 +606,17 @@ pub enum DelegateCommand {
     },
 }
 
+impl DelegateCommand {
+    /// True for a start that only shows its plan.
+    pub(super) fn only_previews(&self) -> bool {
+        match self {
+            Self::Plan(run) | Self::Implement { run, .. } => run.preview,
+            Self::Deliver(args) => args.preview,
+            _ => false,
+        }
+    }
+}
+
 /// Runs a command of `bdm delegate`.
 pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<ExitCode> {
     let delegation = Delegation::of(ctx, caller());
@@ -1296,7 +1307,7 @@ fn steps<'s>(
 
 /// The start request of `args` for a run of `mode`, with the limits and
 /// the workers of the settings.
-async fn request(mode: RunMode, args: &RunArgs) -> anyhow::Result<CoordinatedRequest> {
+pub(super) async fn request(mode: RunMode, args: &RunArgs) -> anyhow::Result<CoordinatedRequest> {
     Ok(CoordinatedRequest {
         goal: goal(args.goal.as_ref(), args.goal_file.as_deref()).await?,
         epic: args.epic.clone(),

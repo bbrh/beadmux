@@ -454,6 +454,8 @@ pub const PASSIVE: &[Passive] = &[
     },
 ];
 
+/// The command of the action counts itself.
+const ACTION: Policy = Policy::NotCounted("It runs another command, which counts.");
 const INTERNAL: Policy = Policy::NotCounted("Only bdm or an agent runs this internal command.");
 const FOR_AGENTS: Policy = Policy::NotCounted("Only the agent that asks runs this command.");
 const STEP: Policy = Policy::Counts(&[Feature::DelegateStep]);
@@ -526,9 +528,20 @@ commands! {
     "course answer" => Policy::NotCounted("Courses have no counter yet."),
     "course take-over" => Policy::NotCounted("Courses have no counter yet."),
     "course drive" => INTERNAL,
+    "workflow" => Policy::NotCounted("It only groups its subcommands."),
+    "workflow list" => Policy::NotCounted("It only reads workflows."),
+    "workflow show" => Policy::NotCounted("It only reads a workflow."),
     "run" => Policy::NotCounted("It only groups its subcommands."),
     "run list" => Policy::NotCounted("It only reads runs."),
     "run status" => Policy::NotCounted("It only reads a run."),
+    "run answer" => ACTION,
+    "run approve" => ACTION,
+    "run pause" => ACTION,
+    "run resume" => ACTION,
+    "run retry" => ACTION,
+    "run recover" => ACTION,
+    "run take-over" => ACTION,
+    "run remove" => ACTION,
     "run attention" => Policy::NotCounted("It only reads runs."),
     "run summary" => Policy::NotCounted("It only reads runs."),
     "delegate" => Policy::NotCounted("It only groups its subcommands."),

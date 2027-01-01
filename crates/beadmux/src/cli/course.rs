@@ -4,15 +4,14 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, bail};
 use beadmux_beads::{BdCli, bd_actor};
 use beadmux_core::ConfigOverrides;
-use beadmux_core::course::catalog::Adapter;
 use beadmux_core::course::ci::{CiEntry, Watcher};
 use beadmux_core::course::control::{Decided, HoldKind, Woken};
 use beadmux_core::course::dispatch::Adapters;
 use beadmux_core::course::plan::{CheckedPlan, ScopeChange};
-use beadmux_core::course::publish::{Files, Grant, Permission, Publication, Publisher};
+use beadmux_core::course::publish::{Grant, Permission, Publication, Publisher};
 use beadmux_core::course::question::{Choice, Place, Question, Revision};
 use beadmux_core::course::runner::{
     Actions, Found, Observed, Outcome, Report, Runner, State, Voyage,
@@ -20,29 +19,24 @@ use beadmux_core::course::runner::{
 use beadmux_core::course::status::{Status, Summary};
 use beadmux_core::course::verify::{Entry, Evidence};
 use beadmux_core::course::worker::{Worker, WorkerRecord};
-use beadmux_core::course::{
-    Action, CourseStore, Environment, Fact, Navpoint, NavpointDef, Response, StartInputs, examples,
-};
+use beadmux_core::course::{Action, CourseStore, Fact, NavpointDef, Response, examples};
 use beadmux_core::decisions::{Backend, Decisions};
 use beadmux_core::delegate::{StepCaller, one_line};
-use beadmux_core::finish::Finish;
 use beadmux_core::pull_request::SystemRunner;
-use beadmux_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, RuntimeOptions};
+use beadmux_core::runtime::Runtime;
 use beadmux_core::slots::StartSlot;
-use beadmux_core::start::{
-    Ask, Consent, Issue, Mode, Preview, Publishing, Request, StartError, Steps, WorkflowRequest,
-};
-use beadmux_core::{AgentRegistry, Config, Paths, worktree};
+use beadmux_core::start::{Issue, Steps, WorkflowRequest};
+use beadmux_core::{Config, Paths};
 use chrono::Utc;
 use clap::{Args, Subcommand};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::delegate::confirm;
+use super::workflow::{self, Chosen, Project, Publish};
 use super::{intake, verify};
-use crate::context::{LoadOptions, discover, project_root_of, workspace_bd};
+use crate::context::LoadOptions;
 use crate::course_worker::{self, ProjectRules, VoyageHost};
-use crate::start::{Started, Starter, launch_driver};
+use crate::start::launch_driver;
 
 #[derive(Debug, Subcommand)]
 pub(super) enum CourseCommand {
@@ -149,97 +143,6 @@ pub(super) struct Plan {
     input: Vec<String>,
 }
 
-/// The permission to publish, for one voyage. A saved course, a voyage that you
-/// reuse and a bead cannot give it.
-#[derive(Debug, Args)]
-pub(super) struct Publish {
-    /// Permit this voyage to push the branch of the bead to this remote, and to
-    /// open one pull request to --target, when the course has these steps.
-    #[arg(long, value_name = "REMOTE")]
-    publish_remote: Option<String>,
-    /// A file or folder that the voyage can publish. Repeat as needed. Default:
-    /// the expected paths of the bead.
-    #[arg(long, value_name = "PATH", requires = "publish_remote")]
-    publish_path: Vec<String>,
-    /// Permit each file outside .github.
-    #[arg(long, requires = "publish_remote", conflicts_with = "publish_path")]
-    publish_any_path: bool,
-    /// Permit a draft pull request before the CI result.
-    #[arg(long, requires = "publish_remote")]
-    allow_draft: bool,
-    /// Permit later commits, for example a correction, to update the remote
-    /// branch and its pull request.
-    #[arg(long, requires = "publish_remote")]
-    allow_updates: bool,
-    /// Accept each commit of the start commit that the target does not have.
-    /// Necessary without a worker in the course: bdm then does not know the
-    /// beads of the commits.
-    #[arg(long, requires = "publish_remote")]
-    accept_commits: bool,
-}
-
-impl Publish {
-    /// The choices of the operator. `None`: the voyage is local.
-    pub(super) fn grant(self) -> Option<Grant> {
-        Some(Grant {
-            remote: self.publish_remote?,
-            paths: self.publish_path,
-            any_path: self.publish_any_path,
-            draft: self.allow_draft,
-            update: self.allow_updates,
-            accept_commits: self.accept_commits,
-        })
-    }
-}
-
-/// Where the run stops, and each step before it.
-fn finish_text(finish: &Finish) -> String {
-    let lines = finish.lines();
-    let lines = lines.iter().map(|line| one_line(line, 600) + "\n");
-    lines.collect()
-}
-
-/// The permission that the operator can give, as text.
-fn publishing_text(publishing: &Publishing) -> String {
-    let line = |text: &str| one_line(text, 600);
-    let permission = &publishing.permission;
-    let authority = &permission.authority;
-    let actions: Vec<&str> = permission.actions.iter().map(String::as_str).collect();
-    let yes_no = |is_permitted| if is_permitted { "yes" } else { "no" };
-    let files = match &permission.files {
-        Files::Only(paths) => paths.join(", "),
-        Files::Any => "each file outside .github".to_owned(),
-    };
-    let source = permission.source.as_deref();
-    let text = format!(
-        "Publishing  YOU PERMIT IT FOR THIS VOYAGE ONLY\n  \
-         actions        {}\n  \
-         source branch  {}\n  \
-         remote         {}  {}\n  \
-         target branch  {} (only the target of the pull request)\n  \
-         files          {}\n  \
-         draft before CI           {}\n  \
-         updates by later commits  {}\n  \
-         accepted history          {}\n  \
-         bdm never forces a push, never writes the target branch and never merges.\n",
-        line(&actions.join(", ")),
-        line(source.unwrap_or("the branch of the imported bead")),
-        line(&authority.remote),
-        line(&authority.url),
-        line(&authority.target),
-        line(&files),
-        yes_no(permission.draft),
-        yes_no(permission.update),
-        line(
-            permission
-                .accepted
-                .as_deref()
-                .unwrap_or("only commits of the worker")
-        ),
-    );
-    text
-}
-
 /// A command of the operator on one voyage.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Control {
@@ -263,7 +166,11 @@ pub(crate) enum Control {
 }
 
 impl Plan {
-    fn request(self, mode: Mode) -> anyhow::Result<Request> {
+    pub(super) fn request(
+        self,
+        grant: Option<Grant>,
+        simulate: bool,
+    ) -> anyhow::Result<WorkflowRequest> {
         let steps = match (self.navpoint, self.reuse) {
             (Some(name), _) => Steps::Alone(name),
             (None, Some(id)) => Steps::OfRun(id),
@@ -274,56 +181,14 @@ impl Plan {
             (None, Some(key)) => Issue::Linear(key),
             (None, None) => bail!("give one --bead or --linear"),
         };
-        let inputs = inputs(self.target, self.input)?;
-        Ok(Request::Workflow(WorkflowRequest {
-            issue,
+        let chosen = Chosen {
             steps,
-            inputs,
-            mode,
-        }))
+            target: self.target,
+            input: self.input,
+            grant,
+        };
+        chosen.request(issue, simulate)
     }
-}
-
-/// The values of a start from `--target` and `--input`.
-pub(super) fn inputs(target: Option<String>, items: Vec<String>) -> anyhow::Result<StartInputs> {
-    let mut inputs = StartInputs::new();
-    if let Some(target) = target {
-        inputs.insert(Fact::Target, target);
-    }
-    for item in items {
-        let (name, value) = item.split_once('=').context("use --input FACT=VALUE")?;
-        let fact: Fact = serde_json::from_value(json!(name)).context("unknown input")?;
-        ensure!(
-            !matches!(fact, Fact::Bead | Fact::LinearIssue | Fact::Target),
-            "use --bead, --linear or --target for this input"
-        );
-        ensure!(
-            inputs.insert(fact, value.into()).is_none(),
-            "duplicate input"
-        );
-    }
-    Ok(inputs)
-}
-
-/// Asks the operator for what `preview` needs. An error: nothing starts.
-pub(super) async fn consent(
-    preview: &Preview,
-    yes: bool,
-    json: bool,
-) -> anyhow::Result<Option<Consent>> {
-    preview.check()?;
-    let Some(Ask::Publish(publishing)) = preview.asks() else {
-        return Ok(None);
-    };
-    if !yes {
-        ensure!(!json, "give --yes with --json to permit the publishing");
-        eprint!("{}", finish_text(&preview.finish()));
-        eprint!("{}", publishing_text(publishing));
-        if !confirm("Start this voyage and permit this publishing?").await? {
-            bail!("nothing started");
-        }
-    }
-    Ok(Some(preview.accept()))
 }
 
 pub(super) async fn run(
@@ -342,51 +207,21 @@ pub(super) async fn run(
 }
 
 async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> anyhow::Result<()> {
-    let paths = Paths::from_env()?;
-    let overrides = options.overrides();
-    let workspace = match &command {
-        CourseCommand::Drive { workspace, .. } => workspace.clone(),
-        _ => {
-            let (global, _) = Config::load(&paths, None, &overrides)?;
-            discover(&global, &options.dir).await?.1.path
+    let project = match &command {
+        CourseCommand::Drive { workspace, .. } => {
+            Project::of(Paths::from_env()?, workspace.clone())
         }
+        _ => Project::find(options).await?,
     };
-    let store = CourseStore::for_workspace(&paths, &workspace);
-    let project_root = project_root_of(&workspace);
-    let load = || -> anyhow::Result<_> {
-        let (config, _) = Config::load(&paths, Some(&project_root), &overrides)?;
-        let (agents, _) = AgentRegistry::load(&paths)?;
-        Ok((config, agents))
-    };
-    // Before the runtime opens, so a preview changes nothing.
-    let look = async |config: &Config, agents: &AgentRegistry, request| {
-        let env = Environment {
-            config,
-            agents,
-            project_root: &project_root,
-        };
-        let bd = workspace_bd(config, &workspace);
-        let starter = Starter::without_runtime(env, store.clone(), &bd);
-        starter.preview(request).await
-    };
+    let store = &project.store;
     enum Job {
-        Start(Box<Preview>, Option<Box<Consent>>),
         Drive(String),
         Control(String, Control),
     }
-    let controls = |id, control| -> anyhow::Result<_> {
-        let (config, agents) = load()?;
-        Ok((Job::Control(id, control), config, agents))
-    };
-    let (job, config, agents) = match command {
-        CourseCommand::List => return list(&store, json),
+    let job = match command {
+        CourseCommand::List => return list(store, json),
         CourseCommand::Status { id } => {
-            show(
-                &store.status(&id)?,
-                &Records::load(&store, &id)?,
-                json,
-                true,
-            );
+            show(&store.status(&id)?, &Records::load(store, &id)?, json, true);
             return Ok(());
         }
         CourseCommand::History => {
@@ -412,10 +247,8 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             return Ok(());
         }
         CourseCommand::Preview { plan, publish } => {
-            let (config, agents) = load()?;
-            let request = plan.request(Mode::Real(publish.grant()))?;
-            let found = look(&config, &agents, request).await?;
-            return preview(&found, json);
+            let request = plan.request(publish.grant(), false)?;
+            return workflow::show_plan(options, &project, request, json).await;
         }
         CourseCommand::Start {
             plan,
@@ -423,87 +256,75 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             yes,
             simulate,
         } => {
-            let (config, agents) = load()?;
-            let mode = match (simulate, publish.grant()) {
-                (true, Some(_)) => return Err(StartError::SimulatedPublication.into()),
-                (true, None) => Mode::Simulation,
-                (false, grant) => Mode::Real(grant),
-            };
-            let found = look(&config, &agents, plan.request(mode)?).await?;
-            let consent = consent(&found, yes, json).await?;
-            let job = Job::Start(Box::new(found), consent.map(Box::new));
-            (job, config, agents)
+            let request = plan.request(publish.grant(), simulate)?;
+            workflow::start(options, &project, request, yes, json).await?;
+            return Ok(());
         }
-        CourseCommand::Drive { id, .. } => {
-            let (config, agents) = load()?;
-            (Job::Drive(id), config, agents)
+        CourseCommand::Drive { id, .. } => Job::Drive(id),
+        command => {
+            let (id, control) = command.control()?;
+            Job::Control(id, control)
         }
-        CourseCommand::Pause { id, reason } => controls(id, Control::Pause { reason })?,
-        CourseCommand::Resume { id, attempt } => controls(id, Control::Resume { attempt })?,
-        CourseCommand::Retry {
-            id,
-            navpoint,
-            attempt,
-        } => controls(id, Control::Retry { navpoint, attempt })?,
-        CourseCommand::Answer {
-            id,
-            question,
-            option,
-            text,
-        } => {
-            let choice = Choice::parse(&option).context("use --option retry, take-over or stop")?;
-            let decided = Decided {
-                question: Uuid::parse_str(&question).context("invalid question id")?,
-                choice,
-                text,
-            };
-            controls(id, Control::Answer(decided))?
-        }
-        CourseCommand::TakeOver { id, reason } => controls(id, Control::TakeOver { reason })?,
     };
-    let bd = workspace_bd(&config, &workspace);
-    let settings = RuntimeOptions {
-        tmux_socket: config.tmux.socket.clone(),
-        bd: options.bd.clone(),
-        bdm_exe: std::env::current_exe()?,
-        project_root,
-        workspace,
-        monitor_interval: DEFAULT_MONITOR_INTERVAL,
-        gh: "gh".into(),
-        lock_program: None,
-    };
-    let runtime = Runtime::open(paths, config.clone(), agents, settings).await?;
-    let programs = SystemRunner::default();
+    let settings = project.settings(options)?;
+    let (config, bd) = (&settings.config, &settings.bd);
+    let runtime = project.open(options, &settings).await?;
     match job {
-        Job::Start(preview, consent) => {
-            let caller = caller(&runtime).await?;
-            let starter = Starter::new(&runtime, &config, &bd, caller);
-            let started = starter.start(*preview, consent.as_deref()).await?;
-            if let Started::Workflow(voyage) = started {
-                show(&voyage, &Records::default(), json, false);
-            }
-        }
         Job::Drive(id) => {
             let caller = caller(&runtime).await?;
             let runner = Runner::new(&runtime);
             if store.status(&id)?.progress.simulation {
                 runner.drive(&caller, &id, &mut Simulation).await?;
             } else {
-                let mut actions = adapters(&runtime, &config, &overrides, &store, &bd, &programs);
+                let programs = SystemRunner::default();
+                let overrides = options.overrides();
+                let mut actions = adapters(&runtime, config, &overrides, store, bd, &programs);
                 let runner = runner.with_inbox(inbox(&runtime, bd.clone()).await);
                 runner.drive(&caller, &id, &mut actions).await?;
             }
         }
         Job::Control(id, command) => {
             let (voyage, warning) =
-                control_voyage(&runtime, &config, &bd, &store, &id, command).await?;
+                control_voyage(&runtime, config, bd, store, &id, command).await?;
             if let Some(warning) = warning {
                 eprintln!("bdm: warning: {}", one_line(&warning, 600));
             }
-            show(&voyage, &Records::load(&store, &id)?, json, true);
+            show(&voyage, &Records::load(store, &id)?, json, true);
         }
     }
     Ok(())
+}
+
+impl CourseCommand {
+    /// The command of the operator on a voyage, and the id of the voyage.
+    pub(super) fn control(self) -> anyhow::Result<(String, Control)> {
+        Ok(match self {
+            CourseCommand::Pause { id, reason } => (id, Control::Pause { reason }),
+            CourseCommand::Resume { id, attempt } => (id, Control::Resume { attempt }),
+            CourseCommand::Retry {
+                id,
+                navpoint,
+                attempt,
+            } => (id, Control::Retry { navpoint, attempt }),
+            CourseCommand::Answer {
+                id,
+                question,
+                option,
+                text,
+            } => {
+                let choice =
+                    Choice::parse(&option).context("use --option retry, take-over or stop")?;
+                let decided = Decided {
+                    question: Uuid::parse_str(&question).context("invalid question id")?,
+                    choice,
+                    text,
+                };
+                (id, Control::Answer(decided))
+            }
+            CourseCommand::TakeOver { id, reason } => (id, Control::TakeOver { reason }),
+            _ => bail!("this command does not control a voyage"),
+        })
+    }
 }
 
 /// The real actions of a voyage.
@@ -688,86 +509,6 @@ pub(crate) fn response(rule: &Response) -> String {
     }
 }
 
-fn preview(preview: &Preview, json: bool) -> anyhow::Result<()> {
-    let Preview::Workflow(plan) = preview else {
-        bail!("this preview has no steps");
-    };
-    let (course, inputs) = (plan.start.course(), plan.start.inputs());
-    let publishing = plan.publishing.as_ref();
-    let branch = inputs
-        .get(&Fact::Bead)
-        .map(|id| worktree::default_branch(id));
-    if json {
-        println!(
-            "{}",
-            json!({"course": course, "inputs": inputs, "branch": branch,
-            "publishes": course.publishes(),
-            "ci_order": course.ci_order().map(|order| order.steps),
-            "permission": publishing.map(|publishing| &publishing.permission),
-            "finish": preview.finish(),
-            "refusal": plan.refusal})
-        );
-    } else {
-        println!(
-            "{}  {}  branch {}",
-            one_line(&course.name, 80),
-            serde_json::to_string(inputs)?,
-            branch.as_deref().unwrap_or("after import")
-        );
-        for (i, step) in course.navpoints.iter().enumerate() {
-            let action = step.def.action().context("unknown action")?;
-            println!(
-                "{}. {}  {}  {:?}  {} min\n   defect → {}, trouble → {}, exhausted → {:?}",
-                i + 1,
-                step.id,
-                one_line(&step.def.name, 80),
-                action.effect,
-                step.time_limit().unwrap_or_default(),
-                response(&step.on_failure.defect),
-                response(&step.on_failure.trouble),
-                step.on_failure.exhausted
-            );
-        }
-        if let Some(order) = course.ci_order() {
-            println!("CI order: {order}\n   {}", order.needs());
-        }
-        if course.publishes() && publishing.is_none() {
-            println!("This course publishes, so its start needs --publish-remote.");
-        } else if let Some(reason) = &plan.refusal {
-            println!("This course cannot start now: {}", one_line(reason, 600));
-        } else {
-            println!("This course can run without --simulate.");
-            let adapter = |step: &Navpoint| step.def.action().map(Action::adapter);
-            if course
-                .navpoints
-                .iter()
-                .any(|step| adapter(step) == Some(Adapter::Worker))
-            {
-                println!("It claims the bead and starts a worker.");
-            }
-            if course
-                .navpoints
-                .iter()
-                .any(|step| adapter(step) == Some(Adapter::Verifier))
-            {
-                println!("It checks the commit in sandboxed sessions, which change no branch.");
-            }
-            if course
-                .navpoints
-                .iter()
-                .any(|step| adapter(step) == Some(Adapter::Watcher))
-            {
-                println!("It reads the CI of the commit. The wait uses no agent slot.");
-            }
-        }
-        print!("{}", finish_text(&preview.finish()));
-        if let Some(publishing) = publishing {
-            print!("{}", publishing_text(publishing));
-        }
-    }
-    Ok(())
-}
-
 /// What the adapters recorded next to the progress of a voyage.
 #[derive(Default)]
 struct Records {
@@ -788,6 +529,11 @@ impl Records {
             publication: store.publication(id)?,
         })
     }
+}
+
+/// A voyage that started now.
+pub(super) fn show_started(voyage: &Voyage, json: bool) {
+    show(voyage, &Records::default(), json, false);
 }
 
 fn show(voyage: &Voyage, records: &Records, json: bool, detail: bool) {

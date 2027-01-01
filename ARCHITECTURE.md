@@ -263,7 +263,7 @@ beadmux/
 │   └── beadmux/                # the binary bdm
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, run, queue, slots, capacity, recommend, heavy, usage, doctor, hook, status-line, agent-exec, run-checks; count.rs has the usage rule of each command, and usage.rs the report (8.34)
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, workflow, run, queue, slots, capacity, recommend, heavy, usage, doctor, course (the older form of workflow and run), hook, status-line, agent-exec, run-checks; help.txt is the help of `bdm`; workflow.rs has the options, the plan and the question of each workflow start (8.49); count.rs has the usage rule of each command, and usage.rs the report (8.34)
 │           ├── capacity.rs     # the reads and the text of the usage limits for `bdm capacity` and the Capacity window (8.35); the window is in tui/app/capacity.rs and tui/view/capacity.rs
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
@@ -7598,8 +7598,8 @@ operator answers the question for this preview, and `QueueOps::start` starts it
 with this `Consent`. An entry that changed after the preview does not start.
 
 **The stage.** The operator confirms the promotion stage on the terminal at the
-add or at the approval, with the question of `bdm start` (`confirm_stage`), or in
-the form of the Queue panel.
+add or at the approval, with the plan and the question of `bdm start`
+(`Starter::finish`, `agent::ask_finish`), or in the form of the Queue panel.
 `QueueStore::add` ignores a stage of an agent. Without a confirmation, the entry
 has the stage `none`, and the command gives a warning. This applies to an agent,
 to a command without a terminal, to the answer no, and to a promotion that `bdm`
@@ -9232,6 +9232,13 @@ with the reason and, when there is one, a safe action instead. The rules of a vo
   delegated run, the operator check of the queue and of the inbox, and `Runtime::check_caller` for a
   session. A handoff of a delegated run is also possible for its coordinator, as before.
 
+**The actions of `bdm run`.** `bdm run <action> <run>` reads the runs, takes `Run::action(kind)` and
+compares `--attempt` with the attempt of the action. Then it runs the command of the action in the same
+process (`cli::run_as`). That command finds its caller and does all checks again, so the new form gives
+no permission, and there is only one implementation. `bdm run` asks the question of `Confirm::Question`,
+except for a command that asks itself. An approval has no `--yes`, except the one of a plan run
+(`bdm delegate apply --yes`). `Action::command` keeps the older commands, because other programs read it.
+
 **Needs attention.** `Runs::attention` is one list of all requests, for `bdm run attention`. An item
 has its run, step, agent, attempt and bead, and the actions for it. The id of an item comes from the
 record of the question, or from the kind and the place of the request, and two records of one
@@ -9308,7 +9315,14 @@ proposal stay in `delegate/deliver/`. The queue and the direct sessions have the
 ### 8.49 The start of a run
 
 `beadmux-core::start` has the one request for new work. `start::Starter` in `beadmux` does the
-I/O. `bdm start`, `bdm course start` and the executor of the TUI use it.
+I/O. `bdm start`, `bdm queue add`, `bdm course start` and the executor of the TUI use it. For a
+workflow, `cli/workflow.rs` has the options, the text of the plan and the question, so `bdm start
+--workflow`, `bdm queue add --workflow` and the older `bdm course start` make equal requests
+(`cli/same_request_tests.rs`).
+
+`bdm start --preview` stops after the preview. It uses `Runtime::open_to_read`, writes no log and no
+count, and it refuses what the start refuses, for example a bead with a live agent. An option of a workflow
+without a workflow is an error: `--simulate` never starts a real agent.
 
 | Part | Content |
 | --- | --- |
@@ -11639,7 +11653,7 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm set --path` (8.26, `crates/beadmux/tests/set.rs`): the warning for a path that the last commit does not have, a caller and a workspace in a subdirectory, a project without a repository, and the saved value. | The binary with a temporary git repository, a fake `bd` and a fake `tmux`. No tmux server. |
 | Unit | The runs (8.47): a mixed workspace with a voyage, a coordinated run with helpers, two agents on one bead and a queue entry; a reused session name; closed beads with checks that wait; each end and each stop; broken and newer records; the same ids after a second read; the limits of the list and the summary. | Records in the present formats in `runs/fixtures/`, and session views. |
 | Unit | The start of a run (8.49, `start/tests.rs` in `beadmux-core` and in `beadmux`): a default agent, two picked beads, a second agent on a bead, an agent that closes its bead and exits, one step that fails, a review after the bead closed, a Linear issue, a library of an older version, an invalid plan, a simulation, an agent that asks for a workflow, and a consent for a changed plan. | Temporary directories and the fake `tmux` script. No agent and no tmux server. |
-| Integration | `bdm run` (8.47, `crates/beadmux/tests/runs.rs`): the three commands agree, and no byte in the data directory and no bead changes. | The binary with a fake `bd` script and a fake `tmux` script. No tmux server. |
+| Integration | `bdm run` (8.47, `crates/beadmux/tests/runs.rs`): the read commands agree, and no byte in the data directory and no bead changes. Its actions have the checks of the older commands (also in `tests/queue.rs` and `tests/cli.rs`). | The binary with a fake `bd` script and a fake `tmux` script. No tmux server. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 | Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |
 | Integration | `bdm heavy` (8.31, `crates/beadmux/tests/heavy.rs`): two projects, a busy slot, too little memory, a killed owner, signals, exit codes, a nested command and a project file with limits. | The binary with commands that only sleep. The need is larger than the memory of each machine. |
