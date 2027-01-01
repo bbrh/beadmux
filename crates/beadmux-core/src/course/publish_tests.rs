@@ -509,6 +509,9 @@ async fn a_voyage_without_a_permission_stays_local() {
     // voyage that lost it publishes nothing.
     let definition = serde_json::to_string(&quay.store.snapshot(id).unwrap()).unwrap();
     assert!(!definition.contains("github.test"));
+    let copy = voyage.start.reuse();
+    let again = runner.begin_real(&OPERATOR, "Alice".into(), quay.start(&copy, "main"));
+    assert!(matches!(again.await, Err(CourseError::NotPermitted)));
     let file = quay.store.voyage_dir(id).unwrap().join("permission.json");
     std::fs::remove_file(file).unwrap();
     let driven = runner.drive(&OPERATOR, id, &mut quay.publisher()).await;

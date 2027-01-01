@@ -229,6 +229,7 @@ beadmux/
 │   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report, and the deliver run in deliver/ (8.21)
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons, the begin and the end of a start (8.30)
 │   │       ├── flock.rs        # the guard of an `flock` lock: its drop unlocks the file
+│   │       ├── engine/         # the run engine (8.48): pause, resume and handoff (control.rs), the attempt limit and the recovery (attempt.rs), the lock of the driver (owner.rs), and the record of a run with its transitions (progress.rs)
 │   │       ├── runs/           # the one read-only model of all runs (8.47): the types (mod.rs), the reader of the records (read.rs), the owner of each session (claims.rs), the groups (build.rs), and the mapping of each source (course.rs, delegated.rs, direct.rs)
 │   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
 │   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs), the driver (runner.rs), the commands of the operator (control.rs), the questions (question.rs), the way to the real adapters (dispatch.rs), the import and the read (intake.rs, 8.40), the worker (worker.rs, 8.41), the review and the tests of a commit (verify.rs, 8.43), the permission and the publishing (publish.rs, 8.44), the CI (ci.rs, 8.45), the change of the remaining steps (plan.rs) and the status for the operator (status.rs, 8.42)
@@ -8635,7 +8636,8 @@ voyage. The command gives the runner no inbox for a simulation.
 `Outcome::Dialog` is a wait for the operator in a session. It makes no record,
 the runner sends nothing, and the time limit starts again after the dialog.
 
-The record version is 4. The versions 1 to 3 are readable.
+The record version is 4. The versions 1 to 3 are readable. 8.48 has the
+rules for other versions.
 
 ### 8.40 Import from Linear and Read bead
 
@@ -9175,6 +9177,63 @@ that the operator must know and the steps in the TUI before the Runs view:
 | Find what needs the operator | `n`, `i`, `W`, `O` and `Q` | agent status, decision, voyage, delegated run, queue | Five places |
 
 `bdm run list` gives one place for the last column and for the last row.
+
+### 8.48 The run engine
+
+`beadmux-core::engine` owns the decisions that each run needs. It starts nothing and writes no
+file. There is no second controller: the driver of a voyage (`course::runner::Runner`) does the
+I/O, and it uses the functions of the engine for each transition. It stores by itself only the
+session of an attempt that it finds again, and the place and the text of an open question. A run
+does its steps one time. An action alone is a run with one step (`Course::standalone`), so a course and one action
+use the same functions.
+
+| Part | Decision | Used by |
+| --- | --- | --- |
+| `control.rs` | `Control` is `active`, `paused` or `handed_off`. `Control::apply` does a pause, a resume and a handoff. `check_launch` is the test before each launch, and `check_open` the one before each other change. Nothing ends a handoff. | Voyages and delegated runs |
+| `attempt.rs` | `next_attempt` applies a limit. `Observed::recovery` tells what follows after an interruption. | Voyages and delegated runs |
+| `owner.rs` | The lock of the one process that drives a run. | The driver lock of a voyage and the look at the step lock of a delegated run |
+| `progress.rs` | `Progress`, `State`, `Attempt` and `Outcome`, and each transition of them. | Voyages |
+
+**The identity.** The id of a voyage exists before its first step and stays to its end. The
+operation id of an attempt exists before the effect, and each poll, resume and repeat keeps it.
+No present id changes: 8.47 has the ids of the other runs.
+
+**One attempt.** The driver does these steps in this order:
+
+1. `admit` compares the bead and the commit with the completed work.
+2. `begin` gives the record with the intent. The driver writes it under the control lock, and only
+   when `check_launch` permits the launch. Thus no launch follows a pause.
+3. The adapter does the effect.
+4. `take` accepts a report only for the outstanding operation. `judge` stores its outcome.
+5. `conclude` ends the operation and selects the next step, a retry, a return, a question or the
+   end. One write stores all of it.
+
+**The recovery.** A new driver never launches an operation before it knows what the old one did.
+The table of 8.39 is `Observed::recovery`: `Reuse` the result, `Follow` the session, `Repeat` the
+operation that left nothing, or `Inspect`. A doubt always gives `Inspect`. A delegated run uses the
+same rule for an interrupted start (`InterruptedWorker::recovery`), but there only the operator
+starts the recovery (8.21).
+
+**One owner.** A resume writes `resuming` under the driver lock. A second resume finds this state
+and fails. Each driver tries the driver lock, and only one gets it. A driver that comes too late
+finds a state that it cannot continue, and it launches nothing.
+
+**The versions.** The engine adds no record and no version: `progress.json` has version 4,
+`control.json` has version 1, and `run.json` has version 2, or 3 with profiles.
+
+- An older version is readable. What it does not have is empty or unknown. A look does not change
+  it. The next write, which needs the lock of the record, stores the present version.
+- A newer version is an error for each command, and `bdm` changes no file of the run. `bdm run`
+  shows it in `problems`.
+
+**What a new run gets.** `Progress::start` takes only the definition, the new values and the
+operator. The answers, the sessions, the facts and the permission of an older run stay in its
+directory, so they are never a default.
+
+**The decisions that are not here yet.** The states of a bead in a delegated run and the phases of
+its attempts stay in `delegate/dispatch.rs` and `recover.rs`, because the coordinator and not a
+driver does these steps. The start of the coordinator, the queue and the direct sessions have
+their own records too.
 
 ## 9. TUI
 

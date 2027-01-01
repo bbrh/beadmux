@@ -36,6 +36,7 @@ use super::run::{
 use super::text::counted;
 use super::{DelegateError, Result};
 use crate::decisions::{DeliveryState, Record, State};
+use crate::engine::{Found, Observed, Recovery};
 use crate::session::model::{AgentStatus, Worktree};
 
 /// `bd` stores its times in full seconds, and it can round them up.
@@ -149,6 +150,24 @@ pub enum InterruptedWorker {
     /// The sessions with these names can be the worker, but `bdm` cannot
     /// prove it.
     Uncertain(Vec<String>),
+}
+
+impl InterruptedWorker {
+    /// What can follow, with the rule of the engine. A launch has no effect
+    /// outside its session.
+    pub fn recovery(&self) -> Recovery {
+        let session = match self {
+            Self::None => Found::No,
+            Self::Certain(session) => Found::Yes(session.name.clone()),
+            Self::Uncertain(names) => Found::Unknown(names.join(", ")),
+        };
+        let observed = Observed {
+            session,
+            effect: Found::No,
+            result: None,
+        };
+        observed.recovery()
+    }
 }
 
 /// How a session branch does not agree with the run record.
@@ -1221,7 +1240,7 @@ fn bead_actions(
     let has_slot =
         entry.state == BeadState::Running || run.running() < usize::from(run.limits.max_workers);
     let has_attempt =
-        run.state == RunState::Active && entry.attempts < run.limits.max_attempts && has_slot;
+        run.check_launch().is_ok() && run.next_attempt(entry.attempts).is_some() && has_slot;
     let (bead_status, is_claimed) = match input.bead {
         BeadFact::Known(bead) => (
             Some(bead.status),
@@ -1261,16 +1280,16 @@ fn bead_actions(
             }
         }
         Finding::AbandonedClaim => actions.push(Action::Settle),
-        Finding::Interrupted { phase, worker } => match worker {
-            InterruptedWorker::Certain(_) if *phase == AttemptPhase::Launching => {
+        Finding::Interrupted { phase, worker } => match worker.recovery() {
+            Recovery::Follow(_) if *phase == AttemptPhase::Launching => {
                 actions.push(Action::Adopt);
                 // `settle` refuses a worker that lives or that `adopt` accepts.
                 if !is_live {
                     actions.push(Action::Settle);
                 }
             }
-            InterruptedWorker::Uncertain(_) => actions.push(Action::Inspect),
-            InterruptedWorker::Certain(_) | InterruptedWorker::None => {
+            Recovery::Inspect(_) => actions.push(Action::Inspect),
+            Recovery::Follow(_) | Recovery::Repeat | Recovery::Reuse(_) => {
                 actions.push(Action::Settle);
             }
         },

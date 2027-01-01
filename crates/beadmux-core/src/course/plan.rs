@@ -263,26 +263,14 @@ impl<B: Backend> Runner<'_, B> {
                     permission.covers(&course, &voyage.start.inputs)?;
                 }
                 let at = voyage.fixed_steps();
-                let p = &mut voyage.progress;
-                p.limits_minutes = course
-                    .navpoints
-                    .iter()
-                    .filter_map(|step| Some((step.id.clone(), step.time_limit()?)))
-                    .collect();
-                if p.outstanding.is_none()
-                    && let Some(next) = course.navpoints.get(at)
-                {
-                    p.select(&next.id);
-                    p.state = State::Paused;
-                }
-                p.updated_at = Utc::now();
-                p.plans.push(PlanChange {
+                let change = PlanChange {
                     by: operator,
-                    at: p.updated_at,
+                    at: Utc::now(),
                     course,
                     authorized: plan.scope,
-                });
-                store.save(p)?;
+                };
+                voyage.progress.revise(change, at);
+                store.save(&voyage.progress)?;
                 Ok(voyage)
             })
             .await

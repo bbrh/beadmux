@@ -23,7 +23,7 @@ use chrono::{DateTime, Utc};
 
 use super::dispatch::{
     AdoptRequest, Launched, RestartRequest, Started, Steps, WorkerHost, check_can_start,
-    check_implement, check_not_ended, enter,
+    check_implement, enter,
 };
 use super::git_facts::BranchFact;
 use super::reconcile::{
@@ -36,6 +36,7 @@ use super::run::{
 use super::select::{HoldReason, overlap};
 use super::start_point::StartPoint;
 use super::{DelegateError, Result};
+use crate::engine::Recovery;
 use crate::worktree::default_branch;
 
 /// The result of [`Steps::settle`].
@@ -105,7 +106,7 @@ impl<H: WorkerHost> Steps<'_, H> {
     /// [`DelegateError::CannotReplace`].
     pub async fn start_coordinator(&self, id: &str) -> Result<RunRecord> {
         let (lock, run) = self.begin_operator(id, "start a delegated run").await?;
-        check_not_ended(&run)?;
+        run.check_open()?;
         if run.coordinator_session.is_some() || run.coordinator_intent.is_some() {
             return Err(DelegateError::CannotReplace {
                 id: run.id,
@@ -131,7 +132,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         let what = "give a delegated run a new coordinator";
         let (lock, run) = self.begin_operator(id, what).await?;
         check_recoverable(&run)?;
-        check_not_ended(&run)?;
+        run.check_open()?;
         let found = self.reconcile_locked(id, &lock).await?.coordinator.finding;
         if found != *seen {
             return Err(DelegateError::StateChanged {
@@ -208,7 +209,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         let (lock, run) = self.begin_operator(id, what).await?;
         check_recoverable(&run)?;
         check_implement(&run)?;
-        check_not_ended(&run)?;
+        run.check_open()?;
         let not_in_run = || DelegateError::NotInRun {
             bead: bead.to_owned(),
         };
@@ -291,10 +292,10 @@ impl<H: WorkerHost> Steps<'_, H> {
                     .to_owned(),
             ));
         }
-        if entry.attempts >= run.limits.max_attempts {
+        let Some(attempt) = run.next_attempt(entry.attempts) else {
             let attempts = entry.attempts;
             return Err(refuse(HoldReason::AttemptsSpent { attempts }.to_string()));
-        }
+        };
         let detail = self.beads.show(&BeadId::new(bead)).await?;
         if detail.status == BeadStatus::Closed {
             return Err(refuse(
@@ -338,7 +339,6 @@ impl<H: WorkerHost> Steps<'_, H> {
             ));
         }
         let now = self.host.now();
-        let attempt = entry.attempts.saturating_add(1);
         let intent = Attempt {
             worktree: Some(worktree.clone()),
             branch: Some(branch.clone()),
@@ -509,10 +509,11 @@ impl<H: WorkerHost> Steps<'_, H> {
         // The stopped session of a restart, which has the worktree now.
         let mut stopped = None;
         let outcome = match seen {
-            Finding::Interrupted {
-                worker: InterruptedWorker::Uncertain(_),
-                ..
-            } => return Err(refuse(seen.to_string())),
+            Finding::Interrupted { worker, .. }
+                if matches!(worker.recovery(), Recovery::Inspect(_)) =>
+            {
+                return Err(refuse(seen.to_string()));
+            }
             Finding::Interrupted {
                 phase: AttemptPhase::Prompting,
                 ..

@@ -41,6 +41,7 @@ use beadmux_beads::{Bead, BeadStatus, DepKind};
 use super::route::{Classification, hold_text};
 use super::run::{BeadEntry, BeadState, RunMode, RunRecord, RunScope, RunState};
 use super::text::printable;
+use crate::engine::Stop;
 use crate::routing::{Advice, Outcome, Recommendation};
 use crate::worktree::default_branch;
 
@@ -681,12 +682,12 @@ pub(super) fn select_with(
             });
         }
     }
-    let stop = match (run.mode, run.state) {
-        (_, RunState::HandedOff) => Some(HoldReason::RunEnded),
-        (RunMode::Plan, _) => Some(HoldReason::PlanMode),
-        (RunMode::Deliver, _) => Some(HoldReason::DeliverMode),
-        (_, RunState::Paused) => Some(HoldReason::RunPaused),
-        (RunMode::Implement, RunState::Active) => None,
+    let stop = match (run.state.check_launch(), run.mode) {
+        (Err(Stop::Ended), _) => Some(HoldReason::RunEnded),
+        (_, RunMode::Plan) => Some(HoldReason::PlanMode),
+        (_, RunMode::Deliver) => Some(HoldReason::DeliverMode),
+        (Err(Stop::Paused), RunMode::Implement) => Some(HoldReason::RunPaused),
+        (Ok(()), RunMode::Implement) => None,
     };
     let mut in_use = areas_in_use(run, input.beads);
     let max_workers = usize::from(run.limits.max_workers);
@@ -970,7 +971,7 @@ fn own_reason(
         return Some(HoldReason::NotReady);
     }
     let attempts = attempts(run, id);
-    if attempts >= run.limits.max_attempts {
+    if run.next_attempt(attempts).is_none() {
         return Some(HoldReason::AttemptsSpent { attempts });
     }
     let old = input.old_branches.get(id);

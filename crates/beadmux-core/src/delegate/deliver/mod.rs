@@ -33,7 +33,7 @@ use chrono::{DateTime, Utc};
 
 use crate::delegate::caller::StepCaller;
 use crate::delegate::dispatch::handoff;
-use crate::delegate::run::{RunMode, RunRecord, RunState, RunStore};
+use crate::delegate::run::{RunMode, RunRecord, RunStore};
 use crate::delegate::{DelegateError, Result};
 
 pub use checks::{
@@ -69,19 +69,13 @@ fn check_open(run: &RunRecord) -> Result<()> {
     if run.mode != RunMode::Deliver {
         return Err(DelegateError::NotDeliverRun { id });
     }
-    match run.state {
-        RunState::Active | RunState::Paused => Ok(()),
-        RunState::HandedOff => Err(DelegateError::RunEnded { id }),
-    }
+    run.check_open()
 }
 
 /// The step needs a deliver run that is active.
 fn check_active(run: &RunRecord) -> Result<()> {
     check_open(run)?;
-    match run.state {
-        RunState::Paused => Err(DelegateError::RunPaused { id: run.id.clone() }),
-        RunState::Active | RunState::HandedOff => Ok(()),
-    }
+    run.check_launch()
 }
 
 /// Ends the open deliver run `id` because the operator refused its proposal.

@@ -24,7 +24,7 @@ pub struct Revision {
 
 impl Revision {
     /// What changed between this revision and `now`.
-    pub(super) fn moved(&self, now: &Self) -> Option<&'static str> {
+    pub(crate) fn moved(&self, now: &Self) -> Option<&'static str> {
         let differs = |old: &Option<String>, new: &Option<String>| matches!((old, new), (Some(old), Some(new)) if old != new);
         if differs(&self.issue, &now.issue) {
             Some("the issue changed")

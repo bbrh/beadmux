@@ -34,6 +34,7 @@
 //! sessions. The binary implements it with the runtime, and the tests use
 //! a fake.
 
+use crate::engine::Command;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -50,7 +51,7 @@ use super::reconcile::{Finding, SeenSession, UnknownFact, given_at};
 use super::route::{Route, RouteFacts, Router, Tasks, classified};
 use super::run::{
     Attempt, AttemptCheck, AttemptKind, AttemptPhase, BeadEntry, BeadState, BranchRelease,
-    CheckOutcome, RunMode, RunRecord, RunState, RunStore, SessionIdentity, StepLock,
+    CheckOutcome, RunMode, RunRecord, RunStore, SessionIdentity, StepLock,
 };
 use super::select::{
     BlockerCheck, DependentBead, Held, HoldReason, Prerequisite, SelectInput, Selection, Start,
@@ -484,7 +485,7 @@ impl<H: WorkerHost> Steps<'_, H> {
     ) -> Result<VerifyReport> {
         let (_steps, run) = self.begin(id, "record a check", now).await?;
         check_implement(&run)?;
-        check_not_ended(&run)?;
+        run.check_open()?;
         let entry = entry_in(&run, bead, &[BeadState::Running], "verify")?;
         let stopped = entry.open_attempt().map(|attempt| attempt.phase);
         if let Some(phase) = stopped.filter(|phase| *phase != AttemptPhase::Prompting) {
@@ -599,14 +600,14 @@ impl<H: WorkerHost> Steps<'_, H> {
         check_can_start(&run)?;
         let states = [BeadState::Running, BeadState::Failed];
         let entry = entry_in(&run, bead, &states, "retry")?;
-        if entry.attempts >= run.limits.max_attempts {
+        let Some(attempt) = run.next_attempt(entry.attempts) else {
             let note = Some(ATTEMPTS_SPENT.to_owned());
             self.set_entry(id, bead, now, BeadState::Escalated, note)
                 .await?;
             return Ok(RetryReport::Escalated {
                 attempts: entry.attempts,
             });
-        }
+        };
         let Some(session) = entry.session.clone() else {
             return Err(DelegateError::NoWorker {
                 bead: bead.to_owned(),
@@ -637,7 +638,6 @@ impl<H: WorkerHost> Steps<'_, H> {
                 status: status.unwrap_or_else(|| "unknown".to_owned()),
             });
         }
-        let attempt = entry.attempts.saturating_add(1);
         let intent = Attempt {
             session: facts
                 .identity
@@ -721,7 +721,7 @@ impl<H: WorkerHost> Steps<'_, H> {
     pub async fn release(&self, id: &str, bead: &str, now: DateTime<Utc>) -> Result<BranchRelease> {
         let (_steps, run) = self.begin_operator(id, "release a branch").await?;
         check_implement(&run)?;
-        check_not_ended(&run)?;
+        run.check_open()?;
         let entry = run.beads.get(bead).ok_or_else(|| DelegateError::NotInRun {
             bead: bead.to_owned(),
         })?;
@@ -1229,7 +1229,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         now: DateTime<Utc>,
     ) -> Result<RunRecord> {
         if run.mode == RunMode::Deliver {
-            check_not_ended(run)?;
+            run.check_open()?;
             // Each bead of a deliver run is verified at the start, so the
             // state does not prevent the step.
             let entry = self.entry_to_mark(run, bead, step, now).await?;
@@ -1244,7 +1244,7 @@ impl<H: WorkerHost> Steps<'_, H> {
             return self.store.load_async(&run.id).await;
         }
         check_implement(run)?;
-        check_not_ended(run)?;
+        run.check_open()?;
         let beads = self.beads.list_all().await?;
         let in_scope = scope_beads(&run.scope, &beads)
             .iter()
@@ -1322,26 +1322,27 @@ fn not_started(start: &Start, reason: String) -> NotStarted {
 /// workers that run continue. A paused run stays paused. An ended run
 /// gives [`DelegateError::RunEnded`].
 pub async fn pause(store: &RunStore, id: &str, now: DateTime<Utc>) -> Result<RunRecord> {
-    set_run_state(store, id, RunState::Paused, now).await
+    command(store, id, Command::Pause, now).await
 }
 
 /// Continues the paused run `id`. An ended run gives
 /// [`DelegateError::RunEnded`].
 pub async fn resume(store: &RunStore, id: &str, now: DateTime<Utc>) -> Result<RunRecord> {
-    set_run_state(store, id, RunState::Active, now).await
+    command(store, id, Command::Resume, now).await
 }
 
-async fn set_run_state(
+/// The step lock orders the command with the starts and the prompts.
+async fn command(
     store: &RunStore,
     id: &str,
-    state: RunState,
+    command: Command,
     now: DateTime<Utc>,
 ) -> Result<RunRecord> {
     let _steps = store.lock_steps_async(id).await?;
     store
         .update_async(id, now, move |record| {
-            check_not_ended(record)?;
-            record.state = state;
+            let state = record.state.apply(command);
+            record.state = state.map_err(|stop| record.stopped(stop))?;
             Ok(())
         })
         .await?;
@@ -1364,8 +1365,8 @@ pub async fn handoff(
     load_for_coordinator(store, id, &steps, caller, "end the run", now).await?;
     store
         .update_async(id, now, move |record| {
-            if record.is_open() {
-                record.state = RunState::HandedOff;
+            if let Ok(state) = record.state.apply(Command::HandOff) {
+                record.state = state;
                 record.ended_at = Some(now);
                 if note.is_some() {
                     record.note = note;
@@ -1386,21 +1387,10 @@ pub(super) fn check_implement(run: &RunRecord) -> Result<()> {
     }
 }
 
-pub(super) fn check_not_ended(run: &RunRecord) -> Result<()> {
-    match run.state {
-        RunState::HandedOff => Err(DelegateError::RunEnded { id: run.id.clone() }),
-        RunState::Active | RunState::Paused => Ok(()),
-    }
-}
-
 /// A dispatch and a retry need an implement run that is active.
 pub(super) fn check_can_start(run: &RunRecord) -> Result<()> {
     check_implement(run)?;
-    check_not_ended(run)?;
-    match run.state {
-        RunState::Paused => Err(DelegateError::RunPaused { id: run.id.clone() }),
-        RunState::Active | RunState::HandedOff => Ok(()),
-    }
+    run.check_launch()
 }
 
 /// The commit of a check that passed. The outcome must be
@@ -1481,6 +1471,7 @@ mod tests {
     use tokio::sync::Notify;
 
     use super::*;
+    use crate::delegate::RunState;
     use crate::delegate::fixture::{BEAD, Bd, Machine, Point, Stop, World as Recovered};
     use crate::delegate::outcome::ResultState;
     use crate::delegate::reconcile::Action;
@@ -2296,6 +2287,71 @@ mod tests {
             world.steps().retry(&world.run, "x.3", "More.", at(2)).await,
             Err(DelegateError::NoWorker { bead }) if bead == "x.3"
         ));
+    }
+
+    #[tokio::test]
+    async fn two_dispatches_at_the_same_time_start_each_bead_one_time() {
+        let world = World::new(2, 2);
+        let (steps, tasks) = (world.steps(), Tasks::new());
+        let (one, two) = tokio::join!(
+            steps.dispatch(&world.run, &[], &tasks, at(1)),
+            steps.dispatch(&world.run, &[], &tasks, at(1))
+        );
+        let count = one.unwrap().started.len() + two.unwrap().started.len();
+        let mut launched = world.host.launched();
+        assert_eq!(launched.len(), count);
+        assert!(count > 0);
+        launched.sort();
+        launched.dedup();
+        assert_eq!(launched.len(), count);
+        assert!(launched.iter().all(|bead| world.entry(bead).attempts == 1));
+    }
+
+    #[tokio::test]
+    async fn a_run_of_version_1_has_the_controls_and_a_newer_one_does_not_change() {
+        let world = World::new(1, 2);
+        world.dispatch().await;
+        let file = world.store.record_file(&world.run).unwrap();
+        let set_version = |version: u32| {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            value["version"] = version.into();
+            if version == 1 {
+                let bead = value["beads"]["x.1"].as_object_mut().unwrap();
+                bead.remove("history");
+            }
+            std::fs::write(&file, value.to_string()).unwrap();
+            std::fs::read(&file).unwrap()
+        };
+        set_version(1);
+        let (store, id) = (&world.store, world.run.as_str());
+        let paused = pause(store, id, at(2)).await.unwrap();
+        assert_eq!((paused.state, paused.version), (RunState::Paused, 2));
+        let resumed = resume(store, id, at(3)).await.unwrap();
+        assert_eq!(resumed.state, RunState::Active);
+        assert_eq!(resumed.beads["x.1"].attempts, 1);
+
+        let before = set_version(99);
+        let steps = world.steps();
+        for refused in [
+            pause(store, id, at(4)).await.map(drop),
+            resume(store, id, at(4)).await.map(drop),
+            handoff(store, &StepCaller::Operator, id, None, at(4))
+                .await
+                .map(drop),
+            steps
+                .dispatch(id, &[], &Tasks::new(), at(4))
+                .await
+                .map(drop),
+            steps.retry(id, "x.1", "More.", at(4)).await.map(drop),
+        ] {
+            assert!(matches!(
+                refused,
+                Err(DelegateError::UnsupportedVersion { found: 99, .. })
+            ));
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert_eq!(world.host.launched(), ["x.1"]);
     }
 
     #[tokio::test]
