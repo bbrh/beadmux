@@ -138,7 +138,7 @@ fn time(at: DateTime<Utc>) -> String {
 }
 
 /// What the run works on, in one cell.
-fn work_cell(scope: &Scope) -> String {
+pub fn work_cell(scope: &Scope) -> String {
     let beads = scope.beads.as_slice();
     match (&scope.epic, beads) {
         (Some(epic), _) => format!("{epic} (epic)"),
@@ -159,7 +159,8 @@ fn state_cell(run: &Run) -> String {
     format!("{}{mark}", run.label())
 }
 
-fn progress_cell(run: &Run) -> String {
+/// How much is done, for example `1/3 steps`.
+pub fn progress_cell(run: &Run) -> String {
     let total = run.progress.total;
     let total = total.map_or_else(|| "?".to_owned(), |total| total.to_string());
     let unit = match run.progress.unit {

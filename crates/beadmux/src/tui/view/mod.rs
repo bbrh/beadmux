@@ -11,10 +11,10 @@ mod overlay;
 mod paths;
 mod prs;
 pub(super) mod queue;
+pub mod runs;
 mod start;
 mod status;
 mod tree;
-pub mod voyages;
 
 use beadmux_beads::TreeSort;
 use beadmux_core::config::PanelView;

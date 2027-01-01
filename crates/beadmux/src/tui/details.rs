@@ -10,8 +10,8 @@ use crate::promotion;
 
 use super::app::{App, LoadedDetail, PROJECT_ID, PrItem};
 use super::mark::AgentMark;
+use super::runs;
 use super::text::{self, DocLine};
-use super::voyages;
 use super::{markdown, pr_details, summary, theme};
 
 /// The wrapped lines of the Details view of the selected row: a pull
@@ -69,7 +69,7 @@ fn document(app: &App, id: &BeadId) -> Vec<DocLine> {
     let mut out = Vec::new();
     meta(&mut out, bead, loaded, tree);
     promotion(&mut out, app, bead, tree);
-    out.extend(voyages::bead_section(app, id));
+    out.extend(runs::bead_section(app, id));
     if let Some(Some(Err(error))) = entry.map(|e| e.data.as_ref()) {
         out.push(DocLine::new(vec![Span::styled(
             format!("Cannot load the details: {error}"),

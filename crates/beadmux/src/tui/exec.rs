@@ -11,7 +11,6 @@ use beadmux_beads::{
     BdCli, BeadChanges, BeadId, BeadsClient, Journal, JournalEvent, JournalRecord, JournalStop,
     NewBead, ReloadReason, WatchConfig, WorkspaceWatcher, bd_actor,
 };
-use beadmux_core::course::CourseStore;
 use beadmux_core::decisions::Decisions;
 use beadmux_core::deployments::Environment;
 use beadmux_core::diff::{self, DiffSource, FileDiff, FilterError};
@@ -93,7 +92,7 @@ const QUEUE_INTERVAL: Duration = Duration::from_secs(1);
 
 mod course;
 mod delegate;
-mod voyages;
+mod runs;
 
 pub type MsgSender = mpsc::UnboundedSender<Msg>;
 
@@ -154,6 +153,8 @@ pub struct Executor {
     history: Option<super::history::jobs::Jobs>,
     /// The parts of the application for the Delegate window.
     delegate: DelegateEnv,
+    /// The data for a read of the runs (9.18).
+    run_source: runs::Source,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -207,14 +208,17 @@ impl Executor {
             journal: config.beads.journal,
             mark: journal_mark,
         };
+        let (synced, synced_rx) = mpsc::unbounded_channel();
+        let (shared_beads, shared_rx) = watch::channel(None);
         let mut tasks = vec![
             tokio::spawn(beads_sync(
                 Arc::clone(&beads),
                 workspace,
                 sync_config,
                 reload_rx,
-                tx.clone(),
+                synced,
             )),
+            tokio::spawn(runs::share_beads(synced_rx, shared_beads, tx.clone())),
             tokio::spawn(detail_loader(Arc::clone(&beads), detail_rx, tx.clone())),
             tokio::spawn(summary_loader(source, summary_rx, tx.clone())),
             tokio::spawn(diff_loader(project_root.clone(), diff_rx, tx.clone())),
@@ -254,10 +258,13 @@ impl Executor {
             queue_store(&delegate),
             tx.clone(),
         )));
-        tasks.push(tokio::spawn(voyages::records(
-            CourseStore::for_workspace(&delegate.paths, &delegate.workspace),
-            tx.clone(),
-        )));
+        let run_source = runs::Source {
+            paths: delegate.paths.clone(),
+            workspace: delegate.workspace.clone(),
+            runtime: runtime.clone(),
+            beads: shared_rx,
+        };
+        tasks.push(tokio::spawn(runs::records(run_source.clone(), tx.clone())));
         let size = PaneSize::of_terminal();
         if let Some(starter) = Starter::new(delegate.clone(), (size.cols, size.rows)) {
             tasks.push(tokio::spawn(start_queue(starter, tx.clone())));
@@ -287,6 +294,7 @@ impl Executor {
             bd,
             history: None,
             delegate,
+            run_source,
             tasks,
         }
     }
@@ -773,7 +781,8 @@ impl Executor {
             }
             Cmd::Voyage(request) => {
                 let (env, bd, tx) = (self.delegate.clone(), self.bd.clone(), self.tx.clone());
-                tokio::spawn(voyages::run(env, bd, request, tx));
+                let source = self.run_source.clone();
+                tokio::spawn(runs::run(env, bd, source, request, tx));
             }
             Cmd::ReadCapacity => {
                 let (paths, runtime) = (self.delegate.paths.clone(), self.runtime.clone());

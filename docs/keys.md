@@ -30,7 +30,7 @@ Press `?` in `bdm` to see and search these keys.
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
 | `V` | Chart a course: build, save and reuse a course for the selected bead or a Linear issue, or run one action. The TUI only simulates. The key itself starts nothing. See [The window Chart a course](#the-window-chart-a-course) |
-| `W` | Watch the voyages: their steps, their attempts, their questions and their controls. The key itself starts nothing. See [The voyages](#the-voyages) |
+| `W` | Show the runs of the selected bead or the project: their progress, their questions and their controls. The key itself starts nothing. See [The runs](#the-runs) |
 | `O` | Open the Delegate window: start a delegated run on the selected epic or bead, or on the picked beads, or show the run of the project. This is an opt-in start: the other start keys do not change. See [The Delegate window](#the-delegate-window) |
 | `T` | Start a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` starts the terminal and gives it the keyboard, `w` opens the directory in a window outside `bdm`, `Esc` closes the menu |
 | `[` `]` | Select the previous or next agent session of the bead |
@@ -358,26 +358,37 @@ The start question shows the issue, the branch and the complete plan. Only
 `y` starts it. `Enter` does not. When the bead changes, closes or goes away,
 or when an agent starts on it, the question closes and nothing starts.
 
-## The voyages
+## The runs
 
-`W` opens the list of the voyages. The voyage of the selected bead is selected.
-The voyages that need you are first. To open the list and to move in it changes
-nothing. [The guide](guide.md#watch-the-voyages) tells the states.
+`W` opens the runs of the selected bead. Without a run on the bead, or without a
+selected bead, it opens the runs of the project. A run is one execution of work: an
+agent, a queue entry, a voyage or a delegated run. To open the list and to move in it
+changes nothing. [The guide](guide.md#runs) tells the groups and the states.
 
 | Key | Action |
 | --- | --- |
-| `j` `k`, `g` `G` | Move the selection, or the text of one voyage |
-| `Enter` | Show the steps and the attempts of the voyage |
+| `j` `k`, `g` `G` | Move the selection, or the text of one run |
+| `←` `→` or `h` `l` | Change the filter: All, Needs attention, Running, Queued, Finished |
+| `Tab` | Change between the runs of the bead and those of the project |
+| `Enter` | Show the steps, the attempts, the agents, the checks and the pull request of the run |
+| `s` | Go to the agent of the run and its live pane |
+| `b` | Go to the bead of the run in the tree |
+| `i` | Go to the decision in the inbox |
+| `a` | Answer: a dialog in its session, a question of the inbox in the inbox, the question of a voyage here. For a queue entry and a delegated run, it does the same as `o` |
+| `o` | Open the place that has the controls of the run: the Queue panel, the Delegate window, or the agent |
+| `y` | Copy the address of the pull request, else the evidence of the last attempt |
+| `Esc` | Go back to the list, or close it |
+
+These keys are for a voyage. For a different run, a message tells the place of its
+controls:
+
+| Key | Action |
+| --- | --- |
 | `p` | Pause it. An action that runs continues |
 | `r` | Resume it. The question names the step |
 | `R` | Run the action that failed last one more time |
-| `a` | Answer: the question of the voyage here, a question of the inbox in the inbox, a dialog in its session |
 | `T` | Take over the remaining work. This ends the voyage |
 | `e` | Change the remaining steps of a paused voyage |
-| `s` | Go to the agent session |
-| `i` | Go to the decision in the inbox |
-| `y` | Copy the address of the pull request, else the evidence of the last attempt |
-| `Esc` | Go back to the list, or close it |
 
 In the editor of the remaining steps, the keys are those of the window Chart a
 course. `s` shows the change. `y` saves it. When the change does more outside the

@@ -24,6 +24,7 @@ mod mark;
 mod markdown;
 mod pr_details;
 mod queue;
+mod runs;
 mod screen;
 mod select;
 mod summary;
@@ -35,7 +36,6 @@ mod textarea;
 mod theme;
 mod usage;
 mod view;
-mod voyages;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;

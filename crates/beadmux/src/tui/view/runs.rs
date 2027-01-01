@@ -1,5 +1,5 @@
-//! Draws the voyages (`W`, ARCHITECTURE 9.18). The text comes from
-//! [`crate::tui::voyages`].
+//! Draws the runs (`W`, ARCHITECTURE 9.18). The text comes from
+//! [`crate::tui::runs`].
 
 use beadmux_core::course::question::Choice;
 use beadmux_core::decisions::clean_line;
@@ -10,9 +10,9 @@ use ratatui::text::Line;
 
 use super::overlay::{dialog, input_dialog, mark_hidden};
 use crate::tui::app::App;
+use crate::tui::runs::{Ask, Dialog, Window, detail, gone, head, list, note};
 use crate::tui::text;
 use crate::tui::theme;
-use crate::tui::voyages::{Ask, Dialog, Window, detail, list, ordered};
 
 const WIDTH: u16 = 104;
 const QUESTION_WIDTH: u16 = 76;
@@ -23,81 +23,87 @@ pub fn visible(screen: Rect) -> usize {
     usize::from(screen.height.saturating_sub(FRAME_ROWS)).max(1)
 }
 
-/// The lines, and the first one on the screen.
-fn page(app: &App, window: &Window, screen: Rect) -> (Vec<Line<'static>>, usize) {
-    let room = usize::from(WIDTH.min(screen.width.saturating_sub(4))).saturating_sub(4);
-    let one = |text: String, style: Style| (vec![Line::styled(text, style)], 0);
-    let fleet = match &app.voyages {
-        None => return one("Reading the voyages…".into(), theme::faint()),
-        Some(Err(error)) => {
-            let text = format!("Cannot read the voyages: {}", clean_line(error));
-            return one(text, theme::error());
-        }
-        Some(Ok(fleet)) => fleet,
-    };
-    let rows = ordered(fleet);
-    let at = window.index(&rows);
-    let height = visible(screen);
-    if let Some((voyage, _)) = rows.get(at).filter(|_| window.detail) {
-        let lines = text::wrap(&detail(voyage), room);
-        let top = window.scroll.min(lines.len().saturating_sub(height));
-        return (lines, top);
-    }
-    let mut lines = Vec::new();
-    let mut top = 0;
-    for (index, row) in list(&rows, at).iter().enumerate() {
-        let start = lines.len();
-        lines.extend(text::wrap(row, room));
-        if index == at {
-            top = lines.len().saturating_sub(height).min(start);
-        }
-    }
-    if rows.is_empty() {
-        lines.push(Line::styled(
-            "No voyage in this project. V charts a course.",
-            theme::dim(),
-        ));
-    }
-    if fleet.unreadable > 0 {
-        let text = format!("{} not readable. Update bdm.", fleet.unreadable);
-        lines.push(Line::styled(text, theme::error()));
-    }
-    (lines, top)
+/// The lines of the window.
+struct Page {
+    /// They do not scroll.
+    head: Vec<Line<'static>>,
+    lines: Vec<Line<'static>>,
+    /// The first one of `lines` on the screen.
+    top: usize,
 }
 
-/// The largest first line of the detail.
+impl Page {
+    fn new(app: &App, window: &Window, screen: Rect) -> Self {
+        let mut page = Self {
+            head: Vec::new(),
+            lines: Vec::new(),
+            top: 0,
+        };
+        let Some(found) = &app.runs else {
+            let text = Line::styled("Reading the runs…", theme::faint());
+            page.lines.push(text);
+            return page;
+        };
+        let room = usize::from(WIDTH.min(screen.width.saturating_sub(4))).saturating_sub(4);
+        if window.detail {
+            let text = match window.target(found) {
+                Some(run) => detail(app, run, found.voyage(&run.id)),
+                None => gone(),
+            };
+            page.lines = text::wrap(&text, room);
+            page.top = window.scroll.min(page.below(screen, 0));
+            return page;
+        }
+        page.head = text::wrap(&head(window, found, room), room);
+        // A small screen keeps space for the list.
+        page.head.truncate(visible(screen) / 2);
+        let rows = window.rows(found);
+        page.lines
+            .extend(text::wrap(note(window, &rows).as_slice(), room));
+        let at = window.index(&rows);
+        for (index, row) in list(&rows, at).iter().enumerate() {
+            let start = page.lines.len();
+            page.lines.extend(text::wrap(row, room));
+            if Some(index) == at {
+                page.top = page.below(screen, 0).min(start);
+            }
+        }
+        page
+    }
+
+    /// The rows for `lines`.
+    fn height(&self, screen: Rect) -> usize {
+        visible(screen).saturating_sub(self.head.len()).max(1)
+    }
+
+    /// The number of lines below the screen when `top` is the first line.
+    fn below(&self, screen: Rect, top: usize) -> usize {
+        self.lines.len().saturating_sub(top + self.height(screen))
+    }
+}
+
+/// The largest first line of the details.
 pub fn max_scroll(app: &App, window: &Window, screen: Rect) -> usize {
-    let (lines, _) = page(app, window, screen);
-    lines.len().saturating_sub(visible(screen))
+    Page::new(app, window, screen).below(screen, 0)
 }
 
 /// Draws the window. Returns the cursor position of an input.
 pub fn render(app: &App, window: &Window, area: Rect, buf: &mut Buffer) -> Option<Position> {
-    let (all, top) = page(app, window, area);
-    let shown: Vec<Line<'static>> = all.iter().skip(top).take(visible(area)).cloned().collect();
+    let page = Page::new(app, window, area);
+    let body = page.lines.iter().skip(page.top).take(page.height(area));
+    let shown: Vec<Line<'static>> = page.head.iter().chain(body).cloned().collect();
     let title = match (&window.busy, window.detail) {
-        (Some(_), _) => " Voyages · working… ",
-        (None, true) => " Voyage ",
-        (None, false) => " Voyages ",
+        (Some(_), _) => " Runs · working… ",
+        (None, true) => " Run ",
+        (None, false) => " Runs ",
     };
     let color = theme::ACCENT_BRIGHT;
     let inner = dialog(area, buf, title, color, WIDTH, &shown);
-    mark_hidden(
-        inner,
-        buf,
-        top,
-        all.len().saturating_sub(top + visible(area)),
-    );
+    mark_hidden(inner, buf, page.top, page.below(area, page.top));
 
     let name = |id: &str| {
-        let fleet = app.voyages.as_ref().and_then(|found| found.as_ref().ok());
-        let voyages = fleet
-            .map(|fleet| fleet.voyages.as_slice())
-            .unwrap_or_default();
-        let selected = window.selected.as_deref();
-        let voyage = voyages
-            .iter()
-            .find(|v| Some(v.start.id.as_str()) == selected);
+        let found = app.runs.as_ref();
+        let voyage = found.and_then(|found| found.voyage(window.selected.as_deref()?));
         let step = voyage.and_then(|voyage| voyage.step(id));
         clean_line(step.map_or(id, |step| step.def.name.as_str()))
     };

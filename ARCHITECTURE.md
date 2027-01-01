@@ -289,7 +289,7 @@ beadmux/
 │               ├── history/    # the browser of the conversation history (8.23): mod.rs (state and keys), view.rs, jobs.rs. The hooks of App are in app/history.rs
 │               ├── deployments.rs # the Deployments row, the panel and its loads (9.16). The keys are in app/deployments.rs
 │               ├── course.rs   # the window Chart a course (9.17): the state and the keys, with the form of a navpoint in course/step.rs. The hooks of App are in app/course.rs, the drawing in view/course.rs, the requests in exec/course.rs
-│               ├── voyages.rs  # the voyages (9.18): the state, the keys and the text. The hooks of App are in app/voyages.rs, the drawing in view/voyages.rs, the reads and the commands in exec/voyages.rs
+│               ├── runs.rs     # the runs (9.18): the state, the keys and the text. The hooks of App are in app/runs.rs, the drawing in view/runs.rs, the reads and the commands in exec/runs.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
 │               ├── help.rs     # the key help
 │               ├── hidden.rs   # the filter of the screen for hidden characters (9.2)
@@ -9176,7 +9176,8 @@ that the operator must know and the steps in the TUI before the Runs view:
 | Coordinate an epic | `O`, then the form with mode, goal, agents and limits | delegated run, mode, coordinator, worker, claimant | `O`; `bdm delegate status` |
 | Find what needs the operator | `n`, `i`, `W`, `O` and `Q` | agent status, decision, voyage, delegated run, queue | Five places |
 
-`bdm run list` gives one place for the last column and for the last row.
+`bdm run list` and the list of `W` (9.18) give one place for the last column and for the
+last row.
 
 ### 8.48 The run engine
 
@@ -10976,26 +10977,39 @@ add a navpoint. The start list shows the prerequisite that is missing.
 navpoint in the library or show the progress of a voyage. Only simulations
 start from the window, and a course that publishes cannot start.
 
-### 9.18 The voyages
+### 9.18 The runs
 
-`W` opens the list of the voyages of the project, and `Enter` shows one of them.
-`tui/voyages.rs` has the state, the keys and the text (8.42). A task reads the
-records each 3 seconds and sends only a change (`exec/voyages.rs`), so the window
-also shows the work of the CLI and of a driver. To open the window or to move in it
-sends no `Cmd::Voyage`. Only the controls do, after a question or an input.
+`W` opens the list of the runs (8.47), and `Enter` shows one of them. The TUI has no other
+list of the voyages. `tui/runs.rs` has the state, the keys and the text. `Runs` gives the
+status, the group and the order of each run, and the TUI does not decide them again.
 
-- The selection is the id of a voyage and not a place in the list. A question closes
-  when its voyage changes, so an answer never goes to another state.
-- `cli::course::control_voyage` does each command, as for the CLI: the same caller
-  check, locks, inbox and driver.
-- A dialog goes to its session, and a question of the inbox goes to the inbox. Only a
-  question that is on the voyage gets its answer in this window.
+- A task reads the records each 3 seconds, and after each load of the beads, and sends only
+  a change (`exec/runs.rs`). It uses the sessions of the runtime of the TUI and the beads of
+  BeadsSync, so it starts no `bd`. It also reads the voyages (8.42), because their controls
+  and their attempts are not in the model.
+- To open the window or to move in it sends no command. Only the controls of a voyage send
+  `Cmd::Voyage`, after a question or an input.
+- The window opens with the runs of the selected bead, when it has one, else with those of
+  the project. A delegated run belongs to its epic and to each of its beads. With the scope
+  of a bead, the first line still counts the runs of the project that need the operator.
+- The selection is the id of a run. When this run is not in the list now, the list has no
+  selected row, and no key acts on another run. The next move selects the run at its old
+  place. Only a change of the filter or the scope selects a row by itself.
+- A question closes when its voyage changes, so an answer never goes to another state.
+  `cli::course::control_voyage` does each command, as for the CLI: the same caller check,
+  locks, inbox and driver.
+- The other sources keep their places for the controls: `o` opens the Queue panel, the
+  Delegate window or the agent. A dialog goes to its session, and a question of the inbox
+  goes to the inbox. Only a question that is on the voyage gets its answer in this window.
+- `s` opens only a session that is present. An agent that is gone shows as `gone`, because a
+  later session can have its name.
+- The checks in the details are those of the pull request list (8.16), when it has the pull
+  request of the run. They are only for the display.
 - `e` opens the editor of the window Chart a course with a `Revision`. The editor then
   has only the remaining steps, and `s` shows the change. `y` saves it. With more
   external scope, only `A` saves it, and the question names each new item.
-- The details of a bead have its voyage. The Activity view has one line with the
-  counts and no sum of the open issues, because the inbox line has the dialogs and
-  the decisions.
+- The details of a bead have its runs that are not finished, else the last one. The Activity
+  view has one line with the counts.
 
 ## 10. Persistence and start-up
 
@@ -11412,6 +11426,7 @@ escape applies to the system prompt of a project session.
 | Unit | Check CI and Mark PR ready (8.45, `ci_tests.rs` and `ci.rs`): a green branch before the pull request, a draft before the CI, delayed, pending, absent, canceled, skipped and required checks, an outage, a late result of an old commit, a push during the look, an interruption, a check alone, each change before the draft gets ready, and the workflow of this repository. | The fakes of `publish_tests.rs`, with scripts of looks for each commit. |
 | Integration | `check-ci` alone (8.45, `crates/beadmux/tests/cli.rs`): no slot, no permission and only reads. | The binary with a fake `gh`, `ssh`, `tmux` and `bd`. |
 | Contract | `bd linear pull` in `beadmux-beads`, and both actions with the binary (`beadmux/tests/intake.rs`). | The real `bd` in a temporary workspace, a fake Linear server, a fake agent and a fake `tmux`. |
+| Unit | The runs in the TUI (9.18): a mixed project in each filter, one run from each of its beads, the reasons, a narrow window, no run, a new order, a run that goes away, a reused session name, the places of the controls, and a broken record. | Records of the test that `Work::read` reads, and `update`. |
 | Unit | The voyages (8.42, 9.18): a return, a pause, a question, a dialog, a finished pull request, a change of the steps with and without more scope, a stale change, and a read that changes no file. | The fake actions of the runner tests, and `update` with records of the test. |
 | Unit | The window Chart a course (9.17): a course from the empty one, a repeated check, a save, a changed copy, another issue, one action alone, a Linear key, a bead that goes away, a wrong order, a changed return, a cancel, a late answer, a long name and a small terminal. | `update` with a `CourseStore` in a temporary directory. No driver, no agent and no `bd`. |
 | Unit | A profile for each bead of a run (8.38): two profiles, a fallback, a hold and its end, the shared limit, a changed configuration, a retry, a restart, an interrupted launch, the callers, old records, and a run without the opt-in. | The fixture of the delegated runs with reports of a fixed clock, and snapshots from the code before the change. |

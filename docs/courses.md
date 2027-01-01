@@ -195,7 +195,7 @@ permission are always new. The recent courses are the last ones that you started
 
 | Place | What you see |
 | --- | --- |
-| `W` in `bdm` | All voyages, their steps and their attempts |
+| `W` in `bdm` | All [runs](guide.md#runs). `Enter` on a voyage shows its steps and its attempts |
 | `bdm course summary` | The running and the waiting voyages |
 | `bdm course status <voyage>` | The evidence, the CI, the permission and the open question |
 | `i` or `bdm decisions` | The questions of voyages with an open bead |
