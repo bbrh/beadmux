@@ -1,0 +1,343 @@
+//! A delegated run as a run. The record gives the state, and
+//! [`classify_coordinator`] compares it with the sessions, as `bdm delegate
+//! recover` does. The run reads no git state and no result file, so it never
+//! tells more than the record proves.
+
+use std::collections::BTreeMap;
+
+use super::claims::Claims;
+use super::read::{Delegated, Work};
+use super::{
+    Action, ActionKind, Agent, Current, Group, Need, Outcome, Progress, Request, Role, Run, Scope,
+    Source, State, Step, StepState, Unit, scope_beads,
+};
+use crate::delegate::deliver::{CheckResult, FindingState, ProposalRecord, ReviewState};
+use crate::delegate::reconcile::{CoordinatorFinding, SeenSession, classify_coordinator};
+use crate::delegate::run::{BeadState, RunMode, RunRecord, RunState};
+use crate::delegate::{SessionIdentity, select};
+use crate::runtime::SessionView;
+use crate::session::model::AgentStatus;
+
+pub(super) fn run(found: &Delegated, claims: &Claims<'_>, work: &Work) -> Run {
+    let run = &found.run;
+    let proposal = found.proposal.as_ref();
+    let agents = claims.agents(&run.id, recorded(run, proposal));
+    let sessions: Vec<SeenSession> = work.sessions.iter().map(seen).collect();
+    let known = work.is_observed.then_some(sessions.as_slice());
+    let coordinator = classify_coordinator(run, known, found.is_in_step);
+    let steps = steps(found);
+    let current = steps.iter().position(|s| s.state == StepState::Current);
+    let current = current.or_else(|| steps.len().checked_sub(1));
+    let beads = work.beads.as_deref();
+    let scoped = beads.map(|beads| select::scope_beads(&run.scope, beads));
+    let in_epic = scoped.iter().flatten().map(|bead| bead.id.as_str());
+    let named = run.scope.beads.iter().chain(run.beads.keys());
+    let scope = scope_beads(in_epic.chain(named.map(String::as_str)), beads);
+    let progress = match run.mode {
+        RunMode::Implement => Progress {
+            done: count(run, BeadState::Verified),
+            total: (run.scope.epic.is_none() || beads.is_some()).then_some(scope.len()),
+            unit: Unit::Beads,
+        },
+        RunMode::Plan | RunMode::Deliver => Progress {
+            done: steps.iter().filter(|s| s.state == StepState::Done).count(),
+            total: Some(steps.len()),
+            unit: Unit::Steps,
+        },
+    };
+    let changed = proposal.map(|proposal| proposal.updated_at);
+    Run {
+        id: run.id.clone(),
+        source: Source::Delegated,
+        simulation: false,
+        title: match run.mode {
+            RunMode::Plan => "Plan beads",
+            RunMode::Implement => "Implement beads",
+            RunMode::Deliver => "Deliver beads",
+        }
+        .to_owned(),
+        scope: Scope {
+            beads: scope,
+            epic: run.scope.epic.clone(),
+            ..Scope::default()
+        },
+        group: Group::Running,
+        state: state(run, &coordinator, &agents),
+        outcome: (run.state == RunState::HandedOff).then_some(Outcome::HandedOff),
+        reason: reason(run, proposal, &coordinator),
+        next: None,
+        requests: requests(found, &coordinator),
+        queue: None,
+        current: current.and_then(|at| {
+            let step = steps.get(at)?;
+            Some(Current {
+                id: step.id.clone(),
+                name: step.name.clone(),
+                number: at + 1,
+                attempt: step.attempts,
+            })
+        }),
+        steps,
+        progress,
+        actions: actions(found, &coordinator, &agents),
+        agents,
+        parent: run.source_run.clone(),
+        pull_request: proposal
+            .and_then(|proposal| proposal.publication.pull_request.as_ref())
+            .map(|pull_request| pull_request.url.clone()),
+        started_at: run.created_at,
+        updated_at: changed.map_or(run.updated_at, |at| at.max(run.updated_at)),
+        ended_at: run.ended_at,
+    }
+}
+
+fn count(run: &RunRecord, state: BeadState) -> usize {
+    run.beads.values().filter(|e| e.state == state).count()
+}
+
+fn seen(view: &SessionView) -> SeenSession {
+    let session = &view.session;
+    SeenSession {
+        identity: SessionIdentity::of(session),
+        bead: session.bead_id.clone(),
+        owner: session.owner.clone(),
+        status: view.status,
+        in_tmux: view.is_live(),
+        ended_at: session.ended_at,
+        worktree: session.worktree.clone(),
+        is_review: session.is_review(),
+    }
+}
+
+/// The sessions that the records of the run name.
+fn recorded(
+    run: &RunRecord,
+    proposal: Option<&ProposalRecord>,
+) -> Vec<(Role, String, Option<String>)> {
+    let coordinators = run
+        .coordinators()
+        .map(|c| (Role::Coordinator, c.name, None));
+    let workers = run.beads.iter().flat_map(|(bead, entry)| {
+        let names = entry.sessions.iter();
+        names.map(|name| (Role::Worker, name.clone(), Some(bead.clone())))
+    });
+    let reviews = proposal.into_iter().flat_map(|p| &p.reviews);
+    let checks = proposal.into_iter().flat_map(|p| &p.validations);
+    coordinators
+        .chain(workers)
+        .chain(reviews.map(|review| (Role::Reviewer, review.session.clone(), None)))
+        .chain(checks.map(|check| (Role::Validator, check.session.clone(), None)))
+        .collect()
+}
+
+fn state(run: &RunRecord, coordinator: &CoordinatorFinding, agents: &[Agent]) -> State {
+    match run.state {
+        RunState::HandedOff => return State::Finished,
+        RunState::Paused => return State::Paused,
+        RunState::Active => {}
+    }
+    match coordinator {
+        CoordinatorFinding::InStep => State::Starting,
+        CoordinatorFinding::Unknown => State::Unknown,
+        CoordinatorFinding::Dialog => State::Waiting,
+        CoordinatorFinding::Live(_) if agents.iter().any(Agent::works) => State::Running,
+        CoordinatorFinding::Live(AgentStatus::Unknown) => State::Unknown,
+        CoordinatorFinding::Live(_) => State::Idle,
+        _ => State::Interrupted,
+    }
+}
+
+fn reason(
+    run: &RunRecord,
+    proposal: Option<&ProposalRecord>,
+    coordinator: &CoordinatorFinding,
+) -> Option<String> {
+    match run.state {
+        RunState::HandedOff => {
+            let note = run.note.clone();
+            return note.or_else(|| Some(coordinator.to_string()));
+        }
+        RunState::Paused => return Some("the operator paused the run".to_owned()),
+        RunState::Active => {}
+    }
+    let hold = proposal.and_then(|p| p.holds.first());
+    let error = proposal.and_then(|p| p.publication.error.clone());
+    match coordinator {
+        CoordinatorFinding::Live(status) => {
+            let idle = (*status == AgentStatus::Idle).then(|| "the coordinator waits".to_owned());
+            hold.map(|hold| hold.detail.clone()).or(error).or(idle)
+        }
+        finding => Some(finding.to_string()),
+    }
+}
+
+fn requests(found: &Delegated, coordinator: &CoordinatorFinding) -> Vec<Request> {
+    let run = &found.run;
+    if !run.is_open() {
+        return Vec::new();
+    }
+    let mut requests = Vec::new();
+    // The agents give the request for a dialog.
+    let is_coordinated = matches!(
+        coordinator,
+        CoordinatorFinding::Live(_)
+            | CoordinatorFinding::InStep
+            | CoordinatorFinding::Dialog
+            | CoordinatorFinding::Unknown
+    );
+    if !is_coordinated {
+        requests.push(Request::new(Need::Inspect, coordinator.to_string()));
+    }
+    requests.extend(run.escalations().map(|escalation| Request {
+        bead: Some(escalation.bead.to_owned()),
+        ..Request::new(
+            Need::Escalation,
+            escalation.note.unwrap_or("the run gave no reason"),
+        )
+    }));
+    if !found.is_in_step {
+        let open = run.beads.iter().filter_map(|(bead, entry)| {
+            let attempt = entry.open_attempt()?;
+            let phase = attempt.phase.as_str();
+            Some(Request {
+                bead: Some(bead.clone()),
+                ..Request::new(
+                    Need::Inspect,
+                    format!("a step on {bead} stopped before its end ({phase})"),
+                )
+            })
+        });
+        requests.extend(open);
+    }
+    if found.has_plan && run.applied.is_empty() {
+        requests.push(Request::new(
+            Need::Approval,
+            "the plan waits for the operator",
+        ));
+    }
+    requests
+}
+
+fn actions(found: &Delegated, coordinator: &CoordinatorFinding, agents: &[Agent]) -> Vec<Action> {
+    let run = &found.run;
+    if !run.is_open() {
+        return Vec::new();
+    }
+    let mut actions = Vec::new();
+    let mut coordinators = agents.iter().filter(|a| a.role == Role::Coordinator);
+    if let Some(agent) = coordinators.find(|agent| agent.is_live()) {
+        let command = ["attach", &agent.session];
+        actions.push(Action::new(ActionKind::Attach, &command));
+    }
+    if found.has_plan && run.applied.is_empty() {
+        let command = ["delegate", "apply"];
+        actions.push(Action::new(ActionKind::Approve, &command));
+    }
+    actions.push(match run.state {
+        RunState::Paused => Action::new(ActionKind::Resume, &["delegate", "resume"]),
+        _ => Action::new(ActionKind::Pause, &["delegate", "pause"]),
+    });
+    let is_healthy = matches!(
+        coordinator,
+        CoordinatorFinding::Live(_) | CoordinatorFinding::InStep
+    );
+    if !is_healthy || run.escalations().next().is_some() {
+        let command = ["delegate", "recover", &run.id];
+        actions.push(Action::new(ActionKind::Recover, &command));
+    }
+    actions.push(Action::new(ActionKind::TakeOver, &["delegate", "handoff"]));
+    actions
+}
+
+/// The steps of the mode. A step is done only when the record has its result
+/// for the present proposal.
+fn steps(found: &Delegated) -> Vec<Step> {
+    let run = &found.run;
+    let steps = match run.mode {
+        RunMode::Plan => vec![
+            ("plan", "Plan", found.has_plan, 1),
+            ("apply", "Accept the plan", !run.applied.is_empty(), 0),
+        ],
+        RunMode::Implement => vec![("implement", "Implement", false, 1)],
+        RunMode::Deliver => match &found.proposal {
+            Some(proposal) => deliver_steps(proposal),
+            None => vec![("deliver", "Deliver", false, 0)],
+        },
+    };
+    let current = steps.iter().position(|(_, _, done, _)| !done);
+    let steps = (0..).zip(steps);
+    steps
+        .map(|(at, (id, name, done, attempts))| Step {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            state: match done {
+                true => StepState::Done,
+                false if current == Some(at) => StepState::Current,
+                false if attempts > 0 => StepState::Again,
+                false => StepState::Ahead,
+            },
+            attempts,
+        })
+        .collect()
+}
+
+fn deliver_steps(proposal: &ProposalRecord) -> Vec<(&'static str, &'static str, bool, u32)> {
+    let attempts = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+    let mut beads = proposal.beads.iter();
+    let is_integrated = proposal.head.is_some()
+        && proposal.pending.is_none()
+        && proposal.holds.is_empty()
+        && !proposal.beads.is_empty()
+        && beads.all(|bead| bead.integrated.as_ref() == Some(&bead.verified) && !bead.fix_open());
+    let is_open =
+        |state: &FindingState| matches!(state, FindingState::Open | FindingState::Disputed { .. });
+    let is_reviewed = is_integrated
+        && !proposal.findings.iter().any(|f| is_open(&f.state))
+        && proposal.reviews.iter().any(|review| {
+            review.state == ReviewState::Completed && proposal.is_head(&review.commit)
+        });
+    let mut steps = vec![
+        ("integrate", "Integrate", is_integrated, 1),
+        (
+            "review",
+            "Review",
+            is_reviewed,
+            attempts(proposal.reviews.len()),
+        ),
+        (
+            "run-tests",
+            "Run tests",
+            is_integrated && is_checked(proposal),
+            attempts(proposal.validations.len()),
+        ),
+    ];
+    if proposal.authority.is_some() {
+        let done = &proposal.publication;
+        let is_published = is_integrated
+            && done.pull_request.is_some()
+            && done.error.is_none()
+            && done.pushed.as_deref().is_some_and(|c| proposal.is_head(c));
+        let tries = u32::from(done.pushed.is_some() || done.error.is_some());
+        steps.push(("publish", "Publish", is_published, tries));
+    }
+    steps
+}
+
+/// Each required check of the last validation passed at the present head.
+fn is_checked(proposal: &ProposalRecord) -> bool {
+    let Some(last) = proposal.validations.last() else {
+        return false;
+    };
+    let results = proposal
+        .checks
+        .iter()
+        .filter(|c| proposal.is_head(&c.commit));
+    // The newest result of a check wins.
+    let results: BTreeMap<&str, &CheckResult> =
+        results.map(|c| (c.name.as_str(), &c.result)).collect();
+    let mut required = last.checks.iter().filter(|c| c.required).peekable();
+    required.peek().is_some()
+        && last.ended_at.is_some()
+        && proposal.is_head(&last.commit)
+        && required.all(|check| results.get(check.name.as_str()) == Some(&&CheckResult::Passed))
+}

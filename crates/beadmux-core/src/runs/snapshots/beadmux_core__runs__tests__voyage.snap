@@ -1,0 +1,134 @@
+---
+source: crates/beadmux-core/src/runs/tests.rs
+expression: runs.single(runs.find(VOYAGE).unwrap())
+---
+{
+  "version": 1,
+  "run": {
+    "id": "voyage-0123456789ab",
+    "source": "voyage",
+    "simulation": false,
+    "title": "Branch CI before PR",
+    "scope": {
+      "project": false,
+      "beads": [
+        {
+          "id": "t-1",
+          "title": "Title 1",
+          "status": "open"
+        }
+      ],
+      "epic": null,
+      "issue": null,
+      "pull_request": null,
+      "branch": null
+    },
+    "group": "running",
+    "state": "running",
+    "outcome": null,
+    "reason": null,
+    "next": "Implement runs",
+    "requests": [],
+    "queue": null,
+    "steps": [
+      {
+        "id": "read-bead",
+        "name": "Read bead",
+        "state": "done",
+        "attempts": 0
+      },
+      {
+        "id": "implement",
+        "name": "Implement",
+        "state": "current",
+        "attempts": 1
+      },
+      {
+        "id": "verify-completeness",
+        "name": "Verify completeness",
+        "state": "ahead",
+        "attempts": 0
+      },
+      {
+        "id": "run-tests",
+        "name": "Run tests",
+        "state": "ahead",
+        "attempts": 0
+      },
+      {
+        "id": "push-branch",
+        "name": "Push branch",
+        "state": "ahead",
+        "attempts": 0
+      },
+      {
+        "id": "check-ci",
+        "name": "Check CI",
+        "state": "ahead",
+        "attempts": 0
+      },
+      {
+        "id": "open-pr",
+        "name": "Open PR",
+        "state": "ahead",
+        "attempts": 0
+      }
+    ],
+    "current": {
+      "id": "implement",
+      "name": "Implement",
+      "number": 2,
+      "attempt": 1
+    },
+    "progress": {
+      "done": 1,
+      "total": 7,
+      "unit": "steps"
+    },
+    "agents": [
+      {
+        "role": "worker",
+        "session": "bdm-t-1",
+        "is_present": true,
+        "agent": "claude",
+        "bead": "t-1",
+        "status": "running",
+        "started_at": "2026-12-20T10:05:00.250Z"
+      }
+    ],
+    "actions": [
+      {
+        "kind": "attach",
+        "command": [
+          "bdm",
+          "attach",
+          "bdm-t-1"
+        ]
+      },
+      {
+        "kind": "pause",
+        "command": [
+          "bdm",
+          "course",
+          "pause",
+          "voyage-0123456789ab"
+        ]
+      },
+      {
+        "kind": "take-over",
+        "command": [
+          "bdm",
+          "course",
+          "take-over",
+          "voyage-0123456789ab"
+        ]
+      }
+    ],
+    "parent": null,
+    "pull_request": null,
+    "started_at": "2026-12-20T10:00:00Z",
+    "updated_at": "2026-12-20T10:05:01Z",
+    "ended_at": null
+  },
+  "problems": []
+}

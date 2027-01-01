@@ -45,6 +45,7 @@ mod resources;
 pub(crate) mod result;
 mod review;
 mod run_checks;
+mod runs;
 mod send;
 mod set;
 pub(crate) mod slots;
@@ -483,6 +484,12 @@ enum Command {
         #[command(subcommand)]
         command: course::CourseCommand,
     },
+    /// Show all work of the project in one list: the agents, the queue, the
+    /// workflows and the delegated runs. It changes nothing.
+    Run {
+        #[command(subcommand)]
+        command: runs::RunCommand,
+    },
     /// Delegate a plan or beads to a project agent: an opt-in run with a
     /// coordinator session. The manual commands do not change.
     Delegate {
@@ -644,7 +651,10 @@ pub fn main() -> ExitCode {
         Some(Command::Usage(args)) => return count.end(usage::run(args)),
         _ => {}
     }
-    let _log_guard = if matches!(cli.command, Some(Command::Course { .. })) {
+    let _log_guard = if matches!(
+        cli.command,
+        Some(Command::Course { .. } | Command::Run { .. })
+    ) {
         None
     } else {
         logging::init()
@@ -874,6 +884,7 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
         }
         Command::History { command } => history::run(&options, command).await,
         Command::Course { command, json } => course::run(&options, command, json).await,
+        Command::Run { command } => runs::run(&options, command).await,
         Command::Delegate { command } => {
             let ctx = AppContext::load(&options).await?;
             delegate::run(&ctx, command).await

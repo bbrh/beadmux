@@ -526,6 +526,10 @@ commands! {
     "course answer" => Policy::NotCounted("Courses have no counter yet."),
     "course take-over" => Policy::NotCounted("Courses have no counter yet."),
     "course drive" => INTERNAL,
+    "run" => Policy::NotCounted("It only groups its subcommands."),
+    "run list" => Policy::NotCounted("It only reads runs."),
+    "run status" => Policy::NotCounted("It only reads a run."),
+    "run summary" => Policy::NotCounted("It only reads runs."),
     "delegate" => Policy::NotCounted("It only groups its subcommands."),
     "delegate plan" => Policy::Counts(&[Feature::DelegatePlan]),
     "delegate implement" => Policy::Counts(&[

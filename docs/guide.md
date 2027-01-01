@@ -1041,6 +1041,75 @@ request. The status then gives `bdm attach <session>`. Answer the dialog in the
 session. A dialog is not a question of the voyage, and its time does not count
 for the time limit.
 
+## Runs
+
+`bdm run` shows all work of the project in one list: the agents, the queue, the
+workflows (voyages) and the delegated runs. It only reads. It starts nothing and
+changes no record.
+
+```sh
+bdm run list                        # the runs that are not finished, and the newest 20 others
+bdm run list --all                  # all runs
+bdm run status voyage-0123456789ab  # steps, agents, reason and possible actions
+bdm run status bdm-app-7            # the run of this session
+bdm run summary                     # the number of runs in each group
+```
+
+Each execution shows one time. The workers and the reviewers of a run show in that run.
+Two agents that you start on one bead are two runs. A bead with two runs needs the id of
+the run: `bdm run status <bead>` lists the ids.
+
+| Group | Meaning |
+| --- | --- |
+| `needs attention` | You must do something: answer a dialog or a question, approve, or examine a stop. |
+| `running` | The run is not ended and needs nothing. An idle agent and a paused run are here too. |
+| `queued` | The bead waits in the queue. |
+| `finished` | The run completed, ended, failed or was handed off to you. |
+
+A closed bead does not finish its run. While checks wait, the run stays in `running` with
+its reason. An agent that exited without an error shows `ended`, because `bdm` does not
+know if its work is complete.
+
+When `bdm` cannot read a record, it tells you on stderr, and in `problems` with `--json`.
+It does not guess the state of that run.
+
+**The JSON.** Each command has `--json` and `version: 1`. Accept fields and values that you do
+not know.
+
+| Command | Fields |
+| --- | --- |
+| `list` | `counts`, `runs`, `more` (the finished runs that are not in the list), `problems` |
+| `status` | `run`, `problems` |
+| `summary` | `counts`, `runs` (at most 20 short runs that are not finished), `more`, `recent` (the ends of the last 24 hours), `problems` (a number) |
+
+`counts` has `needs_attention`, `running`, `queued` and `finished`. A run has these fields:
+
+| Field | Content |
+| --- | --- |
+| `id` | The id. It stays the same for the same work. A queue entry gets a new id when its agent starts. |
+| `source` | `session`, `queue`, `voyage` or `delegated` |
+| `simulation` | `true` for a run without a real effect |
+| `title` | The name of the workflow or of the one action |
+| `scope` | `project`, `beads` (`id`, `title`, `status`), `epic`, `issue`, `pull_request`, `branch` |
+| `group` | `needs-attention`, `running`, `queued` or `finished` |
+| `state` | `queued`, `starting`, `running`, `idle`, `waiting`, `paused`, `interrupted`, `finished` or `unknown` |
+| `outcome` | `completed`, `ended`, `failed`, `handed-off` or `null` |
+| `reason`, `next` | Why the run waits or ended, and what comes next. The text is untrusted. |
+| `requests` | What you must do: `need` (`dialog`, `decision`, `approval`, `escalation`, `inspect`), `text`, `session`, `decision`, `bead` |
+| `queue` | `position`, `is_paused` and `waits_for`, or `null` |
+| `steps` | `id`, `name`, `state` (`done`, `current`, `again`, `ahead`), `attempts` |
+| `current` | The present step: `id`, `name`, `number`, `attempt` |
+| `progress` | `done`, `total` (or `null`) and `unit` (`steps` or `beads`) |
+| `agents` | `role`, `session`, `is_present`, `agent`, `bead`, `status`, `started_at`. With `is_present: false`, the session is gone and another one can have its name. |
+| `actions` | `kind` and `command` (argv). The command checks again if it can run. |
+| `parent` | The run that started this run, or `null` |
+| `pull_request` | The address of the pull request of the run, or `null` |
+| `started_at`, `updated_at`, `ended_at` | The times in UTC. A finished run can have `ended_at: null`: no open `bdm` recorded the end yet. |
+
+A short run of the summary has `id`, `source`, `simulation`, `title`, `beads` (at most 5 ids),
+`more_beads`, `group`, `state`, `outcome`, `needs`, `waiting_sessions`, `reason`, `next`,
+`current`, `progress`, `started_at` and `updated_at`.
+
 ## Delegated runs
 
 The manual workflow of this guide is the default: you start each agent,
@@ -1974,6 +2043,7 @@ bdm decisions ask --kind trade_off --title <text> --option a=<text> --option b=<
 bdm decisions answer <id> --option <option-id>  # Answer a decision record (also --text, --reason; only the operator)
 bdm decisions defer <id>        # Answer later (resume ends the deferral; reject and take-over are answers)
 bdm decisions deliver <id>      # Take the answer one time (the asker runs it; exit 5: no answer yet)
+bdm run list                    # List all work: agents, queue, workflows, delegated runs (--json)
 bdm queue list                  # List the beads to start next, and why each one waits (--json)
 bdm queue add <bead-id>         # Add a bead at the end of the queue (--agent <id>)
 bdm queue move <bead-id> 1      # Move a bead to a position, 1 is the next one (only the operator)

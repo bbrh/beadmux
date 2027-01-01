@@ -1,0 +1,232 @@
+---
+source: crates/beadmux-core/src/runs/tests.rs
+expression: "runs.summary(at(\"2026-12-20T12:00:00Z\"))"
+---
+{
+  "version": 1,
+  "counts": {
+    "needs_attention": 0,
+    "running": 6,
+    "queued": 1,
+    "finished": 0
+  },
+  "runs": [
+    {
+      "id": "run-1a2b3c4d",
+      "source": "delegated",
+      "simulation": false,
+      "title": "Implement beads",
+      "beads": [
+        "t-3",
+        "t-4"
+      ],
+      "more_beads": 0,
+      "group": "running",
+      "state": "running",
+      "outcome": null,
+      "needs": [],
+      "waiting_sessions": [],
+      "reason": null,
+      "next": null,
+      "current": {
+        "id": "implement",
+        "name": "Implement",
+        "number": 1,
+        "attempt": 1
+      },
+      "progress": {
+        "done": 1,
+        "total": 2,
+        "unit": "beads"
+      },
+      "started_at": "2026-12-20T11:00:00Z",
+      "updated_at": "2026-12-20T11:10:06Z"
+    },
+    {
+      "id": "agent-8fb3d09307d62fce",
+      "source": "session",
+      "simulation": false,
+      "title": "Implement",
+      "beads": [
+        "t-2"
+      ],
+      "more_beads": 0,
+      "group": "running",
+      "state": "running",
+      "outcome": null,
+      "needs": [],
+      "waiting_sessions": [],
+      "reason": null,
+      "next": null,
+      "current": {
+        "id": "implement",
+        "name": "Implement",
+        "number": 1,
+        "attempt": 1
+      },
+      "progress": {
+        "done": 0,
+        "total": 1,
+        "unit": "steps"
+      },
+      "started_at": "2026-12-20T10:30:00Z",
+      "updated_at": "2026-12-20T10:30:00Z"
+    },
+    {
+      "id": "agent-9c2667f948ef6bbf",
+      "source": "session",
+      "simulation": false,
+      "title": "Implement",
+      "beads": [
+        "t-2"
+      ],
+      "more_beads": 0,
+      "group": "running",
+      "state": "running",
+      "outcome": null,
+      "needs": [],
+      "waiting_sessions": [],
+      "reason": null,
+      "next": null,
+      "current": {
+        "id": "implement",
+        "name": "Implement",
+        "number": 1,
+        "attempt": 1
+      },
+      "progress": {
+        "done": 0,
+        "total": 1,
+        "unit": "steps"
+      },
+      "started_at": "2026-12-20T10:20:00Z",
+      "updated_at": "2026-12-20T10:20:00Z"
+    },
+    {
+      "id": "voyage-0123456789ab",
+      "source": "voyage",
+      "simulation": false,
+      "title": "Branch CI before PR",
+      "beads": [
+        "t-1"
+      ],
+      "more_beads": 0,
+      "group": "running",
+      "state": "running",
+      "outcome": null,
+      "needs": [],
+      "waiting_sessions": [],
+      "reason": null,
+      "next": "Implement runs",
+      "current": {
+        "id": "implement",
+        "name": "Implement",
+        "number": 2,
+        "attempt": 1
+      },
+      "progress": {
+        "done": 1,
+        "total": 7,
+        "unit": "steps"
+      },
+      "started_at": "2026-12-20T10:00:00Z",
+      "updated_at": "2026-12-20T10:05:01Z"
+    },
+    {
+      "id": "agent-6e4edbd621f0d765",
+      "source": "session",
+      "simulation": false,
+      "title": "Implement",
+      "beads": [
+        "t-6"
+      ],
+      "more_beads": 0,
+      "group": "running",
+      "state": "running",
+      "outcome": null,
+      "needs": [],
+      "waiting_sessions": [],
+      "reason": null,
+      "next": null,
+      "current": {
+        "id": "implement",
+        "name": "Implement",
+        "number": 1,
+        "attempt": 1
+      },
+      "progress": {
+        "done": 0,
+        "total": 1,
+        "unit": "steps"
+      },
+      "started_at": "2026-12-20T09:30:00Z",
+      "updated_at": "2026-12-20T09:30:00Z"
+    },
+    {
+      "id": "agent-023e4f997a022493",
+      "source": "session",
+      "simulation": false,
+      "title": "Project session",
+      "beads": [],
+      "more_beads": 0,
+      "group": "running",
+      "state": "running",
+      "outcome": null,
+      "needs": [],
+      "waiting_sessions": [],
+      "reason": null,
+      "next": null,
+      "current": {
+        "id": "project",
+        "name": "Project session",
+        "number": 1,
+        "attempt": 1
+      },
+      "progress": {
+        "done": 0,
+        "total": 1,
+        "unit": "steps"
+      },
+      "started_at": "2026-12-20T09:00:00Z",
+      "updated_at": "2026-12-20T09:00:00Z"
+    },
+    {
+      "id": "queue-701baebbaa6b7b03",
+      "source": "queue",
+      "simulation": false,
+      "title": "Implement",
+      "beads": [
+        "t-5"
+      ],
+      "more_beads": 0,
+      "group": "queued",
+      "state": "queued",
+      "outcome": null,
+      "needs": [],
+      "waiting_sessions": [],
+      "reason": "the queue starts it when an agent slot is free",
+      "next": null,
+      "current": {
+        "id": "implement",
+        "name": "Implement",
+        "number": 1,
+        "attempt": 0
+      },
+      "progress": {
+        "done": 0,
+        "total": 1,
+        "unit": "steps"
+      },
+      "started_at": "2026-12-20T10:40:00Z",
+      "updated_at": "2026-12-20T10:40:00Z"
+    }
+  ],
+  "more": 0,
+  "recent": {
+    "completed": 0,
+    "ended": 0,
+    "failed": 0,
+    "handed_off": 0
+  },
+  "problems": 0
+}

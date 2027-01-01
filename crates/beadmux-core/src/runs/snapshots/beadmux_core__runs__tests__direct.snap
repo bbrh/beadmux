@@ -1,0 +1,88 @@
+---
+source: crates/beadmux-core/src/runs/tests.rs
+expression: runs.single(direct)
+---
+{
+  "version": 1,
+  "run": {
+    "id": "agent-9c2667f948ef6bbf",
+    "source": "session",
+    "simulation": false,
+    "title": "Implement",
+    "scope": {
+      "project": false,
+      "beads": [
+        {
+          "id": "t-2",
+          "title": "Title 2",
+          "status": "open"
+        }
+      ],
+      "epic": null,
+      "issue": null,
+      "pull_request": null,
+      "branch": null
+    },
+    "group": "running",
+    "state": "running",
+    "outcome": null,
+    "reason": null,
+    "next": null,
+    "requests": [],
+    "queue": null,
+    "steps": [
+      {
+        "id": "implement",
+        "name": "Implement",
+        "state": "current",
+        "attempts": 1
+      }
+    ],
+    "current": {
+      "id": "implement",
+      "name": "Implement",
+      "number": 1,
+      "attempt": 1
+    },
+    "progress": {
+      "done": 0,
+      "total": 1,
+      "unit": "steps"
+    },
+    "agents": [
+      {
+        "role": "worker",
+        "session": "bdm-t-2",
+        "is_present": true,
+        "agent": "claude",
+        "bead": "t-2",
+        "status": "running",
+        "started_at": "2026-12-20T10:20:00Z"
+      }
+    ],
+    "actions": [
+      {
+        "kind": "attach",
+        "command": [
+          "bdm",
+          "attach",
+          "bdm-t-2"
+        ]
+      },
+      {
+        "kind": "stop",
+        "command": [
+          "bdm",
+          "stop",
+          "bdm-t-2"
+        ]
+      }
+    ],
+    "parent": null,
+    "pull_request": null,
+    "started_at": "2026-12-20T10:20:00Z",
+    "updated_at": "2026-12-20T10:20:00Z",
+    "ended_at": null
+  },
+  "problems": []
+}

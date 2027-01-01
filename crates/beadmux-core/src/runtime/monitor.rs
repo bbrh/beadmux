@@ -125,7 +125,17 @@ impl Runtime {
         let ws = &inner.options.workspace;
         let root = &inner.options.project_root;
         let mut reconciled = reconcile(&records, &rows, ws, root, now);
-        if reconciled.changed {
+        if inner.only_reads {
+            // A new end gets the time of this tick. Without a write, each look
+            // would give another time.
+            for item in &mut reconciled.sessions {
+                let name = &item.session.name;
+                let record = records.iter().find(|record| record.name == *name);
+                if record.is_some_and(|record| record.ended_at.is_none()) {
+                    item.session.ended_at = None;
+                }
+            }
+        } else if reconciled.changed {
             // Reconcile again under the store lock: a second process can
             // have changed the records since the load.
             let (ws, root) = (ws.clone(), root.clone());

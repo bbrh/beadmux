@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "id": "voyage-0123456789ab",
+  "started_at": "2026-12-20T10:00:00Z",
+  "course": {
+    "name": "Branch CI before PR",
+    "starts_with": [
+      "bead",
+      "target"
+    ],
+    "navpoints": [
+      {
+        "id": "read-bead",
+        "def": {
+          "name": "Read bead",
+          "action": "read-bead",
+          "settings": {}
+        },
+        "on_failure": {
+          "defect": "ask",
+          "trouble": {
+            "retry": {
+              "times": 2
+            }
+          },
+          "exhausted": "ask"
+        }
+      },
+      {
+        "id": "implement",
+        "def": {
+          "name": "Implement",
+          "action": "implement",
+          "settings": {}
+        },
+        "on_failure": {
+          "defect": "ask",
+          "trouble": {
+            "retry": {
+              "times": 2
+            }
+          },
+          "exhausted": "ask"
+        }
+      },
+      {
+        "id": "verify-completeness",
+        "def": {
+          "name": "Verify completeness",
+          "action": "verify-completeness",
+          "settings": {}
+        },
+        "on_failure": {
+          "defect": {
+            "return-to": {
+              "navpoint": "implement",
+              "times": 3
+            }
+          },
+          "trouble": {
+            "retry": {
+              "times": 2
+            }
+          },
+          "exhausted": "ask"
+        }
+      },
+      {
+        "id": "run-tests",
+        "def": {
+          "name": "Run tests",
+          "action": "run-tests",
+          "settings": {}
+        },
+        "on_failure": {
+          "defect": {
+            "return-to": {
+              "navpoint": "implement",
+              "times": 3
+            }
+          },
+          "trouble": {
+            "retry": {
+              "times": 2
+            }
+          },
+          "exhausted": "ask"
+        }
+      },
+      {
+        "id": "push-branch",
+        "def": {
+          "name": "Push branch",
+          "action": "push-branch",
+          "settings": {}
+        },
+        "on_failure": {
+          "defect": "ask",
+          "trouble": {
+            "retry": {
+              "times": 3
+            }
+          },
+          "exhausted": "ask"
+        }
+      },
+      {
+        "id": "check-ci",
+        "def": {
+          "name": "Check CI",
+          "action": "check-ci",
+          "settings": {}
+        },
+        "on_failure": {
+          "defect": {
+            "return-to": {
+              "navpoint": "implement",
+              "times": 3
+            }
+          },
+          "trouble": {
+            "retry": {
+              "times": 3
+            }
+          },
+          "exhausted": "ask"
+        }
+      },
+      {
+        "id": "open-pr",
+        "def": {
+          "name": "Open PR",
+          "action": "open-pr",
+          "settings": {}
+        },
+        "on_failure": {
+          "defect": "ask",
+          "trouble": {
+            "retry": {
+              "times": 3
+            }
+          },
+          "exhausted": "ask"
+        }
+      }
+    ]
+  },
+  "inputs": {
+    "bead": "t-1",
+    "target": "main"
+  }
+}
