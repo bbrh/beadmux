@@ -1254,7 +1254,7 @@ fn render_detail(inspection: &Inspection, env: &Env) -> String {
         out.push('\n');
         out.push_str(&tail);
     }
-    if matches!(record.state(), State::Open | State::Deferred) {
+    if record.state().waits_for_answer() {
         out.push_str(&format!(
             "\nAnswer with: bdm decisions answer {} --option <id> (or --text <text>)\n",
             record.id

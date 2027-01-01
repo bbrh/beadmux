@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use beadmux_core::course::control::{Hold, HoldKind};
 use beadmux_core::course::plan::ScopeChange;
-use beadmux_core::course::question::{Cause, Revision};
-use beadmux_core::course::runner::{Attempt, Next, Progress};
+use beadmux_core::course::question::{Cause, Place, Question, Revision};
+use beadmux_core::course::runner::{Attempt, Next, Outcome as Ended, Progress, State};
 use beadmux_core::course::{
     AgentChoice, CourseStore, Environment, Fact, FailureKind, StartInputs, examples,
 };
@@ -448,7 +448,11 @@ fn the_detail_tells_why_the_work_returned_and_resume_names_its_step() {
     assert_eq!(tui.sent, [], "Enter does not resume");
     tui.keys("y");
     assert_eq!(tui.sent.len(), 1);
-    assert_eq!(tui.sent[0].control, Control::Resume);
+    // The command is for the attempt that the operator saw.
+    let seen = Control::Resume {
+        attempt: Some(Uuid::from_u128(3).to_string()),
+    };
+    assert_eq!(tui.sent[0].control, seen);
     assert_eq!(tui.sent[0].id, id_of(BEAD));
     // One command at a time.
     tui.keys("r");
@@ -460,6 +464,15 @@ fn the_detail_tells_why_the_work_returned_and_resume_names_its_step() {
     let mut moved = returned(&tui.app);
     moved.progress.current = "run-tests".into();
     tui.fleet(vec![moved]);
+    assert!(tui.message().contains("sent nothing"));
+    tui.keys("y");
+    assert_eq!(tui.sent.len(), 1);
+    // The same step with a new attempt is another question too.
+    tui.keys("r");
+    let mut again = tui.voyages[0].clone();
+    attempt(&mut again, "run-tests", 2, failed("timeout"));
+    pause(&mut again);
+    tui.fleet(vec![again]);
     assert!(tui.message().contains("sent nothing"));
     tui.keys("y");
     assert_eq!(tui.sent.len(), 1);
@@ -499,7 +512,8 @@ fn pause_retry_answer_and_takeover_go_to_the_selected_voyage() {
     assert!(tui.words().contains("Run Read bead one more time? y/n"));
     tui.keys("y");
     let navpoint = "read-bead".to_owned();
-    assert_eq!(tui.sent[2].control, Control::Retry { navpoint });
+    let attempt = Some(Uuid::from_u128(1).to_string());
+    assert_eq!(tui.sent[2].control, Control::Retry { navpoint, attempt });
     assert_eq!(tui.sent[2].id, id_of(OTHER));
     tui.done(Ok("done".into()));
     tui.keys("a");

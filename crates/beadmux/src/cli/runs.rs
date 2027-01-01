@@ -8,7 +8,9 @@ use std::process::ExitCode;
 
 use beadmux_beads::BeadsClient as _;
 use beadmux_core::decisions::{clean_line, escape_json};
-use beadmux_core::runs::{Agent, BeadWork, Run, Runs, Scope, StepState, Summary, Unit, Work};
+use beadmux_core::runs::{
+    Agent, Attention, BeadWork, Run, Runs, Scope, StepState, Summary, Unavailable, Unit, Work,
+};
 use beadmux_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, RuntimeOptions};
 use beadmux_core::{AgentRegistry, Config, Paths};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -41,6 +43,12 @@ pub enum RunCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Show each thing that waits for you one time: dialogs, questions,
+    /// approvals and stops, with the run, the agent and the commands.
+    Attention {
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the number of runs in each group, and the runs that are not
     /// finished.
     Summary {
@@ -65,6 +73,14 @@ pub async fn run(options: &LoadOptions, command: RunCommand) -> anyhow::Result<E
                 print_json(&runs.single(run))?
             } else {
                 print!("{}", run_text(run));
+                false
+            }
+        }
+        RunCommand::Attention { json } => {
+            if json {
+                print_json(&runs.attention_list())?
+            } else {
+                print!("{}", attention_text(&runs.attention()));
                 false
             }
         }
@@ -274,6 +290,41 @@ fn run_text(run: &Run) -> String {
     for action in &run.actions {
         let command = clean_line(&action.command.join(" "));
         line("Action", format!("{}: {command}", action.kind.label()));
+    }
+    for other in &run.unavailable {
+        line("Not now", clean_line(&refusal_text(other)));
+    }
+    out
+}
+
+/// Why an action is not possible, and the safe one.
+pub fn refusal_text(other: &Unavailable) -> String {
+    let next = other.next.as_deref();
+    let next = next.map_or_else(String::new, |next| format!(". Instead: {next}"));
+    format!("{}: {}{next}", other.kind.label(), other.reason)
+}
+
+fn attention_text(items: &[Attention]) -> String {
+    if items.is_empty() {
+        return "nothing waits for you\n".to_owned();
+    }
+    let mut out = String::new();
+    for item in items {
+        let run = item.run.as_deref().unwrap_or("no run");
+        let mut place = vec![run.to_owned()];
+        place.extend(item.step.as_ref().map(|step| clean_line(&step.name)));
+        place.extend(item.bead.clone());
+        place.extend(item.session.as_deref().map(clean_line));
+        place.extend(item.attempt.map(|number| format!("attempt {number}")));
+        let (need, text) = (item.need.label(), clean_line(&item.text));
+        let _ = writeln!(out, "{need}: {text}\n  {}", place.join(" · "));
+        for action in &item.actions {
+            let command = clean_line(&action.command.join(" "));
+            let _ = writeln!(out, "  {}: {command}", action.kind.label());
+        }
+        for other in &item.unavailable {
+            let _ = writeln!(out, "  not now: {}", clean_line(&refusal_text(other)));
+        }
     }
     out
 }

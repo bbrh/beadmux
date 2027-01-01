@@ -388,7 +388,13 @@ async fn an_interrupted_import_looks_for_its_bead_before_it_pulls_again() {
             project.world.link("t-new", URL);
         }
         let runner = Runner::for_tests(project.store.clone());
-        assert!(runner.resume(&OPERATOR, &id).await.unwrap().needs_driver);
+        assert!(
+            runner
+                .resume(&OPERATOR, &id, None)
+                .await
+                .unwrap()
+                .needs_driver
+        );
         let done = project.drive(&id).await;
         assert_eq!(done.progress.state, State::Completed);
         assert_eq!(done.progress.facts[&Fact::Bead], "t-new");
@@ -487,7 +493,7 @@ async fn an_unreadable_bead_shows_its_id_and_the_reason_and_starts_no_agent() {
     project.world.set(|facts| facts.broken = None);
     let id = &stopped.start.id;
     let runner = Runner::for_tests(project.store.clone());
-    runner.resume(&OPERATOR, id).await.unwrap();
+    runner.resume(&OPERATOR, id, None).await.unwrap();
     assert_eq!(project.drive(id).await.progress.state, State::Completed);
 }
 
@@ -672,7 +678,7 @@ async fn a_new_driver_finds_the_reader_of_the_operation() {
     });
     beadmux_testutil::until_free_async(async || {
         let runner = Runner::for_tests(project.store.clone());
-        runner.resume(&OPERATOR, &id).await.ok()
+        runner.resume(&OPERATOR, &id, None).await.ok()
     })
     .await;
     let done = project.drive(&id).await;

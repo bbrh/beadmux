@@ -613,7 +613,7 @@ fn record_detail(
 ) -> Vec<DocLine> {
     let record = &inspection.record;
     let data = &record.data;
-    let open = matches!(record.state(), State::Open | State::Deferred);
+    let open = record.state().waits_for_answer();
     let mut out = vec![styled(clean_line(&record.title), theme::heading())];
 
     let mut state = format!(

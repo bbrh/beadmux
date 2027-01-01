@@ -67,15 +67,55 @@ expression: runs.single(direct)
           "bdm",
           "attach",
           "bdm-t-2"
-        ]
+        ],
+        "confirm": "none",
+        "effect": "opens the session of the agent. Only you type there",
+        "session": "bdm-t-2"
       },
       {
         "kind": "stop",
         "command": [
           "bdm",
           "stop",
-          "bdm-t-2"
-        ]
+          "bdm-t-2",
+          "--attempt",
+          "2026-12-20T10:20:00Z"
+        ],
+        "confirm": "question",
+        "effect": "stops this agent. Its worktree, its branch and its record stay, so a resume is possible",
+        "attempt": "2026-12-20T10:20:00Z",
+        "session": "bdm-t-2"
+      },
+      {
+        "kind": "inspect",
+        "command": [
+          "bdm",
+          "run",
+          "status",
+          "agent-9c2667f948ef6bbf"
+        ],
+        "confirm": "none",
+        "effect": "shows the run and changes nothing"
+      }
+    ],
+    "unavailable": [
+      {
+        "kind": "retry",
+        "reason": "no run repeats the work of this agent. Start an agent again",
+        "next": "bdm start t-2"
+      },
+      {
+        "kind": "pause",
+        "reason": "an agent without a run has no pause: a stop ends the agent, and a resume continues its conversation"
+      },
+      {
+        "kind": "resume",
+        "reason": "the agent runs"
+      },
+      {
+        "kind": "take-over",
+        "reason": "no automation has this agent, so you continue in its session",
+        "next": "bdm attach bdm-t-2"
       }
     ],
     "parent": null,

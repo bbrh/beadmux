@@ -229,7 +229,7 @@ beadmux/
 │   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report, and the deliver run in deliver/ (8.21)
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons, the begin and the end of a start (8.30)
 │   │       ├── flock.rs        # the guard of an `flock` lock: its drop unlocks the file
-│   │       ├── engine/         # the run engine (8.48): pause, resume and handoff (control.rs), the attempt limit and the recovery (attempt.rs), the lock of the driver (owner.rs), and the record of a run with its transitions (progress.rs)
+│   │       ├── engine/         # the run engine (8.48): pause, resume and handoff (control.rs), the attempt limit and the recovery (attempt.rs), the lock of the driver (owner.rs), the commands that a run accepts (rules.rs), and the record of a run with its transitions (progress.rs)
 │   │       ├── runs/           # the one read-only model of all runs (8.47): the types (mod.rs), the reader of the records (read.rs), the owner of each session (claims.rs), the groups (build.rs), and the mapping of each source (course.rs, delegated.rs, direct.rs)
 │   │       ├── start/          # the one request for new work, its preview and the consent of the operator (8.49)
 │   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
@@ -9112,8 +9112,8 @@ the file, and the test makes sure that each fault happened.
 
 `beadmux-core::runs` gives one list of all work in a workspace. It reads the records that
 exist and keeps no record of its own. `Work::read` reads them, `Work::runs` makes the
-`Runs` without I/O, and `Runs::list`, `Runs::find` and `Runs::summary` give the values of
-`bdm run list`, `bdm run status` and `bdm run summary`. Each consumer uses these values, so
+`Runs` without I/O, and `Runs::list`, `Runs::find`, `Runs::summary` and `Runs::attention` give the
+values of `bdm run list`, `bdm run status`, `bdm run summary` and `bdm run attention`. Each consumer uses these values, so
 two consumers cannot tell different things.
 
 **No writes.** The reader makes no file, takes no claim, sends no prompt and starts nothing.
@@ -9217,6 +9217,48 @@ that the operator must know and the steps in the TUI before the Runs view:
 `bdm run list` and the list of `W` (9.18) give one place for the last column and for the
 last row.
 
+**The actions** (`runs/control.rs`). One place decides what the operator can do with each run.
+`bdm run` and the TUI show these values. `Run::action(kind)` gives the action, or `Unavailable`
+with the reason and, when there is one, a safe action instead. The rules of a voyage are in
+`engine/rules.rs` (8.48), and its commands use the same functions.
+
+| Run | Actions, with what the operator confirms |
+| --- | --- |
+| Voyage | `answer` (choice), `resume` (question), `pause` (nothing), `retry` (question), `take-over` (question) |
+| Delegated run | `approve` of a plan (preview), `pause` and `resume` (nothing), `recover` (preview), `take-over` (question). A deliver run has no `recover` (bdd-qqlz): the reason tells it, and the safe action is the status and then the handoff |
+| Queue entry | `approve` (preview), `pause` and `resume` (nothing), `remove` (question) |
+| Agent without a run | `resume` (nothing), `remove` (question) |
+| Each run | `attach` and `stop` (question) for an agent that lives, `inspect` (nothing) |
+
+- `confirm` tells what an interface asks. It is no permission. `bdm` in a shell asks only the
+  questions that each command had before.
+- `pause` starts nothing new and stops no agent. `stop` ends one agent and not its run. The
+  `resume` of a voyage or a delegated run is for the run, and only the `resume` of an agent without
+  a run is for its session.
+- `take-over` is "Continue manually". It is final: the run starts nothing more. The sessions, the
+  worktrees, the branches, the evidence and the pull request stay.
+- **The binding.** The argv names the run. `resume` and `retry` of a voyage also have
+  `--attempt <mark>`: the operation id of the last attempt (`Progress::mark`). `stop`, `resume` and
+  `remove` of a session have the time of its present start (`session_mark`). The command compares
+  the mark again, for a stopped voyage also under its locks, and refuses another one before it
+  changes something.
+  Thus a repeated command uses no second attempt. An answer has the id of its question or of its
+  record. `Run::offers` tells an open question of the TUI if its action is still the same.
+- Each command checks its caller again: `StepCaller::check_operator` for a voyage and for a
+  delegated run, the operator check of the queue and of the inbox, and `Runtime::check_caller` for a
+  session. A handoff of a delegated run is also possible for its coordinator, as before.
+
+**Needs attention.** `Runs::attention` is one list of all requests, for `bdm run attention`. An item
+has its run, step, agent, attempt and bead, and the actions for it. The id of an item comes from the
+record of the question, or from the kind and the place of the request, and two records of one
+request give one item. So a question on a voyage and in the inbox is one item, and a queue entry
+that waits for the approval and for its publishing too. An open question that no run asked is an
+item without a run. It does not change the counts.
+
+- A `dialog` has only `attach` and `inspect`: only the operator answers it, in its session.
+- A `decision` has `answer`. After the answer, a voyage offers `resume` and not `answer`. No answer
+  types text into a session and none permits a publish.
+
 ### 8.48 The run engine
 
 `beadmux-core::engine` owns the decisions that each run needs. It starts nothing and writes no
@@ -9232,6 +9274,7 @@ use the same functions.
 | `attempt.rs` | `next_attempt` applies a limit of attempts, and `is_full` a limit of work at the same time. `Observed::recovery` tells what follows after an interruption. | Voyages and delegated runs |
 | `owner.rs` | The lock of the one process that drives a run. | The driver lock of a voyage and the look at the step lock of a delegated run |
 | `progress.rs` | `Progress`, `State`, `Attempt` and `Outcome`, and each transition of them. | Voyages |
+| `rules.rs` | `check_pause`, `check_resume`, `check_retry` and `check_take_over` tell if a voyage accepts a command, and why not. `Progress::mark` is the identity of its last attempt. | The commands of a voyage and the actions of 8.47 |
 | `bead.rs` | `BeadState`, `BeadEntry` and its attempts. `BeadState::permits` tells which step a state permits, the methods of `BeadEntry` are all transitions, and `Settlement` decides about an interrupted step. `BeadEntry::evidence` compares a verified commit with its check. | Delegated runs |
 
 **The identity.** The id of a voyage exists before its first step and stays to its end. The
@@ -11162,8 +11205,8 @@ status, the group and the order of each run, and the TUI does not decide them ag
 
 - A task reads the records each 3 seconds, and after each load of the beads, and sends only
   a change (`exec/runs.rs`). It uses the sessions of the runtime of the TUI and the beads of
-  BeadsSync, so it starts no `bd`. It also reads the voyages (8.42), because their controls
-  and their attempts are not in the model.
+  BeadsSync, so it starts no `bd`. It also reads the voyages (8.42), because their attempts
+  are not in the model.
 - To open the window or to move in it sends no command. Only the controls of a voyage send
   `Cmd::Voyage`, after a question or an input.
 - The window opens with the runs of the selected bead, when it has one, else with those of
@@ -11172,7 +11215,9 @@ status, the group and the order of each run, and the TUI does not decide them ag
 - The selection is the id of a run. When this run is not in the list now, the list has no
   selected row, and no key acts on another run. The next move selects the run at its old
   place. Only a change of the filter or the scope selects a row by itself.
-- A question closes when its voyage changes, so an answer never goes to another state.
+- The keys of a voyage ask `Run::action` (8.47). Without the action, a message has its reason. A
+  question closes when the run does not offer the same action any more, for example after a new
+  attempt, so a command never goes to another attempt.
   `cli::course::control_voyage` does each command, as for the CLI: the same caller check,
   locks, inbox and driver.
 - The other sources keep their places for the controls: `o` opens the Queue panel, the

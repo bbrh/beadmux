@@ -223,7 +223,11 @@ impl Trip {
     }
 
     async fn resume(&self) -> Progress {
-        let woken = self.runner().resume(&OPERATOR, &self.id).await.unwrap();
+        let woken = self
+            .runner()
+            .resume(&OPERATOR, &self.id, None)
+            .await
+            .unwrap();
         assert!(woken.needs_driver);
         self.drive().await
     }
@@ -243,7 +247,14 @@ impl Trip {
     async fn retry(&self, navpoint: &str) -> Result<control::Woken> {
         let mut world = self.world.clone();
         self.runner()
-            .retry(&OPERATOR, &self.id, navpoint, "Alice".into(), &mut world)
+            .retry(
+                &OPERATOR,
+                &self.id,
+                navpoint,
+                None,
+                "Alice".into(),
+                &mut world,
+            )
             .await
     }
 }
@@ -288,7 +299,10 @@ async fn resume_connects_to_a_live_session_and_an_idle_one_is_not_a_result() {
         f.effect = Some(Found::Yes("a new commit".into()));
     });
     trip.crash(Crash::AfterAction).await;
-    trip.runner().resume(&OPERATOR, &trip.id).await.unwrap();
+    trip.runner()
+        .resume(&OPERATOR, &trip.id, None)
+        .await
+        .unwrap();
     let task = trip.spawn();
     let waiting = trip.until(State::Waiting).await;
     assert_eq!(waiting.attempts[0].session.as_deref(), Some("bdm-worker"));
@@ -376,16 +390,16 @@ async fn a_pause_before_the_driver_and_a_resume_during_an_action() {
     assert_eq!(trip.drive().await.state, State::Paused);
     assert!(trip.world.launched().is_empty());
     trip.world.set(|f| f.held = true);
-    runner.resume(&OPERATOR, &trip.id).await.unwrap();
+    runner.resume(&OPERATOR, &trip.id, None).await.unwrap();
     // One start only: the first one has no driver yet.
     assert!(matches!(
-        runner.resume(&OPERATOR, &trip.id).await,
+        runner.resume(&OPERATOR, &trip.id, None).await,
         Err(CourseError::Refused { .. } | CourseError::Busy(_))
     ));
     let task = trip.spawn();
     let waiting = trip.until(State::Waiting).await;
     pause().await.unwrap();
-    let woken = runner.resume(&OPERATOR, &trip.id).await.unwrap();
+    let woken = runner.resume(&OPERATOR, &trip.id, None).await.unwrap();
     assert!(!woken.needs_driver);
     assert_eq!(woken.voyage.hold, None);
     assert_eq!(woken.voyage.progress.outstanding, waiting.outstanding);
@@ -413,8 +427,11 @@ async fn a_takeover_keeps_the_work_and_is_final() {
         assert_eq!(ended.outstanding, waiting.outstanding);
         assert_eq!(ended.branch.as_deref(), Some("bead/secret-bead-1"));
         assert_eq!(ended.attempts[0].session.as_deref(), Some("bdm-worker"));
+        // The evidence and the facts, for example the pull request, stay.
+        assert_eq!(ended.attempts, waiting.attempts);
+        assert_eq!(ended.facts, waiting.facts);
         assert!(trip.store.owners().unwrap().is_empty());
-        assert!(runner.resume(&OPERATOR, &trip.id).await.is_err());
+        assert!(runner.resume(&OPERATOR, &trip.id, None).await.is_err());
         assert!(trip.retry("read-bead").await.is_err());
         assert_eq!(trip.drive().await.state, State::HandedOff);
         assert_eq!(trip.world.launched(), ["read-bead"]);
@@ -473,7 +490,7 @@ async fn a_failed_import_keeps_its_question_on_the_voyage() {
     assert!(question.text.contains("Linear is down"));
     assert_eq!(question.attempt, Some(3));
     assert_eq!(inbox.writes(), 0);
-    assert!(runner.resume(&OPERATOR, &trip.id).await.is_err());
+    assert!(runner.resume(&OPERATOR, &trip.id, None).await.is_err());
     assert!(trip.answer(Uuid::new_v4(), Choice::Retry).await.is_err());
     trip.answer(question.id, Choice::Retry).await.unwrap();
     let done = trip.drive().await;
@@ -528,7 +545,7 @@ impl Asking {
     }
 
     async fn resume(&self) -> Result<Progress> {
-        self.runner().resume(&OPERATOR, &self.trip.id).await?;
+        self.runner().resume(&OPERATOR, &self.trip.id, None).await?;
         Ok(self.drive().await)
     }
 
@@ -838,8 +855,8 @@ async fn an_agent_controls_nothing() {
     let (id, by) = (&trip.id, String::new);
     assert!(runner.pause(&agent, id, by(), None).await.is_err());
     assert!(runner.take_over(&agent, id, by(), None).await.is_err());
-    assert!(runner.resume(&agent, id).await.is_err());
-    let retry = runner.retry(&agent, id, "read-bead", by(), &mut world);
+    assert!(runner.resume(&agent, id, None).await.is_err());
+    let retry = runner.retry(&agent, id, "read-bead", None, by(), &mut world);
     assert!(retry.await.is_err());
     let answer = runner.answer(&agent, id, decided, by(), &mut world);
     assert!(answer.await.is_err());
@@ -905,7 +922,10 @@ async fn a_course_and_one_action_have_the_same_controls() {
         pause.unwrap();
         assert_eq!(trip.drive().await.state, State::Paused);
         assert!(trip.world.launched().is_empty());
-        trip.runner().resume(&OPERATOR, &trip.id).await.unwrap();
+        trip.runner()
+            .resume(&OPERATOR, &trip.id, None)
+            .await
+            .unwrap();
         trip.crash(Crash::AfterAction).await;
         let done = trip.resume().await;
         assert_eq!((done.state, done.id), (State::Completed, trip.id.clone()));
@@ -921,7 +941,7 @@ async fn a_course_and_one_action_have_the_same_controls() {
         let (ended, _) = taken.await.unwrap();
         assert_eq!(ended.progress.state, State::HandedOff);
         assert_eq!(ended.progress.attempts, before.attempts);
-        assert!(runner.resume(&OPERATOR, &trip.id).await.is_err());
+        assert!(runner.resume(&OPERATOR, &trip.id, None).await.is_err());
         assert!(trip.retry("read-bead").await.is_err());
         assert_eq!(trip.drive().await.state, State::HandedOff);
         assert_eq!(trip.world.launched(), ["read-bead"]);
@@ -947,7 +967,7 @@ async fn starts_and_resumes_at_the_same_time_launch_one_time() {
         let resumes: Vec<_> = (0..8)
             .map(|_| {
                 let (runner, id) = (trip.runner(), trip.id.clone());
-                tokio::spawn(async move { runner.resume(&OPERATOR, &id).await })
+                tokio::spawn(async move { runner.resume(&OPERATOR, &id, None).await })
             })
             .collect();
         let mut accepted = 0;
@@ -1015,7 +1035,7 @@ async fn a_record_of_a_newer_version_does_not_change() {
             .pause(&OPERATOR, id, operator(), None)
             .await
             .map(drop),
-        runner.resume(&OPERATOR, id).await.map(drop),
+        runner.resume(&OPERATOR, id, None).await.map(drop),
         trip.retry("read-bead").await.map(drop),
         trip.answer(Uuid::new_v4(), Choice::Retry).await.map(drop),
         runner
@@ -1037,3 +1057,83 @@ async fn a_record_of_a_newer_version_does_not_change() {
 
 #[path = "plan_tests.rs"]
 mod plan_tests;
+
+/// The operator saw one attempt and sent its command two times, or after a
+/// newer attempt.
+#[tokio::test]
+async fn a_command_for_an_old_attempt_changes_nothing() {
+    const STEP: &str = "verify-completeness";
+    let trip = Trip::new(single(STEP)).await;
+    trip.world.set(|f| f.script = [defect(), defect()].into());
+    let old = trip.drive().await.mark();
+    let retry = async |seen: &str| {
+        let (mut world, by) = (trip.world.clone(), "Alice".to_owned());
+        let runner = trip.runner();
+        let retry = runner.retry(&OPERATOR, &trip.id, STEP, Some(seen), by, &mut world);
+        retry.await.map(drop)
+    };
+    retry(&old).await.unwrap();
+    assert!(retry(&old).await.is_err(), "a driver starts already");
+    let failed = trip.drive().await;
+    assert_eq!((failed.state, failed.attempts.len()), (State::Failed, 2));
+
+    // The same step failed again, so without the mark this is a valid retry.
+    let before = trip.store.status(&trip.id).unwrap();
+    let error = retry(&old).await.unwrap_err();
+    assert!(error.to_string().contains("another attempt"), "{error}");
+    assert_eq!(trip.store.status(&trip.id).unwrap(), before);
+    assert_eq!(trip.world.launched().len(), 2);
+    retry(&failed.mark()).await.unwrap();
+    assert_eq!(trip.drive().await.attempts.len(), 3);
+
+    // A resume for an old attempt does not end a later pause.
+    let trip = Trip::new(examples::local()).await;
+    let runner = trip.runner();
+    let none = trip.progress().mark();
+    runner
+        .pause(&OPERATOR, &trip.id, "Alice".into(), None)
+        .await
+        .unwrap();
+    trip.drive().await;
+    runner
+        .resume(&OPERATOR, &trip.id, Some(&none))
+        .await
+        .unwrap();
+    trip.world
+        .set(|f| f.script = [passed_with(Fact::Requirements), defect()].into());
+    trip.world.set(|f| f.held = true);
+    let task = trip.spawn();
+    trip.until(State::Waiting).await;
+    runner
+        .pause(&OPERATOR, &trip.id, "Alice".into(), None)
+        .await
+        .unwrap();
+    task.abort();
+    let _ = task.await;
+    let before = trip.store.status(&trip.id).unwrap();
+    assert!(before.hold.is_some());
+    let stale = runner.resume(&OPERATOR, &trip.id, Some(&none)).await;
+    assert!(matches!(stale, Err(CourseError::Refused { .. })));
+    assert_eq!(trip.store.status(&trip.id).unwrap(), before);
+}
+
+/// A second answer finds no open question, also while the first one waits for
+/// its driver.
+#[tokio::test]
+async fn a_second_answer_is_not_taken() {
+    let trip = Trip::new(single("implement")).await;
+    trip.world.set(|f| {
+        f.script
+            .push_back(Outcome::Held("the worker is gone".into()))
+    });
+    let held = trip.drive().await;
+    let question = held.question.unwrap().id;
+    trip.answer(question, Choice::Retry).await.unwrap();
+    assert!(trip.answer(question, Choice::Stop).await.is_err());
+    let done = trip.drive().await;
+    assert!(trip.answer(question, Choice::Retry).await.is_err());
+    assert_eq!(done.decisions.len(), 1);
+    let answer = done.decisions[0].answer.as_ref().unwrap();
+    assert_eq!(answer.choice, Choice::Retry);
+    assert_eq!(trip.world.launched().len(), 2);
+}

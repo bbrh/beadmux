@@ -989,6 +989,37 @@ fn the_proposal_output_shows_what_an_accept_does_not_write() {
     );
 }
 
+/// An action of the run model names its run. An old one never reaches the run
+/// that the project has now.
+#[test]
+fn a_command_for_an_ended_run_does_not_reach_the_next_run() {
+    let fx = Fixture::without_server();
+    let old = run_record(&fx, RunMode::Plan);
+    let other = "run-0000000f";
+    assert_refused(&fx.bdm(&["delegate", "pause", other]), other);
+    fx.bdm_ok(&["delegate", "handoff", &old]);
+    let ended = fx.runs().load(&old).expect("run record");
+    let id = run_record(&fx, RunMode::Plan);
+    let before = fx.run();
+    for command in ["pause", "resume"] {
+        let output = fx.bdm(&["delegate", command, &old]);
+        assert_refused(&output, &format!("the delegated run {old} is ended"));
+    }
+    let output = fx.bdm(&["delegate", "apply", &old, "--yes"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    // The end of an ended run changes nothing.
+    fx.bdm_ok(&["delegate", "handoff", &old]);
+    assert_eq!(fx.runs().load(&old).expect("run record"), ended);
+    assert_eq!((fx.run(), before.id == id), (before, true));
+    assert!(fx.writes().is_empty());
+
+    coordinator_record(&fx);
+    fx.bdm_ok(&["delegate", "pause", &id]);
+    let output = fx.bdm_from(COORDINATOR, &["delegate", "resume", &id]);
+    assert_refused(&output, "only the operator can continue a delegated run");
+    fx.bdm_ok(&["delegate", "resume", &id]);
+}
+
 #[test]
 fn the_operator_reads_and_accepts_a_proposal_of_a_plan_run() {
     let fx = Fixture::without_server();

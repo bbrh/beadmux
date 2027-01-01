@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, SubsecRound as _, Utc};
 
 use super::read::{Delegated, Trip, Work};
-use super::{Agent, Role};
+use super::{Agent, Role, session_mark};
 use crate::course::{ActionKind, Fact};
 use crate::delegate::SessionIdentity;
 use crate::runtime::SessionView;
@@ -76,6 +76,7 @@ impl<'a> Claims<'a> {
                 bead,
                 status: None,
                 started_at: None,
+                mark: None,
             });
         }
         agents.sort_by(|a, b| {
@@ -101,6 +102,7 @@ pub(super) fn agent(role: Role, view: &SessionView) -> Agent {
         bead: (!session.bead_id.is_empty()).then(|| session.bead_id.clone()),
         status: Some(view.status),
         started_at: Some(session.created_at),
+        mark: Some(session_mark(session)),
     }
 }
 

@@ -27,6 +27,8 @@ const VOYAGE: &str = "voyage-0123456789ab";
 const DELEGATED: &str = "run-1a2b3c4d";
 const DELIVER: &str = "run-5e6f7a8b";
 const OPERATION: &str = "6f1c2a3e-0000-4000-8000-000000000002";
+/// The actions of a queue entry without an approval.
+const IN_QUEUE: [ActionKind; 3] = [ActionKind::Approve, ActionKind::Remove, ActionKind::Inspect];
 
 fn fixture(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
@@ -527,7 +529,14 @@ fn each_end_and_each_stop_is_different() {
         (paused.group, paused.state),
         (Group::Running, State::Paused)
     );
-    assert_eq!(kinds(&paused), [ActionKind::Resume, ActionKind::TakeOver]);
+    assert_eq!(
+        kinds(&paused),
+        [
+            ActionKind::Resume,
+            ActionKind::TakeOver,
+            ActionKind::Inspect
+        ]
+    );
 
     // The driver of the record does not run.
     let interrupted = Space::only(&progress());
@@ -640,7 +649,7 @@ fn a_queue_entry_keeps_each_reason() {
     let waits = run(&space, &waits);
     assert_eq!(needs(&waits), [Need::Approval]);
     assert_eq!(waits.state, State::Queued);
-    assert_eq!(kinds(&waits), [ActionKind::Approve, ActionKind::Remove]);
+    assert_eq!(kinds(&waits), IN_QUEUE);
 
     let start = json!({
         "attempts": 3, "running": false, "at": "2026-12-20T10:50:00Z", "error": "no tmux",
@@ -734,7 +743,7 @@ fn a_queued_workflow_shows_what_waits_for_a_permission_and_becomes_its_voyage() 
     space.queue(&entry(Value::Null));
     let run = space.runs().runs[0].clone();
     assert_eq!(needs(&run), [Need::Approval, Need::Approval]);
-    assert_eq!(kinds(&run), [ActionKind::Approve, ActionKind::Remove]);
+    assert_eq!(kinds(&run), IN_QUEUE);
     assert_eq!(run.steps.len(), course.navpoints.len());
     space.queue(&entry(json!("2026-12-20T10:41:00Z")));
     let run = space.runs().runs[0].clone();
@@ -938,4 +947,312 @@ fn the_json_has_the_documented_form() {
     insta::assert_json_snapshot!("direct", runs.single(direct));
     insta::assert_json_snapshot!("voyage", runs.single(runs.find(VOYAGE).unwrap()));
     insta::assert_json_snapshot!("summary", runs.summary(at("2026-12-20T12:00:00Z")));
+}
+
+fn stopped(state: &str, outcome: Value) -> Value {
+    with(
+        progress(),
+        [
+            ("/state", json!(state)),
+            ("/outstanding", Value::Null),
+            ("/attempts/0/outcome", outcome),
+            ("/attempts/0/finished_at", json!("2026-12-20T12:05:00Z")),
+        ],
+    )
+}
+
+/// A voyage that asks. `place` is where the operator answers.
+fn asks(place: Value) -> Value {
+    let mut progress = stopped("decision", json!({ "failed": ["defect", "2 tests fail"] }));
+    progress["reason"] = json!("no attempt is left");
+    progress["question"] = json!({
+        "id": QUESTION, "cause": "exhausted", "navpoint": "implement", "attempt": 1,
+        "operation": OPERATION, "text": "no attempt is left", "evidence": [],
+        "revision": { "issue": null, "commit": null }, "asked_at": "2026-12-20T12:05:00Z",
+        "place": place, "answer": null,
+    });
+    progress
+}
+
+const QUESTION: &str = "6f1c2a3e-0000-4000-8000-00000000000a";
+
+fn kinds_of(item: &Attention) -> Vec<ActionKind> {
+    item.actions.iter().map(|action| action.kind).collect()
+}
+
+/// The command of the action `kind`, without `bdm`.
+fn command(run: &Run, kind: ActionKind) -> String {
+    run.action(kind).unwrap().command[1..].join(" ")
+}
+
+/// The dialog of a worker is in its session and in its run, the question of
+/// the voyage is in its record and in the inbox, and the queue entry has two
+/// reasons. Each one is one item with its own actions.
+#[test]
+fn each_request_is_one_item_with_its_place_and_its_actions() {
+    use ActionKind::*;
+    let mut space = Space::mixed();
+    space.drivers.clear();
+    space.voyage(&start(), &asks(json!({ "inbox": "t-20" })), false);
+    let asked = json!({ "v": 1, "run": VOYAGE, "session": "bdm-t-1", "key": QUESTION });
+    space.beads.push(question(&asked, "2026-12-20T12:05:00Z"));
+    // The session that asked is gone, and no bead is open for it.
+    let mut lost = question(
+        &json!({ "v": 1, "session": "bdm-gone" }),
+        "2026-12-19T09:00:00Z",
+    );
+    lost.id = "t-21".into();
+    space.beads.push(lost);
+    space.session("bdm-t-3").status = AgentStatus::Waiting;
+    let course = crate::course::examples::ci_before_pr();
+    space.queue(&json!({"version": 3, "entries": [
+        {
+            "bead": "t-5", "added_by": "operator", "added_at": "2026-12-20T10:40:00Z",
+            "approved_at": null,
+            "workflow": {
+                "run": "voyage-00000000000a", "course": course,
+                "inputs": {"bead": "t-5", "target": "main"}, "publish": {"remote": "origin"},
+            },
+        },
+        {
+            "bead": "t-6", "added_by": "operator", "added_at": "2026-12-20T10:41:00Z",
+            "approved_at": "2026-12-20T10:42:00Z",
+            "start": {
+                "attempts": 3, "running": false, "at": "2026-12-20T10:50:00Z", "error": "no tmux",
+            },
+        },
+    ]}));
+    let runs = space.runs();
+    assert_eq!(runs.problems, []);
+    let list = runs.attention();
+    let found: Vec<_> = list
+        .iter()
+        .map(|item| {
+            let place = item.run.as_deref().and_then(|run| runs.find(run).ok());
+            let session = item.session.as_deref();
+            (
+                item.need,
+                place.map(|run| run.source),
+                session,
+                kinds_of(item),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                Need::Dialog,
+                Some(Source::Delegated),
+                Some("bdm-t-3"),
+                vec![Attach, Inspect],
+            ),
+            (
+                Need::Decision,
+                Some(Source::Voyage),
+                Some("bdm-t-1"),
+                vec![Answer, Retry, TakeOver, Inspect],
+            ),
+            (Need::Decision, None, Some("bdm-gone"), vec![Answer]),
+            (
+                Need::Approval,
+                Some(Source::Queue),
+                None,
+                vec![Approve, Remove, Inspect],
+            ),
+            (
+                Need::Inspect,
+                Some(Source::Queue),
+                None,
+                vec![Remove, Inspect],
+            ),
+        ]
+    );
+    // Only the session of the dialog takes its answer.
+    assert_eq!(list[0].actions[0].command, ["bdm", "attach", "bdm-t-3"]);
+    assert_eq!(
+        (list[0].attempt, list[0].bead.as_deref()),
+        (Some(1), Some("t-3"))
+    );
+    assert_eq!(list[1].decision.as_deref(), Some("t-20"));
+    assert_eq!(list[1].step.as_ref().unwrap().id, "implement");
+    assert_eq!(list[1].unavailable[0].kind, Resume);
+    assert!(list[1].unavailable[0].reason.contains("t-20"), "{list:?}");
+    assert!(list[3].text.contains("publish"), "{}", list[3].text);
+    let mut ids: Vec<&str> = list.iter().map(|item| item.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), list.len());
+    assert_eq!(
+        runs.attention(),
+        list,
+        "the same records give the same list"
+    );
+    // The question without a run is no run, so the counts do not change.
+    assert_eq!(runs.counts().needs_attention, 4);
+}
+
+#[test]
+fn the_record_of_a_question_decides_between_the_answer_and_the_resume() {
+    let mut space = Space::empty();
+    space.voyage(&start(), &asks(json!({ "inbox": "t-20" })), false);
+    let run = |space: &Space| space.runs().find(VOYAGE).unwrap().clone();
+    // bdm cannot read the record: the commands check both.
+    let unknown = run(&space);
+    assert!(unknown.action(ActionKind::Answer).is_ok());
+    assert!(unknown.action(ActionKind::Resume).is_ok());
+    let data = json!({ "v": 1, "run": VOYAGE, "key": QUESTION });
+    space.beads.push(question(&data, "2026-12-20T12:05:00Z"));
+    for status in [BeadStatus::Open, BeadStatus::Deferred] {
+        space.beads.last_mut().unwrap().status = status;
+        let waits = run(&space);
+        assert_eq!(command(&waits, ActionKind::Answer), "decisions show t-20");
+        assert!(waits.action(ActionKind::Resume).is_err());
+    }
+    space.beads.last_mut().unwrap().status = BeadStatus::Closed;
+    let answered = run(&space);
+    assert!(
+        answered.action(ActionKind::Answer).is_err(),
+        "no second answer"
+    );
+    let resume = format!("course resume {VOYAGE} --attempt {OPERATION}");
+    assert_eq!(command(&answered, ActionKind::Resume), resume);
+
+    // The voyage asked, and the process stopped before it stored the record.
+    space.voyage(&start(), &asks(json!("pending")), false);
+    space.beads.last_mut().unwrap().status = BeadStatus::Open;
+    let runs = space.runs();
+    let list = runs.attention();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0].actions[0].question.as_deref(), Some(QUESTION));
+}
+
+#[test]
+fn an_action_names_its_run_and_its_attempt() {
+    let mut space = Space::mixed();
+    space.drivers.clear();
+    let failed = json!({ "failed": ["trouble", "timeout"] });
+    space.voyage(&start(), &stopped("failed", failed.clone()), false);
+    let runs = space.runs();
+    let run = runs.find(VOYAGE).unwrap();
+    let retry = run.action(ActionKind::Retry).unwrap().clone();
+    assert_eq!(
+        retry.command[1..].join(" "),
+        format!("course retry {VOYAGE} implement --attempt {OPERATION}")
+    );
+    assert_eq!(retry.confirm, Confirm::Question);
+    assert!(run.offers(&retry));
+    // The same step failed again in a new attempt.
+    let mut next = stopped("failed", failed);
+    let mut attempt = next["attempts"][0].clone();
+    attempt["operation"] = json!(QUESTION);
+    attempt["number"] = json!(2);
+    next["attempts"].as_array_mut().unwrap().push(attempt);
+    next["attempt"] = json!(2);
+    space.voyage(&start(), &next, false);
+    let runs = space.runs();
+    assert!(!runs.find(VOYAGE).unwrap().offers(&retry));
+
+    // The stop of an agent is for its present start.
+    let direct = |space: &Space| space.runs().find("bdm-t-2").unwrap().clone();
+    let stop = direct(&space).action(ActionKind::Stop).unwrap().clone();
+    assert_eq!(stop.command[1..3], ["stop", "bdm-t-2"]);
+    assert_eq!(
+        stop.attempt,
+        Some(session_mark(&space.session("bdm-t-2").session))
+    );
+    space.session("bdm-t-2").session.resumed_at = Some(at("2026-12-20T15:00:00Z"));
+    assert!(!direct(&space).offers(&stop));
+
+    let run = space.runs().find(DELEGATED).unwrap().clone();
+    for (kind, name) in [
+        (ActionKind::Pause, "pause"),
+        (ActionKind::TakeOver, "handoff"),
+    ] {
+        assert_eq!(command(&run, kind), format!("delegate {name} {DELEGATED}"));
+    }
+}
+
+/// A pause keeps the agents. A stop is for one agent, and its run continues.
+#[test]
+fn a_stop_and_a_resume_of_an_agent_are_not_those_of_its_run() {
+    let mut space = Space::mixed();
+    for id in [VOYAGE, DELEGATED] {
+        let run = space.runs().find(id).unwrap().clone();
+        let pause = run.action(ActionKind::Pause).unwrap();
+        assert!(pause.command.contains(&id.to_owned()));
+        assert!(pause.session.is_none() && pause.effect.contains("continue"));
+        let stop = run.action(ActionKind::Stop).unwrap();
+        assert!(stop.session.is_some() && !stop.command.contains(&id.to_owned()));
+        assert!(stop.effect.contains("does not end"), "{}", stop.effect);
+    }
+    // An independent agent has no run to pause.
+    let run = space.runs().find("bdm-t-2").unwrap().clone();
+    for kind in [ActionKind::Pause, ActionKind::TakeOver, ActionKind::Retry] {
+        assert!(!run.action(kind).unwrap_err().reason.is_empty());
+    }
+    let view = space.session("bdm-t-2");
+    view.status = AgentStatus::Exited { code: Some(0) };
+    view.session.agent_session_id = Some("0b0e1e5a".into());
+    let run = space.runs().find("bdm-t-2").unwrap().clone();
+    let agent = run.action(ActionKind::Resume).unwrap();
+    assert_eq!(agent.command[1..3], ["resume", "bdm-t-2"]);
+    assert_eq!(agent.session.as_deref(), Some("bdm-t-2"));
+    space.delegate(&with(delegated(), [("/state", json!("paused"))]));
+    let run = space.runs().find(DELEGATED).unwrap().clone();
+    let own = run.action(ActionKind::Resume).unwrap();
+    assert_eq!(own.command[1..], ["delegate", "resume", DELEGATED]);
+    assert!(own.session.is_none());
+    assert!(run.action(ActionKind::Pause).is_err());
+}
+
+/// bdd-qqlz: no command recovers a deliver run.
+#[test]
+fn a_run_without_a_recovery_tells_why_and_what_is_safe() {
+    let space = Space::empty();
+    space.delegate(&deliver());
+    let runs = space.runs();
+    let run = runs.find(DELIVER).unwrap();
+    assert_eq!(run.state, State::Interrupted);
+    let refusal = run.action(ActionKind::Recover).unwrap_err();
+    assert!(refusal.reason.contains("does not know"), "{refusal:?}");
+    let next = refusal.next.as_deref().unwrap();
+    assert!(next.contains(&format!("bdm delegate handoff {DELIVER}")));
+    let list = runs.attention();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].unavailable[0], refusal);
+    let safe = [ActionKind::TakeOver, ActionKind::Inspect];
+    assert_eq!(kinds_of(&list[0]), safe);
+    // The other modes have it.
+    let space = Space::empty();
+    space.delegate(&delegated());
+    let runs = space.runs();
+    let recover = runs.find(DELEGATED).unwrap().action(ActionKind::Recover);
+    assert!(recover.is_ok());
+}
+
+/// Continue manually is final, and the run still shows what it has.
+#[test]
+fn after_continue_manually_a_run_offers_no_automation() {
+    let pull = "https://example.com/pull/7";
+    let taken = with(
+        stopped("handed-off", Value::Null),
+        [(
+            "/facts",
+            json!({ "bead": "t-1", "target": "main", "pull-request": pull }),
+        )],
+    );
+    let mut space = Space::mixed();
+    space.drivers.clear();
+    space.voyage(&start(), &taken, false);
+    let run = space.runs().find(VOYAGE).unwrap().clone();
+    assert_eq!(run.outcome, Some(Outcome::HandedOff));
+    assert_eq!(run.pull_request.as_deref(), Some(pull));
+    assert_eq!(names(&run), [(Role::Worker, "bdm-t-1", true)]);
+    let left = [ActionKind::Attach, ActionKind::Stop, ActionKind::Inspect];
+    assert_eq!(kinds(&run), left, "only the agent is left");
+    for kind in [ActionKind::Resume, ActionKind::Retry, ActionKind::Pause] {
+        let refusal = run.action(kind).unwrap_err();
+        assert!(refusal.reason.contains("you have the remaining work"));
+    }
 }

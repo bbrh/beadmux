@@ -189,7 +189,11 @@ fn the_commands_agree_and_change_nothing() {
     let id = id.expect("the run of t-1")["id"].as_str().expect("id");
     assert!(table.contains(id) && text.contains(id), "{table}\n{text}");
     assert!(text.contains("attach: bdm attach bdm-t-1"), "{text}");
+    assert!(text.contains("stop: bdm stop bdm-t-1 --attempt "), "{text}");
+    assert!(text.contains("Not now    pause: "), "{text}");
     assert!(fx.ok(&["summary"]).contains("queued 1"));
+    assert_eq!(fx.json(&["attention"])["attention"], json!([]));
+    assert_eq!(fx.ok(&["attention"]), "nothing waits for you\n");
 
     let changed: Vec<PathBuf> = {
         let after = fx.files();
@@ -217,4 +221,36 @@ fn an_unknown_run_and_a_bad_record_are_errors() {
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("bdm cannot read queue"), "{error}");
     assert_eq!(fx.json(&["list"])["problems"][0]["source"], "queue");
+}
+
+/// A question is in the list also when its run is gone.
+#[test]
+fn the_attention_list_shows_a_question_without_a_run() {
+    let fx = Fixture::new();
+    let file = fx.base.join("beads.json");
+    let mut beads: Value =
+        serde_json::from_slice(&std::fs::read(&file).expect("beads")).expect("JSON");
+    let time = "2026-12-20T10:00:00Z";
+    beads.as_array_mut().expect("beads").push(json!({
+        "id": "t-9", "title": "Use A or B?", "status": "open", "priority": 2,
+        "issue_type": beadmux_core::decisions::ISSUE_TYPE,
+        "labels": [beadmux_core::decisions::LABEL], "created_at": time, "updated_at": time,
+        "metadata": {
+            beadmux_core::decisions::METADATA_KEY: "{\"v\":1,\"session\":\"bdm-gone\"}",
+        },
+    }));
+    fx.write(&file, &beads);
+    let list = fx.json(&["attention"]);
+    let [item] = &list["attention"].as_array().expect("list")[..] else {
+        panic!("{list}");
+    };
+    assert_eq!(
+        (&item["need"], &item["run"]),
+        (&json!("decision"), &Value::Null)
+    );
+    assert_eq!(item["decision"], "t-9");
+    let command = json!(["bdm", "decisions", "show", "t-9"]);
+    assert_eq!(item["actions"][0]["command"], command);
+    let text = fx.ok(&["attention"]);
+    assert!(text.contains("answer: bdm decisions show t-9"), "{text}");
 }

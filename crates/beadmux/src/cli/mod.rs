@@ -325,6 +325,10 @@ enum Command {
     Stop {
         /// A session name, or a bead id with one live agent session.
         target: String,
+        /// The mark of the start that you saw (`bdm run status`). A newer
+        /// start of the session gives an error, and nothing changes.
+        #[arg(long, value_name = "MARK")]
+        attempt: Option<String>,
     },
     /// Start an exited agent session again, with its conversation. A project
     /// session is locked again: the agent cannot change the project files.
@@ -339,6 +343,10 @@ enum Command {
         /// The pane size, COLUMNSxROWS. The default is the terminal size.
         #[arg(long, value_name = "COLSxROWS")]
         size: Option<PaneSize>,
+        /// The mark of the start that you saw (`bdm run status`). A newer
+        /// start of the session gives an error, and nothing changes.
+        #[arg(long, value_name = "MARK")]
+        attempt: Option<String>,
     },
     /// Remove the git worktree and the record of an exited agent session,
     /// after a confirmation. git keeps a worktree with changes or untracked
@@ -358,6 +366,10 @@ enum Command {
         /// this option.
         #[arg(short, long)]
         yes: bool,
+        /// The mark of the start that you saw (`bdm run status`). A newer
+        /// start of the session gives an error, and nothing changes.
+        #[arg(long, value_name = "MARK")]
+        attempt: Option<String>,
     },
     /// Push the branch of an agent session to origin and open a pull
     /// request with gh. An open pull request of the branch gets the push,
@@ -821,25 +833,27 @@ async fn run(cli: Cli, usage: Recorder) -> anyhow::Result<ExitCode> {
             let wait = wait.then(|| Duration::from_secs(timeout));
             send::run(&ctx, &target, &text, wait, json).await
         }
-        Command::Stop { target } => {
+        Command::Stop { target, attempt } => {
             let ctx = AppContext::load(&options).await?;
-            agent::stop(&ctx, &target).await
+            agent::stop(&ctx, &target, attempt.as_deref()).await
         }
         Command::Resume {
             target,
             unlock,
             size,
+            attempt,
         } => {
             let ctx = AppContext::load(&options).await?;
-            agent::resume(&ctx, &target, unlock, size).await
+            agent::resume(&ctx, &target, attempt.as_deref(), unlock, size).await
         }
         Command::Remove {
             target,
             delete_branch,
             yes,
+            attempt,
         } => {
             let ctx = AppContext::load(&options).await?;
-            agent::remove(&ctx, &target, delete_branch, yes).await
+            agent::remove(&ctx, &target, attempt.as_deref(), delete_branch, yes).await
         }
         Command::Pr { target, base } => {
             let ctx = AppContext::load(&options).await?;

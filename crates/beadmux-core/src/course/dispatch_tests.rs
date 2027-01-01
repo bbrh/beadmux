@@ -282,7 +282,10 @@ impl Port {
             () = stopped.notified() => {}
         }
         let runner = Runner::for_tests(self.harbor.store.clone());
-        let woken = runner.resume(&OPERATOR, &self.harbor.id).await.unwrap();
+        let woken = runner
+            .resume(&OPERATOR, &self.harbor.id, None)
+            .await
+            .unwrap();
         assert!(woken.needs_driver);
     }
 

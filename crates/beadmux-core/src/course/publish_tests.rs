@@ -339,7 +339,7 @@ impl Quay {
             () = self.programs.stopped.notified() => {}
         }
         let runner = Runner::for_tests(self.store.clone());
-        let woken = runner.resume(&OPERATOR, id).await.unwrap();
+        let woken = runner.resume(&OPERATOR, id, None).await.unwrap();
         assert!(woken.needs_driver);
         self.drive(id).await
     }
@@ -779,7 +779,14 @@ async fn a_hook_holds_and_the_operator_can_push() {
     let runner = Runner::for_tests(quay.store.clone());
     let mut publisher = quay.publisher();
     let id = &stopped.id;
-    let woken = runner.retry(&OPERATOR, id, "push-branch", "Alice".into(), &mut publisher);
+    let woken = runner.retry(
+        &OPERATOR,
+        id,
+        "push-branch",
+        None,
+        "Alice".into(),
+        &mut publisher,
+    );
     woken.await.unwrap();
     assert_eq!(quay.drive(id).await.state, State::Completed);
 }
@@ -981,7 +988,7 @@ async fn a_failed_create_never_adopts_the_pull_request_of_another_person() {
     let github = &quay.programs.fake.github;
     github.lock().unwrap().pulls.push(other.clone());
     let runner = Runner::for_tests(quay.store.clone());
-    runner.resume(&OPERATOR, id).await.unwrap();
+    runner.resume(&OPERATOR, id, None).await.unwrap();
     assert!(held(&quay.drive(id).await).contains("did not open"));
     // A later commit with the permission for updates changes nothing there.
     quay.add_worker(id);

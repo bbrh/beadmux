@@ -483,7 +483,7 @@ impl Harbor {
 
     async fn resume(&self) -> Progress {
         let runner = Runner::for_tests(self.store.clone());
-        let woken = runner.resume(&OPERATOR, &self.id).await.unwrap();
+        let woken = runner.resume(&OPERATOR, &self.id, None).await.unwrap();
         assert!(woken.needs_driver);
         self.drive().await
     }

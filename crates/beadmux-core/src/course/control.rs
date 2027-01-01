@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::question::{self, Cause, Choice, Place, Reply, Revision};
-use super::runner::{Actions, Outcome, Progress, Runner, State, Voyage};
+use super::runner::{Actions, Progress, Runner, State, Voyage};
 use super::{CourseError, CourseStore, Fact, Result};
 use crate::Flock;
-use crate::decisions::{self, Backend, DecisionError};
+use crate::decisions::{Backend, DecisionError};
 use crate::delegate::StepCaller;
 use crate::delegate::run::{lock, read_versioned, write_record};
 use crate::engine::{self, Command};
@@ -54,7 +54,7 @@ impl Hold {
 }
 
 /// What a voyage with this request can do.
-pub(super) fn control_of(hold: Option<&Hold>) -> engine::Control {
+pub(crate) fn control_of(hold: Option<&Hold>) -> engine::Control {
     match hold.map(|hold| hold.kind) {
         None => engine::Control::Active,
         Some(HoldKind::Pause) => engine::Control::Paused,
@@ -161,12 +161,8 @@ impl<B: Backend> Runner<'_, B> {
                 if p.state == State::Paused {
                     return Ok(voyage);
                 }
-                let control = control_of(voyage.hold.as_ref());
-                if control.apply(Command::Pause).is_err()
-                    || !(p.is_active() || p.state == State::Decision)
-                {
-                    return Err(refused(&id, "pause", format!("its state is {}", p.state)));
-                }
+                p.check_pause(control_of(voyage.hold.as_ref()))
+                    .map_err(|reason| refused(&id, "pause", reason))?;
                 if voyage.hold.is_none() {
                     store.set_hold(&id, Some(hold(HoldKind::Pause, operator, reason)))?;
                 }
@@ -193,10 +189,10 @@ impl<B: Backend> Runner<'_, B> {
                 store.status(&key)?;
                 let _control = store.lock_control(&key)?;
                 let voyage = store.status(&key)?;
-                let state = voyage.progress.state;
-                if state.is_final() {
-                    return Err(refused(&key, "take over", format!("its state is {state}")));
-                }
+                voyage
+                    .progress
+                    .check_take_over()
+                    .map_err(|reason| refused(&key, "take over", reason))?;
                 if control_of(voyage.hold.as_ref()).is_open() {
                     store.set_hold(&key, Some(hold(HoldKind::HandOff, operator, reason)))?;
                 }
@@ -226,57 +222,52 @@ impl<B: Backend> Runner<'_, B> {
     }
 
     /// Ends a pause, takes the answer of the inbox or reconciles an
-    /// interrupted operation. The new driver does the last two.
-    pub async fn resume(&self, caller: &StepCaller, id: &str) -> Result<Woken> {
+    /// interrupted operation. The new driver does the last two. `seen` is the
+    /// [`Progress::mark`] that the operator saw.
+    pub async fn resume(&self, caller: &StepCaller, id: &str, seen: Option<&str>) -> Result<Woken> {
         const STEP: &str = "resume";
         caller.check_operator("resume a course")?;
         let voyage = self.read(id).await?;
-        if let Some(question) = &voyage.progress.question {
-            match (&question.place, &self.inbox) {
-                (Place::Inbox(record), Some(inbox)) => {
-                    match inbox.get(&record.as_str().into()).await {
-                        Ok(record)
-                            if matches!(
-                                record.state(),
-                                decisions::State::Open | decisions::State::Deferred
-                            ) =>
-                        {
-                            return Err(DecisionError::NotAnswered {
-                                state: record.state(),
-                                id: record.id,
-                            }
-                            .into());
-                        }
-                        // The driver asks again on the voyage.
-                        Ok(_)
-                        | Err(DecisionError::NotARecord(_))
-                        | Err(DecisionError::Beads(BeadsError::NotFound(_))) => {}
-                        Err(error) => return Err(error.into()),
+        voyage
+            .progress
+            .check_mark(seen)
+            .map_err(|reason| refused(id, STEP, reason))?;
+        if let (Some(question), Some(inbox)) = (&voyage.progress.question, &self.inbox)
+            && let Place::Inbox(record) = &question.place
+        {
+            match inbox.get(&record.as_str().into()).await {
+                Ok(record) if record.state().waits_for_answer() => {
+                    return Err(DecisionError::NotAnswered {
+                        state: record.state(),
+                        id: record.id,
                     }
+                    .into());
                 }
-                (Place::Voyage, _) if question.answer.is_none() => {
-                    let reason = format!("answer the question {} first", question.id);
-                    return Err(refused(id, STEP, reason));
-                }
-                _ => {}
+                // The driver asks again on the voyage.
+                Ok(_)
+                | Err(DecisionError::NotARecord(_))
+                | Err(DecisionError::Beads(BeadsError::NotFound(_))) => {}
+                Err(error) => return Err(error.into()),
             }
         }
-        self.wake(&voyage, STEP, true, |progress| {
-            match (progress.state, &progress.question) {
-                (State::Paused | State::Interrupted, _) | (State::Decision, Some(_)) => Ok(()),
-                (state, _) => Err(format!("its state is {state}")),
-            }
+        let seen = seen.map(str::to_owned);
+        self.wake(&voyage, STEP, true, move |progress, control| {
+            progress.check_mark(seen.as_deref())?;
+            progress.check_resume(control)
         })
         .await
     }
 
     /// Runs the last action again after a failure. An operation without a
-    /// certain result is not a failure: a resume reconciles it.
+    /// certain result is not a failure: a resume reconciles it. `seen` is the
+    /// [`Progress::mark`] that the operator saw: a second command for the same
+    /// failure uses no other attempt.
     pub async fn retry(
         &self,
         caller: &StepCaller,
         id: &str,
         navpoint: &str,
+        seen: Option<&str>,
         operator: String,
         actions: &mut impl Actions,
     ) -> Result<Woken> {
@@ -284,22 +275,11 @@ impl<B: Backend> Runner<'_, B> {
         caller.check_operator("retry an action of a course")?;
         let voyage = self.read(id).await?;
         let navpoint = navpoint.to_owned();
-        let seen = voyage.progress.attempts.len();
+        // Without a mark, the attempt of this read counts.
+        let seen = seen.map_or_else(|| voyage.progress.mark(), str::to_owned);
         let check = move |progress: &Progress| {
-            let failed = progress.attempts.last().is_some_and(|last| {
-                last.navpoint == navpoint
-                    && matches!(
-                        last.outcome,
-                        Some(Outcome::Failed(..) | Outcome::Rejected(_) | Outcome::Held(_))
-                    )
-            });
-            if !failed || progress.outstanding.is_some() || progress.attempts.len() != seen {
-                return Err(format!("{navpoint} is not the action that failed last"));
-            }
-            match progress.state {
-                State::Failed | State::Decision | State::Interrupted => Ok(()),
-                state => Err(format!("its state is {state}")),
-            }
+            progress.check_mark(Some(&seen))?;
+            progress.check_retry(&navpoint)
         };
         check(&voyage.progress).map_err(|reason| refused(id, STEP, reason))?;
         let reply = reply(&voyage, Choice::Retry, None, operator, actions).await?;
@@ -307,7 +287,7 @@ impl<B: Backend> Runner<'_, B> {
             let reason = "The operator retried the action.";
             question::withdraw(inbox, id, question, reason).await?;
         }
-        self.wake(&voyage, STEP, false, move |progress| {
+        self.wake(&voyage, STEP, false, move |progress, _| {
             check(progress)?;
             if progress.question.is_none() {
                 let text = progress.reason.clone().unwrap_or_default();
@@ -359,7 +339,7 @@ impl<B: Backend> Runner<'_, B> {
             let reason = "The operator answered on the voyage.";
             question::withdraw(inbox, id, question, reason).await?;
         }
-        self.wake(&voyage, "answer", false, move |progress| {
+        self.wake(&voyage, "answer", false, move |progress, _| {
             check(progress)?;
             if let Some(question) = &mut progress.question {
                 question.answer = Some(reply);
@@ -382,7 +362,7 @@ impl<B: Backend> Runner<'_, B> {
         seen: &Voyage,
         step: &'static str,
         ends_pause: bool,
-        change: impl FnOnce(&mut Progress) -> Result<(), String> + Send + 'static,
+        change: impl FnOnce(&mut Progress, engine::Control) -> Result<(), String> + Send + 'static,
     ) -> Result<Woken> {
         let bead = seen.progress.facts.get(&Fact::Bead).cloned();
         let sessions: Vec<String> = seen
@@ -416,7 +396,7 @@ impl<B: Backend> Runner<'_, B> {
                         needs_driver: false,
                     });
                 };
-                change(&mut progress).map_err(|reason| refused(&id, step, reason))?;
+                change(&mut progress, control).map_err(|reason| refused(&id, step, reason))?;
                 if !owned {
                     let (fact, issue) = progress.subject()?;
                     store.check_owner(fact, &issue, Some(&id))?;

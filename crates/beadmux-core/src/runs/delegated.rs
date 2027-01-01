@@ -6,10 +6,12 @@
 use std::collections::BTreeMap;
 
 use super::claims::Claims;
+use super::control::{Controls, Unavailable};
 use super::read::{Delegated, Work};
 use super::{
-    Action, ActionKind, Agent, BeadWork, Combined, Current, Group, Need, Outcome, Progress,
-    Request, Role, Run, Scope, ScopeBead, Source, State, Step, StepState, Unit, scope_beads,
+    Action, ActionKind, Agent, BeadWork, Combined, Confirm, Current, Group, Need, Outcome,
+    Progress, Request, Role, Run, Scope, ScopeBead, Source, State, Step, StepState, Unit,
+    scope_beads,
 };
 use crate::delegate::deliver::{CheckResult, FindingState, ProposalRecord, ReviewState};
 use crate::delegate::reconcile::{CoordinatorFinding, SeenSession, classify_coordinator};
@@ -25,6 +27,10 @@ pub(super) fn run(found: &Delegated, claims: &Claims<'_>, work: &Work) -> Run {
     let sessions: Vec<SeenSession> = work.sessions.iter().map(seen).collect();
     let known = work.is_observed.then_some(sessions.as_slice());
     let coordinator = classify_coordinator(run, known, found.is_in_step);
+    let Controls {
+        actions,
+        unavailable,
+    } = controls(found, &coordinator, &agents);
     let steps = steps(found);
     let current = steps.iter().position(|s| s.state == StepState::Current);
     let current = current.or_else(|| steps.len().checked_sub(1));
@@ -79,7 +85,8 @@ pub(super) fn run(found: &Delegated, claims: &Claims<'_>, work: &Work) -> Run {
         }),
         steps,
         progress,
-        actions: actions(found, &coordinator, &agents),
+        actions,
+        unavailable,
         agents,
         parent: run.source_run.clone(),
         pull_request: proposal
@@ -228,23 +235,27 @@ fn requests(found: &Delegated, coordinator: &CoordinatorFinding) -> Vec<Request>
     if !is_coordinated {
         requests.push(Request::new(Need::Inspect, coordinator.to_string()));
     }
-    requests.extend(run.escalations().map(|escalation| Request {
-        bead: Some(escalation.bead.to_owned()),
-        ..Request::new(
-            Need::Escalation,
-            escalation.note.unwrap_or("the run gave no reason"),
-        )
+    let of_bead = |bead: &str, need, text: String| {
+        let entry = run.beads.get(bead);
+        Request {
+            bead: Some(bead.to_owned()),
+            agent: entry.and_then(|entry| entry.session.clone()),
+            attempt: entry.map(|entry| entry.attempts.into()),
+            ..Request::new(need, text)
+        }
+    };
+    requests.extend(run.escalations().map(|escalation| {
+        let note = escalation.note.unwrap_or("the run gave no reason");
+        of_bead(escalation.bead, Need::Escalation, note.to_owned())
     }));
     if !found.is_in_step {
         let open = run.beads.iter().filter_map(|(bead, entry)| {
             let attempt = entry.open_attempt()?;
             let phase = attempt.phase.as_str();
+            let text = format!("a step on {bead} stopped before its end ({phase})");
             Some(Request {
-                bead: Some(bead.clone()),
-                ..Request::new(
-                    Need::Inspect,
-                    format!("a step on {bead} stopped before its end ({phase})"),
-                )
+                attempt: Some(attempt.number.into()),
+                ..of_bead(bead, Need::Inspect, text)
             })
         });
         requests.extend(open);
@@ -258,35 +269,89 @@ fn requests(found: &Delegated, coordinator: &CoordinatorFinding) -> Vec<Request>
     requests
 }
 
-fn actions(found: &Delegated, coordinator: &CoordinatorFinding, agents: &[Agent]) -> Vec<Action> {
+/// The commands of `bdm delegate` in this state. Each one names its run, so
+/// it never reaches a newer one.
+fn controls(found: &Delegated, coordinator: &CoordinatorFinding, agents: &[Agent]) -> Controls {
     let run = &found.run;
+    let id = run.id.as_str();
+    let mut controls = Controls::default();
     if !run.is_open() {
-        return Vec::new();
+        return controls;
     }
-    let mut actions = Vec::new();
     let mut coordinators = agents.iter().filter(|a| a.role == Role::Coordinator);
     if let Some(agent) = coordinators.find(|agent| agent.is_live()) {
-        let command = ["attach", &agent.session];
-        actions.push(Action::new(ActionKind::Attach, &command));
+        controls.actions.push(Action::attach(&agent.session));
     }
     if found.has_plan && run.applied.is_empty() {
-        let command = ["delegate", "apply"];
-        actions.push(Action::new(ActionKind::Approve, &command));
+        controls.actions.push(Action::new(
+            ActionKind::Approve,
+            Confirm::Preview,
+            "writes the beads of the plan that you read. It starts no agent",
+            &["delegate", "apply", id],
+        ));
     }
-    actions.push(match run.state {
-        RunState::Paused => Action::new(ActionKind::Resume, &["delegate", "resume"]),
-        _ => Action::new(ActionKind::Pause, &["delegate", "pause"]),
+    controls.actions.push(match run.state {
+        RunState::Paused => Action::new(
+            ActionKind::Resume,
+            Confirm::None,
+            "lets the coordinator start work again. It starts no agent that stopped",
+            &["delegate", "resume", id],
+        ),
+        _ => Action::new(
+            ActionKind::Pause,
+            Confirm::None,
+            "starts no new worker and sends no retry. The agents that run continue",
+            &["delegate", "pause", id],
+        ),
     });
     let is_healthy = matches!(
         coordinator,
         CoordinatorFinding::Live(_) | CoordinatorFinding::InStep
     );
-    if !is_healthy || run.escalations().next().is_some() {
-        let command = ["delegate", "recover", &run.id];
-        actions.push(Action::new(ActionKind::Recover, &command));
-    }
-    actions.push(Action::new(ActionKind::TakeOver, &["delegate", "handoff"]));
-    actions
+    let needs_recovery = !is_healthy || run.escalations().next().is_some();
+    let recover = match run.mode {
+        // bdd-qqlz. Nothing tells what an interrupted step of it did.
+        RunMode::Deliver => {
+            controls.unavailable.push(Unavailable {
+                next: Some(format!(
+                    "look at the run with bdm delegate status {id}, then continue manually with \
+                     bdm delegate handoff {id}"
+                )),
+                ..Unavailable::new(
+                    ActionKind::Recover,
+                    "bdm cannot recover a deliver run, and it does not know what an interrupted \
+                     step did",
+                )
+            });
+            None
+        }
+        _ if needs_recovery => Some(Action::new(
+            ActionKind::Recover,
+            Confirm::Preview,
+            "shows what is left of the run and the possible repairs. It starts nothing",
+            &["delegate", "recover", id],
+        )),
+        _ => None,
+    };
+    controls.actions.extend(recover);
+    controls.unavailable.push(Unavailable {
+        next: Some("bdm delegate retry <bead>".to_owned()),
+        ..Unavailable::new(
+            ActionKind::Retry,
+            "a retry is for one bead of this run, and its coordinator does it",
+        )
+    });
+    controls.actions.push(Action::new(
+        ActionKind::TakeOver,
+        Confirm::Question,
+        "ends the run. Its agents, worktrees, branches, evidence and pull request stay",
+        &["delegate", "handoff", id],
+    ));
+    let effect = "stops only this agent. The run does not end. Continue manually to end it";
+    let live = agents.iter().filter(|agent| agent.is_live());
+    let stops = live.filter_map(|agent| Action::stop(agent, effect));
+    controls.actions.extend(stops);
+    controls
 }
 
 /// The steps of the mode. A step is done only when the record has its result
