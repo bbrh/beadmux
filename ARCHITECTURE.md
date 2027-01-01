@@ -1394,6 +1394,8 @@ installed: npm install -g @openai/codex, or brew install --cask codex`. The
 check of each start finds a CLI that the user installs while the TUI runs.
 After the CLI check, and also before the claim, `Runtime::check_bead_start`
 checks the model and the effort (8.1) and the sandbox of the agent (8.13).
+`Starter::check_agent` (8.49) does the two checks. `bdm start --next` calls it
+before it reads the ready beads, so a wrong option selects no bead.
 
 The start window of the picked beads (9.5) sends one `Cmd::StartAgents`
 for all beads. Each bead has its own request (8.49), and all of them share one
