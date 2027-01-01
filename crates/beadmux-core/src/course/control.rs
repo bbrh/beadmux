@@ -19,6 +19,7 @@ use crate::Flock;
 use crate::decisions::{self, Backend, DecisionError};
 use crate::delegate::StepCaller;
 use crate::delegate::run::{lock, read_versioned, write_record};
+use crate::engine::{self, Command};
 
 const VERSION: u32 = 1;
 const CONTROL: &str = "control.json";
@@ -49,6 +50,15 @@ pub struct Hold {
 impl Hold {
     pub(super) fn is_hand_off(&self) -> bool {
         self.kind == HoldKind::HandOff
+    }
+}
+
+/// What a voyage with this request can do.
+pub(super) fn control_of(hold: Option<&Hold>) -> engine::Control {
+    match hold.map(|hold| hold.kind) {
+        None => engine::Control::Active,
+        Some(HoldKind::Pause) => engine::Control::Paused,
+        Some(HoldKind::HandOff) => engine::Control::HandedOff,
     }
 }
 
@@ -110,7 +120,7 @@ impl CourseStore {
     /// driver that wrote its last state gets a short time to end.
     pub(super) fn stopped(&self, id: &str) -> Result<Option<(Flock, Progress)>> {
         for _ in 0..EXIT_TRIES {
-            if let Some(driver) = self.driver(id, true)? {
+            if let Some(driver) = self.own(id)? {
                 let mut progress = self.load_progress(id)?;
                 if progress.is_starting() {
                     return Ok(None);
@@ -151,7 +161,8 @@ impl<B: Backend> Runner<'_, B> {
                 if p.state == State::Paused {
                     return Ok(voyage);
                 }
-                if voyage.hold.as_ref().is_some_and(Hold::is_hand_off)
+                let control = control_of(voyage.hold.as_ref());
+                if control.apply(Command::Pause).is_err()
                     || !(p.is_active() || p.state == State::Decision)
                 {
                     return Err(refused(&id, "pause", format!("its state is {}", p.state)));
@@ -181,17 +192,18 @@ impl<B: Backend> Runner<'_, B> {
             .run(move |store| {
                 store.status(&key)?;
                 let _control = store.lock_control(&key)?;
-                let state = store.status(&key)?.progress.state;
-                if matches!(state, State::Completed | State::Failed | State::HandedOff) {
+                let voyage = store.status(&key)?;
+                let state = voyage.progress.state;
+                if state.is_final() {
                     return Err(refused(&key, "take over", format!("its state is {state}")));
                 }
-                store.set_hold(&key, Some(hold(HoldKind::HandOff, operator, reason)))?;
+                if control_of(voyage.hold.as_ref()).is_open() {
+                    store.set_hold(&key, Some(hold(HoldKind::HandOff, operator, reason)))?;
+                }
                 // A driver that runs does this at its next step. A driver
                 // that starts finds the hold.
                 match store.stopped(&key) {
-                    Ok(Some((_driver, mut progress)))
-                        if !matches!(progress.state, State::Completed | State::Failed) =>
-                    {
+                    Ok(Some((_driver, mut progress))) if !progress.state.is_final() => {
                         progress.hand_off();
                         progress.updated_at = Utc::now();
                         store.save(&progress)?;
@@ -390,7 +402,8 @@ impl<B: Backend> Runner<'_, B> {
                 let _selection = selection;
                 let _control = store.lock_control(&id)?;
                 let current = store.hold(&id)?;
-                if current.as_ref().is_some_and(Hold::is_hand_off) {
+                let control = control_of(current.as_ref());
+                if control.apply(Command::Resume).is_err() {
                     return Err(refused(&id, step, "the operator took it over"));
                 }
                 let Some((driver, mut progress)) = store.stopped(&id)? else {
@@ -408,7 +421,7 @@ impl<B: Backend> Runner<'_, B> {
                     let (fact, issue) = progress.subject()?;
                     store.check_owner(fact, &issue, Some(&id))?;
                 }
-                progress.state = State::Resuming;
+                progress.resume();
                 progress.updated_at = Utc::now();
                 store.save(&progress)?;
                 if ends_pause {

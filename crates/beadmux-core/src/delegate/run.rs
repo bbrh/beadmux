@@ -22,7 +22,7 @@
 //! calls the `_async` functions.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -31,8 +31,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// The state of a run. The engine owns its rules.
+pub use crate::engine::Control as RunState;
+
 use super::route::Route;
 use super::{DelegateError, Result};
+use crate::engine::{self, Stop, owner};
 use crate::error::{CoreError, io_err};
 use crate::flock::Flock;
 use crate::fsutil::{read_optional, write_json};
@@ -100,35 +104,6 @@ impl RunMode {
             Self::Implement => "implement",
             Self::Deliver => "deliver",
         }
-    }
-}
-
-/// The state of a run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RunState {
-    /// The run can start workers.
-    Active,
-    /// The operator paused the run: it starts no worker and sends no retry.
-    /// The workers that run continue.
-    Paused,
-    /// The run ended with a handoff to the operator.
-    HandedOff,
-}
-
-impl RunState {
-    /// The name in the record and in the output.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Paused => "paused",
-            Self::HandedOff => "handed_off",
-        }
-    }
-
-    /// Returns true for a run that is not ended: active or paused.
-    pub fn is_open(self) -> bool {
-        matches!(self, Self::Active | Self::Paused)
     }
 }
 
@@ -626,6 +601,31 @@ impl RunRecord {
         self.state.is_open()
     }
 
+    /// The test before each change of the run.
+    pub fn check_open(&self) -> Result<()> {
+        self.state.check_open().map_err(|stop| self.stopped(stop))
+    }
+
+    /// The test before each start and each prompt.
+    pub fn check_launch(&self) -> Result<()> {
+        self.state.check_launch().map_err(|stop| self.stopped(stop))
+    }
+
+    pub(super) fn stopped(&self, stop: Stop) -> DelegateError {
+        let id = self.id.clone();
+        match stop {
+            Stop::Paused => DelegateError::RunPaused { id },
+            Stop::Ended => DelegateError::RunEnded { id },
+        }
+    }
+
+    /// The number of the next attempt on a bead that had `used` attempts.
+    /// `None`: the attempts are spent ([`RunLimits::max_attempts`]).
+    pub fn next_attempt(&self, used: u8) -> Option<u8> {
+        let next = engine::next_attempt(used.into(), self.limits.max_attempts.into())?;
+        u8::try_from(next).ok()
+    }
+
     /// The number of beads in the state [`BeadState::Running`]. Each one
     /// holds a worker slot of [`RunLimits::max_workers`].
     pub fn running(&self) -> usize {
@@ -1023,16 +1023,10 @@ impl RunStore {
     /// wait. The holder of the lock also gets `true`.
     pub fn is_step_active(&self, id: &str) -> Result<bool> {
         let path = self.run_dir(id)?.join(STEP_LOCK);
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
-            Err(err) => return Err(io_err("open", &path)(err).into()),
-        };
-        match file.try_lock_shared() {
-            Ok(()) => Ok(false),
-            Err(TryLockError::WouldBlock) => Ok(true),
-            Err(TryLockError::Error(err)) => Err(io_err("lock", &path)(err).into()),
+        if !path.exists() {
+            return Ok(false);
         }
+        Ok(owner::try_look(&path)?.is_none())
     }
 
     fn write(&self, record: &RunRecord) -> Result<()> {

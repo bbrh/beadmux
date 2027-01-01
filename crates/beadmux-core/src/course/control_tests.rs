@@ -865,5 +865,174 @@ async fn a_record_of_the_first_version_is_readable() {
     assert_eq!(trip.progress().version, 4);
 }
 
+impl Trip {
+    /// Changes `progress.json`, as another version of `bdm` wrote it.
+    fn rewrite(&self, change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) {
+        let file = self.store.voyage_dir(&self.id).unwrap();
+        let file = file.join("progress.json");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        change(value.as_object_mut().unwrap());
+        std::fs::write(&file, value.to_string()).unwrap();
+    }
+
+    /// Each file of the voyage with its bytes.
+    fn files(&self) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let dir = self.store.voyage_dir(&self.id).unwrap();
+        let entries = std::fs::read_dir(dir).unwrap();
+        entries
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_course_and_one_action_have_the_same_controls() {
+    for (course, actions) in [
+        (
+            examples::local(),
+            vec!["read-bead", "implement", "verify-completeness", "run-tests"],
+        ),
+        (single("read-bead"), vec!["read-bead"]),
+    ] {
+        let trip = Trip::new(course.clone()).await;
+        let pause = trip
+            .runner()
+            .pause(&OPERATOR, &trip.id, "Alice".into(), None)
+            .await;
+        pause.unwrap();
+        assert_eq!(trip.drive().await.state, State::Paused);
+        assert!(trip.world.launched().is_empty());
+        trip.runner().resume(&OPERATOR, &trip.id).await.unwrap();
+        trip.crash(Crash::AfterAction).await;
+        let done = trip.resume().await;
+        assert_eq!((done.state, done.id), (State::Completed, trip.id.clone()));
+        assert_eq!(trip.world.launched(), actions);
+
+        // The handoff stops all automation and keeps the operation.
+        let trip = Trip::new(course).await;
+        trip.world.set(|f| f.held = true);
+        trip.crash(Crash::AfterAction).await;
+        let before = trip.progress();
+        let runner = trip.runner();
+        let taken = runner.take_over(&OPERATOR, &trip.id, "Alice".into(), None);
+        let (ended, _) = taken.await.unwrap();
+        assert_eq!(ended.progress.state, State::HandedOff);
+        assert_eq!(ended.progress.attempts, before.attempts);
+        assert!(runner.resume(&OPERATOR, &trip.id).await.is_err());
+        assert!(trip.retry("read-bead").await.is_err());
+        assert_eq!(trip.drive().await.state, State::HandedOff);
+        assert_eq!(trip.world.launched(), ["read-bead"]);
+    }
+}
+
+#[tokio::test]
+async fn starts_and_resumes_at_the_same_time_launch_one_time() {
+    for course in [examples::local(), single("read-bead")] {
+        let count = course.navpoints.len();
+        let trip = Trip::new(course).await;
+        // Four drivers start the new voyage. The winner stops in its launch.
+        trip.world.set(|f| f.crash = Some(Crash::BeforeLaunch));
+        let first: Vec<_> = (0..4).map(|_| trip.spawn()).collect();
+        trip.world.stopped.notified().await;
+        for task in first {
+            task.abort();
+            let _ = task.await;
+        }
+        let stopped = trip.progress();
+        assert_eq!(stopped.attempts.len(), 1);
+
+        let resumes: Vec<_> = (0..8)
+            .map(|_| {
+                let (runner, id) = (trip.runner(), trip.id.clone());
+                tokio::spawn(async move { runner.resume(&OPERATOR, &id).await })
+            })
+            .collect();
+        let mut accepted = 0;
+        for task in resumes {
+            accepted += usize::from(task.await.unwrap().is_ok());
+        }
+        assert_eq!(accepted, 1);
+        let drivers: Vec<_> = (0..4).map(|_| trip.spawn()).collect();
+        for task in drivers {
+            match task.await.unwrap() {
+                Ok(_) | Err(CourseError::Busy(_)) => {}
+                Err(error) => panic!("{error}"),
+            }
+        }
+        let done = trip.progress();
+        assert_eq!(done.state, State::Completed);
+        assert_eq!(done.attempts.len(), count);
+        assert_eq!(done.attempts[0].operation, stopped.attempts[0].operation);
+        assert_eq!(trip.world.launched().len(), count);
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_record_of_each_old_version_continues() {
+    for version in 1..=3 {
+        let trip = Trip::new(examples::local()).await;
+        trip.crash(Crash::AfterAction).await;
+        trip.rewrite(|record| {
+            record.insert("version".into(), version.into());
+            record.remove("plans");
+            if version == 1 {
+                for field in ["issue", "question", "decisions"] {
+                    record.remove(field);
+                }
+                let attempt = record["attempts"][0].as_object_mut().unwrap();
+                attempt.remove("session");
+            }
+        });
+        // A look does not change the version.
+        let before = trip.files();
+        assert_eq!(trip.progress().state, State::Interrupted);
+        assert_eq!(trip.progress().version, version);
+        assert_eq!(trip.files(), before);
+        let done = trip.resume().await;
+        assert_eq!((done.state, done.attempts.len()), (State::Completed, 4));
+        assert_eq!(trip.world.launched().len(), 4);
+        assert_eq!(trip.progress().version, 4);
+    }
+}
+
+#[tokio::test]
+async fn a_record_of_a_newer_version_does_not_change() {
+    let trip = Trip::new(examples::local()).await;
+    trip.crash(Crash::AfterAction).await;
+    trip.rewrite(|record| {
+        record.insert("version".into(), 5.into());
+        record.insert("state".into(), "dreaming".into());
+    });
+    let before = trip.files();
+    let (runner, id) = (trip.runner(), trip.id.as_str());
+    let operator = || "Alice".to_owned();
+    let refused = [
+        trip.store.status(id).map(drop),
+        runner
+            .pause(&OPERATOR, id, operator(), None)
+            .await
+            .map(drop),
+        runner.resume(&OPERATOR, id).await.map(drop),
+        trip.retry("read-bead").await.map(drop),
+        trip.answer(Uuid::new_v4(), Choice::Retry).await.map(drop),
+        runner
+            .take_over(&OPERATOR, id, operator(), None)
+            .await
+            .map(drop),
+        runner
+            .drive(&OPERATOR, id, &mut trip.world.clone())
+            .await
+            .map(drop),
+    ];
+    for result in refused {
+        let text = result.unwrap_err().to_string();
+        assert!(text.contains("version 5"), "{text}");
+    }
+    assert_eq!(trip.files(), before);
+    assert_eq!(trip.world.launched(), ["read-bead"]);
+}
+
 #[path = "plan_tests.rs"]
 mod plan_tests;

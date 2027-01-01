@@ -170,7 +170,7 @@ impl Fact {
     }
 }
 
-pub(super) fn is_value(fact: Fact, value: &str) -> bool {
+pub(crate) fn is_value(fact: Fact, value: &str) -> bool {
     let is_reference = || {
         let safe = |b: u8| b.is_ascii_alphanumeric() || b"-_.:/#".contains(&b);
         (1..=VALUE_MAX).contains(&value.len()) && !value.starts_with('-') && value.bytes().all(safe)

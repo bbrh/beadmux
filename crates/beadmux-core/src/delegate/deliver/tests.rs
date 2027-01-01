@@ -11,6 +11,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use super::*;
 use crate::config::CheckConfig;
 use crate::decisions::memory::MemoryBackend;
+use crate::delegate::RunState;
 use crate::delegate::caller::StepCaller;
 use crate::delegate::dispatch::{
     AdoptRequest, Checks, Launched, RestartError, RestartRequest, Steps, WorkerHost, WorkerRequest,

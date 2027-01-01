@@ -1,0 +1,24 @@
+//! The run engine (ARCHITECTURE 8.48): the one owner of the decisions that
+//! each run needs. A run does its steps one time. An action alone is a run
+//! with one step, so it uses the same functions.
+//!
+//! - [`control`]: pause, resume and handoff, and the test before each launch.
+//! - [`attempt`]: the attempt limit, and what follows after an interruption.
+//! - [`owner`]: the lock of the one process that drives a run.
+//! - [`progress`]: the record of a run with its steps, and the transitions.
+//!
+//! The engine starts nothing and writes no file. The driver
+//! ([`Runner`](crate::course::runner::Runner)) runs the steps of a voyage
+//! with it. A delegated run uses the first three parts on its own record.
+
+pub mod attempt;
+pub mod control;
+pub mod owner;
+pub mod progress;
+
+pub use attempt::{Found, Observed, Recovery, Report, next_attempt};
+pub use control::{Command, Control, Stop};
+pub use progress::{Attempt, Entry, Next, Outcome, PROGRESS_VERSION, Progress, State};
+
+#[cfg(test)]
+mod tests;

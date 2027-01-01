@@ -271,11 +271,11 @@ impl<H: DeliverHost> Steps<'_, H> {
             None => self.new_entry(&run, target, now).await?,
         };
         let attempts = entry.attempts;
-        if attempts >= run.limits.max_attempts {
+        let Some(attempt) = run.next_attempt(attempts) else {
             return self
                 .escalate_fix(id, entry, bead, ATTEMPTS_SPENT.to_owned(), now)
                 .await;
-        }
+        };
         let Some(session) = target.session.clone() else {
             let reason = "The bead has no worker session.".to_owned();
             return self.escalate_fix(id, entry, bead, reason, now).await;
@@ -297,7 +297,6 @@ impl<H: DeliverHost> Steps<'_, H> {
             }
         }
         let result = self.host.result(&session).await;
-        let attempt = attempts.saturating_add(1);
         let prompt = problems.prompt(&Prompt {
             target,
             attempt,

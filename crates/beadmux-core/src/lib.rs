@@ -24,6 +24,7 @@ pub mod decisions;
 pub mod delegate;
 pub mod deployments;
 pub mod diff;
+pub mod engine;
 pub mod error;
 pub mod expected;
 mod flock;

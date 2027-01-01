@@ -49,7 +49,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::caller::{StepCaller, load_for_coordinator};
-use super::run::{RunMode, RunRecord, RunScope, RunState, RunStore};
+use super::run::{RunMode, RunRecord, RunScope, RunStore};
 use super::select::AREA_PREFIX;
 use super::text::{clean_block, clean_line, count_removed, printable};
 use super::{DelegateError, Result};
@@ -738,10 +738,7 @@ pub fn check_plan_mode(run: &RunRecord) -> Result<()> {
 /// A proposal needs a plan run that is not ended.
 fn check_plan_run(run: &RunRecord) -> Result<()> {
     check_plan_mode(run)?;
-    match run.state {
-        RunState::HandedOff => Err(DelegateError::RunEnded { id: run.id.clone() }),
-        RunState::Active | RunState::Paused => Ok(()),
-    }
+    run.check_open()
 }
 
 /// Stores the proposal `text` of the coordinator for the plan run `id`.
@@ -759,9 +756,7 @@ pub async fn propose(
     let steps = store.lock_steps_async(id).await?;
     let run = load_for_coordinator(store, id, &steps, caller, "give a proposal", now).await?;
     check_plan_run(&run)?;
-    if run.state == RunState::Paused {
-        return Err(DelegateError::RunPaused { id: run.id });
-    }
+    run.check_launch()?;
     let proposal = Proposal::parse(text)?;
     let plan = plan(&proposal, &run, &beads.list_all().await?)?;
     let path = store.proposal_file(id)?;
@@ -922,6 +917,7 @@ mod tests {
     use chrono::TimeZone;
 
     use super::*;
+    use crate::delegate::RunState;
     use crate::delegate::run::SessionIdentity;
     use crate::delegate::run::{NewRun, RunAgent, RunLimits};
 
