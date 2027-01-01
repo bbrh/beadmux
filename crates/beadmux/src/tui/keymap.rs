@@ -292,7 +292,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
         &[
             (
                 "t",
-                "Start an agent, by default in a worktree, or a terminal",
+                "Start an agent in a worktree, a workflow or a terminal",
                 When::StartWindow,
             ),
             ("t", "Start an agent on each picked bead", When::StartPicked),
@@ -309,7 +309,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             (
                 "V",
-                "Edit workflow: preview or simulate steps for the bead or a Linear issue",
+                "Edit workflow: simulate or start steps for the bead or a Linear issue",
                 When::Always,
             ),
             (
@@ -319,7 +319,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             (
                 "O",
-                "Delegate the beads to an agent, or show the run",
+                "Coordinate the beads with an agent, or show the run",
                 When::Tmux,
             ),
             (
@@ -689,14 +689,6 @@ pub const QUEUE_HINTS: &[(&str, &str)] = &[
     ("esc", "back"),
 ];
 
-/// The hints of the form that adds a bead to the queue.
-pub const QUEUE_ADD_HINTS: &[(&str, &str)] = &[
-    ("⏎", "add"),
-    ("←→", "change"),
-    ("tab ↑↓", "field"),
-    ("esc", "cancel"),
-];
-
 /// The hints of the form that approves an entry of the queue.
 pub const QUEUE_APPROVE_HINTS: &[(&str, &str)] = &[
     ("⏎", "approve"),
@@ -713,6 +705,7 @@ pub const QUEUE_REMOVE_HINTS: &[(&str, &str)] = &[("y", "remove"), ("n", "cancel
 pub const COURSE_LIST_HINTS: &[(&str, &str)] = &[
     ("⏎", "open"),
     ("p", "preview"),
+    ("t", "start…"),
     ("r", "simulate"),
     ("i", "issue"),
     ("tab", "section"),
@@ -730,6 +723,7 @@ pub const COURSE_EDIT_HINTS: &[(&str, &str)] = &[
     ("s", "save"),
     ("S", "save as"),
     ("p", "preview"),
+    ("t", "start…"),
     ("r", "simulate"),
     ("c", "repeat"),
     ("n", "name"),
@@ -741,6 +735,7 @@ pub const COURSE_EDIT_HINTS: &[(&str, &str)] = &[
 pub const COURSE_ACTION_HINTS: &[(&str, &str)] = &[
     ("⏎", "edit"),
     ("p", "preview"),
+    ("t", "start…"),
     ("r", "simulate"),
     ("i", "issue"),
     ("esc", "back"),
@@ -987,6 +982,31 @@ pub const START_MODEL_HINTS: &[(&str, &str)] = &[
 /// The hints while the branch field of the start window is active.
 pub const START_BRANCH_HINTS: &[(&str, &str)] =
     &[("tab ↑↓", "field"), ("⏎", "start"), ("esc", "cancel")];
+
+/// The hints while another text field of the start window is active.
+pub const START_TEXT_HINTS: &[(&str, &str)] =
+    &[("tab ↑↓", "field"), ("⏎", "start"), ("esc", "cancel")];
+
+/// The hints while the definition of a workflow is active in the start window.
+pub const START_STEPS_HINTS: &[(&str, &str)] = &[
+    ("←→", "change"),
+    ("e", "edit the steps"),
+    ("tab ↑↓", "field"),
+    ("⏎", "start"),
+    ("esc", "cancel"),
+];
+
+/// What `⏎` in the start window does for work that needs a plan.
+pub const START_PLAN_HINT: (&str, &str) = ("⏎", "show the plan");
+
+/// What `⏎` in the start window does for an agent through the queue.
+pub const START_QUEUE_HINT: (&str, &str) = ("⏎", "add to the queue");
+
+/// The hints while the executor makes the plan of a start.
+pub const START_READING_HINTS: &[(&str, &str)] = &[("esc", "back to the form")];
+
+/// The hints while an accepted plan starts.
+pub const START_RUNS_HINTS: &[(&str, &str)] = &[("esc", "close")];
 
 /// The hints while the terminal menu is open.
 pub const TERMINAL_MENU_HINTS: &[(&str, &str)] =

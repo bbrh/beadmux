@@ -13,7 +13,7 @@ mod paths;
 mod prs;
 pub(super) mod queue;
 pub mod runs;
-mod start;
+pub mod start;
 mod status;
 mod tree;
 

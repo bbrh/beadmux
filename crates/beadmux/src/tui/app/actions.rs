@@ -54,12 +54,14 @@ impl App {
             Overlay::StatusMenu { beads, .. } | Overlay::CloseReason { beads, .. } => {
                 *beads = self.picks_for_change(false);
             }
-            Overlay::StartForm(form) => form.picked = Some(self.picks_for_start()),
-            Overlay::QueueForm(form) => form.keep_beads(|id| self.tree_state.is_picked(id)),
-            Overlay::Delegate(window) => self.sync_delegate_picks(window),
+            Overlay::StartForm(form) => {
+                form.picked = Some(self.picks_for_start());
+                self.sync_scope(form);
+            }
             _ => {}
         }
         self.overlay = Some(overlay);
+        self.sync_start();
     }
 
     /// The selected bead and its status, or `None` without a selection.

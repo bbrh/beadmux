@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use beadmux_beads::{BeadId, BeadTree, NewBead, TreeState};
 use beadmux_core::delegate::RunMode;
 use beadmux_core::runtime::SessionView;
+use beadmux_core::start::Request as Work;
 use beadmux_core::usage::Feature;
 
 use super::start::StartChoice;
@@ -21,6 +22,7 @@ use super::{App, BeadAction, Cmd, DelegateCmd, DelegateMsg, Overlay, PROJECT_ID}
 use crate::delegate::recovery::RecoveryRequest;
 use crate::tui::history::{Event, Request};
 use crate::tui::mark::AgentMark;
+use crate::tui::start::{Order, Request as Plan, Timing};
 
 /// The uses that the main loop did not count yet, and the requests of the
 /// operator without a result.
@@ -38,6 +40,8 @@ pub(super) struct Uses {
     profile: bool,
     /// The features of the commands of the Delegate window, by their number.
     delegate: HashMap<u64, &'static [Feature]>,
+    /// The features of the accepted plans of the start window.
+    plans: HashMap<u64, &'static [Feature]>,
     /// `R` waits for the beads.
     reload: bool,
     /// The number of the list request of a search in the history.
@@ -75,22 +79,24 @@ fn run_features(mode: RunMode, routes: bool) -> &'static [Feature] {
     }
 }
 
+/// The features of the start of `order`. A workflow that starts now has none.
+fn plan_features(order: &Order) -> &'static [Feature] {
+    match &order.work {
+        Work::Coordinated(run) => run_features(run.mode, run.route_workers),
+        _ if order.timing == Timing::Queue => &[Feature::QueueAdd],
+        Work::Agent(_) | Work::Workflow(_) => &[],
+    }
+}
+
 /// The features of a command of the Delegate window. Empty: it only reads.
 fn delegate_features(cmd: &DelegateCmd) -> &'static [Feature] {
     match cmd {
-        DelegateCmd::Open
-        | DelegateCmd::Plan(_)
-        | DelegateCmd::Preview
-        | DelegateCmd::PlanRecovery(_) => &[],
-        DelegateCmd::Start { request, .. } => run_features(request.mode, request.route_workers),
-        DelegateCmd::StartPlan { plan, .. } => {
-            run_features(plan.new.mode, plan.new.routing.is_some())
-        }
-        DelegateCmd::Pause => &[Feature::DelegatePause],
-        DelegateCmd::Resume => &[Feature::DelegateResume],
-        DelegateCmd::Handoff => &[Feature::DelegateHandoff],
-        DelegateCmd::Takeover(_) => &[Feature::DelegateTakeover],
-        DelegateCmd::Apply(_) => &[Feature::DelegateApply],
+        DelegateCmd::Open | DelegateCmd::Preview(_) | DelegateCmd::PlanRecovery(_) => &[],
+        DelegateCmd::Pause(_) => &[Feature::DelegatePause],
+        DelegateCmd::Resume(_) => &[Feature::DelegateResume],
+        DelegateCmd::Handoff(_) => &[Feature::DelegateHandoff],
+        DelegateCmd::Takeover { .. } => &[Feature::DelegateTakeover],
+        DelegateCmd::Apply { .. } => &[Feature::DelegateApply],
         DelegateCmd::Reject(_) => &[Feature::DelegateReject],
         DelegateCmd::Recover { plan, .. } => match plan.request() {
             RecoveryRequest::ReplaceCoordinator => &[Feature::DelegateReplaceCoordinator],
@@ -156,6 +162,9 @@ impl App {
                     if !features.is_empty() {
                         self.uses.delegate.insert(*request, features);
                     }
+                }
+                Cmd::Start(Plan::Start { id, order, .. }) => {
+                    self.uses.plans.insert(*id, plan_features(order));
                 }
                 _ => {}
             }
@@ -340,6 +349,14 @@ impl App {
     pub(super) fn used_delegate(&mut self, request: u64, msg: &DelegateMsg) {
         let features = self.uses.delegate.remove(&request);
         if let (Some(features), DelegateMsg::Done { .. }) = (features, msg) {
+            self.uses.done.extend(features);
+        }
+    }
+
+    /// The start of the accepted plan `id` ended.
+    pub(super) fn used_plan(&mut self, id: u64, started: bool) {
+        let features = self.uses.plans.remove(&id).unwrap_or_default();
+        if started {
             self.uses.done.extend(features);
         }
     }

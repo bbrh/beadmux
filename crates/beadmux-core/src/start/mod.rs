@@ -320,6 +320,18 @@ impl Preview {
         }
     }
 
+    /// True when `now`, a later preview of the same request, has the same plan.
+    /// Only the time of a permission can be different.
+    pub fn is_current(&self, now: &Self) -> bool {
+        let mut now = now.clone();
+        if let (Self::Workflow(seen), Self::Workflow(now)) = (self, &mut now)
+            && let (Some(seen), Some(now)) = (&seen.publishing, &mut now.publishing)
+        {
+            now.permission.at = seen.permission.at;
+        }
+        *self == now
+    }
+
     /// Records that the operator saw this preview and said yes.
     pub fn accept(&self) -> Consent {
         Consent(self.clone())

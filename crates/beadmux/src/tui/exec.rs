@@ -95,6 +95,7 @@ const QUEUE_INTERVAL: Duration = Duration::from_secs(1);
 mod course;
 mod delegate;
 mod runs;
+mod start;
 
 pub type MsgSender = mpsc::UnboundedSender<Msg>;
 
@@ -777,6 +778,13 @@ impl Executor {
                 tokio::spawn(async move {
                     let event = course::run(&env, request).await;
                     let _ = tx.send(Msg::Course(Box::new(event)));
+                });
+            }
+            Cmd::Start(request) => {
+                let (env, tx) = (self.delegate.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let event = start::run(&env, request).await;
+                    let _ = tx.send(Msg::Start(Box::new(event)));
                 });
             }
             Cmd::Voyage(request) => {

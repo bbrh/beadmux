@@ -13,7 +13,7 @@ use super::*;
 use crate::queue_ops::QueueOps;
 use crate::queue_starter::tests::Fixture;
 use crate::tui::queue::{Change, Event, Outcome, QueueForm, Request, Target, run_change};
-use crate::tui::testutil::{beads, beads_closed, clock, key, loaded, press, select};
+use crate::tui::testutil::{beads, clock, key, loaded, press, select};
 
 /// The bead that `bdtest-hkd.1` blocks, and a bead without a blocker.
 const BLOCKED: &str = "bdtest-hkd.3";
@@ -515,137 +515,6 @@ fn a_bead_without_a_valid_stage_can_only_get_none() {
 }
 
 #[test]
-fn plus_adds_the_selected_bead_or_asks_for_each_picked_bead() {
-    let mut app = loaded(100, 24);
-    with_stage(&mut app, &[INVOICE, BLOCKED]);
-    set_record(&mut app, vec![entry("bdtest-hkd")], false);
-    select(&mut app, INVOICE);
-    press(&mut app, 'Q');
-    press(&mut app, '+');
-    assert_eq!(form(&app).bead, INVOICE);
-    let added = |cmds: &[Cmd]| match &changes(cmds)[..] {
-        [Change::Add(beads)] => beads
-            .iter()
-            .map(|add| (add.bead.clone(), add.agent.clone(), add.confirmed.is_some()))
-            .collect::<Vec<_>>(),
-        other => panic!("no add: {other:?}"),
-    };
-    let cmds = update(&mut app, key(KeyCode::Enter));
-    assert_eq!(added(&cmds), [(INVOICE.to_owned(), None, false)]);
-    app.queue.changing = false;
-    press(&mut app, 'Q');
-
-    // The live agent of bdtest-hkd.2 and the entry bdtest-hkd are refused.
-    for id in ["bdtest-hkd", "bdtest-hkd.2", BLOCKED, INVOICE] {
-        select(&mut app, id);
-        press(&mut app, ' ');
-    }
-    press(&mut app, 'Q');
-    assert!(draw(&app).contains("+ adds 4 picked beads"));
-    press(&mut app, '+');
-    let text = flash_text(&app);
-    assert!(text.contains("is in the queue, at position 1"), "{text}");
-    assert!(text.contains("live agent session"), "{text}");
-    assert_eq!(form(&app).bead, BLOCKED);
-    press(&mut app, 'l');
-    assert_snapshot!(draw(&app));
-    let agent = form(&app).agent_id();
-    assert!(agent.is_some());
-    // Esc in the second form adds nothing and keeps the picked beads.
-    assert!(changes(&update(&mut app, key(KeyCode::Enter))).is_empty());
-    update(&mut app, key(KeyCode::Esc));
-    assert_eq!(app.picked_count(), 4);
-
-    press(&mut app, '+');
-    press(&mut app, 'l');
-    update(&mut app, key(KeyCode::Tab));
-    press(&mut app, 'l');
-    update(&mut app, key(KeyCode::Enter));
-    assert_eq!(form(&app).bead, INVOICE);
-    let cmds = update(&mut app, key(KeyCode::Enter));
-    let expected = [
-        (BLOCKED.to_owned(), agent.clone(), true),
-        (INVOICE.to_owned(), agent, false),
-    ];
-    assert_eq!(added(&cmds), expected);
-    assert_eq!(app.picked_count(), 0);
-}
-
-/// The add form for the picked beads `bdtest-hkd.1`, [`BLOCKED`] and
-/// [`INVOICE`]. The bead that the tree selected last is not picked.
-fn add_picked() -> App {
-    let mut app = loaded(100, 24);
-    update(&mut app, Msg::Sessions(Arc::default()));
-    for id in ["bdtest-hkd.1", BLOCKED, INVOICE] {
-        select(&mut app, id);
-        press(&mut app, ' ');
-    }
-    select(&mut app, "bdtest-q7d");
-    press(&mut app, 'Q');
-    press(&mut app, '+');
-    assert_eq!(form(&app).bead, "bdtest-hkd.1");
-    app
-}
-
-fn close_beads(app: &mut App, ids: &[&str]) {
-    update(app, Msg::BeadsLoaded(Ok(beads_closed(ids))));
-}
-
-fn added_beads(cmds: &[Cmd]) -> Vec<String> {
-    match &changes(cmds)[..] {
-        [Change::Add(beads)] => beads.iter().map(|add| add.bead.clone()).collect(),
-        other => panic!("no add: {other:?}"),
-    }
-}
-
-#[test]
-fn an_add_skips_the_beads_that_left_the_picked_beads() {
-    let enter = || key(KeyCode::Enter);
-    // A bead with its answer, and a bead that waits for its form.
-    for dropped in ["bdtest-hkd.1", INVOICE] {
-        let mut app = add_picked();
-        update(&mut app, enter());
-        assert_eq!(form(&app).bead, BLOCKED);
-        close_beads(&mut app, &[dropped]);
-        assert_eq!(form(&app).bead, BLOCKED);
-        let mut cmds = update(&mut app, enter());
-        let mut rest = vec!["bdtest-hkd.1", BLOCKED];
-        if dropped != INVOICE {
-            assert_eq!(form(&app).bead, INVOICE);
-            cmds = update(&mut app, enter());
-            rest = vec![BLOCKED, INVOICE];
-        }
-        assert_eq!(added_beads(&cmds), rest);
-    }
-
-    // The bead of the form: the form stays on it, and Enter skips it.
-    let mut app = add_picked();
-    update(&mut app, enter());
-    close_beads(&mut app, &[BLOCKED]);
-    assert_eq!(form(&app).bead, BLOCKED);
-    assert!(draw(&app).contains("This bead is not picked now. Enter skips it."));
-    assert!(changes(&update(&mut app, enter())).is_empty());
-    assert_eq!(form(&app).bead, INVOICE);
-    assert!(!draw(&app).contains("This bead is not picked now."));
-    let cmds = update(&mut app, enter());
-    assert_eq!(added_beads(&cmds), ["bdtest-hkd.1", INVOICE]);
-}
-
-#[test]
-fn an_add_without_a_picked_bead_changes_nothing() {
-    let mut app = add_picked();
-    update(&mut app, key(KeyCode::Enter));
-    close_beads(&mut app, &["bdtest-hkd.1", BLOCKED, INVOICE]);
-    let cmds = update(&mut app, key(KeyCode::Enter));
-    assert!(changes(&cmds).is_empty());
-    assert!(app.overlay.is_none());
-    assert_eq!(
-        flash_text(&app),
-        "Added 0 beads to the queue. No bead of the form is picked."
-    );
-}
-
-#[test]
 fn enter_goes_to_the_bead() {
     let mut app = open((100, 24), vec![entry(BLOCKED), entry("bdtest-gone")]);
     update(&mut app, key(KeyCode::End));
@@ -888,7 +757,11 @@ fn plus_adds_the_bead_that_was_selected_before() {
     assert!(draw(&app).contains(&format!("+ adds {INVOICE}")));
     update(&mut app, key(KeyCode::Enter));
     press(&mut app, '+');
-    assert_eq!(form(&app).bead, INVOICE);
+    let Some(Overlay::StartForm(start)) = &app.overlay else {
+        panic!("{:?}", app.overlay);
+    };
+    assert_eq!(start.bead.as_str(), INVOICE);
+    assert!(start.queues());
     update(&mut app, key(KeyCode::Esc));
     assert!(app.queue.focus);
     // A load changes the title, and then removes the bead.
@@ -1002,8 +875,23 @@ async fn each_key_does_the_same_as_its_command() {
         select(&mut app, id);
         press(&mut app, 'Q');
         press(&mut app, '+');
-        update(&mut app, key(KeyCode::Tab));
+        while !matches!(&app.overlay, Some(Overlay::StartForm(f)) if f.field == StartField::Promote)
+        {
+            update(&mut app, key(KeyCode::Tab));
+        }
         press(&mut app, ' ');
+        // The holds of the chosen stage come first.
+        assert!(changes(&update(&mut app, key(KeyCode::Enter))).is_empty());
+        let Some(Overlay::StartForm(form)) = &app.overlay else {
+            panic!("{:?}", app.overlay);
+        };
+        let values = form.values.clone().unwrap();
+        let msg = Msg::Outlook {
+            bead: id.into(),
+            stage: values.promotion.unwrap(),
+            found: beadmux_core::promoter::Outlook::default(),
+        };
+        update(&mut app, msg);
         let cmds = update(&mut app, key(KeyCode::Enter));
         assert_eq!(run(&mut app, &fx, &cmds).await, Level::Info);
         press(&mut app, 'Q');

@@ -2,14 +2,11 @@
 //! uses the operations of [`crate::delegate`], as `bdm delegate` does, so
 //! the TUI and the CLI have the same checks.
 
-use anyhow::bail;
 use beadmux_core::delegate::{Reconciliation, RunMode, counted};
-use beadmux_core::start::{CoordinatedPreview, CoordinatedRequest, Preview, Request};
 
 use super::Executor;
 use crate::delegate::recovery::{needs_attention, shown_error};
 use crate::delegate::{DelegateEnv, Delegation, DeliverOptions, takeover_text};
-use crate::start::Started;
 use crate::tui::app::{DelegateCmd, DelegateMsg, Msg, RunData};
 
 impl Executor {
@@ -53,7 +50,7 @@ impl Executor {
 /// The message for an error of `cmd`.
 fn failure(cmd: &DelegateCmd) -> fn(String) -> DelegateMsg {
     match cmd {
-        DelegateCmd::Open | DelegateCmd::Preview | DelegateCmd::PlanRecovery(_) => {
+        DelegateCmd::Open | DelegateCmd::Preview(_) | DelegateCmd::PlanRecovery(_) => {
             DelegateMsg::ReadFailed
         }
         DelegateCmd::Recover { .. } => DelegateMsg::RecoverFailed,
@@ -94,9 +91,6 @@ async fn step(env: &DelegateEnv, cmd: DelegateCmd) -> anyhow::Result<DelegateMsg
                 deliver: deliver_options(&delegation).await,
             });
         }
-        DelegateCmd::Plan(request) => {
-            return Ok(DelegateMsg::Planned(preview(&delegation, request).await?));
-        }
         DelegateCmd::PlanRecovery(request) => {
             let plan = delegation.plan_recovery(request).await?;
             return Ok(DelegateMsg::RecoveryPlanned(Box::new(plan)));
@@ -106,19 +100,13 @@ async fn step(env: &DelegateEnv, cmd: DelegateCmd) -> anyhow::Result<DelegateMsg
             // The status bar has one line.
             text.lines().collect::<Vec<_>>().join(" ")
         }
-        DelegateCmd::Preview => {
-            let (text, plan) = delegation.proposal_to_accept().await?;
+        DelegateCmd::Preview(id) => {
+            let (_, text, plan) = delegation.proposal_of(Some(&id)).await?;
             let summary = plan.summary();
             return Ok(DelegateMsg::Preview { text, summary });
         }
-        // The form shows each value, so its Enter is the yes of the operator.
-        DelegateCmd::Start { request, size } => {
-            let plan = preview(&delegation, request).await?;
-            start(&delegation, plan, size).await?
-        }
-        DelegateCmd::StartPlan { plan, size } => start(&delegation, plan, size).await?,
-        DelegateCmd::Pause => {
-            let run = delegation.pause().await?;
+        DelegateCmd::Pause(id) => {
+            let run = delegation.pause_run(Some(&id)).await?;
             let who = match run.mode {
                 RunMode::Plan | RunMode::Implement => "workers",
                 RunMode::Deliver => "sessions",
@@ -128,19 +116,19 @@ async fn step(env: &DelegateEnv, cmd: DelegateCmd) -> anyhow::Result<DelegateMsg
                 run.id
             )
         }
-        DelegateCmd::Resume => {
-            let run = delegation.resume().await?;
+        DelegateCmd::Resume(id) => {
+            let run = delegation.resume_run(Some(&id)).await?;
             format!("The delegated run {} is active again.", run.id)
         }
-        DelegateCmd::Handoff => {
-            let run = delegation.handoff().await?;
+        DelegateCmd::Handoff(id) => {
+            let run = delegation.handoff_run(Some(&id)).await?;
             format!(
                 "The delegated run {} is ended. bdm stopped no session.",
                 run.id
             )
         }
-        DelegateCmd::Takeover(bead) => {
-            let run = delegation.takeover(&bead).await?;
+        DelegateCmd::Takeover { run, bead } => {
+            let run = delegation.takeover_of(Some(&run), &bead).await?;
             takeover_text(run.mode, &bead)
         }
         DelegateCmd::Reject(id) => {
@@ -153,8 +141,8 @@ async fn step(env: &DelegateEnv, cmd: DelegateCmd) -> anyhow::Result<DelegateMsg
                 run.id
             )
         }
-        DelegateCmd::Apply(text) => {
-            let report = delegation.accept(&text).await?;
+        DelegateCmd::Apply { run, text } => {
+            let report = delegation.accept_for(Some(&run), &text).await?;
             format!(
                 "The accept made {} and {}. It started no session.",
                 counted(report.created.len(), "bead", "beads"),
@@ -165,45 +153,11 @@ async fn step(env: &DelegateEnv, cmd: DelegateCmd) -> anyhow::Result<DelegateMsg
     Ok(DelegateMsg::Done {
         text,
         run: run_after(&delegation).await,
-        deliver: deliver_options(&delegation).await,
     })
 }
 
-/// The preview of `request`. It starts nothing.
-async fn preview(
-    delegation: &Delegation<'_>,
-    request: Box<CoordinatedRequest>,
-) -> anyhow::Result<Box<CoordinatedPreview>> {
-    let starter = delegation.starter().await?;
-    match starter.preview(Request::Coordinated(request)).await? {
-        Preview::Coordinated(plan) => Ok(plan),
-        _ => bail!("the preview is not of a coordinated run"),
-    }
-}
-
-/// Starts the run of `plan`, which the operator accepted, and gives the
-/// message.
-async fn start(
-    delegation: &Delegation<'_>,
-    mut plan: Box<CoordinatedPreview>,
-    size: (u16, u16),
-) -> anyhow::Result<String> {
-    plan.size = size;
-    let preview = Preview::Coordinated(plan);
-    let yes = preview.accept();
-    let starter = delegation.starter().await?;
-    let Started::Coordinated(run) = starter.start(preview, Some(&yes)).await? else {
-        bail!("the start gave no coordinated run");
-    };
-    Ok(format!(
-        "Started the delegated run {} with the coordinator session {}.",
-        run.id,
-        run.coordinator_session.as_deref().unwrap_or_default()
-    ))
-}
-
 /// The choices for a deliver run. An error does not hide the other modes of
-/// the start form.
+/// the start window.
 async fn deliver_options(delegation: &Delegation<'_>) -> Option<DeliverOptions> {
     match delegation.deliver_options().await {
         Ok(options) => options,
@@ -243,9 +197,12 @@ mod tests {
     use beadmux_tmux::Tmux;
     use chrono::Utc;
 
+    use beadmux_core::start::{CoordinatedRequest, Preview, Request as Work};
+
     use super::*;
     use crate::delegate::DeliverSource;
     use crate::delegate::recovery::RecoveryRequest;
+    use crate::tui::start::{Event, Order, Request, Timing};
 
     /// A project without tmux. `bd` has the epic `t-e` with two children.
     struct Fixture {
@@ -327,6 +284,50 @@ mod tests {
         }
     }
 
+    fn takeover(run: &str, bead: String) -> DelegateCmd {
+        DelegateCmd::Takeover {
+            run: run.to_owned(),
+            bead,
+        }
+    }
+
+    /// The plan of the start window for `request`.
+    async fn plan(
+        env: &DelegateEnv,
+        request: CoordinatedRequest,
+    ) -> Result<(Box<Order>, Box<Preview>), String> {
+        let order = Box::new(Order {
+            work: Work::Coordinated(Box::new(request)),
+            timing: Timing::Now,
+        });
+        let request = Request::Preview {
+            id: 1,
+            order: order.clone(),
+        };
+        match super::super::start::run(env, request).await {
+            Event::Previewed { id: 1, result } => result.map(|plan| (order, plan)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The start of the plan `seen` with the yes of the operator.
+    async fn start(
+        env: &DelegateEnv,
+        order: Box<Order>,
+        seen: Box<Preview>,
+    ) -> Result<String, String> {
+        let request = Request::Start {
+            id: 2,
+            order,
+            consent: Box::new(seen.accept()),
+            seen,
+        };
+        match super::super::start::run(env, request).await {
+            Event::Started { id: 2, result } => result,
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[tokio::test]
     async fn the_commands_of_an_implement_run_use_the_operations_of_the_cli() {
         let fx = fixture();
@@ -338,12 +339,6 @@ mod tests {
         };
         assert!(run.is_none());
         assert!(!claimant.is_empty());
-        let text = error(env, DelegateCmd::Pause).await;
-        assert!(
-            text.contains("no delegated run that is not ended"),
-            "{text}"
-        );
-
         let id = run_record(env, RunMode::Implement);
         let Ok(DelegateMsg::Opened { run: Some(run), .. }) = step(env, DelegateCmd::Open).await
         else {
@@ -361,50 +356,89 @@ mod tests {
             .collect();
         assert_eq!(starts, ["t-e.1", "t-e.2"]);
 
-        let (text, run) = done(env, DelegateCmd::Pause).await;
+        let (text, run) = done(env, DelegateCmd::Pause(id.clone())).await;
         assert_eq!(run.run.state, RunState::Paused);
         assert!(text.contains(&format!("run {id} is paused")), "{text}");
-        let (_, run) = done(env, DelegateCmd::Resume).await;
+        let (_, run) = done(env, DelegateCmd::Resume(id.clone())).await;
         assert_eq!(run.run.state, RunState::Active);
 
-        let (text, run) = done(env, DelegateCmd::Takeover("t-e.1".to_owned())).await;
+        let (text, run) = done(env, takeover(&id, "t-e.1".to_owned())).await;
         assert!(text.starts_with("The bead t-e.1 is now yours."), "{text}");
         assert_eq!(run.run.beads["t-e.1"].state, BeadState::Manual);
-        let text = error(env, DelegateCmd::Takeover("t-9".to_owned())).await;
+        let text = error(env, takeover(&id, "t-9".to_owned())).await;
         assert!(text.contains("not in the scope"), "{text}");
 
         // An implement run has no proposal.
-        let text = error(env, DelegateCmd::Preview).await;
+        let text = error(env, DelegateCmd::Preview(id.clone())).await;
         assert!(text.contains("Only a plan run has a proposal"), "{text}");
-        let text = error(env, DelegateCmd::Apply(String::new())).await;
+        let text = error(
+            env,
+            DelegateCmd::Apply {
+                run: id.clone(),
+                text: String::new(),
+            },
+        )
+        .await;
         assert!(text.contains("Only a plan run has a proposal"), "{text}");
 
-        let (text, run) = done(env, DelegateCmd::Handoff).await;
+        let (text, run) = done(env, DelegateCmd::Handoff(id.clone())).await;
         assert!(text.contains("bdm stopped no session"), "{text}");
         assert_eq!(run.run.state, RunState::HandedOff);
-        let text = error(env, DelegateCmd::Handoff).await;
-        assert!(
-            text.contains("no delegated run that is not ended"),
-            "{text}"
-        );
+        // The next key names the ended run and does not change it.
+        let (_, again) = done(env, DelegateCmd::Handoff(id.clone())).await;
+        assert_eq!(again.run.ended_at, run.run.ended_at);
+    }
+
+    /// Another run takes the place of the run on the screen.
+    #[tokio::test]
+    async fn an_action_never_reaches_a_newer_run() {
+        let fx = fixture();
+        let env = &fx.env;
+        let id = run_record(env, RunMode::Plan);
+        done(env, DelegateCmd::Handoff(id.clone())).await;
+        let newer = run_record(env, RunMode::Plan);
+        let store = RunStore::for_workspace(&env.paths, &env.workspace);
+        let proposal = "[[bead]]\nkey = \"parser\"\ntitle = \"Parse\"\n";
+        std::fs::write(store.proposal_file(&newer).unwrap(), proposal).unwrap();
+        let before = store.load(&newer).unwrap();
+        let apply = DelegateCmd::Apply {
+            run: id.clone(),
+            text: proposal.to_owned(),
+        };
+        for cmd in [
+            DelegateCmd::Pause(id.clone()),
+            DelegateCmd::Resume(id.clone()),
+            takeover(&id, "t-e.1".to_owned()),
+            DelegateCmd::Preview(id.clone()),
+            apply,
+        ] {
+            let text = error(env, cmd).await;
+            assert!(text.contains(&id), "{text}");
+        }
+        // The run on the screen is ended already, so this changes no run.
+        let (text, _) = done(env, DelegateCmd::Handoff(id.clone())).await;
+        assert!(text.contains(&id), "{text}");
+        assert_eq!(store.load(&newer).unwrap(), before);
+        assert_eq!(store.load(&id).unwrap().state, RunState::HandedOff);
+        assert_eq!(fx.beads.calls(FakeOp::Create), 0);
     }
 
     #[tokio::test]
     async fn an_agent_session_cannot_use_the_operator_commands() {
         let mut fx = fixture();
-        run_record(&fx.env, RunMode::Implement);
+        let id = run_record(&fx.env, RunMode::Implement);
         fx.env.caller = Some("bdm-t-e_1".to_owned());
         let env = &fx.env;
         for cmd in [
-            DelegateCmd::Pause,
-            DelegateCmd::Takeover("t-e.1".to_owned()),
-            DelegateCmd::Preview,
+            DelegateCmd::Pause(id.clone()),
+            takeover(&id, "t-e.1".to_owned()),
+            DelegateCmd::Preview(id.clone()),
         ] {
             let text = error(env, cmd).await;
             assert!(text.starts_with("only the operator can"), "{text}");
         }
         // A session that is not the coordinator of the run cannot end it.
-        let text = error(env, DelegateCmd::Handoff).await;
+        let text = error(env, DelegateCmd::Handoff(id.clone())).await;
         assert!(text.contains("or the operator can end the run"), "{text}");
         // The run did not change.
         let Ok(DelegateMsg::Opened { run: Some(run), .. }) = step(env, DelegateCmd::Open).await
@@ -424,11 +458,7 @@ mod tests {
             epic: Some("t-e".to_owned()),
             ..CoordinatedRequest::new(RunMode::Plan)
         };
-        let start = DelegateCmd::Start {
-            request: Box::new(request),
-            size: (80, 24),
-        };
-        let text = error(env, start).await;
+        let text = plan(env, request).await.unwrap_err();
         assert!(
             text.contains("the agent runtime is not available"),
             "{text}"
@@ -467,7 +497,7 @@ mod tests {
             "the check only reads"
         );
         // An ended run gives no notice.
-        done(env, DelegateCmd::Handoff).await;
+        done(env, DelegateCmd::Handoff(id.clone())).await;
         assert_eq!(run_that_needs_the_operator(env).await, None);
     }
 
@@ -640,10 +670,7 @@ mod tests {
             .unwrap();
         // The run is not ended.
         assert_eq!(options(env).await, None);
-        let msg = step(env, DelegateCmd::Handoff).await.unwrap();
-        let DelegateMsg::Done { deliver, .. } = msg else {
-            panic!("{msg:?}");
-        };
+        done(env, DelegateCmd::Handoff(id.clone())).await;
         let expected = DeliverOptions {
             sources: vec![DeliverSource {
                 run: id,
@@ -655,7 +682,6 @@ mod tests {
                 url: Ok(url.to_owned()),
             }],
         };
-        assert_eq!(deliver.as_ref(), Some(&expected));
         assert_eq!(options(env).await, Some(expected));
     }
 
@@ -743,18 +769,27 @@ mod tests {
             source: Some(source.clone()),
             ..CoordinatedRequest::new(RunMode::Deliver)
         };
-        let planned = step(env, DelegateCmd::Plan(Box::new(request))).await;
-        let Ok(DelegateMsg::Planned(plan)) = planned else {
-            panic!("{planned:?}");
+        let (order, seen) = plan(env, request).await.unwrap();
+        let Preview::Coordinated(shown) = seen.as_ref() else {
+            panic!("{seen:?}");
         };
-        assert!(!plan.publishes());
+        assert!(!shown.publishes());
         assert!(runtime.sessions().borrow().is_empty());
 
-        let start = DelegateCmd::StartPlan {
-            plan,
-            size: (80, 24),
+        // A plan that is not the same now starts nothing.
+        let mut old = shown.clone();
+        old.new.goal = "Another goal.".to_owned();
+        let stale = Box::new(Preview::Coordinated(old));
+        let text = start(env, order.clone(), stale).await.unwrap_err();
+        assert!(text.contains("the plan is not the one"), "{text}");
+        assert!(runtime.sessions().borrow().is_empty());
+
+        let text = start(env, order, seen).await.unwrap();
+        let Ok(DelegateMsg::Opened { run: Some(run), .. }) = step(env, DelegateCmd::Open).await
+        else {
+            panic!("no run");
         };
-        let (text, run) = done(env, start).await;
+        let run = run.status;
         assert_eq!(run.run.mode, RunMode::Deliver);
         assert_eq!(run.run.source_run, Some(source));
         assert_eq!(run.run.state, RunState::Active);
@@ -765,7 +800,7 @@ mod tests {
         assert!(matches!(&run.deliver, Some(Ok(_))), "{:?}", run.deliver);
 
         // The end of the run stops no session.
-        done(env, DelegateCmd::Handoff).await;
+        done(env, DelegateCmd::Handoff(run.run.id)).await;
         assert!(tmux.has_session(&session).await.unwrap());
     }
 
@@ -773,9 +808,9 @@ mod tests {
     async fn a_rejection_ends_only_the_deliver_run_that_the_operator_saw() {
         let mut fx = fixture();
         let implement = run_record(&fx.env, RunMode::Implement);
-        let text = error(&fx.env, DelegateCmd::Reject(implement)).await;
+        let text = error(&fx.env, DelegateCmd::Reject(implement.clone())).await;
         assert!(text.contains("deliver"), "{text}");
-        done(&fx.env, DelegateCmd::Handoff).await;
+        done(&fx.env, DelegateCmd::Handoff(implement)).await;
 
         let id = run_record(&fx.env, RunMode::Deliver);
         let old = DelegateCmd::Reject("run-0000000a".to_owned());

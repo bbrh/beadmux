@@ -1,6 +1,5 @@
 //! The Queue panel (ARCHITECTURE 8.30): the use of the agent slots, the
-//! entries, and the bead that `+` adds. The form of an add or of an approval
-//! is a dialog.
+//! entries, and the bead that `+` adds. The form of an approval is a dialog.
 
 use std::ops::Range;
 
@@ -17,7 +16,7 @@ use super::overlay::{dialog, mark_hidden};
 use super::start::promotion;
 use crate::cli::queue::adder_text;
 use crate::tui::app::App;
-use crate::tui::queue::{FormKind, QueueField, QueueForm, entry_lines, header, title};
+use crate::tui::queue::{QueueField, QueueForm, entry_lines, header, title};
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
 
@@ -182,27 +181,9 @@ impl FormRows {
             let title = DocLine::new(vec![Span::styled(title, theme::dim())]);
             rows.lines = text::wrap(&[title], inner);
         }
-        let title = match &form.kind {
-            FormKind::Add { done, next, .. } => {
-                let count = done.len() + 1 + next.len();
-                let place = match count {
-                    1 => String::new(),
-                    _ => format!(" · {} of {count}", done.len() + 1),
-                };
-                format!("Add {} to the queue{place}", form.bead)
-            }
-            FormKind::Approve(entry) => {
-                let adder = Span::raw(clean_line(adder_text(&entry.added_by)));
-                rows.push("Added by", false, vec![vec![adder]]);
-                format!("Approve {}", form.bead)
-            }
-        };
-        rows.title = format!(" {} ", clean_line(&title));
-        if let FormKind::Add { dropped: true, .. } = form.kind {
-            let text = "This bead is not picked now. Enter skips it.";
-            let note = DocLine::new(vec![Span::styled(text, theme::work())]);
-            rows.lines.extend(text::wrap(&[note], inner));
-        }
+        let adder = Span::raw(clean_line(adder_text(&form.entry.added_by)));
+        rows.push("Added by", false, vec![vec![adder]]);
+        rows.title = format!(" Approve {} ", clean_line(&form.entry.bead));
         let names = std::iter::once("Default".to_owned())
             .chain(form.agents.iter().map(|(_, name)| name.clone()));
         let agents = radio(names, |i| i == form.agent, rows.field);
@@ -274,7 +255,7 @@ pub fn scrolled(form: &QueueForm, screen: Rect, down: bool) -> usize {
     }
 }
 
-/// The form: the bead, who added the entry of an approval, and the fields.
+/// The form: the bead, who added the entry, and the fields.
 pub(super) fn render_form(form: &QueueForm, area: Rect, buf: &mut Buffer) {
     let rows = FormRows::new(form, area);
     let height = form_height(area);

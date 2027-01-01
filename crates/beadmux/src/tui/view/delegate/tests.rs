@@ -6,6 +6,7 @@ use beadmux_core::delegate::{
     HoldReason, HostMerge, ManualBlocker, OpenBlocker, RunStatus, SeparateWork, UnmergedBranch,
     UnmergedWork,
 };
+use beadmux_core::start::Preview;
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
 use ratatui::Terminal;
@@ -17,7 +18,8 @@ use crate::delegate::fixtures::{
     plan_status, reconciliation, recovery_plan,
 };
 use crate::delegate::recovery::RecoveryRequest;
-use crate::tui::app::{App, DelegateMsg, Msg, RunData, update};
+use crate::tui::app::{App, DelegateMsg, Msg, Overlay, RunData, update};
+use crate::tui::start::Event;
 use crate::tui::testutil::{key, loaded, press, select, type_text};
 use crate::tui::view::render;
 
@@ -30,6 +32,29 @@ fn draw(app: &App) -> String {
         })
         .unwrap();
     terminal.backend().to_string()
+}
+
+/// `Tab` to the field of the start window with this label. `Advanced` must
+/// show it.
+fn go_to(app: &mut App, label: &str) {
+    for _ in 0..30 {
+        match &app.overlay {
+            Some(Overlay::StartForm(form)) if form.field.label() == label => return,
+            _ => update(app, key(KeyCode::Tab)),
+        };
+    }
+    panic!("no field {label}");
+}
+
+/// Selects the coordinated mode with `c`, `h` or `l`, and comes back to it.
+fn mode(app: &mut App, c: char) {
+    go_to(app, "Workflow");
+    press(app, c);
+}
+
+fn advanced(app: &mut App) {
+    go_to(app, "Advanced");
+    press(app, 'l');
 }
 
 /// `O` on the bead `id`, then the answer of the executor: `run`.
@@ -97,11 +122,12 @@ fn the_start_form_of_an_implement_run_with_a_goal() {
     let mut app = loaded(110, 24);
     open(&mut app, "bdtest-hkd", None);
     offer(&mut app, None);
-    press(&mut app, 'l');
-    update(&mut app, key(KeyCode::Tab));
+    mode(&mut app, 'l');
+    advanced(&mut app);
+    go_to(&mut app, "Goal");
     type_text(&mut app, "Make the login quick.");
     assert_snapshot!("implement_form", draw(&app));
-    // The start is in progress.
+    // The executor makes the plan.
     update(&mut app, key(KeyCode::Enter));
     assert_snapshot!("implement_form_starting", draw(&app));
 }
@@ -111,10 +137,9 @@ fn the_start_form_of_an_implement_run_with_a_profile_for_each_bead() {
     let mut app = loaded(110, 30);
     app.project.routing = crate::recommend::tests::fix_routing();
     open(&mut app, "bdtest-hkd", None);
-    press(&mut app, 'l');
-    for _ in 0..3 {
-        update(&mut app, key(KeyCode::Tab));
-    }
+    mode(&mut app, 'l');
+    advanced(&mut app);
+    go_to(&mut app, "Profiles");
     insta::assert_snapshot!("profiles_off", draw(&app));
     press(&mut app, 'l');
     insta::assert_snapshot!("profiles_on", draw(&app));
@@ -204,10 +229,10 @@ fn the_start_form_of_a_deliver_run() {
     for (suffix, width) in SIZES {
         let mut app = loaded(width, 26);
         open(&mut app, "bdtest-hkd", None);
-        press(&mut app, 'h');
+        mode(&mut app, 'h');
         assert_snapshot!(format!("deliver_form_local{suffix}"), draw(&app));
         // Publishing to the first remote.
-        update(&mut app, key(KeyCode::BackTab));
+        go_to(&mut app, "Publishing");
         press(&mut app, 'l');
         update(&mut app, key(KeyCode::Tab));
         assert_snapshot!(format!("deliver_form_publishing{suffix}"), draw(&app));
@@ -215,8 +240,8 @@ fn the_start_form_of_a_deliver_run() {
     // A remote that bdm cannot publish to.
     let mut app = loaded(80, 26);
     open(&mut app, "bdtest-hkd", None);
-    press(&mut app, 'h');
-    update(&mut app, key(KeyCode::BackTab));
+    mode(&mut app, 'h');
+    go_to(&mut app, "Publishing");
     press(&mut app, 'h');
     assert!(draw(&app).contains("bdm cannot publish to the remote backup: no GitHub URL"));
 }
@@ -224,14 +249,18 @@ fn the_start_form_of_a_deliver_run() {
 /// The form asks for a plan, and the executor gives the plan of `authorized`.
 fn confirm(app: &mut App, authorized: bool) {
     open(app, "bdtest-hkd", None);
-    press(app, 'h');
+    mode(app, 'h');
     update(app, key(KeyCode::Enter));
     let plan = deliver_plan(authorized, |facts| {
         if authorized {
             facts.hooks = vec!["pre-push".to_owned()];
         }
     });
-    update(app, Msg::Delegate(2, DelegateMsg::Planned(Box::new(plan))));
+    let result = Ok(Box::new(Preview::Coordinated(Box::new(plan))));
+    update(
+        app,
+        Msg::Start(Box::new(Event::Previewed { id: 1, result })),
+    );
 }
 
 #[test]

@@ -117,9 +117,9 @@ all keys, or read [docs/keys.md](docs/keys.md).
 | Key | Action |
 | --- | --- |
 | `j` `k` | Move the selection |
-| `t` | Open the start window of the selected bead. `Enter` starts an agent with the default values. With picked beads, `Enter` starts one agent on each picked bead |
+| `t` | Open the start window of the selected bead. `Enter` starts an agent with the default values. With picked beads, `Enter` starts one agent on each picked bead. The window also starts a workflow, one check or a coordinated run, now or through the queue |
 | `P` | Start an agent in the project root |
-| `V` | Edit, preview and save the workflows for the selected bead or a Linear issue, or select one step. The TUI only simulates |
+| `V` | Edit, preview and save the workflows for the selected bead or a Linear issue, or select one step. `r` simulates, `t` starts real work |
 | `W` | Show the runs of the bead or the project: the steps, the agents, the reason of a wait, and the controls of a voyage |
 | `O` | Delegate the selected epic, or the picked beads, to a project agent for one run. This start is opt-in |
 | `Enter` | Type to the selected agent. `Ctrl-q` gives the keys back to `bdm` |

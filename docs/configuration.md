@@ -280,7 +280,7 @@ nothing. `delegate.max_workers` and `delegate.max_attempts` are the
 highest run limits. For one run, you can make a limit lower, but not
 higher: use the options `--max-workers` and `--max-attempts` of
 `bdm delegate implement`, the option `--max-attempts` of `bdm delegate
-deliver`, or the start form of the Delegate window. A
+deliver`, or the start window. A
 `.bdm.toml` can only restrict: it can set `delegate.enabled = false` and can make a limit
 lower. `bdm` ignores `delegate.enabled = true` and a higher limit in
 `.bdm.toml`, with a warning. To keep a project manual at all times, set

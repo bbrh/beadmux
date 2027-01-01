@@ -1,6 +1,5 @@
 //! The rows of a form: a pointer, a label and the values of each field. The
-//! bead form, the start window, the Delegate window and the form of a step use
-//! them.
+//! bead form, the start window and the form of a step use them.
 
 use std::ops::Range;
 
@@ -76,9 +75,21 @@ impl Rows {
         POINTER + self.label
     }
 
-    /// The position of the cursor, when the rows start at the top of `inner`.
-    pub fn position(&self, inner: Rect) -> Option<Position> {
+    /// The first row on a screen with `height` rows for the form: `scroll`, else
+    /// the row that shows the active field. A field that is too high shows its
+    /// start.
+    pub fn top(&self, scroll: Option<usize>, height: usize) -> usize {
+        let top = scroll.unwrap_or_else(|| {
+            let active = self.active.clone().unwrap_or_default();
+            active.end.saturating_sub(height).min(active.start)
+        });
+        top.min(self.lines.len().saturating_sub(height))
+    }
+
+    /// The position of the cursor, with the row `top` at the top of `inner`.
+    pub fn position(&self, inner: Rect, top: usize) -> Option<Position> {
         let (row, column) = self.cursor?;
+        let row = row.checked_sub(top)?;
         let row = u16::try_from(row).ok().filter(|r| *r < inner.height)?;
         let column = u16::try_from(column).ok().filter(|c| *c < inner.width)?;
         Some(Position::new(inner.x + column, inner.y + row))
@@ -107,7 +118,7 @@ pub(super) fn input_cursor(input: &Input, field: usize) -> (usize, usize) {
 
 /// The choices of a field as radio buttons: `● ` before the selected
 /// choice, `○ ` before the others. A choice that does not fit in `width`
-/// columns goes to the next row.
+/// columns goes to the next row, and a longer one is cut.
 pub(super) fn radio(
     names: impl Iterator<Item = String>,
     selected: impl Fn(usize) -> bool,
@@ -121,6 +132,7 @@ pub(super) fn radio(
         } else {
             (format!("○ {name}"), theme::dim())
         };
+        let text = text::truncate(&text, width);
         let size = text::width(&text);
         if used > 0 && used + 2 + size > width {
             rows.push(Vec::new());

@@ -4,11 +4,23 @@
 //!
 //! While some beads are picked (`space`), the window starts one agent on
 //! each picked bead that has no live agent, all with the same values.
+//!
+//! The field `Work` selects another kind of work: a workflow, one step, or one
+//! coordinated run. Such a start has two parts. `Enter` only makes the plan, and
+//! `y` below the whole plan starts it. An agent alone needs no question.
+
+mod coordinated;
+mod question;
+#[cfg(test)]
+mod tests;
+mod workflow;
 
 use beadmux_beads::BeadId;
+use beadmux_core::course::Fact;
 use beadmux_core::finish::{AgentWork, Finish};
 use beadmux_core::promote::{PromoteConfig, SessionPromotion, StartValues};
 use beadmux_core::promoter::Outlook;
+use beadmux_core::queue::{ConfirmedStage, check_bead};
 use beadmux_core::routing::{
     AgentTraits, Complexity, KnownModels, NotChecked, Profile, ProfileCheck, ProfileError,
     ProfileStart,
@@ -20,6 +32,11 @@ use beadmux_core::{EffortChoice, ModelChoice, ModelEntry, session_name_for_bead}
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::{Input, InputRequest};
 
+pub use coordinated::{CoordinatedField, CoordinatedForm, DeliverForm, MODES, RunsState};
+pub use question::StartQuestion;
+pub use workflow::WorkflowForm;
+
+use super::delegate::{READ_FIRST, scrolled};
 use super::prs::not_listed_text;
 use super::task::StartTask;
 use super::terminals::terminal_label;
@@ -27,8 +44,11 @@ use super::{
     AgentChoice, App, BeadTarget, Cmd, Level, ModelList, Overlay, PROJECT_ID, PrItem,
     review_number, skipped_start_text,
 };
+use crate::tui::course::{self, Issue, Window};
 use crate::tui::fields::{choice_key, cycle, field_key, next_field};
-use crate::tui::textarea;
+use crate::tui::queue::{Add, Change, live_session};
+use crate::tui::start::{Event, Order, Request, Timing};
+use crate::tui::{textarea, view};
 
 /// The choices of an agent start. The default value starts with the settings
 /// `agent.default`, `agent.worktree`, `agents.<id>.model` and
@@ -62,11 +82,78 @@ pub struct StartChoice {
     pub profile: bool,
 }
 
+/// The kind of work that the window starts on a bead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    /// One agent on each bead, without a workflow.
+    Agent,
+    Workflow,
+    /// One step alone, for example one check.
+    Step,
+    /// One coordinator for the scope.
+    Coordinated,
+}
+
+impl Work {
+    pub const ALL: [Self; 4] = [Self::Agent, Self::Workflow, Self::Step, Self::Coordinated];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Agent => "One agent",
+            Self::Workflow => "Workflow",
+            Self::Step => "One step",
+            Self::Coordinated => "Coordinate",
+        }
+    }
+
+    fn has_steps(self) -> bool {
+        matches!(self, Self::Workflow | Self::Step)
+    }
+}
+
+/// What the window shows.
+#[derive(Debug, Clone)]
+pub enum StartView {
+    Form,
+    /// The executor makes the plan of `order`. `id` is the number of its answer.
+    Reading {
+        id: u64,
+        order: Box<Order>,
+    },
+    /// The plan waits for `y` or `n`.
+    Question(Box<StartQuestion>),
+    /// The start of the accepted plan runs.
+    Starting(u64),
+}
+
 /// A field of the start window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartField {
     /// The agent or the terminal.
     Start,
+    Work,
+    /// The definition of the workflow or of the step.
+    Workflow,
+    /// A start value of the definition.
+    Value(Fact),
+    /// Real work or a simulation.
+    Run,
+    /// The remote that a workflow can publish to.
+    Remote,
+    /// Permit each file, or only some of them.
+    AnyPath,
+    /// The permitted files.
+    Paths,
+    /// Later commits can update the remote branch.
+    Updates,
+    /// Accept each commit of the start commit.
+    History,
+    /// Now, or through the queue.
+    When,
+    /// Shows the fields whose defaults fit most starts.
+    Advanced,
+    /// A field of the coordinated run.
+    Team(CoordinatedField),
     /// The type of the task, for the recommendation of a profile
     /// (ARCHITECTURE 8.37). Only when the operator turned the mode on.
     Task,
@@ -97,6 +184,18 @@ impl StartField {
     pub fn label(self) -> &'static str {
         match self {
             Self::Start => "Start",
+            Self::Work => "Work",
+            Self::Workflow => "Steps of",
+            Self::Value(fact) => workflow::fact_label(fact),
+            Self::Run => "Run as",
+            Self::Remote => "Push to",
+            Self::AnyPath => "Each file",
+            Self::Paths => "Files",
+            Self::Updates => "Updates",
+            Self::History => "History",
+            Self::When => "When",
+            Self::Advanced => "Advanced",
+            Self::Team(field) => field.label(),
             Self::Task => "Task",
             Self::Complexity => "Complexity",
             Self::Profile => "Profile",
@@ -125,6 +224,8 @@ pub enum StartRow {
     /// terminal, and no branch field, because each worktree gets the
     /// default branch of its bead.
     Picked,
+    /// A Linear issue from the workflow editor. Only a workflow starts on it.
+    Linear,
 }
 
 /// A choice of the model field.
@@ -238,11 +339,31 @@ pub struct StartForm {
     /// A project session starts without the lock of the project root. Each
     /// window opens with the lock.
     pub unlock: bool,
+    pub view: StartView,
+    pub work: Work,
+    pub when: Timing,
+    /// The window shows the fields of `Advanced`.
+    pub advanced: bool,
+    /// `None`: the row is no bead and no Linear issue.
+    pub workflow: Option<WorkflowForm>,
+    /// `None`: as for `workflow`, and also for a Linear issue.
+    pub coordinated: Option<Box<CoordinatedForm>>,
+    /// The stage of each picked bead. Only the queue can use them.
+    pub stages: Vec<(BeadId, Result<StartValues, String>)>,
+    /// Why the work of `Workflow`, `One step` and `Coordinate` and an add to the
+    /// queue cannot start.
+    pub problems: Vec<String>,
+    /// The first row after `PgUp` or `PgDn`. `None`: the active field decides.
+    pub scroll: Option<usize>,
+    /// The workflow editor that opened the window. `Esc` goes back to it.
+    editor: Option<Box<Window>>,
 }
 
 impl StartForm {
     pub fn row(&self) -> StartRow {
-        if self.picked.is_some() {
+        if self.is_linear() {
+            StartRow::Linear
+        } else if self.picked.is_some() {
             StartRow::Picked
         } else if self.bead == PROJECT_ID {
             StartRow::Project
@@ -251,6 +372,67 @@ impl StartForm {
         } else {
             StartRow::Bead
         }
+    }
+
+    fn is_linear(&self) -> bool {
+        let issue = self.workflow.as_ref().map(|workflow| &workflow.issue);
+        matches!(issue, Some(Issue::Linear(_)))
+    }
+
+    /// True when the window can start more than an agent or a terminal.
+    fn has_work(&self) -> bool {
+        self.coordinated.is_some() && !(self.work == Work::Agent && self.terminal())
+    }
+
+    /// True when `Advanced` hides some fields.
+    pub fn collapses(&self) -> bool {
+        self.has_work() || self.is_linear()
+    }
+
+    /// The workflow part, when the window starts a workflow or a step.
+    pub fn steps(&self) -> Option<&WorkflowForm> {
+        self.workflow.as_ref().filter(|_| self.work.has_steps())
+    }
+
+    /// The coordinated part, when the window starts such a run.
+    pub fn team(&self) -> Option<&CoordinatedForm> {
+        let team = self.coordinated.as_deref();
+        team.filter(|_| self.work == Work::Coordinated)
+    }
+
+    /// True for a start through the queue. A simulation and a coordinated run
+    /// cannot wait.
+    pub fn queues(&self) -> bool {
+        let can_wait = match self.work {
+            Work::Agent => self.has_work(),
+            Work::Workflow | Work::Step => self.steps().is_some_and(|steps| !steps.simulates),
+            Work::Coordinated => false,
+        };
+        self.when == Timing::Queue && can_wait
+    }
+
+    /// The saved workflows, for the window and for the editor behind it.
+    pub(super) fn on_library(&mut self, found: &Result<course::Found, String>) {
+        if let Some(steps) = &mut self.workflow {
+            let library = found.as_ref().map(|found| found.library.clone());
+            steps.on_library(library.map_err(Clone::clone));
+        }
+        if let Some(editor) = &mut self.editor {
+            editor.on_loaded(found.clone());
+        }
+    }
+
+    /// Goes back to the form when a plan is on the way or on the screen. The
+    /// accepted plan of a start that runs stays.
+    fn drop_plan(&mut self) -> bool {
+        let drops = matches!(
+            self.view,
+            StartView::Reading { .. } | StartView::Question(_)
+        );
+        if drops {
+            self.view = StartView::Form;
+        }
+        drops
     }
 
     /// The agent that the window starts. `None`: a terminal.
@@ -277,7 +459,78 @@ impl StartForm {
 
     /// The fields that the window shows, in their order.
     pub fn fields(&self) -> Vec<StartField> {
-        let mut fields = vec![StartField::Start];
+        let mut fields = self.main_fields();
+        let rest = self.advanced_fields();
+        if !self.collapses() {
+            fields.extend(rest);
+        } else if !rest.is_empty() {
+            fields.push(StartField::Advanced);
+            if self.advanced {
+                fields.extend(rest);
+            }
+        }
+        fields
+    }
+
+    fn main_fields(&self) -> Vec<StartField> {
+        if !self.collapses() {
+            return vec![StartField::Start];
+        }
+        let mut fields = Vec::new();
+        if self.work == Work::Agent {
+            fields.push(StartField::Start);
+        }
+        if !self.is_linear() {
+            fields.push(StartField::Work);
+        }
+        if let Some(steps) = self.steps() {
+            fields.extend(steps.fields(self.work == Work::Step));
+            if !steps.simulates && !self.is_linear() {
+                fields.push(StartField::When);
+            }
+        }
+        if let Some(team) = self.team() {
+            fields.extend(team.fields().into_iter().map(StartField::Team));
+        }
+        if self.work == Work::Agent {
+            fields.push(StartField::When);
+            if self.has_stage_field() {
+                fields.push(StartField::Promote);
+            }
+        }
+        fields
+    }
+
+    /// True when the field `Finish at` has a choice.
+    fn has_stage_field(&self) -> bool {
+        match self.row() {
+            StartRow::Picked => self.queues() && self.has_stages(),
+            _ => self.has_branch() && self.values != Ok(StartValues::default()),
+        }
+    }
+
+    fn has_stages(&self) -> bool {
+        let values = self
+            .stages
+            .iter()
+            .filter_map(|(_, values)| values.as_ref().ok());
+        let mut stages = values.filter_map(|values| values.promotion.as_ref());
+        stages.any(|stage| !stage.is_none())
+    }
+
+    fn advanced_fields(&self) -> Vec<StartField> {
+        if let Some(steps) = self.steps() {
+            return steps.advanced_fields(self.work == Work::Step);
+        }
+        if let Some(team) = self.team() {
+            let fields = team.advanced_fields().into_iter();
+            return fields.map(StartField::Team).collect();
+        }
+        // The queue starts with the settings.
+        if self.queues() {
+            return Vec::new();
+        }
+        let mut fields = Vec::new();
         if let Some(task) = self.task.as_ref().filter(|_| !self.terminal()) {
             fields.push(StartField::Task);
             if task.kind.is_some() {
@@ -299,15 +552,19 @@ impl StartForm {
         }
         if self.has_branch() {
             fields.push(StartField::Branch);
-            if self.values != Ok(StartValues::default()) {
-                fields.push(StartField::Promote);
-            }
         }
         fields.push(match self.row() {
             StartRow::Project => StartField::Files,
             _ => StartField::Prompt,
         });
         fields
+    }
+
+    /// Selects `field`, also when `Advanced` hides it.
+    pub(super) fn select_field(&mut self, field: StartField) {
+        self.advanced |= self.collapses() && self.advanced_fields().contains(&field);
+        self.scroll = None;
+        self.field = field;
     }
 
     /// Selects the agent or the terminal with this index. The model and the
@@ -494,7 +751,38 @@ impl StartForm {
     /// order wraps around.
     fn change(&mut self, forward: bool) {
         let cycle = |index, count| cycle(index, count, forward);
+        let single = self.work == Work::Step;
         match self.field {
+            StartField::Work => {
+                let at = Work::ALL.iter().position(|work| *work == self.work);
+                self.work = Work::ALL[cycle(at.unwrap_or(0), Work::ALL.len())];
+                self.promote = false;
+            }
+            StartField::When => {
+                self.when = match self.when {
+                    Timing::Now => Timing::Queue,
+                    Timing::Queue => Timing::Now,
+                };
+                self.promote = false;
+            }
+            StartField::Advanced => self.advanced = !self.advanced,
+            StartField::Team(field) => {
+                if let Some(team) = &mut self.coordinated {
+                    team.change(field, forward);
+                }
+            }
+            field @ (StartField::Workflow
+            | StartField::Value(_)
+            | StartField::Run
+            | StartField::Remote
+            | StartField::AnyPath
+            | StartField::Paths
+            | StartField::Updates
+            | StartField::History) => {
+                if let Some(steps) = &mut self.workflow {
+                    steps.change(field, single, forward);
+                }
+            }
             StartField::Start => {
                 let count = self.agents.len() + usize::from(self.has_terminal());
                 self.select_start(cycle(self.start, count));
@@ -553,7 +841,28 @@ impl StartForm {
     /// True when the window has the branch field: an agent on a bead with
     /// a new worktree. The worktree of a review has no branch.
     pub fn has_branch(&self) -> bool {
-        !self.terminal() && self.row() == StartRow::Bead && self.worktree
+        let worktree = match self.queues() {
+            true => self.worktree_default,
+            false => self.worktree,
+        };
+        self.work == Work::Agent && !self.terminal() && self.row() == StartRow::Bead && worktree
+    }
+
+    /// The input of a text field that has no rule for its characters.
+    pub(super) fn plain_input(&mut self) -> Option<&mut Input> {
+        match self.field {
+            StartField::Team(field) => self.coordinated.as_mut()?.input(field),
+            field => self.workflow.as_mut()?.input(field),
+        }
+    }
+
+    /// True when the letters go into the text of the active field.
+    pub fn types(&self) -> bool {
+        match self.field {
+            StartField::Team(field) => self.team().is_some_and(|team| team.text(field).is_some()),
+            StartField::Value(_) | StartField::Remote | StartField::Paths => true,
+            _ => false,
+        }
     }
 
     /// The stage of the bead that the operator can confirm in this window.
@@ -566,14 +875,17 @@ impl StartForm {
         found.filter(|found| !found.is_none())
     }
 
-    /// Where the work stops with the choices of the window. `None`: the bead
-    /// has no stage, or the holds of the chosen stage are not known yet.
+    /// Where the work stops with the choices of the window. `None`: the row is
+    /// no bead, or the holds of the chosen stage are not known yet.
     pub fn finish(&self) -> Option<Finish> {
-        let stage = self.stage()?;
-        let local = stage.clone().without_stage();
-        let (stage, outlook) = match self.promote {
-            true => (stage, self.outlook.as_ref()?),
-            false => (&local, &Outlook::default()),
+        if self.row() != StartRow::Bead || self.work != Work::Agent || self.terminal() {
+            return None;
+        }
+        let stage = self.stage();
+        let local = stage.map(|stage| stage.clone().without_stage());
+        let (stage, outlook) = match stage.filter(|_| self.promote) {
+            Some(stage) => (Some(stage), self.outlook.as_ref()?),
+            None => (local.as_ref(), &Outlook::default()),
         };
         let branch = match self.typed_branch() {
             "" => &self.default_branch,
@@ -582,8 +894,8 @@ impl StartForm {
         let paths = self.values.as_ref().ok()?.paths.as_ref();
         let work = AgentWork {
             bead: self.bead.as_str(),
-            branch: Some(branch),
-            promotion: Some(stage),
+            branch: self.has_branch().then_some(branch),
+            promotion: stage,
             paths,
             outlook,
         };
@@ -608,6 +920,22 @@ impl StartForm {
             branch if is_valid_branch_name(branch) => Some(session_name_for_branch(branch)),
             _ => None,
         }
+    }
+
+    /// What the executor must plan. `None`: `Enter` needs no plan, or the
+    /// values are not complete.
+    fn order(&self, size: (u16, u16)) -> Option<Order> {
+        use beadmux_core::start::Request as Start;
+        let work = match self.work {
+            Work::Agent => return None,
+            Work::Workflow | Work::Step => Start::Workflow(self.steps()?.request()?),
+            Work::Coordinated => Start::Coordinated(Box::new(self.team()?.request(size))),
+        };
+        let timing = match self.queues() {
+            true => Timing::Queue,
+            false => Timing::Now,
+        };
+        Some(Order { work, timing })
     }
 
     /// Types a key into the branch field.
@@ -720,6 +1048,15 @@ const PROFILE_WAITS: &str =
 /// The message for a chosen stage before its plan is there.
 const PLAN_WAITS: &str = "bdm reads the branches for the plan. Press Enter again in a moment.";
 
+/// The message for a coordinated run before the runs of the project are read.
+const RUNS_WAIT: &str = "bdm reads the runs of the project. Press Enter again in a moment.";
+
+/// The message when the bead of the window changed before the yes.
+const BEAD_CHANGED: &str = "The bead changed, so nothing started. Press Enter for a new plan.";
+
+/// The message of an add while the last change of the queue runs.
+const QUEUE_WAITS: &str = "The last change of the queue still runs. Press the key again.";
+
 /// True for a character of a branch name that the operator can choose.
 fn is_branch_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/')
@@ -740,8 +1077,102 @@ impl App {
             return;
         };
         if let Some(first) = target.ids().first().cloned() {
-            self.show_start_form(first, String::new(), Some(target), cmds);
+            self.show_start_form(first, String::new(), Some(target), Work::Agent, cmds);
         }
+    }
+
+    /// `+` in the Queue panel: the start window with `When` on the queue, for
+    /// the picked beads, else for [`App::queue_bead`].
+    pub(super) fn open_queue_start(&mut self, cmds: &mut Vec<Cmd>) {
+        if self.picked_count() > 0 {
+            self.open_start(cmds);
+        } else if let Some(bead) = self.queue_bead() {
+            let (id, title) = (bead.id.clone(), bead.title.clone());
+            if self.require_tmux() {
+                self.show_start_form(id, title, None, Work::Agent, cmds);
+            }
+        } else {
+            let text = "Select a bead in the tree, or pick beads with space.";
+            self.flash(Level::Info, text);
+        }
+        if let Some(Overlay::StartForm(form)) = &mut self.overlay {
+            form.when = Timing::Queue;
+        }
+        self.sync_start();
+    }
+
+    /// Opens the window on `Coordinate`, for the picked beads, else for the bead
+    /// `id`. Returns false when no such bead is there.
+    pub(super) fn open_coordinated(&mut self, id: Option<&str>, cmds: &mut Vec<Cmd>) -> bool {
+        let picked = self.picked_beads().first().map(|bead| bead.id.clone());
+        let has_picks = picked.is_some();
+        let id = picked.or_else(|| id.map(BeadId::from));
+        let tree = self.tree.as_ref();
+        let Some(bead) = id.and_then(|id| tree.and_then(|tree| tree.bead(&id))) else {
+            return false;
+        };
+        let (id, title) = (bead.id.clone(), bead.title.clone());
+        let picked = has_picks.then(|| self.picks_for_start());
+        self.show_start_form(id, title, picked, Work::Coordinated, cmds);
+        if let Some(Overlay::StartForm(form)) = &mut self.overlay {
+            form.field = StartField::Work;
+        }
+        self.sync_start();
+        true
+    }
+
+    /// `t` in the workflow editor: the window with the workflow of the editor,
+    /// on its issue.
+    pub(super) fn open_start_of_editor(&mut self, window: Box<Window>, cmds: &mut Vec<Cmd>) {
+        let (Some(editor), Some(id)) = (&window.editor, window.issue.id()) else {
+            self.overlay = Some(Overlay::Course(window));
+            return;
+        };
+        let (course, values) = (editor.course.clone(), editor.values.clone());
+        let (id, issue) = (BeadId::from(id), window.issue.clone());
+        let title = match &issue {
+            Issue::Bead { title, .. } => title.clone(),
+            Issue::None | Issue::Linear(_) => String::new(),
+        };
+        if !self.require_tmux() {
+            self.overlay = Some(Overlay::Course(window));
+            return;
+        }
+        let work = match course.is_standalone() {
+            true => Work::Step,
+            false => Work::Workflow,
+        };
+        self.show_start_form(id, title, None, work, cmds);
+        let Some(Overlay::StartForm(form)) = &mut self.overlay else {
+            return;
+        };
+        if matches!(issue, Issue::Linear(_)) {
+            form.coordinated = None;
+        }
+        let mut steps = WorkflowForm::new(issue);
+        steps.give(course, &values);
+        form.workflow = Some(steps);
+        form.field = StartField::Workflow;
+        form.editor = Some(window);
+        self.sync_start();
+    }
+
+    /// `e` on a workflow or a step: the workflow editor with it.
+    fn edit_steps(&mut self, mut form: Box<StartForm>, cmds: &mut Vec<Cmd>) -> Option<Overlay> {
+        let single = form.work == Work::Step;
+        let row = form.workflow.as_ref().and_then(|steps| steps.row(single));
+        let (Some(steps), Some(row), Some(machine)) = (&form.workflow, row, &self.machine) else {
+            return Some(Overlay::StartForm(form));
+        };
+        // The editor can have steps that are not saved.
+        if let Some(editor) = form.editor.take() {
+            return Some(Overlay::Course(editor));
+        }
+        self.course_windows += 1;
+        let mut window = Window::new(self.course_windows, steps.issue.clone());
+        window.edit(&row, steps.typed_values(), machine);
+        cmds.push(Cmd::Course(course::Request::Load));
+        Some(Overlay::Course(Box::new(window)))
     }
 
     /// The picked beads for a start: the beads without a live agent and
@@ -787,7 +1218,7 @@ impl App {
                 .map(|b| b.title.clone())
                 .unwrap_or_default(),
         };
-        self.show_start_form(id, title, None, cmds);
+        self.show_start_form(id, title, None, Work::Agent, cmds);
     }
 
     /// Opens the start window with the default values, for the row `id` or
@@ -798,6 +1229,7 @@ impl App {
         id: BeadId,
         title: String,
         picked: Option<BeadTarget>,
+        work: Work,
         cmds: &mut Vec<Cmd>,
     ) {
         for agent in &mut self.agents {
@@ -832,6 +1264,10 @@ impl App {
             Some(bead) => self.start_values(bead, Some(true)),
             None => Ok(StartValues::default()),
         };
+        let has_picks = picked.is_some();
+        let issue = self.find_issue(id.as_str());
+        let workflow = issue.map(WorkflowForm::new);
+        let coordinated = self.coordinated_form(&id, has_picks).map(Box::new);
         let mut form = Box::new(StartForm {
             bead: id,
             title,
@@ -863,6 +1299,16 @@ impl App {
             promote_config: self.project.promote.clone(),
             prompt: true,
             unlock: false,
+            view: StartView::Form,
+            work,
+            when: Timing::Now,
+            advanced: false,
+            workflow,
+            coordinated,
+            stages: Vec::new(),
+            problems: Vec::new(),
+            scroll: None,
+            editor: None,
         });
         form.select_start(start);
         if let Some(stage) = form.stage_of_bead() {
@@ -870,11 +1316,109 @@ impl App {
         }
         self.load_models(&mut form, cmds);
         self.overlay = Some(Overlay::StartForm(form));
+        self.sync_start();
+    }
+
+    /// Reads what the kind of work needs, one time: the saved workflows, or the
+    /// runs of the project.
+    pub(super) fn load_start(&mut self, cmds: &mut Vec<Cmd>) {
+        let is_form = |overlay: &mut Overlay| matches!(overlay, Overlay::StartForm(_));
+        let Some(Overlay::StartForm(mut form)) = self.overlay.take_if(is_form) else {
+            return;
+        };
+        if form.work.has_steps()
+            && let Some(steps) = &mut form.workflow
+            && steps.takes_library()
+        {
+            cmds.push(Cmd::Course(course::Request::Load));
+        }
+        self.read_runs(&mut form, cmds);
+        self.overlay = Some(Overlay::StartForm(form));
+    }
+
+    /// Checks the open window again: its bead, its picked beads and its values
+    /// can change. A plan of a bead that changed goes away.
+    pub(super) fn sync_start(&mut self) {
+        let is_form = |overlay: &mut Overlay| matches!(overlay, Overlay::StartForm(_));
+        let Some(Overlay::StartForm(mut form)) = self.overlay.take_if(is_form) else {
+            return;
+        };
+        if self.tree.is_some()
+            && let Some(steps) = &mut form.workflow
+            && let Issue::Bead { id, title, .. } = &steps.issue
+        {
+            let now = self.find_issue(id).unwrap_or_else(|| Issue::Bead {
+                id: id.clone(),
+                title: title.clone(),
+                state: course::BeadState::Gone,
+            });
+            let changed = now != steps.issue;
+            steps.issue = now;
+            if changed && form.picked.is_none() && form.drop_plan() {
+                self.notice(Level::Warn, BEAD_CHANGED.to_owned());
+            }
+        }
+        if let Some(target) = &form.picked {
+            let stages = target.ids().iter().filter_map(|id| {
+                let bead = self.tree.as_ref()?.bead(id)?;
+                Some((id.clone(), self.start_values(bead, None)))
+            });
+            let stages: Vec<_> = stages.collect();
+            // The operator chose the stages of other beads.
+            if stages != form.stages {
+                form.stages = stages;
+                form.promote = false;
+            }
+        }
+        form.problems = self.start_problems(&mut form);
+        if !form.fields().contains(&form.field) {
+            form.field = form.fields()[0];
+        }
+        self.overlay = Some(Overlay::StartForm(form));
+    }
+
+    /// Why the work of the window cannot start now.
+    fn start_problems(&self, form: &mut StartForm) -> Vec<String> {
+        let timing = form.when;
+        let mut problems = match form.work {
+            Work::Agent => Vec::new(),
+            Work::Workflow | Work::Step if form.picked.is_some() => {
+                return vec![workflow::ONE_BEAD.to_owned()];
+            }
+            Work::Workflow | Work::Step => {
+                let single = form.work == Work::Step;
+                let steps = form.workflow.as_mut();
+                let check =
+                    |steps: &mut WorkflowForm| steps.recheck(single, self.machine.as_ref(), timing);
+                steps.map(check).unwrap_or_default()
+            }
+            Work::Coordinated => {
+                let team = form.coordinated.as_ref();
+                return team.and_then(|team| team.problem()).into_iter().collect();
+            }
+        };
+        if form.queues() && form.picked.is_none() && !form.is_linear() {
+            problems.extend(self.queue_problem(&form.bead));
+        }
+        problems
+    }
+
+    /// Why the queue refuses the bead `id`.
+    fn queue_problem(&self, id: &BeadId) -> Option<String> {
+        let bead = self.tree.as_ref().and_then(|tree| tree.bead(id));
+        let text = id.as_str();
+        let check = self.queue.record.check_new(text);
+        let check = check.and_then(|()| check_bead(text, bead, live_session(self, text)));
+        check.err().map(|error| format!("{error}."))
     }
 
     /// Asks for the models of the agent that the window shows, and of the
-    /// agents of a recommendation, when nobody asked before.
+    /// agents of a recommendation, when nobody asked before. Only one agent
+    /// gets a model here.
     fn load_models(&mut self, form: &mut StartForm, cmds: &mut Vec<Cmd>) {
+        if form.work != Work::Agent {
+            return;
+        }
         let candidates = form.task.as_ref().map(StartTask::agents);
         let candidates = candidates.unwrap_or_default();
         for (index, shown) in form.agents.iter_mut().enumerate() {
@@ -902,7 +1446,7 @@ impl App {
             agent.models = models.clone();
             form.follow_filter();
             // The model of the setting can be a model without effort levels.
-            if !form.fields().contains(&form.field) {
+            if form.field == StartField::Effort && !form.fields().contains(&form.field) {
                 form.field = StartField::Model;
             }
         }
@@ -942,27 +1486,88 @@ impl App {
     }
 
     /// The keys of the start window. `Tab`, `↑` and `↓` select a field.
-    /// `←` `→` change the value. `⏎` starts. `esc` closes the window. In the
-    /// branch field and in the model field, the other keys go into the text.
-    /// In the other fields, `h` `l` `j` `k` and space change the value too,
-    /// and `q` closes the window. In the fields of the task, `a` selects the
-    /// recommended profile.
+    /// `←` `→` change the value. `⏎` starts an agent or a terminal, and for the
+    /// other work it makes the plan. `esc` closes the window. In a text field,
+    /// the other keys go into the text. In the other fields, `h` `l` `j` `k` and
+    /// space change the value too, and `q` closes the window. In the fields of
+    /// the task, `a` selects the recommended profile. `e` on a workflow opens
+    /// the workflow editor.
+    ///
+    /// In the plan, `y` starts it when its end is visible, and `n`, `q` and `esc`
+    /// go back to the form. `⏎` does nothing there.
     pub(super) fn on_start_key(
         &mut self,
         mut form: Box<StartForm>,
         key: KeyEvent,
         cmds: &mut Vec<Cmd>,
     ) -> Option<Overlay> {
+        match &mut form.view {
+            StartView::Form => return self.on_form_field_key(form, key, cmds),
+            StartView::Reading { .. } => {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | 'n')) {
+                    form.view = StartView::Form;
+                }
+            }
+            StartView::Starting(_) => {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+                    return None;
+                }
+            }
+            StartView::Question(question) => match key.code {
+                KeyCode::Char('y' | 'Y') if question.at_end(self.screen) => {
+                    self.start_requests += 1;
+                    let id = self.start_requests;
+                    let request = Request::Start {
+                        id,
+                        order: question.order.clone(),
+                        consent: Box::new(question.plan.accept()),
+                        seen: question.plan.clone(),
+                    };
+                    form.view = StartView::Starting(id);
+                    cmds.push(Cmd::Start(request));
+                }
+                KeyCode::Char('y' | 'Y') => self.flash(Level::Info, READ_FIRST),
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => form.view = StartView::Form,
+                code => {
+                    let last = question.last(self.screen);
+                    question.scroll = scrolled(code, question.scroll, last);
+                }
+            },
+        }
+        Some(Overlay::StartForm(form))
+    }
+
+    fn on_form_field_key(
+        &mut self,
+        mut form: Box<StartForm>,
+        key: KeyEvent,
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<Overlay> {
+        if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+            let down = key.code == KeyCode::PageDown;
+            form.scroll = Some(view::start::scrolled(&form, self.screen, down));
+            return Some(Overlay::StartForm(form));
+        }
+        form.scroll = None;
         let (field, choice) = (field_key(key.code), choice_key(key.code));
         match key.code {
-            KeyCode::Esc => return None,
+            // The editor can have steps that are not saved.
+            KeyCode::Esc => return form.editor.take().map(Overlay::Course),
             KeyCode::Enter => return self.submit_start(*form, cmds),
             _ if field.is_some() => form.step(field == Some(true)),
             _ if form.field == StartField::Branch => form.type_branch(key),
             KeyCode::Right if form.field == StartField::Model => form.change(true),
             KeyCode::Left if form.field == StartField::Model => form.change(false),
             _ if form.field == StartField::Model => form.type_filter(key),
-            KeyCode::Char('q') => return None,
+            _ if form.types() => {
+                if let Some(input) = form.plain_input() {
+                    textarea::edit(input, key);
+                }
+            }
+            KeyCode::Char('q') => return form.editor.take().map(Overlay::Course),
+            KeyCode::Char('e') if form.field == StartField::Workflow => {
+                return self.edit_steps(form, cmds);
+            }
             KeyCode::Char('a')
                 if matches!(form.field, StartField::Task | StartField::Complexity) =>
             {
@@ -975,6 +1580,139 @@ impl App {
         Some(Overlay::StartForm(form))
     }
 
+    /// `Enter` for work that needs a plan. It starts nothing.
+    fn request_plan(&mut self, mut form: Box<StartForm>, cmds: &mut Vec<Cmd>) -> Overlay {
+        let waits = form.team().is_some_and(CoordinatedForm::waits);
+        let order = form.order(self.pane_size());
+        match (form.problems.first(), order) {
+            (Some(problem), _) => {
+                let text = format!("Nothing started: {problem}");
+                self.flash(Level::Error, text);
+            }
+            _ if waits => self.flash(Level::Info, RUNS_WAIT),
+            (None, Some(order)) => {
+                self.start_requests += 1;
+                let (id, order) = (self.start_requests, Box::new(order));
+                form.view = StartView::Reading {
+                    id,
+                    order: order.clone(),
+                };
+                cmds.push(Cmd::Start(Request::Preview { id, order }));
+            }
+            (None, None) => {}
+        }
+        Overlay::StartForm(form)
+    }
+
+    /// Adds the beads of the window to the queue, each with its stage. The
+    /// settings give the other values at the start.
+    fn queue_agents(&mut self, form: Box<StartForm>, cmds: &mut Vec<Cmd>) -> Option<Overlay> {
+        if self.queue.changing {
+            self.flash(Level::Info, QUEUE_WAITS);
+            return Some(Overlay::StartForm(form));
+        }
+        let agent = form.agent().filter(|_| form.start != form.start_default);
+        let agent = agent.map(|agent| agent.id.clone());
+        let one = [(form.bead.clone(), form.values.clone())];
+        let beads = match form.picked {
+            Some(_) => &form.stages[..],
+            None => &one[..],
+        };
+        let (mut adds, mut refused) = (Vec::new(), Vec::new());
+        for (id, values) in beads {
+            if let Some(problem) = self.queue_problem(id) {
+                refused.push(problem);
+                continue;
+            }
+            let values = values.as_ref().ok().filter(|_| form.promote);
+            let confirmed = values.and_then(|values| {
+                let promotion = values.promotion.clone()?;
+                let paths = values.paths.clone();
+                (!promotion.is_none()).then_some(ConfirmedStage { promotion, paths })
+            });
+            adds.push(Add {
+                bead: id.to_string(),
+                agent: agent.clone(),
+                confirmed,
+            });
+        }
+        if !refused.is_empty() || adds.is_empty() {
+            let level = if adds.is_empty() {
+                Level::Error
+            } else {
+                Level::Warn
+            };
+            let reason = match refused.is_empty() {
+                true => "No bead of the window is picked.".to_owned(),
+                false => refused.join(" "),
+            };
+            self.flash(level, format!("Not added: {reason}"));
+        }
+        if adds.is_empty() {
+            return Some(Overlay::StartForm(form));
+        }
+        if form.picked.is_some() {
+            self.tree_state.clear_picked();
+        }
+        self.change_queue(Change::Add(adds), cmds);
+        None
+    }
+
+    /// An answer of the executor. The result of a start shows also when the
+    /// window is closed.
+    pub(super) fn on_start_event(&mut self, event: Event, cmds: &mut Vec<Cmd>) {
+        if let Event::Started { id, result } = &event {
+            self.used_plan(*id, result.is_ok());
+        }
+        let form = match &mut self.overlay {
+            Some(Overlay::StartForm(form)) => Some(form),
+            _ => None,
+        };
+        match event {
+            Event::Previewed { id, result } => {
+                let Some(form) = form else { return };
+                let StartView::Reading { id: waits, order } = &form.view else {
+                    return;
+                };
+                if *waits != id {
+                    return;
+                }
+                match result {
+                    Ok(plan) => {
+                        let question = StartQuestion::new(order.clone(), plan);
+                        form.view = StartView::Question(Box::new(question));
+                    }
+                    Err(error) => {
+                        form.view = StartView::Form;
+                        self.flash(Level::Error, format!("Nothing started: {error}"));
+                    }
+                }
+            }
+            Event::Started { id, result } => {
+                let form =
+                    form.filter(|form| matches!(form.view, StartView::Starting(w) if w == id));
+                let text = match result {
+                    Ok(text) => {
+                        let coordinated = form.map(|form| form.team().is_some());
+                        if coordinated.is_some() {
+                            self.overlay = None;
+                        }
+                        if coordinated == Some(true) {
+                            self.show_started_run(cmds);
+                        }
+                        self.flash(Level::Info, text);
+                        return;
+                    }
+                    Err(error) => error,
+                };
+                if let Some(form) = form {
+                    form.view = StartView::Form;
+                }
+                self.flash(Level::Error, format!("Nothing started: {text}"));
+            }
+        }
+    }
+
     /// Starts the agent or the terminal of the start window. On a row with
     /// a live agent, the start confirmation follows and keeps the choices.
     /// A branch that is not valid keeps the window open on the branch field.
@@ -983,10 +1721,13 @@ impl App {
     /// keeps it open on the profile field, and so does a profile before the
     /// model list arrives or fails.
     fn submit_start(&mut self, mut form: StartForm, cmds: &mut Vec<Cmd>) -> Option<Overlay> {
+        if form.work != Work::Agent {
+            return Some(self.request_plan(Box::new(form), cmds));
+        }
         if form.has_branch() && form.session_name().is_none() {
             let branch = form.typed_branch().to_owned();
             self.flash(Level::Error, invalid_branch_text(&branch));
-            form.field = StartField::Branch;
+            form.select_field(StartField::Branch);
             return Some(Overlay::StartForm(Box::new(form)));
         }
         if form.has_branch()
@@ -1003,6 +1744,9 @@ impl App {
             form.field = StartField::Promote;
             return Some(Overlay::StartForm(Box::new(form)));
         }
+        if form.queues() {
+            return self.queue_agents(Box::new(form), cmds);
+        }
         if form.filter_fails() {
             let text = no_model_text(form.filter.value());
             self.flash(Level::Error, text);
@@ -1018,7 +1762,7 @@ impl App {
         };
         if let Some((level, text)) = refused {
             self.flash(level, text);
-            form.field = StartField::Profile;
+            form.select_field(StartField::Profile);
             return Some(Overlay::StartForm(Box::new(form)));
         }
         if form.picked.is_some() {

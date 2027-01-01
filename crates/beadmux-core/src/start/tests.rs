@@ -299,6 +299,31 @@ fn only_the_consent_for_this_preview_permits_the_publishing() {
     assert_eq!(permission.authority.target, "main");
 }
 
+/// The executor makes the plan again before the start.
+#[test]
+fn only_the_time_of_a_permission_keeps_a_plan_current() {
+    let project = Project::new();
+    let request = WorkflowRequest {
+        inputs: [(Fact::Target, "main".to_owned())].into(),
+        ..on_bead("x-1", Steps::Named(examples::ci_before_pr().name))
+    };
+    let Preview::Workflow(plan) = project.preview(&request) else {
+        unreachable!()
+    };
+    let with = |target: &str, hours: i64| {
+        let mut plan = plan.clone();
+        let mut publishing = publishing(target);
+        publishing.permission.at += chrono::TimeDelta::hours(hours);
+        plan.publishing = Some(publishing);
+        Preview::Workflow(plan)
+    };
+    let seen = with("main", 0);
+    assert!(seen.is_current(&with("main", 1)));
+    assert!(!seen.is_current(&with("develop", 0)));
+    assert!(!seen.is_current(&Preview::Workflow(plan.clone())));
+    assert!(!seen.is_current(&project.preview(&on_bead("x-1", local()))));
+}
+
 #[test]
 fn a_simulation_never_becomes_real_work() {
     let project = Project::new();

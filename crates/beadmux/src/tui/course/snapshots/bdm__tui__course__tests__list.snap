@@ -44,5 +44,5 @@ expression: tui.draw()
 "│                                       │                                                          │"
 "│                                       │                                                          │"
 "├───────────────────────────────────────┴──────────────────────────────────────────────────────────┤"
-"│ ⏎ open  p preview  r simulate  i issue  tab section  space mark  esc close          bd ✓  tmux ✓ │"
+"│ ⏎ open  p preview  t start…  r simulate  i issue  tab section  esc close            bd ✓  tmux ✓ │"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"

@@ -28,6 +28,7 @@ mod queue;
 mod runs;
 mod screen;
 mod select;
+mod start;
 mod summary;
 mod terminal;
 #[cfg(test)]

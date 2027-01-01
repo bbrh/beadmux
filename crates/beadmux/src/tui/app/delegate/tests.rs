@@ -1,18 +1,14 @@
-use beadmux_core::delegate::{
-    Action, RunAgent, RunMode, RunScope, RunState, RunStatus, default_goal,
-};
+use beadmux_core::delegate::{Action, RunState, RunStatus};
 use chrono::TimeDelta;
 use crossterm::event::KeyCode;
 
 use super::*;
 use crate::delegate::fixtures::{
-    deliver_options, deliver_plan, deliver_status, healthy_reconciliation, implement_status,
-    plan_status, reconciliation, recovery_plan,
+    deliver_status, healthy_reconciliation, implement_status, plan_status, reconciliation,
+    recovery_plan,
 };
-use crate::tui::app::{Msg, update};
-use crate::tui::testutil::{
-    beads, beads_closed, init, key, loaded, press, select, sessions, type_text,
-};
+use crate::tui::app::{CoordinatedForm, Msg, update};
+use crate::tui::testutil::{beads, init, key, loaded, press, select, sessions};
 
 const EPIC: &str = "bdtest-hkd";
 
@@ -23,8 +19,12 @@ fn window(app: &App) -> &DelegateWindow {
     }
 }
 
-fn form(app: &App) -> &DelegateForm {
-    window(app).form.as_ref().expect("the start form")
+/// The coordinated part of the start window.
+fn form(app: &App) -> &CoordinatedForm {
+    match &app.overlay {
+        Some(Overlay::StartForm(form)) => form.team().expect("the coordinated work"),
+        other => panic!("no start window: {other:?}"),
+    }
 }
 
 fn run_view(app: &App) -> &RunView {
@@ -32,6 +32,11 @@ fn run_view(app: &App) -> &RunView {
         DelegateView::Run(view) => view,
         other => panic!("no run view: {other:?}"),
     }
+}
+
+/// The id of the run on the screen.
+fn shown(app: &App) -> String {
+    run_view(app).status.run.id.clone()
 }
 
 fn flash(app: &App) -> Option<(Level, &str)> {
@@ -64,14 +69,10 @@ fn data(status: RunStatus) -> Box<RunData> {
 
 /// The executor answers `Open`.
 fn opened(app: &mut App, run: Option<RunStatus>) -> Vec<Cmd> {
-    opened_with(app, run, None)
-}
-
-fn opened_with(app: &mut App, run: Option<RunStatus>, deliver: Option<DeliverOptions>) -> Vec<Cmd> {
     let msg = DelegateMsg::Opened {
         run: run.map(data),
         claimant: "Operator".to_owned(),
-        deliver,
+        deliver: None,
     };
     delegate(app, msg)
 }
@@ -81,7 +82,6 @@ fn done(app: &mut App, text: &str, run: Option<RunStatus>) -> Vec<Cmd> {
     let msg = DelegateMsg::Done {
         text: text.to_owned(),
         run: run.map(data),
-        deliver: None,
     };
     delegate(app, msg)
 }
@@ -97,232 +97,6 @@ fn open(app: &mut App, id: &str, run: Option<RunStatus>) {
 fn in_state(mut status: RunStatus, state: RunState) -> RunStatus {
     status.run.state = state;
     status
-}
-
-fn epic_scope() -> RunScope {
-    RunScope {
-        epic: Some(EPIC.to_owned()),
-        beads: Vec::new(),
-        excluded: Vec::new(),
-    }
-}
-
-#[test]
-fn a_profile_for_each_bead_is_off_and_needs_the_start_text() {
-    // Without a list, the form has no such choice.
-    let mut app = loaded(110, 30);
-    open(&mut app, EPIC, None);
-    press(&mut app, 'l');
-    assert!(!form(&app).fields().contains(&DelegateField::Profiles));
-
-    let mut app = loaded(110, 30);
-    app.project.routing = crate::recommend::tests::fix_routing();
-    open(&mut app, EPIC, None);
-    assert!(!form(&app).fields().contains(&DelegateField::Profiles));
-    press(&mut app, 'l');
-    assert_eq!(form(&app).mode, RunMode::Implement);
-    assert!(form(&app).fields().contains(&DelegateField::Profiles));
-    assert!(!form(&app).routes() && !form(&app).request().route_workers);
-
-    for _ in 0..3 {
-        update(&mut app, key(KeyCode::Tab));
-    }
-    assert_eq!(form(&app).field, DelegateField::Profiles);
-    press(&mut app, 'l');
-    assert!(form(&app).routes());
-    assert!(!form(&app).fields().contains(&DelegateField::Workers));
-
-    // A change of the mode turns it off.
-    for _ in 0..3 {
-        update(&mut app, key(KeyCode::BackTab));
-    }
-    press(&mut app, 'l');
-    press(&mut app, 'l');
-    assert_eq!(form(&app).mode, RunMode::Implement);
-    assert!(!form(&app).routes());
-    for _ in 0..3 {
-        update(&mut app, key(KeyCode::Tab));
-    }
-    press(&mut app, ' ');
-
-    // `Enter` starts nothing. Only `y` below the start text does.
-    let DelegateCmd::Plan(request) = sent(update(&mut app, key(KeyCode::Enter))) else {
-        panic!("no plan");
-    };
-    assert!(request.route_workers);
-    assert_eq!(request.worker, RunAgent::default());
-    let mut plan = deliver_plan(false, |_| {});
-    plan.new.mode = RunMode::Implement;
-    delegate(&mut app, DelegateMsg::Planned(Box::new(plan.clone())));
-    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
-    update(&mut app, key(KeyCode::End));
-    let DelegateCmd::StartPlan { plan: started, .. } = sent(press(&mut app, 'y')) else {
-        panic!("no start");
-    };
-    assert_eq!(*started, plan);
-}
-
-#[test]
-fn o_opens_the_form_with_the_defaults_of_the_settings() {
-    let mut app = loaded(110, 30);
-    open(&mut app, EPIC, None);
-    let window = window(&app);
-    assert!(matches!(window.view, DelegateView::Form));
-    assert_eq!(window.claimant, "Operator");
-    assert_eq!(window.bead.as_deref(), Some(EPIC));
-    let form = form(&app);
-    assert_eq!(form.mode, RunMode::Plan);
-    assert_eq!(form.scope, epic_scope());
-    assert_eq!(form.counts, (3, 3));
-    assert_eq!(form.field, DelegateField::Mode);
-    let fields = [
-        DelegateField::Mode,
-        DelegateField::Goal,
-        DelegateField::Coordinator,
-    ];
-    assert_eq!(form.fields(), fields);
-    assert_eq!(form.agents[form.coordinator].id, app.default_agent);
-    assert_eq!(form.agents[form.worker].id, app.default_agent);
-    let settings = &app.project.delegate;
-    let limits = (settings.max_workers, settings.max_attempts);
-    assert_eq!((form.max_workers, form.max_attempts), limits);
-    assert_eq!(form.limits, limits);
-    assert_eq!(form.goal.value(), "");
-    assert_eq!(
-        form.default_goal(),
-        default_goal(RunMode::Plan, &epic_scope())
-    );
-
-    // `Enter` starts a plan run with the defaults: only the scope has a
-    // value.
-    let cmds = update(&mut app, key(KeyCode::Enter));
-    let request = CoordinatedRequest {
-        epic: Some(EPIC.to_owned()),
-        ..CoordinatedRequest::new(RunMode::Plan)
-    };
-    let start = DelegateCmd::Start {
-        request: Box::new(request),
-        size: app.pane_size(),
-    };
-    assert_eq!(sent(cmds), start);
-    assert!(matches!(self::window(&app).view, DelegateView::Starting));
-    // The start continues when the window closes.
-    assert!(update(&mut app, key(KeyCode::Esc)).is_empty());
-    assert!(app.overlay.is_none());
-}
-
-#[test]
-fn the_fields_change_with_the_keys_and_enter_starts_with_the_selected_values() {
-    let mut app = loaded(110, 30);
-    open(&mut app, EPIC, None);
-    // Mode: Implement. The form then has the fields of the workers.
-    assert!(press(&mut app, 'l').is_empty());
-    assert_eq!(form(&app).mode, RunMode::Implement);
-    assert_eq!(form(&app).fields().len(), 6);
-    // Goal: each character goes into the text, also `q`, `h` and space.
-    update(&mut app, key(KeyCode::Tab));
-    assert_eq!(form(&app).field, DelegateField::Goal);
-    type_text(&mut app, "Make the login quick. hjkl");
-    assert_eq!(form(&app).goal.value(), "Make the login quick. hjkl");
-    assert!(
-        window(&app)
-            .form
-            .as_ref()
-            .is_some_and(|form| form.field == DelegateField::Goal)
-    );
-    update(&mut app, Msg::Paste(" Use\nredis.".to_owned()));
-    let goal = "Make the login quick. hjkl Use redis.";
-    assert_eq!(form(&app).goal.value(), goal);
-    // Coordinator: the next agent.
-    update(&mut app, key(KeyCode::Tab));
-    press(&mut app, 'l');
-    // Workers: the previous agent. The order wraps around.
-    update(&mut app, key(KeyCode::Down));
-    assert_eq!(form(&app).field, DelegateField::Workers);
-    update(&mut app, key(KeyCode::Left));
-    // Max workers: 2 to 1. A limit cannot go above the setting.
-    update(&mut app, key(KeyCode::Tab));
-    press(&mut app, 'h');
-    assert_eq!(form(&app).max_workers, 1);
-    press(&mut app, 'h');
-    assert_eq!(form(&app).max_workers, 2);
-    press(&mut app, ' ');
-    assert_eq!(form(&app).max_workers, 1);
-    // Max attempts: 2 to 1.
-    update(&mut app, key(KeyCode::Tab));
-    assert_eq!(form(&app).field, DelegateField::MaxAttempts);
-    update(&mut app, key(KeyCode::Right));
-    assert_eq!(form(&app).max_attempts, 1);
-    // The order of the fields wraps around.
-    update(&mut app, key(KeyCode::Tab));
-    assert_eq!(form(&app).field, DelegateField::Mode);
-    update(&mut app, key(KeyCode::BackTab));
-    assert_eq!(form(&app).field, DelegateField::MaxAttempts);
-
-    let agent = |index: usize| RunAgent {
-        agent: Some(app.agents[index].id.clone()),
-        ..RunAgent::default()
-    };
-    assert!(app.agents.len() >= 3, "{:?}", app.agents);
-    let request = CoordinatedRequest {
-        goal: Some(goal.to_owned()),
-        epic: Some(EPIC.to_owned()),
-        max_workers: Some(1),
-        max_attempts: Some(1),
-        coordinator: agent(1),
-        worker: agent(app.agents.len() - 1),
-        ..CoordinatedRequest::new(RunMode::Implement)
-    };
-    let size = app.pane_size();
-    let cmds = update(&mut app, key(KeyCode::Enter));
-    let request = Box::new(request);
-    assert_eq!(sent(cmds), DelegateCmd::Start { request, size });
-
-    // A start that fails shows the form again, with its values.
-    delegate(
-        &mut app,
-        DelegateMsg::Failed("the epic is closed".to_owned()),
-    );
-    assert_eq!(flash(&app), Some((Level::Error, "the epic is closed")));
-    assert!(matches!(window(&app).view, DelegateView::Form));
-    assert_eq!(form(&app).goal.value(), goal);
-    // A start that works shows the run.
-    update(&mut app, key(KeyCode::Enter));
-    done(&mut app, "Started the run.", Some(implement_status()));
-    assert_eq!(flash(&app), Some((Level::Info, "Started the run.")));
-    assert_eq!(
-        run_view(&app).lines[0],
-        "Delegated run run-0123abcd (implement): active"
-    );
-}
-
-#[test]
-fn a_plan_form_gives_no_worker_values() {
-    let mut app = loaded(110, 30);
-    open(&mut app, EPIC, None);
-    // Implement, lower limits and another worker agent, then Plan again.
-    press(&mut app, 'l');
-    for _ in 0..3 {
-        update(&mut app, key(KeyCode::Tab));
-    }
-    assert_eq!(form(&app).field, DelegateField::Workers);
-    press(&mut app, 'l');
-    update(&mut app, key(KeyCode::Tab));
-    press(&mut app, 'l');
-    assert_eq!(form(&app).max_workers, 1);
-    update(&mut app, key(KeyCode::Tab));
-    update(&mut app, key(KeyCode::Tab));
-    assert_eq!(form(&app).field, DelegateField::Mode);
-    press(&mut app, 'l');
-    assert_eq!(form(&app).mode, RunMode::Plan);
-    let cmds = update(&mut app, key(KeyCode::Enter));
-    let request = CoordinatedRequest {
-        epic: Some(EPIC.to_owned()),
-        ..CoordinatedRequest::new(RunMode::Plan)
-    };
-    let size = app.pane_size();
-    let request = Box::new(request);
-    assert_eq!(sent(cmds), DelegateCmd::Start { request, size });
 }
 
 #[test]
@@ -351,6 +125,10 @@ fn esc_and_q_close_the_window_without_a_command() {
     // In the goal field, `q` is a character, and `Esc` closes the window.
     let mut app = loaded(110, 30);
     open(&mut app, EPIC, None);
+    for _ in 0..2 {
+        update(&mut app, key(KeyCode::Tab));
+    }
+    press(&mut app, 'l');
     update(&mut app, key(KeyCode::Tab));
     press(&mut app, 'q');
     assert_eq!(form(&app).goal.value(), "q");
@@ -377,57 +155,12 @@ fn a_project_without_delegated_runs_gets_no_window() {
 }
 
 #[test]
-fn the_scope_is_the_picked_beads_or_the_selected_bead() {
-    // A bead that is not an epic.
-    let mut app = loaded(110, 30);
-    open(&mut app, "bdtest-hkd.1", None);
-    let scope = RunScope {
-        epic: None,
-        beads: vec!["bdtest-hkd.1".to_owned()],
-        excluded: Vec::new(),
-    };
-    assert_eq!(form(&app).scope, scope);
-    assert_eq!(form(&app).counts, (1, 1));
-    update(&mut app, key(KeyCode::Esc));
-
-    // The picked beads, in the order of the tree. The selected bead is not
-    // in the scope.
-    for id in ["bdtest-hkd.3", "bdtest-hkd.1"] {
-        select(&mut app, id);
-        press(&mut app, ' ');
-    }
-    open(&mut app, "bdtest-k2m.1", None);
-    let mut beads = form(&app).scope.beads.clone();
-    beads.sort();
-    assert_eq!(beads, ["bdtest-hkd.1", "bdtest-hkd.3"]);
-    assert_eq!(form(&app).scope.epic, None);
-    assert_eq!(form(&app).counts, (2, 2));
-    assert_eq!(window(&app).bead.as_deref(), Some("bdtest-k2m.1"));
-    update(&mut app, key(KeyCode::Esc));
-
-    // A picked epic is the epic of the run.
-    select(&mut app, "bdtest-k2m");
-    press(&mut app, ' ');
-    open(&mut app, EPIC, None);
-    assert_eq!(form(&app).scope.epic.as_deref(), Some("bdtest-k2m"));
-    assert_eq!(form(&app).scope.beads.len(), 2);
-    // The child of the epic and the two picked beads.
-    assert_eq!(form(&app).counts, (3, 3));
-    let cmds = update(&mut app, key(KeyCode::Enter));
-    let DelegateCmd::Start { request, .. } = sent(cmds) else {
-        panic!("no start");
-    };
-    assert_eq!(request.epic.as_deref(), Some("bdtest-k2m"));
-    assert_eq!(request.beads, form(&app).scope.beads);
-}
-
-#[test]
 fn without_a_bead_the_window_shows_only_a_run() {
     let mut app = loaded(110, 30);
     press(&mut app, 'g');
     assert!(app.selected_bead().is_none());
     assert_eq!(sent(press(&mut app, 'O')), DelegateCmd::Open);
-    assert!(window(&app).form.is_none());
+    assert!(!window(&app).has_scope);
     assert!(opened(&mut app, None).is_empty());
     assert!(app.overlay.is_none());
     assert_eq!(flash(&app), Some((Level::Info, NO_SCOPE)));
@@ -437,11 +170,7 @@ fn without_a_bead_the_window_shows_only_a_run() {
     let ended = in_state(implement_status(), RunState::HandedOff);
     opened(&mut app, Some(ended));
     assert!(!run_view(&app).is_open());
-    let keys: Vec<&str> = window(&app)
-        .hints(app.screen)
-        .iter()
-        .map(|hint| hint.0)
-        .collect();
+    let keys: Vec<&str> = window(&app).hints().iter().map(|hint| hint.0).collect();
     assert_eq!(keys, ["j k", "r", "esc"]);
     // `n` has no form to show.
     press(&mut app, 'n');
@@ -457,7 +186,7 @@ fn a_run_that_is_not_ended_comes_before_the_form() {
     // An ended run does not hide the form of a new run.
     let ended = in_state(implement_status(), RunState::HandedOff);
     open(&mut app, EPIC, Some(ended.clone()));
-    assert!(matches!(window(&app).view, DelegateView::Form));
+    form(&app);
     update(&mut app, key(KeyCode::Esc));
 
     // A reload of the run view shows the run, also when it is ended.
@@ -469,8 +198,8 @@ fn a_run_that_is_not_ended_comes_before_the_form() {
     assert!(!run_view(&app).is_open());
     assert!(!run_view(&app).busy);
     // `n` shows the form for a new run.
-    assert!(press(&mut app, 'n').is_empty());
-    assert!(matches!(window(&app).view, DelegateView::Form));
+    assert_eq!(sent(press(&mut app, 'n')), DelegateCmd::Open);
+    form(&app);
 }
 
 #[test]
@@ -478,16 +207,12 @@ fn the_run_view_pauses_takes_over_and_ends_the_run() {
     let mut app = loaded(110, 30);
     open(&mut app, "bdtest-hkd.2", Some(implement_status()));
     let keys = |app: &App| -> Vec<&'static str> {
-        window(app)
-            .hints(app.screen)
-            .iter()
-            .map(|hint| hint.0)
-            .collect()
+        window(app).hints().iter().map(|hint| hint.0).collect()
     };
     assert_eq!(keys(&app), ["j k", "r", "p", "m", "H", "esc"]);
 
     // `p` pauses. A second key waits for the result.
-    assert_eq!(sent(press(&mut app, 'p')), DelegateCmd::Pause);
+    assert_eq!(sent(press(&mut app, 'p')), DelegateCmd::Pause(shown(&app)));
     assert!(run_view(&app).busy);
     for c in ['p', 'H', 'm', 'a'] {
         assert!(press(&mut app, c).is_empty(), "{c}");
@@ -496,12 +221,8 @@ fn the_run_view_pauses_takes_over_and_ends_the_run() {
     let paused = in_state(implement_status(), RunState::Paused);
     done(&mut app, "The run is paused.", Some(paused));
     assert_eq!(flash(&app), Some((Level::Info, "The run is paused.")));
-    assert!(
-        window(&app)
-            .hints(app.screen)
-            .contains(&("p", "continue the run"))
-    );
-    assert_eq!(sent(press(&mut app, 'p')), DelegateCmd::Resume);
+    assert!(window(&app).hints().contains(&("p", "continue the run")));
+    assert_eq!(sent(press(&mut app, 'p')), DelegateCmd::Resume(shown(&app)));
     done(
         &mut app,
         "The run is active again.",
@@ -516,7 +237,10 @@ fn the_run_view_pauses_takes_over_and_ends_the_run() {
     assert!(press(&mut app, 'n').is_empty());
     assert_eq!(run_view(&app).ask, None);
     press(&mut app, 'm');
-    let takeover = DelegateCmd::Takeover(bead);
+    let takeover = DelegateCmd::Takeover {
+        run: shown(&app),
+        bead,
+    };
     assert_eq!(sent(press(&mut app, 'y')), takeover);
     // A command that fails keeps the run view.
     delegate(&mut app, DelegateMsg::Failed("cannot write".to_owned()));
@@ -533,7 +257,10 @@ fn the_run_view_pauses_takes_over_and_ends_the_run() {
     assert!(update(&mut app, key(KeyCode::Esc)).is_empty());
     assert_eq!(run_view(&app).ask, None);
     press(&mut app, 'H');
-    assert_eq!(sent(press(&mut app, 'y')), DelegateCmd::Handoff);
+    assert_eq!(
+        sent(press(&mut app, 'y')),
+        DelegateCmd::Handoff(shown(&app))
+    );
     let ended = in_state(implement_status(), RunState::HandedOff);
     done(&mut app, "The run is ended.", Some(ended));
     // An ended run takes no command.
@@ -570,13 +297,12 @@ fn m_takes_over_only_a_bead_of_the_run() {
 fn the_accept_of_a_proposal_shows_what_it_writes_and_asks_first() {
     let mut app = loaded(110, 30);
     open(&mut app, EPIC, Some(plan_status()));
-    let keys: Vec<&str> = window(&app)
-        .hints(app.screen)
-        .iter()
-        .map(|hint| hint.0)
-        .collect();
+    let keys: Vec<&str> = window(&app).hints().iter().map(|hint| hint.0).collect();
     assert_eq!(keys, ["j k", "r", "p", "a", "H", "esc"]);
-    assert_eq!(sent(press(&mut app, 'a')), DelegateCmd::Preview);
+    assert_eq!(
+        sent(press(&mut app, 'a')),
+        DelegateCmd::Preview(shown(&app))
+    );
     assert!(run_view(&app).busy);
     let text = "[[bead]]\nkey = \"parser\"\ntitle = \"Parse\"\n".to_owned();
     let preview = DelegateMsg::Preview {
@@ -616,7 +342,10 @@ fn the_accept_of_a_proposal_shows_what_it_writes_and_asks_first() {
         summary: "Beads: 1 (1 to make)\n".to_owned(),
     };
     delegate(&mut app, preview);
-    let apply = DelegateCmd::Apply(text);
+    let apply = DelegateCmd::Apply {
+        run: shown(&app),
+        text,
+    };
     assert_eq!(sent(press(&mut app, 'y')), apply);
     done(&mut app, "The accept made 1 bead.", Some(plan_status()));
     assert_eq!(run_view(&app).ask, None);
@@ -696,302 +425,14 @@ fn the_manual_keys_give_the_same_commands_with_and_without_a_run() {
         app.project.delegate.enabled = false;
         select(&mut app, EPIC);
         press(&mut app, 'O');
-        assert_eq!(manual_key(&mut app, code), expected, "{code:?}");
+        // Only the reason in the coordinated part of the start window is new.
+        let same = |found: (Vec<Cmd>, String, String)| {
+            let overlay = found.1.replace("enabled: false", "enabled: true");
+            (found.0, overlay, found.2)
+        };
+        let found = manual_key(&mut app, code);
+        assert_eq!(same(found), same(expected), "{code:?}");
     }
-}
-
-/// `O` on the epic with the choices for a deliver run, then the mode
-/// `Deliver`.
-fn open_deliver(app: &mut App) {
-    select(app, EPIC);
-    press(app, 'O');
-    opened_with(app, None, Some(deliver_options()));
-    assert_eq!(form(app).mode, RunMode::Plan);
-    press(app, 'l');
-    assert_eq!(form(app).mode, RunMode::Implement);
-    press(app, 'l');
-    assert_eq!(form(app).mode, RunMode::Deliver);
-}
-
-fn go_to(app: &mut App, field: DelegateField) {
-    for _ in 0..form(app).fields().len() {
-        if form(app).field == field {
-            return;
-        }
-        update(app, key(KeyCode::Tab));
-    }
-    panic!("no field {field:?}");
-}
-
-/// `Enter` in the form of a deliver run: the request that the window checks.
-fn planned_request(app: &mut App) -> CoordinatedRequest {
-    let cmds = update(app, key(KeyCode::Enter));
-    let DelegateCmd::Plan(request) = sent(cmds) else {
-        panic!("no request");
-    };
-    assert!(matches!(window(app).view, DelegateView::Checking));
-    *request
-}
-
-fn question(app: &App) -> &StartQuestion {
-    match &window(app).view {
-        DelegateView::Confirm(question) => question,
-        other => panic!("no start text: {other:?}"),
-    }
-}
-
-#[test]
-fn a_deliver_run_is_local_only_without_a_choice_of_the_operator() {
-    let mut app = loaded(110, 40);
-    open_deliver(&mut app);
-    // A change of each other field does not turn the publishing on.
-    for field in form(&app).fields() {
-        if !matches!(field, DelegateField::Mode | DelegateField::Publishing) {
-            go_to(&mut app, field);
-            press(&mut app, 'l');
-            assert!(
-                form(&app).delivers().unwrap().remote().is_none(),
-                "{field:?}"
-            );
-        }
-    }
-    assert!(!form(&app).fields().contains(&DelegateField::Target));
-    let agent = RunAgent {
-        agent: Some(app.agents[1].id.clone()),
-        ..RunAgent::default()
-    };
-    let expected = CoordinatedRequest {
-        goal: Some("l".to_owned()),
-        base: Some("l".to_owned()),
-        source: Some("run-0000000b".to_owned()),
-        beads: vec!["bdtest-hkd.3".to_owned()],
-        coordinator: agent.clone(),
-        worker: agent,
-        max_attempts: Some(1),
-        ..CoordinatedRequest::new(RunMode::Deliver)
-    };
-    assert_eq!(planned_request(&mut app), expected);
-}
-
-#[test]
-fn the_operator_chooses_the_remote_and_the_target_of_the_publishing() {
-    let mut app = loaded(110, 40);
-    open_deliver(&mut app);
-    go_to(&mut app, DelegateField::Publishing);
-    press(&mut app, 'l');
-    let publish = |remote: &str, target: &str| {
-        Some(PublishChoice {
-            remote: remote.to_owned(),
-            target: target.to_owned(),
-        })
-    };
-    let choice = |app: &App| form(app).request().publish;
-    // Without a target, the base branch is the target.
-    assert_eq!(choice(&app), publish("origin", "main"));
-    go_to(&mut app, DelegateField::Base);
-    update(&mut app, Msg::Paste("origin/dev".to_owned()));
-    assert_eq!(choice(&app), publish("origin", "dev"));
-    go_to(&mut app, DelegateField::Target);
-    type_text(&mut app, "release/1");
-    assert_eq!(choice(&app), publish("origin", "release/1"));
-    go_to(&mut app, DelegateField::Publishing);
-    press(&mut app, 'l');
-    assert_eq!(choice(&app), publish("backup", "release/1"));
-    press(&mut app, 'l');
-    assert_eq!(choice(&app), None);
-
-    // A change of the mode turns the publishing off.
-    press(&mut app, 'l');
-    assert!(choice(&app).is_some());
-    go_to(&mut app, DelegateField::Mode);
-    press(&mut app, 'l');
-    assert_eq!((form(&app).mode, choice(&app)), (RunMode::Plan, None));
-    press(&mut app, 'h');
-    assert_eq!((form(&app).mode, choice(&app)), (RunMode::Deliver, None));
-    // Also a new answer of the executor.
-    go_to(&mut app, DelegateField::Publishing);
-    press(&mut app, 'l');
-    update(&mut app, key(KeyCode::Esc));
-    press(&mut app, 'O');
-    opened_with(&mut app, None, Some(deliver_options()));
-    assert_eq!(form(&app).mode, RunMode::Plan);
-    assert_eq!(form(&app).field, DelegateField::Mode);
-    press(&mut app, 'h');
-    assert_eq!((form(&app).mode, choice(&app)), (RunMode::Deliver, None));
-}
-
-#[test]
-fn the_picked_beads_are_the_scope_of_a_deliver_run() {
-    let mut app = loaded(110, 40);
-    select(&mut app, "bdtest-hkd.1");
-    press(&mut app, ' ');
-    open_deliver(&mut app);
-    let request = planned_request(&mut app);
-    assert_eq!(request.beads, ["bdtest-hkd.1"]);
-    assert_eq!(request.epic, None);
-    assert_eq!(request.source.as_deref(), Some("run-0000000a"));
-}
-
-fn pick(app: &mut App, ids: &[&str]) {
-    for id in ids {
-        select(app, id);
-        press(app, ' ');
-    }
-}
-
-fn close_beads(app: &mut App, ids: &[&str]) {
-    update(app, Msg::BeadsLoaded(Ok(beads_closed(ids))));
-}
-
-#[test]
-fn a_bead_that_leaves_the_picked_beads_leaves_the_scope() {
-    let mut app = loaded(110, 40);
-    pick(&mut app, &["bdtest-hkd.1", "bdtest-hkd.3"]);
-    open(&mut app, "bdtest-k2m.1", None);
-    press(&mut app, 'l');
-    go_to(&mut app, DelegateField::Goal);
-    type_text(&mut app, "My goal");
-    close_beads(&mut app, &["bdtest-hkd.3"]);
-    assert_eq!(form(&app).scope.beads, ["bdtest-hkd.1"]);
-    assert_eq!(form(&app).counts, (1, 1));
-    let DelegateCmd::Start { request, .. } = sent(update(&mut app, key(KeyCode::Enter))) else {
-        panic!("no start");
-    };
-    assert_eq!(request.beads, ["bdtest-hkd.1"]);
-    assert_eq!(request.mode, RunMode::Implement);
-    assert_eq!(request.goal.as_deref(), Some("My goal"));
-
-    // Without a picked bead, the selected bead is not the scope.
-    let mut app = loaded(110, 40);
-    pick(&mut app, &["bdtest-hkd.3", "bdtest-q7d"]);
-    open(&mut app, "bdtest-k2m.1", None);
-    close_beads(&mut app, &["bdtest-hkd.3", "bdtest-q7d"]);
-    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
-    assert_eq!(flash(&app), Some((Level::Info, NO_PICKS)));
-    assert_eq!(form(&app).run_scope(), RunScope::default());
-}
-
-#[test]
-fn a_deliver_run_without_a_picked_bead_does_not_get_all_verified_beads() {
-    // The beads leave the list before and after the answer of the executor.
-    for early in [true, false] {
-        let mut app = loaded(110, 40);
-        pick(&mut app, &["bdtest-q7d"]);
-        if early {
-            select(&mut app, EPIC);
-            press(&mut app, 'O');
-            close_beads(&mut app, &["bdtest-q7d"]);
-            opened_with(&mut app, None, Some(deliver_options()));
-            press(&mut app, 'h');
-        } else {
-            open_deliver(&mut app);
-            close_beads(&mut app, &["bdtest-q7d"]);
-        }
-        assert_eq!(form(&app).mode, RunMode::Deliver);
-        assert_eq!(form(&app).run_scope(), RunScope::default());
-        assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
-        assert_eq!(flash(&app), Some((Level::Info, NO_PICKS)));
-    }
-}
-
-#[test]
-fn a_start_text_with_a_dropped_bead_goes_away() {
-    let plan = || DelegateMsg::Planned(Box::new(deliver_plan(false, |_| {})));
-    for shown in [true, false] {
-        let mut app = loaded(110, 40);
-        pick(&mut app, &["bdtest-hkd.1", "bdtest-hkd.3"]);
-        open_deliver(&mut app);
-        planned_request(&mut app);
-        let late = window(&app).waits.expect("a request");
-        if shown {
-            delegate(&mut app, plan());
-            question(&app);
-        }
-        // The same picked beads keep the start text.
-        update(&mut app, Msg::BeadsLoaded(Ok(beads())));
-        assert!(!matches!(window(&app).view, DelegateView::Form));
-        app.flash = None;
-        close_beads(&mut app, &["bdtest-hkd.3"]);
-        assert!(matches!(window(&app).view, DelegateView::Form));
-        assert!(app.notices.iter().any(|(_, text)| text == SCOPE_CHANGED));
-        assert!(press(&mut app, 'y').is_empty());
-        update(&mut app, Msg::Delegate(late, plan()));
-        assert!(matches!(window(&app).view, DelegateView::Form));
-        assert_eq!(planned_request(&mut app).beads, ["bdtest-hkd.1"]);
-    }
-}
-
-#[test]
-fn a_deliver_run_starts_only_after_the_operator_saw_the_end_of_the_text() {
-    let mut app = loaded(80, 24);
-    open_deliver(&mut app);
-    planned_request(&mut app);
-    let plan = Box::new(deliver_plan(true, |facts| {
-        facts.hooks = vec!["pre-push".to_owned()];
-    }));
-    assert!(delegate(&mut app, DelegateMsg::Planned(plan.clone())).is_empty());
-    // A second `Enter` and an early `y` start nothing.
-    assert!(update(&mut app, key(KeyCode::Enter)).is_empty());
-    assert!(press(&mut app, 'y').is_empty());
-    assert_eq!(flash(&app), Some((Level::Info, READ_FIRST)));
-    let keys = |app: &App| -> Vec<&'static str> {
-        let hints = window(app).hints(app.screen);
-        hints.iter().map(|hint| hint.0).collect()
-    };
-    assert_eq!(keys(&app), ["j k", "n"]);
-    // The operator can see each row of the text.
-    let mut seen = std::collections::BTreeSet::new();
-    let total = question(&app).rows(app.screen).len();
-    while question(&app).scroll < question(&app).last(app.screen) {
-        let first = question(&app).scroll;
-        seen.extend(first..first + StartQuestion::page(app.screen));
-        assert!(press(&mut app, 'y').is_empty());
-        press(&mut app, 'j');
-        assert_eq!(question(&app).scroll, first + 1);
-    }
-    let first = question(&app).scroll;
-    seen.extend(first..first + StartQuestion::page(app.screen));
-    assert!((0..total).all(|row| seen.contains(&row)));
-    assert_eq!(keys(&app), ["y", "j k", "n"]);
-
-    // A smaller screen hides the end again.
-    let screen = app.screen;
-    app.screen.height -= 4;
-    assert!(press(&mut app, 'y').is_empty());
-    app.screen = screen;
-
-    // `n` shows the form with its values, and starts nothing.
-    assert!(press(&mut app, 'n').is_empty());
-    assert_eq!(form(&app).mode, RunMode::Deliver);
-    planned_request(&mut app);
-    delegate(&mut app, DelegateMsg::Planned(plan.clone()));
-    press(&mut app, 'G');
-    let size = app.pane_size();
-    let start = DelegateCmd::StartPlan { plan, size };
-    assert_eq!(sent(press(&mut app, 'y')), start);
-    assert!(matches!(window(&app).view, DelegateView::Starting));
-    done(&mut app, "Started.", Some(deliver_status(true, |_, _| {})));
-    assert!(run_view(&app).is_open());
-}
-
-#[test]
-fn a_plan_that_nobody_waits_for_shows_nothing() {
-    let mut app = loaded(110, 40);
-    let plan = || DelegateMsg::Planned(Box::new(deliver_plan(true, |_| {})));
-    open_deliver(&mut app);
-    planned_request(&mut app);
-    update(&mut app, key(KeyCode::Esc));
-    delegate(&mut app, plan());
-    assert!(app.overlay.is_none());
-    open_deliver(&mut app);
-    delegate(&mut app, plan());
-    assert!(matches!(window(&app).view, DelegateView::Form));
-    // A refused request shows the form again.
-    planned_request(&mut app);
-    delegate(&mut app, DelegateMsg::Failed("not verified".to_owned()));
-    assert_eq!(flash(&app), Some((Level::Error, "not verified")));
-    assert!(matches!(window(&app).view, DelegateView::Form));
-    assert_eq!(form(&app).mode, RunMode::Deliver);
 }
 
 #[test]
@@ -1000,7 +441,7 @@ fn the_view_of_a_deliver_run_rejects_only_after_a_question() {
     let status = || deliver_status(true, |_, _| {});
     open(&mut app, "bdtest-hkd.1", Some(status()));
     let keys = |app: &App| -> Vec<&'static str> {
-        let hints = window(app).hints(app.screen);
+        let hints = window(app).hints();
         hints.iter().map(|hint| hint.0).collect()
     };
     assert_eq!(keys(&app), ["j k", "r", "p", "m", "X", "H", "esc"]);
@@ -1028,23 +469,6 @@ fn the_view_of_a_deliver_run_rejects_only_after_a_question() {
         assert!(press(&mut app, 'X').is_empty());
         assert_eq!(run_view(&app).ask, None);
     }
-}
-
-#[test]
-fn the_form_offers_a_deliver_run_after_the_end_of_the_implement_run() {
-    let mut app = loaded(110, 30);
-    open(&mut app, EPIC, Some(implement_status()));
-    press(&mut app, 'H');
-    assert_eq!(sent(press(&mut app, 'y')), DelegateCmd::Handoff);
-    let msg = DelegateMsg::Done {
-        text: "The run is ended.".to_owned(),
-        run: Some(data(in_state(implement_status(), RunState::HandedOff))),
-        deliver: Some(deliver_options()),
-    };
-    delegate(&mut app, msg);
-    press(&mut app, 'n');
-    assert_eq!(form(&app).mode, RunMode::Plan);
-    assert_eq!(form(&app).modes().last(), Some(&RunMode::Deliver));
 }
 
 #[test]
@@ -1111,11 +535,7 @@ fn visits(cmds: &[Cmd]) -> usize {
 }
 
 fn hint_keys(app: &App) -> Vec<&'static str> {
-    window(app)
-        .hints(app.screen)
-        .iter()
-        .map(|hint| hint.0)
-        .collect()
+    window(app).hints().iter().map(|hint| hint.0).collect()
 }
 
 #[test]
@@ -1279,7 +699,6 @@ fn a_late_answer_does_not_change_another_window() {
     let done = DelegateMsg::Done {
         text: "Started.".to_owned(),
         run: Some(data(implement_status())),
-        deliver: None,
     };
     assert!(update(&mut app, Msg::Delegate(late, done)).is_empty());
     assert_eq!(flash(&app), Some((Level::Info, "Started.")));
@@ -1340,10 +759,8 @@ fn a_tui_that_opens_again_starts_no_session_of_the_run() {
                 | Cmd::StartProject { .. }
                 | Cmd::StartReview { .. }
                 | Cmd::ResumeAgent { .. }
-                | Cmd::Delegate(
-                    _,
-                    DelegateCmd::Start { .. } | DelegateCmd::Recover { .. } | DelegateCmd::Resume
-                )
+                | Cmd::Start(_)
+                | Cmd::Delegate(_, DelegateCmd::Recover { .. } | DelegateCmd::Resume(_))
         );
         assert!(!starts, "{cmd:?}");
     }

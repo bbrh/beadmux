@@ -22,9 +22,8 @@ starts only on one of these actions of the operator:
 
 - `bdm delegate plan`, `bdm delegate implement` or `bdm delegate deliver`
   in a shell.
-- The start form of the Delegate window (`O`): `Enter` for a plan run or an
-  implement run, and `y` at the end of the start text for a deliver run and
-  for an implement run with [a profile for each bead](#a-profile-for-each-bead).
+- [The start window](keys.md#a-coordinated-run) (`O`, or `t` with `Work` at
+  `Coordinate`): `y` at the end of the plan.
 
 No key, command, prompt or default value of the manual workflow changes.
 You can use the manual workflow during a run.
@@ -123,9 +122,9 @@ starts nothing.
 | `--worker-agent`, `--worker-model`, `--worker-effort` | Implement run: the agent of the workers |
 | `--route-workers` | Implement run: [a profile for each bead](#a-profile-for-each-bead), not one agent for all workers. Not together with the options of the row above |
 
-In the TUI, `O` opens the Delegate window on the selected epic or bead, or
-on the picked beads. The start form shows the same values, and `Enter`
-starts the run. See [The Delegate window](keys.md#the-delegate-window).
+In the TUI, `O` opens the start window for the selected epic or bead, or for
+the picked beads. The window has the same values. `Enter` shows the plan, and
+`y` starts the run. See [A coordinated run](keys.md#a-coordinated-run).
 
 `bdm` refuses the start in these conditions, and nothing changes:
 
@@ -328,9 +327,9 @@ With `--route-workers`, `bdm` selects one of your
 bdm delegate implement --epic app-12 --route-workers
 ```
 
-In the start form of the Delegate window, set `Profiles` to
-`A profile for each bead`. The form has this field only when the configuration has a list.
-Then `Enter` shows the start text, and `y` starts the run.
+In the start window, open `Advanced` and set `Profiles` to
+`A profile for each bead`. The window has this field only when the configuration has a list.
+Then `Enter` shows the plan, and `y` starts the run.
 
 **It is off by default.** You turn it on for one run, at its start. No setting, no project
 file and no coordinator can turn it on. `routing.mode` has no effect on it. A run without it
@@ -1644,7 +1643,7 @@ checks of a deliver run are in `[[delegate.checks]]`. See
 [The checks](#the-checks).
 
 - The options `--max-workers` and `--max-attempts`, and the fields of the
-  start form, apply to one run. They can make a limit lower. They cannot
+  start window, apply to one run. They can make a limit lower. They cannot
   make a limit higher than its setting.
 - A `.bdm.toml` can only restrict: it can set `enabled = false` and can
   make a limit lower. `bdm` ignores `enabled = true` and a higher limit in
@@ -1706,7 +1705,7 @@ a sandbox. See [sandbox.md](sandbox.md).
 
 **Limits of this version.**
 
-- The Delegate window selects the agents, or a profile for each bead. To set a model or an
+- The start window selects the agents, or a profile for each bead. To set a model or an
   effort level for one run, use the options of `bdm delegate plan`,
   `bdm delegate implement` and `bdm delegate deliver`.
 - The Delegate window does not change with time. `r` reads the run again.
