@@ -1049,8 +1049,8 @@ newest run. The report has these parts:
 For a deliver run, the report has the proposal, the verdict, the reviews,
 the findings, the checks and the next steps in place of the last two parts.
 
-In the TUI, `O` shows the recovery summary of a run that is not ended, and
-`Tab` shows the same report. For a deliver run, `O` shows the report. See
+In the TUI, `O`, then `c`, shows the recovery summary of a run that is not ended, and
+`Tab` shows the same report. For a deliver run, `c` shows the report. See
 [The Delegate window](keys.md#the-delegate-window).
 
 The sessions of a run are ordinary sessions in `bdm`. The coordinator has
@@ -1107,8 +1107,8 @@ branches and integrate them, for example with `u` or `bdm pr` for one
 branch. Or start a [deliver run](#the-deliver-run) to get one reviewed
 proposal.
 
-In the Delegate window, `p` pauses or continues, `m` takes the bead of the
-selected tree row over, `H` ends the run, and `X` rejects the proposal of a
+In the TUI, `O` shows the details of the run: `p` pauses, `r` continues, and `T` has a menu to
+take over the whole run or one bead, or to reject the proposal of a
 deliver run.
 
 ## Recover a run
@@ -1135,7 +1135,7 @@ bdm delegate recover --json
 bdm delegate recover run-0123abcd
 ```
 
-In the TUI, `O` shows the same summary for the run that is not ended. The
+In the TUI, `O`, then `c`, shows the same summary for the run that is not ended. The
 summary has these parts:
 
 | Part | Content |
@@ -1171,12 +1171,11 @@ TUI stops. Nothing starts at the restart, and no worker starts a second time.
 1. Start `bdm`. When the run needs you, the status bar shows
    `Press O: the delegated run run-0123abcd needs you.` No notice shows when the
    coordinator lives without a dialog and no bead needs you.
-2. Press `O` to see the summary. `Tab` shows the report of
+2. Press `O`, then `c`, to see the summary. `Tab` shows the report of
    `bdm delegate status`, and `Tab` again shows the summary.
-3. Do the actions that the summary shows. For an action on a bead, select the
-   bead in the tree before you press `O`.
+3. Do the actions that the summary shows. `[` and `]` go to another bead that has an action.
 
-`O` also shows the summary when there was no notice.
+`O`, then `c`, also shows the summary when there was no notice.
 
 ### After the loss of the coordinator
 
@@ -1225,7 +1224,7 @@ After a reboot, no agent lives. The session records, the worktrees, the branches
 and the claims are still there. Changes that are not committed are still in the
 worktrees.
 
-1. Read the summary with `bdm delegate recover` or `O`.
+1. Read the summary with `bdm delegate recover`, or with `O`, then `c`.
 2. Give the run a new coordinator first (`c`,
    `bdm delegate replace-coordinator`). Then the workers have a coordinator that
    checks them. A worker also needs a coordinator with a session record as its
@@ -1496,9 +1495,9 @@ operator can do them, and each one asks first. `--yes` omits the question.
 | `prompt` | `bdm delegate retry <bead> --file <file>` | none | Sends the idle worker a prompt |
 | `verify` | `bdm delegate verify <bead> --checks passed --commit <id>` or `--checks failed` | none | Records a check |
 | `dispatch` | `bdm delegate dispatch <bead>` | none | Starts a new worker on a bead without a claim |
-| `takeover` | `bdm delegate takeover <bead>` | `m` | Gives you the bead |
-| `resume` | `bdm delegate resume` | `p` | Continues the paused run. It starts no session |
-| `handoff` | `bdm delegate handoff` | `H` | Ends the run |
+| `takeover` | `bdm delegate takeover <bead>` | `O`, `T` | Gives you the bead |
+| `resume` | `bdm delegate resume` | `O`, `r` | Continues the paused run. It starts no session |
+| `handoff` | `bdm delegate handoff` | `O`, `T` | Ends the run |
 | `attach` | `bdm attach <session>` | `f` on the session in the tree | Shows the live session |
 | `inspect` | none | none | The text tells you what to examine |
 
@@ -1527,8 +1526,7 @@ beads:
 bdm delegate takeover app-32
 ```
 
-In the Delegate window, select the bead in the tree first, then press `O` and
-`m`.
+In the TUI, press `O`, then `T`, and select the bead in the menu.
 
 - The state `manual` is in the run record. Thus it stays after a restart of the
   TUI, a reboot and a new coordinator. No command of the run changes the bead

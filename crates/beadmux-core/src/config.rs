@@ -901,8 +901,8 @@ pub const MAX_ATTEMPTS_RANGE: RangeInclusive<u8> = 1..=5;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DelegateConfig {
-    /// `false`: `bdm delegate` and the Delegate window start no run in this
-    /// project. A project file can set `false`, but not `true`.
+    /// `false`: `bdm delegate` and the TUI start no run in this project. A
+    /// project file can set `false`, but not `true`.
     pub enabled: bool,
     /// The default number of beads that a run works on at one time. A
     /// project file can lower it, but not raise it.

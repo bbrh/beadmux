@@ -1,25 +1,23 @@
-//! The Delegate window (`O`, ARCHITECTURE 8.21): the recovery summary or the
-//! report of the run, or what an accept or a recovery action does.
+//! The report of a delegated run (ARCHITECTURE 8.21): the recovery summary or
+//! the report of the run, or what a repair does.
 
-use beadmux_core::delegate::{RunMode, RunRecord, counted};
+use beadmux_core::decisions::clean_line;
+use beadmux_core::delegate::counted;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
 use super::overlay::dialog;
-use crate::delegate::{REJECT_QUESTION, reject_text};
 use crate::tui::app::{
-    Ask, DelegateView, DelegateWindow, RunView, TEXT_MARGIN, TEXT_WIDTH, text_columns,
+    DelegateView, DelegateWindow, RunView, TEXT_MARGIN, TEXT_WIDTH, text_columns,
 };
 use crate::tui::text::DocLine;
 use crate::tui::{text, theme};
 
 /// The width of the window before the run is there, with its border.
 const LOADING_WIDTH: u16 = 84;
-/// The line below the summary when a bead that is not selected needs a
-/// recovery action.
-const OTHER_BEAD: &str =
-    "To recover another bead: close the window, select the bead in the tree and press O.";
+/// The line below the summary when another bead has a repair.
+const OTHER_BEAD: &str = "[ and ] show the repairs of the other beads.";
 
 /// Draws the Delegate window.
 pub fn render(window: &DelegateWindow, area: Rect, buf: &mut Buffer) {
@@ -30,28 +28,6 @@ pub fn render(window: &DelegateWindow, area: Rect, buf: &mut Buffer) {
             let color = theme::ACCENT_BRIGHT;
             dialog(area, buf, " Delegate ", color, LOADING_WIDTH, &lines);
         }
-    }
-}
-
-/// The question of the run view, as lines below the report.
-fn question(ask: &Ask, run: &RunRecord) -> Vec<String> {
-    match ask {
-        Ask::Handoff => {
-            vec!["End the run? bdm stops no session and removes no worktree. y/n".to_owned()]
-        }
-        Ask::Reject => vec![reject_text(&run.id), format!("{REJECT_QUESTION} y/n")],
-        Ask::Takeover(bead) if run.mode == RunMode::Deliver => vec![format!(
-            "Take the bead {bead} over? The proposal is not ready until you verify the bead. Its \
-             session, its worktree and its claim stay. y/n"
-        )],
-        Ask::Takeover(bead) => vec![format!(
-            "Take the bead {bead} over? The run does not touch it again. Its session, its \
-             worktree and its claim stay. y/n"
-        )],
-        Ask::Accept { .. } => {
-            vec!["Write these beads and dependencies? The accept starts no session. y/n".to_owned()]
-        }
-        Ask::Recover { plan, .. } => vec![format!("{} y/n", plan.question)],
     }
 }
 
@@ -67,7 +43,10 @@ fn recovery_lines(window: &DelegateWindow) -> Vec<Line<'static>> {
             ])
         })
         .collect();
-    if window.other_bead_recovers() {
+    if let Some(refusal) = &window.refusal {
+        lines.push(Line::styled(clean_line(refusal), theme::dim()));
+    }
+    if window.has_other_bead() {
         lines.push(Line::from(Span::styled(OTHER_BEAD, theme::dim())));
     }
     lines
@@ -77,10 +56,10 @@ fn recovery_lines(window: &DelegateWindow) -> Vec<Line<'static>> {
 /// the question, the state of a command or the recovery actions.
 fn run(window: &DelegateWindow, view: &RunView, area: Rect, buf: &mut Buffer) {
     let footer: Vec<Line<'static>> = match &view.ask {
-        Some(ask) => question(ask, &view.status.run)
-            .into_iter()
-            .map(|line| Line::from(Span::styled(line, theme::accent_bold())))
-            .collect(),
+        Some(ask) => {
+            let question = format!("{} y/n", ask.plan.question);
+            vec![Line::styled(question, theme::accent_bold())]
+        }
         None if view.busy => vec![Line::from(Span::styled("Working…", theme::dim()))],
         None => recovery_lines(window),
     };

@@ -268,11 +268,13 @@ computer, `show` gives the same question, answer and delivery.
 
 ## The inbox in the TUI
 
-Press `i` to open the inbox. The inbox shows the same records as
-`bdm decisions list`, and the agent sessions that show a dialog. The lower
+Press `i` to see what waits for you in all [runs](guide.md#runs): the open questions, the
+agent sessions that show a dialog, the approvals and the stops. `a` on a question opens the
+inbox on its record. `i` again opens the inbox with all records, also those with an answer and
+those about a closed bead. The inbox shows the same records as `bdm decisions list`. The lower
 part shows the selected record: the context, the options, the
 recommendation, the blocked work and the evidence. When a decision record
-is selected in the tree, the inbox opens on that record.
+is selected in the tree, `i` opens the inbox on that record.
 
 | Key | Action |
 | --- | --- |
@@ -283,12 +285,12 @@ is selected in the tree, the inbox opens on that record.
 | `u` | End the deferral |
 | `x` | Reject the proposal. The reason is necessary |
 | `t` | Take over the work, with an optional reason |
-| `Enter` | Go to the source: the target bead of a record, or the session of a dialog |
+| `Enter` | Go to the target bead of the record |
 | `s` | Go to the session that asked |
 | `PgUp` `PgDn` or `Ctrl-u` `Ctrl-d` | Scroll the lower part |
 | `Tab` | Show all records, or only the current records |
 | `R` | Load the records again |
-| `Esc`, `q` or `i` | Close the inbox. In the input line, `Esc` goes back to the list |
+| `Esc`, `q` or `i` | Go back to the runs, or close the inbox. In the input line, `Esc` goes back to the list |
 
 The inbox loads the records again when a decision record changes in
 Beads. A row can show one of these problems:

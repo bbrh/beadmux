@@ -1233,6 +1233,20 @@ fn a_run_without_a_recovery_tells_why_and_what_is_safe() {
 
 /// Continue manually is final, and the run still shows what it has.
 #[test]
+fn a_step_that_stopped_before_its_end_has_a_recovery() {
+    let recovery = |phase: &str| {
+        let mut space = Space::mixed();
+        let path = "/beads/t-3/history/0/phase";
+        space.delegate(&with(delegated(), [(path, json!(phase))]));
+        space.views.retain(|view| view.session.name != "bdm-t-3");
+        let runs = space.runs();
+        kinds(runs.find(DELEGATED).unwrap()).contains(&ActionKind::Recover)
+    };
+    assert!(!recovery("launched"));
+    assert!(recovery("claiming"));
+}
+
+#[test]
 fn after_continue_manually_a_run_offers_no_automation() {
     let pull = "https://example.com/pull/7";
     let taken = with(

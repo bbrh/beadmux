@@ -1,0 +1,28 @@
+---
+source: crates/beadmux/src/tui/runs/tests.rs
+expression: tui.draw()
+---
+"╭ beads · demo · 7 open · 2 agents ────────╮"
+"│ ╭ Run ─────────────────────────────────╮ │"
+"│ │ Work      bdtest-q7d                 │ │"
+"│ │           bdtest-q7d  Dark mode ·    │ │"
+"│ │           deferred                   │ │"
+"│ │ Workflow  Implement                  │ │"
+"│ │ Run       agent-eb498094d9dc5c5f     │ │"
+"│ │ State     dialog in the session      │ │"
+"│ │ Now       bdm-bdtest-q7d-2           │ │"
+"│ │ Reason    the session                │ │"
+"│ │           bdm-bdtest-q7d-2 shows a   │ │"
+"│ │           dialog                     │ │"
+"│ │ Next      attach: a. It opens the    │ │"
+"│ │           session of the agent. Only │ │"
+"│ │           you type there             │ │"
+"│ │ Keys      a open the dialog · f      │ │"
+"│ │           attach · x stop            │ │"
+"│ │ Started   2026-12-04 10:02 UTC       │ │"
+"│ │                                      │ │"
+"│ │ Needs attention                      │ │"
+"│ │   bdtest-q7d dialog in the session:  │ │"
+"├─│   the session bdm-bdtest-q7d-2 shows │─┤"
+"│ ╰────────────────────────── ↓ 28 more ─╯ │"
+"╰──────────────────────────────────────────╯"

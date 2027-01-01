@@ -1,5 +1,5 @@
-//! The decision inbox (`i`, ARCHITECTURE 8.22): a box with the rows, the
-//! detail of the selected row, and the input line of an answer.
+//! The questions (ARCHITECTURE 8.22): a box with the decision records, the
+//! details of the selected one, and the input line of an answer.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -9,24 +9,21 @@ use ratatui::widgets::{Block, BorderType, Clear, Widget};
 
 use super::overlay::input_span;
 use crate::tui::app::App;
-use crate::tui::decisions::{
-    Inbox, Row, RowKey, detail_lines, empty_text, id_width, layout, list_line, title,
-};
+use crate::tui::decisions::{Inbox, detail_lines, empty_text, id_width, layout, list_line, title};
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
 
 /// Draws the inbox. Returns the cursor position of the input line.
 pub fn render(app: &App, inbox: &Inbox, area: Rect, buf: &mut Buffer) -> Option<Position> {
     let (sessions, now) = (app.sessions.as_slice(), app.clock);
-    let rows = inbox.rows(sessions, now);
-    let keys: Vec<RowKey> = rows.iter().map(Row::key).collect();
+    let rows = inbox.rows(now);
     let areas = layout(area, rows.len(), inbox.prompt.is_some());
     let color = Style::new().fg(theme::ACCENT_BRIGHT);
     Clear.render(areas.frame, buf);
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(color)
-        .title(Line::styled(title(inbox, sessions), color))
+        .title(Line::styled(title(inbox), color))
         .render(areas.frame, buf);
 
     if let Some(field) = areas.prompt {
@@ -42,14 +39,14 @@ pub fn render(app: &App, inbox: &Inbox, area: Rect, buf: &mut Buffer) -> Option<
             buf.set_line(list.x, y, line, list.width);
         }
     } else {
-        let selected = inbox.index(&keys);
+        let selected = inbox.index(&rows);
         let height = usize::from(list.height);
         // The selected row stays in the window of the list.
-        let first = (selected + 1).saturating_sub(height);
+        let first = selected.map_or(0, |at| (at + 1).saturating_sub(height));
         let width = id_width(&rows);
         let shown = rows.iter().enumerate().skip(first).take(height);
         for (y, (index, row)) in (list.y..list.bottom()).zip(shown) {
-            let line = list_line(row, index == selected, width, sessions, now);
+            let line = list_line(row, Some(index) == selected, width, sessions, now);
             buf.set_line(list.x, y, &line, list.width);
         }
         rule(list.x, list.bottom(), list.width, buf);
@@ -88,7 +85,7 @@ pub fn render(app: &App, inbox: &Inbox, area: Rect, buf: &mut Buffer) -> Option<
 }
 
 /// A horizontal rule of `width` columns.
-pub(super) fn rule(x: u16, y: u16, width: u16, buf: &mut Buffer) {
+fn rule(x: u16, y: u16, width: u16, buf: &mut Buffer) {
     let line = Line::styled("─".repeat(usize::from(width)), theme::border());
     buf.set_line(x, y, &line, width);
 }

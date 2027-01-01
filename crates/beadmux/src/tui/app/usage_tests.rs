@@ -32,8 +32,12 @@ use crate::tui::keymap::{
     START_TASK_HINTS, When,
 };
 use crate::tui::queue;
+use crate::tui::runs::{self, Plan as Accepted, PlanWork, TeamChange};
 use crate::tui::start::{Event as Planned, Order, Request as Plan, Timing};
-use crate::tui::testutil::{self, beads, clock, ctrl, extra_session, key, loaded, session};
+use crate::tui::testutil::{
+    self, beads, clock, ctrl, extra_session, key, loaded, session, with_deliver_run, with_queue,
+    with_team_run,
+};
 use Feature::*;
 
 const fn counts(features: &'static [Feature]) -> Policy {
@@ -86,33 +90,69 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
     ("Activity", "esc", When::ActivityFocus, BACK),
     ("Activity", EXIT, When::ActivityFocus, BACK),
     ("Queue", "⏎", When::QueueRow, counts(&[QueueList])),
-    ("Queue", "j k  ↓ ↑", When::QueueFocus, MOVE),
-    ("Queue", "g G", When::QueueFocus, MOVE),
-    ("Queue", "+", When::QueueFocus, counts(&[QueueAdd])),
-    ("Queue", "a", When::QueueFocus, counts(&[QueueApprove])),
+    ("Runs", "⏎", When::Always, MOVE),
     (
-        "Queue",
-        "J K  ⇧↓ ⇧↑",
-        When::QueueFocus,
-        counts(&[QueueMove]),
-    ),
-    ("Queue", "x", When::QueueFocus, counts(&[QueueRemove])),
-    (
-        "Queue",
-        "p",
-        When::QueueFocus,
-        counts(&[QueuePause, QueueResume]),
+        "Runs",
+        "a",
+        When::Always,
+        counts(&[DelegateApply, QueueApprove]),
     ),
     (
-        "Queue",
+        "Runs",
+        "p r",
+        When::Always,
+        counts(&[
+            DelegatePause,
+            DelegateResume,
+            QueuePause,
+            QueueResume,
+            SessionResume,
+        ]),
+    ),
+    (
+        "Runs",
+        "R",
+        When::Always,
+        Policy::NotCounted("Courses have no counter yet."),
+    ),
+    (
+        "Runs",
+        "T",
+        When::Always,
+        counts(&[DelegateHandoff, DelegateReject, DelegateTakeover]),
+    ),
+    (
+        "Runs",
+        "x",
+        When::Always,
+        counts(&[QueueRemove, SessionStop]),
+    ),
+    ("Runs", "D", When::Always, counts(&[SessionRemove])),
+    (
+        "Runs",
+        "c",
+        When::Always,
+        Policy::NotCounted("The show of the run counts, and not each part of it."),
+    ),
+    (
+        "Runs",
+        "e",
+        When::Always,
+        Policy::NotCounted("Courses have no counter yet."),
+    ),
+    ("Runs", "s f", When::Always, counts(&[SessionAttach])),
+    ("Runs", "J K  ⇧↓ ⇧↑", When::Always, counts(&[QueueMove])),
+    (
+        "Runs",
         "P",
-        When::QueueFocus,
+        When::Always,
         counts(&[QueuePause, QueueResume]),
     ),
-    ("Queue", "⏎", When::QueueFocus, counts(&[QueueSource])),
-    ("Queue", "R", When::QueueFocus, LOADS),
-    ("Queue", "Q  esc", When::QueueFocus, BACK),
-    ("Queue", EXIT, When::QueueFocus, BACK),
+    ("Runs", "+", When::Always, counts(&[QueueAdd])),
+    ("Runs", "b", When::Always, counts(&[QueueSource])),
+    ("Runs", "i", When::Always, counts(&[DecisionsOpen])),
+    ("Runs", "← →", When::Always, MOVE),
+    ("Runs", "tab", When::Always, MOVE),
     (
         "Deployments",
         "⏎",
@@ -197,7 +237,7 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
         "Agents",
         "W",
         When::Always,
-        Policy::NotCounted("Courses have no counter yet."),
+        Policy::NotCounted("It only opens the runs."),
     ),
     (
         "Agents",
@@ -209,12 +249,6 @@ const KEYS: &[(&str, &str, When, Policy)] = &[
             DelegateImplement,
             DelegateRouteWorkers,
             DelegateDeliver,
-            DelegatePause,
-            DelegateResume,
-            DelegateHandoff,
-            DelegateTakeover,
-            DelegateApply,
-            DelegateReject,
         ]),
     ),
     ("Agents", "⏎", When::Pane, counts(&[SessionFocus])),
@@ -721,7 +755,7 @@ impl Tui {
                         branch: "bead/x".to_owned(),
                         chosen: false,
                     },
-                    branch: BranchOutcome::Kept,
+                    branch: beadmux_core::runtime::BranchOutcome::Kept,
                     terminals: 0,
                 };
                 let result = self.result(removed);
@@ -796,8 +830,10 @@ impl Tui {
             }
             Cmd::Start(Plan::Start { id, .. }) => {
                 let result = self.result("Done.".to_owned());
-                vec![Msg::Start(Box::new(Planned::Started { id, result }))]
+                let run = None;
+                vec![Msg::Start(Box::new(Planned::Started { id, result, run }))]
             }
+            Cmd::Runs(request) => vec![Msg::Runs(Box::new(self.runs(request)))],
             Cmd::History(request) => self.history(request),
             Cmd::Queue(request) => vec![Msg::Queue(Box::new(self.queue(request)))],
             _ => Vec::new(),
@@ -807,28 +843,66 @@ impl Tui {
     fn delegated(&self, cmd: DelegateCmd) -> DelegateMsg {
         let run = self.run.clone().map(Box::new);
         match cmd {
-            DelegateCmd::Open => DelegateMsg::Opened {
+            DelegateCmd::Open(_) => DelegateMsg::Opened {
                 run,
                 claimant: "Operator".to_owned(),
                 deliver: Some(deliver_options()),
             },
-            DelegateCmd::Preview(_) => DelegateMsg::Preview {
-                text: "beads".to_owned(),
-                summary: "It writes beads.".to_owned(),
-            },
-            DelegateCmd::PlanRecovery(request) => {
+            DelegateCmd::PlanRecovery { request, .. } => {
                 let plan = recovery_plan(&reconciliation(), request);
                 DelegateMsg::RecoveryPlanned(Box::new(plan))
             }
             DelegateCmd::Recover { .. } if self.fails => {
                 DelegateMsg::RecoverFailed(FAILED.to_owned())
             }
-            _ if self.fails => DelegateMsg::Failed(FAILED.to_owned()),
-            _ => DelegateMsg::Done {
+            DelegateCmd::Recover { .. } => DelegateMsg::Done {
                 text: "Done.".to_owned(),
                 run,
             },
         }
+    }
+
+    /// As the executor. The records stay the same.
+    fn runs(&self, request: runs::Request) -> runs::Event {
+        let text = "The plan.".to_owned();
+        let (id, work) = match request {
+            runs::Request::Plan { seq, work, .. } => {
+                let plan = match work {
+                    PlanWork::Entry {
+                        seen,
+                        agent,
+                        confirmed,
+                    } => Accepted::Entry {
+                        seen,
+                        agent,
+                        confirmed,
+                        text,
+                    },
+                    _ => Accepted::Proposal {
+                        proposal: String::new(),
+                        text,
+                    },
+                };
+                let result = Ok(Box::new(plan));
+                return runs::Event::Planned { seq, result };
+            }
+            runs::Request::Do { id, work } => (id, work),
+        };
+        let used = match *work {
+            runs::Work::Team(TeamChange::Pause) => DelegatePause,
+            runs::Work::Team(TeamChange::Resume) => DelegateResume,
+            runs::Work::Team(TeamChange::HandOff) => DelegateHandoff,
+            runs::Work::Team(TeamChange::TakeBead(_)) => DelegateTakeover,
+            runs::Work::Team(TeamChange::Reject) => DelegateReject,
+            runs::Work::Permit { plan, .. } => match *plan {
+                Accepted::Entry { .. } => QueueApprove,
+                _ => DelegateApply,
+            },
+            other => panic!("{other:?}"),
+        };
+        let result = self.result("Done.".to_owned());
+        let used = result.is_ok().then_some(used);
+        runs::Event::Done { id, result, used }
     }
 
     /// As the executor. The record stays the same.
@@ -1400,8 +1474,9 @@ async fn inbox() -> BTreeSet<Feature> {
     let backend = fixture::backend();
     let mut tui = Tui::new(loaded(110, 32));
     tui.records = fixture::records(&backend).await;
-    tui.keys("i");
-    tui.used(&[DecisionsOpen]);
+    // What waits for the operator, then the history of the questions.
+    tui.keys("ii");
+    tui.used(&[DecisionsOpen, DecisionsOpen]);
     for (keys, feature) in [
         ("1", DecisionsAnswer),
         ("aThe text", DecisionsAnswer),
@@ -1424,15 +1499,14 @@ async fn inbox() -> BTreeSet<Feature> {
     tui.enter();
     tui.used(&[DecisionsSource]);
     assert!(tui.app.overlay.is_none());
-    tui.keys("i");
-    tui.keys("s");
-    tui.used(&[DecisionsOpen, DecisionsSource]);
+    tui.keys("iis");
+    tui.used(&[DecisionsOpen, DecisionsOpen, DecisionsSource]);
     tui.seen
 }
 
 /// A record of the queue with an approved entry and an entry that waits for the
 /// approval.
-fn queue_record(paused: bool) -> Msg {
+fn queue_record(paused: bool) -> QueueRecord {
     let entry = |bead: &str, approved: bool| QueueEntry {
         bead: bead.to_owned(),
         agent: None,
@@ -1444,18 +1518,17 @@ fn queue_record(paused: bool) -> Msg {
         paused: false,
         workflow: None,
     };
-    let record = QueueRecord {
+    QueueRecord {
         paused,
         entries: vec![entry("bdtest-hkd.1", true), entry("bdtest-hkd.2", false)],
         ..QueueRecord::default()
-    };
-    Msg::Queue(Box::new(queue::Event::Record(Ok(record))))
+    }
 }
 
 fn queue_window() -> BTreeSet<Feature> {
     let mut tui = Tui::new(loaded(120, 30));
     tui.select("bdtest-hkd.1");
-    tui.send(queue_record(false));
+    with_queue(&mut tui.app, queue_record(false));
     tui.keys("Q");
     tui.used(&[QueueList]);
     for (keys, feature) in [
@@ -1471,19 +1544,20 @@ fn queue_window() -> BTreeSet<Feature> {
         tui.keys(keys);
         tui.used(&[feature]);
     }
-    tui.send(queue_record(true));
-    tui.keys("p");
+    with_queue(&mut tui.app, queue_record(true));
+    tui.keys("P");
     tui.used(&[QueueResume]);
     tui.keys("Ga");
-    tui.used(&[]);
     tui.enter();
+    tui.used(&[]);
+    tui.keys("y");
     tui.used(&[QueueApprove]);
     tui.keys("x");
     tui.used(&[]);
     tui.keys("y");
     tui.used(&[QueueRemove]);
-    // The selection, a new count and the end of the window.
-    tui.keys("jkgGRQ");
+    // The selection and the end of the window.
+    tui.keys("jkgGQ");
     tui.used(&[]);
     // Two picked beads are one use.
     for id in ["bdtest-k2m.1", "bdtest-k2m"] {
@@ -1495,8 +1569,8 @@ fn queue_window() -> BTreeSet<Feature> {
     tui.used(&[QueueList]);
     tui.enter();
     tui.used(&[QueueAdd]);
-    tui.keys("g");
-    tui.enter();
+    // The add goes back to the queue.
+    tui.keys("gb");
     tui.used(&[QueueSource]);
     assert!(tui.app.overlay.is_none());
     tui.seen
@@ -1506,7 +1580,7 @@ fn queue_window() -> BTreeSet<Feature> {
 fn a_failed_or_cancelled_change_of_the_queue_does_not_count() {
     let mut tui = Tui::new(loaded(120, 30));
     tui.select("bdtest-k2m.1");
-    tui.send(queue_record(false));
+    with_queue(&mut tui.app, queue_record(false));
     tui.keys("Q");
     tui.used(&[QueueList]);
     for keys in ["+", "Ga", "x"] {
@@ -1518,19 +1592,18 @@ fn a_failed_or_cancelled_change_of_the_queue_does_not_count() {
     tui.keys("gaK");
     tui.used(&[]);
     tui.fails = true;
-    for keys in ["+", "Ga", "x"] {
-        tui.keys(keys);
-        tui.enter();
-        tui.used(&[]);
-    }
-    tui.keys("gJp");
+    tui.keys("+");
+    tui.enter();
+    tui.keys("Ga");
+    tui.enter();
+    tui.keys("yxygJp");
     tui.used(&[]);
     // A change of another process.
-    tui.send(queue_record(true));
+    with_queue(&mut tui.app, queue_record(true));
     tui.used(&[]);
     // The next success counts one time.
     tui.fails = false;
-    tui.keys("p");
+    tui.keys("P");
     tui.used(&[QueueResume]);
 }
 
@@ -1592,45 +1665,55 @@ fn delegate() -> BTreeSet<Feature> {
     }
 
     tui.select("bdtest-hkd.1");
-    tui.run = Some(data(plan_status()));
+    with_team_run(&mut tui.app, &plan_status().run);
     tui.keys("O");
     tui.used(&[DelegateShow]);
-    // The preview is a part of the question before the accept.
-    tui.keys("ra");
+    // The coordinator is gone, and the plan waits. The plan is a part of the
+    // question before the accept.
+    tui.keys("a");
+    tui.enter();
     tui.used(&[]);
     tui.keys("y");
     tui.used(&[DelegateApply]);
     tui.keys("p");
     tui.used(&[DelegatePause]);
-    tui.keys("H");
+    tui.keys("T");
     tui.used(&[]);
     tui.keys("y");
     tui.used(&[DelegateHandoff]);
     tui.esc();
+    tui.esc();
 
     let mut paused = implement_status();
     paused.run.state = RunState::Paused;
-    tui.run = Some(data(paused));
-    tui.keys("Op");
+    with_team_run(&mut tui.app, &paused.run);
+    tui.keys("Or");
     tui.used(&[DelegateShow, DelegateResume]);
-    tui.keys("my");
+    tui.keys("TG");
+    tui.enter();
+    tui.keys("y");
     tui.used(&[DelegateTakeover]);
     tui.esc();
-    tui.run = Some(data(deliver_status(true, |_, _| {})));
-    tui.keys("OXy");
+    tui.esc();
+    with_deliver_run(&mut tui.app, &deliver_status(true, |_, _| {}));
+    tui.keys("OTG");
+    tui.enter();
+    tui.keys("y");
     tui.used(&[DelegateShow, DelegateReject]);
+    tui.esc();
     tui.esc();
 
     // The plans of the recovery come from the fixture, with one finding.
     let mut status = implement_status();
     let found = reconciliation();
     status.run = found.run.clone();
+    with_team_run(&mut tui.app, &status.run);
     tui.run = Some(RunData {
         status,
         found: Some(found),
     });
     tui.select("bdtest-hkd.3");
-    tui.keys("O");
+    tui.keys("Oc");
     tui.used(&[DelegateShow]);
     tui.keys("t");
     tui.used(&[]);
@@ -1803,9 +1886,10 @@ async fn a_failed_action_does_not_count() {
         tui.used(&[]);
         tui.esc();
     }
-    tui.keys("i1");
+    tui.keys("ii1");
     tui.enter();
-    tui.used(&[DecisionsOpen]);
+    tui.used(&[DecisionsOpen, DecisionsOpen]);
+    tui.esc();
     tui.esc();
     tui.select("bdtest-hkd");
     tui.keys("O");
@@ -1927,7 +2011,6 @@ fn the_background_does_not_count() {
         },
         // An agent that this TUI did not start.
         agent_started(extra_session("bdtest-k2m.1", AgentStatus::Running, 3)),
-        Msg::RunNeedsAttention("run-1".to_owned()),
     ];
     for msg in msgs {
         let text = format!("{msg:?}");
@@ -1997,7 +2080,10 @@ fn an_accepted_run_has_the_features_of_its_mode() {
                 seen: seen.clone(),
             })]
         };
-        let ended = |id, result| Msg::Start(Box::new(Planned::Started { id, result }));
+        let ended = |id, result| {
+            let run = None;
+            Msg::Start(Box::new(Planned::Started { id, result, run }))
+        };
         let mut app = loaded(110, 30);
         app.expect_uses(&start(1), false);
         update(&mut app, ended(1, Err(FAILED.to_owned())));

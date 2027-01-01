@@ -31,8 +31,8 @@ use super::overlay::{dialog, input_span, mark_hidden};
 use crate::promotion::route_of;
 use crate::recommend;
 use crate::tui::app::{
-    ModelList, ModelOption, StartField, StartForm, StartQuestion, StartRow, StartView, TEXT_WIDTH,
-    label, no_model_text,
+    ModelList, ModelOption, Reader, StartField, StartForm, StartQuestion, StartRow, StartView,
+    TEXT_WIDTH, label, no_model_text,
 };
 use crate::tui::text::DocLine;
 use crate::tui::{text, theme};
@@ -96,15 +96,34 @@ pub fn scrolled(form: &StartForm, screen: Rect, down: bool) -> usize {
     }
 }
 
+fn question(view: &StartQuestion, area: Rect, buf: &mut Buffer) {
+    let question = format!("{} y/n", view.question());
+    plan_dialog(
+        &view.text,
+        view.title(),
+        &question,
+        view.is_simulation(),
+        area,
+        buf,
+    );
+}
+
 /// Draws a plan. The question shows only when the end of the text is visible,
 /// because `y` works only then. A simulation has its own color.
-fn question(view: &StartQuestion, area: Rect, buf: &mut Buffer) {
-    let rows = view.rows(area);
-    let page = StartQuestion::page(area);
-    let first = view.scroll.min(view.last(area));
+pub(super) fn plan_dialog(
+    text: &Reader,
+    title: &str,
+    question: &str,
+    is_simulation: bool,
+    area: Rect,
+    buf: &mut Buffer,
+) {
+    let rows = text.rows(area);
+    let page = Reader::page(area);
+    let first = text.scroll.min(text.last(area));
     let hidden = rows.len().saturating_sub(first + page);
     let mut lines: Vec<Line<'static>> = rows.into_iter().skip(first).take(page).collect();
-    let (color, style) = match view.is_simulation() {
+    let (color, style) = match is_simulation {
         true => (theme::TEAL, theme::sent()),
         false => (theme::ACCENT_BRIGHT, theme::accent_bold()),
     };
@@ -114,9 +133,9 @@ fn question(view: &StartQuestion, area: Rect, buf: &mut Buffer) {
         lines.push(Line::styled(more, style));
     } else {
         lines.push(Line::default());
-        lines.push(Line::styled(format!("{} y/n", view.question()), style));
+        lines.push(Line::styled(question.to_owned(), style));
     }
-    dialog(area, buf, view.title(), color, TEXT_WIDTH, &lines);
+    dialog(area, buf, title, color, TEXT_WIDTH, &lines);
 }
 
 /// The rows of the form in the width of the screen.

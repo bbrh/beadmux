@@ -152,10 +152,7 @@ impl App {
             return;
         };
         self.used(Feature::TreeLastPane);
-        let focused = self.focus.take().is_some()
-            || self.activity.focus
-            || self.queue.focus
-            || self.deployments.focus;
+        let focused = self.focus.take().is_some() || self.activity.focus || self.deployments.focus;
         match row {
             EntryRow::Terminal { key, name } => {
                 self.select_row(&key);
@@ -183,9 +180,6 @@ impl App {
             EntryRow::Queue => {
                 self.select_queue();
                 self.show_right_panel();
-                if focused {
-                    self.highlight_queue(None);
-                }
             }
             EntryRow::Deployments => {
                 self.select_deployments();

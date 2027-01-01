@@ -8,9 +8,6 @@ use beadmux_core::decisions::{
 };
 use chrono::{DateTime, TimeDelta, Utc};
 
-/// The session of [`crate::tui::testutil::sessions`] that waits at a
-/// dialog: the agent on `bdtest-hkd.1`.
-pub const WAITING: &str = "bdm-bdtest-hkd_1";
 /// The session that asks: the agent on `bdtest-hkd.2`.
 pub const ASKER: &str = "bdm-bdtest-hkd_2";
 

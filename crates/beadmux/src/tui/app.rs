@@ -25,7 +25,7 @@ use beadmux_core::promoter::Outlook;
 use beadmux_core::root_pull::RootPullOffer;
 use beadmux_core::routing::{AgentTraits, KnownModels, NotChecked, RoutingConfig};
 use beadmux_core::runtime::{
-    BranchOutcome, PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
+    PaneCursor, RemovedWorktree, SessionView, StartOptions, WORKTREE_INTERVAL,
 };
 use beadmux_core::terminal::{SHELL_SESSION_PREFIX, TerminalDir, TerminalView, WindowMode};
 use beadmux_core::usage::Feature;
@@ -242,9 +242,6 @@ pub enum Msg {
     /// An agent action (stop, resume, attach) is complete.
     /// The result of the command of the Delegate window with this number.
     Delegate(u64, DelegateMsg),
-    /// The delegated run with this id needs the operator: the answer to
-    /// [`Cmd::CheckRun`].
-    RunNeedsAttention(String),
     ActionDone(String),
     /// As [`Msg::ActionDone`], for an action of the operator that is a use of
     /// this feature (ARCHITECTURE 8.34).
@@ -387,14 +384,14 @@ pub enum Cmd {
     Bell,
     /// A request of the browser of the conversation history (8.23).
     History(crate::tui::history::Request),
-    /// A request of the Queue panel (8.30).
+    /// A request about the queue (8.30).
     Queue(crate::tui::queue::Request),
     /// A request of the workflow editor (9.17).
     Course(crate::tui::course::Request),
     /// A plan of the start window, or its start (9.5).
     Start(crate::tui::start::Request),
-    /// A command of the operator on a voyage (9.18).
-    Voyage(crate::tui::runs::Request),
+    /// A command of the operator on a run (9.18).
+    Runs(crate::tui::runs::Request),
     /// Copies `text` to the system clipboard (ARCHITECTURE 9.9). `label`
     /// names the text in the message, for example `2 lines`. A copy is a use
     /// of `feature`. The main loop runs it, because it can need the terminal.
@@ -418,10 +415,6 @@ pub enum Cmd {
     Delegate(u64, DelegateCmd),
     /// Records that the operator saw this recovery summary.
     RecordVisit(Box<Reconciliation>),
-    /// Looks one time after the start for a delegated run that needs the
-    /// operator. A project without an open run gets only the read of the run
-    /// records.
-    CheckRun,
     StartAgent {
         bead: BeadId,
         title: String,
@@ -1133,8 +1126,8 @@ pub enum Overlay {
     /// The start window (`t`): starts an agent or a terminal on a bead, on
     /// the project root or on a pull request.
     StartForm(Box<StartForm>),
-    /// The Delegate window (`O`): starts a delegated run or shows the run
-    /// of the project (ARCHITECTURE 8.21).
+    /// The Delegate window (`c` in the runs): the report and the repairs of
+    /// a delegated run (ARCHITECTURE 8.21).
     Delegate(Box<DelegateWindow>),
     /// The status menu (`m`). `index` is the selected choice of
     /// [`STATUS_CHOICES`].
@@ -1191,10 +1184,6 @@ pub enum Overlay {
     Course(Box<crate::tui::course::Window>),
     /// The runs (`W`, 9.18).
     Runs(Box<crate::tui::runs::Window>),
-    /// The form of an add to the queue or of an approval (8.30).
-    QueueForm(Box<crate::tui::queue::QueueForm>),
-    /// The question before the entry of this bead leaves the queue.
-    QueueRemove(crate::tui::queue::Target),
     /// The usage limits of the providers (`%`, 8.35).
     Capacity(Box<CapacityWindow>),
 }
@@ -1499,8 +1488,7 @@ pub struct App {
     /// The deployments of the project, for the Deployments row, and the
     /// focus on the Deployments panel.
     pub deployments: DeploymentsState,
-    /// The queue of the beads to start next (8.30), and the focus on the
-    /// Queue panel.
+    /// The queue of the beads to start next (8.30).
     pub queue: crate::tui::queue::QueueState,
     /// The runs of the project (9.18). `None` before the first read.
     pub runs: Option<crate::tui::runs::Found>,
@@ -1680,14 +1668,13 @@ impl App {
         self.focus.is_some()
             || self.diff_view.is_some()
             || self.activity.focus
-            || self.queue.focus
             || self.deployments.focus
     }
 
     /// The full-screen key: gives the screen to the active panel, or shows
     /// the two panels again. The right panel is the active panel while it
     /// has the keys: in the live focus, in the diff view and in the focus
-    /// on Activity, Queue or Deployments. A narrow screen has no
+    /// on Activity or Deployments. A narrow screen has no
     /// full-screen mode.
     fn toggle_full_screen(&mut self) {
         if self.is_narrow() && !self.full_screen {
@@ -2614,10 +2601,6 @@ impl App {
             self.move_activity(delta);
             return;
         }
-        if self.queue.focus {
-            self.move_queue(delta);
-            return;
-        }
         if self.deployments.focus {
             self.move_deployment(delta);
             return;
@@ -2814,7 +2797,7 @@ impl App {
             return hints;
         };
         // The exit key wins, also when it is an `Alt` digit.
-        let panel_focus = self.activity.focus || self.queue.focus || self.deployments.focus;
+        let panel_focus = self.activity.focus || self.deployments.focus;
         let exits = (self.focus.is_some() || panel_focus)
             && self.overlay.is_none()
             && self.exit_key.matches(&key);
@@ -2879,10 +2862,6 @@ impl App {
                 self.end_activity_focus();
                 return;
             }
-            if self.queue.focus {
-                self.end_queue_focus();
-                return;
-            }
             if self.deployments.focus {
                 self.end_deployments_focus();
                 return;
@@ -2939,11 +2918,11 @@ impl App {
         // A selection that did not get its release goes away.
         let cleared = up.is_none() && self.selection.take().is_some_and(|s| s.is_active());
         let changed = match (up, panel) {
-            // The wheel does nothing on Activity, Queue and Deployments
-            // without their focus.
+            // The wheel does nothing on Activity and Deployments without
+            // their focus, and on the Queue row.
             (Some(_), Some(Panel::Right))
                 if (self.activity_selected() && !self.activity.focus)
-                    || (self.queue_selected() && !self.queue.focus)
+                    || self.queue_selected()
                     || (self.deployments_selected() && !self.deployments.focus) =>
             {
                 false
@@ -2962,7 +2941,7 @@ impl App {
                 true
             }
             (None, Some(Panel::Right)) if self.queue_selected() => {
-                self.open_queue_panel(Some(mouse.row));
+                self.open_queue();
                 true
             }
             (None, Some(Panel::Right)) if self.deployments_selected() => {
@@ -3469,7 +3448,21 @@ impl App {
                     choice,
                 }),
             },
-            Overlay::StartForm(form) => self.on_start_key(form, key, cmds),
+            Overlay::StartForm(mut form) => {
+                let back = form.back.take();
+                let is_back = key.code == KeyCode::Esc || form.queues();
+                match self.on_start_key(form, key, cmds) {
+                    Some(Overlay::StartForm(mut form)) => {
+                        form.back = back;
+                        Some(Overlay::StartForm(form))
+                    }
+                    None if is_back && self.overlay.is_none() => {
+                        self.show_runs(*back?);
+                        self.overlay.take()
+                    }
+                    next => next,
+                }
+            }
             Overlay::History(browser) => self.on_history_key(browser, key, cmds),
             Overlay::Delegate(window) => self.on_delegate_key(window, key, cmds),
             Overlay::StatusMenu { beads, index } => {
@@ -3531,10 +3524,6 @@ impl App {
             Overlay::Decisions(inbox) => self.on_inbox_key(inbox, key, cmds),
             Overlay::Course(window) => self.on_course_key(window, key, cmds),
             Overlay::Runs(window) => self.on_runs_key(window, key, cmds),
-            Overlay::QueueForm(form) => self
-                .on_queue_form_key(*form, key.code, cmds)
-                .map(|form| Overlay::QueueForm(Box::new(form))),
-            Overlay::QueueRemove(target) => self.on_queue_remove_key(target, key.code, cmds),
             Overlay::Capacity(window) => self.on_capacity_key(window, key),
             Overlay::Filter(mut input) => match key.code {
                 KeyCode::Esc => {
@@ -3635,7 +3624,8 @@ impl App {
         if self.activity_selected() && self.on_activity_key(key.code) {
             return;
         }
-        if self.queue_selected() && self.on_queue_key(key, cmds) {
+        if self.queue_selected() && key.code == KeyCode::Enter {
+            self.open_queue();
             return;
         }
         if self.deployments_selected() && self.on_deployments_key(key, cmds) {
@@ -4780,41 +4770,7 @@ impl App {
             }
         };
         self.used(Feature::SessionRemove);
-        let branch = &removed.worktree.branch;
-        // The terminals that stopped with the worktree, after `sep`.
-        let stopped = |sep: &str| match removed.terminals {
-            0 => String::new(),
-            1 => format!("{sep}stopped its terminal"),
-            n => format!("{sep}stopped its {n} terminals"),
-        };
-        let (level, text) = match &removed.branch {
-            // The detached worktree of a review has no branch.
-            BranchOutcome::Kept if branch.is_empty() => (
-                Level::Info,
-                format!("Removed the worktree of {name}{}.", stopped(" and ")),
-            ),
-            BranchOutcome::Kept => (
-                Level::Info,
-                format!(
-                    "Removed the worktree of {name}{}. The branch {branch} stays.",
-                    stopped(" and ")
-                ),
-            ),
-            BranchOutcome::Deleted => (
-                Level::Info,
-                format!(
-                    "Removed the worktree of {name}{} and deleted the branch {branch}.",
-                    stopped(", ")
-                ),
-            ),
-            BranchOutcome::NotDeleted(error) => (
-                Level::Warn,
-                format!(
-                    "Removed the worktree of {name}{}. The branch {branch} stays: {error}",
-                    stopped(" and ")
-                ),
-            ),
-        };
+        let (level, text) = removed_text(name, &removed);
         self.flash(level, text);
     }
 
@@ -5350,7 +5306,6 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::BeadsLoaded(result) => {
             app.used_reload(result.is_ok());
             app.on_beads(result);
-            app.check_run(&mut cmds);
         }
         Msg::BeadsChanged(changes) => app.on_bead_changes(changes),
         Msg::DetailLoaded(id, result) => app.on_detail(id, result),
@@ -5367,7 +5322,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::History(event) => app.on_history(*event),
         Msg::Queue(event) => app.on_queue(*event),
         Msg::Course(event) => app.on_course(*event, &mut cmds),
-        Msg::Start(event) => app.on_start_event(*event, &mut cmds),
+        Msg::Start(event) => app.on_start_event(*event),
         Msg::Runs(event) => app.on_runs(*event),
         Msg::AgentFailed { bead, error } => app.on_start_failed(vec![(bead, error)]),
         Msg::AgentsFailed { failures } => app.on_start_failed(failures),
@@ -5375,7 +5330,6 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::BeadActionDone(action, result) => app.on_bead_action(&action, result, &mut cmds),
         Msg::BeadCreated(bead, result) => app.on_bead_created(bead, result, &mut cmds),
         Msg::Delegate(request, msg) => app.on_delegate_msg(request, msg, &mut cmds),
-        Msg::RunNeedsAttention(run) => app.on_run_needs_attention(&run),
         Msg::ActionDone(text) => app.flash(Level::Info, text),
         Msg::ActionUsed(feature, text) => {
             app.flash(Level::Info, text);
@@ -5515,7 +5469,7 @@ mod usage;
 
 pub use capacity::CapacityWindow;
 pub use delegate::{
-    Ask, DelegateCmd, DelegateMsg, DelegateView, DelegateWindow, RunData, RunView, TEXT_MARGIN,
+    DelegateCmd, DelegateMsg, DelegateView, DelegateWindow, RunData, RunView, TEXT_MARGIN,
     TEXT_WIDTH, text_columns,
 };
 pub use diff::{DiffEntry, DiffStatus, DiffTarget, DiffView, RenderedFiles};
@@ -5525,10 +5479,11 @@ pub use prs::{GonePr, PR_INTERVAL, PrEntry, PrItem, PrListError};
 use prs::{PrSend, not_listed_text};
 pub use recent::RecentEntry;
 pub use rename::{RenameDialog, RenameTarget};
-pub use runs::done_text;
+pub use runs::{done_text, removed_text};
 pub use start::{
-    CoordinatedField, CoordinatedForm, DeliverForm, MODES, ModelOption, RunsState, StartChoice,
-    StartField, StartForm, StartQuestion, StartRow, StartView, Work, WorkflowForm, no_model_text,
+    CoordinatedField, CoordinatedForm, DeliverForm, MODES, ModelOption, Reader, RunsState,
+    StartChoice, StartField, StartForm, StartQuestion, StartRow, StartView, Work, WorkflowForm,
+    no_model_text, workflow_text,
 };
 
 #[cfg(test)]

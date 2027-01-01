@@ -308,7 +308,10 @@ fn controls(found: &Delegated, coordinator: &CoordinatorFinding, agents: &[Agent
         coordinator,
         CoordinatorFinding::Live(_) | CoordinatorFinding::InStep
     );
-    let needs_recovery = !is_healthy || run.escalations().next().is_some();
+    // The same fact as in `requests`: a step stopped before its end.
+    let is_open = || run.beads.values().any(|e| e.open_attempt().is_some());
+    let is_cut = !found.is_in_step && is_open();
+    let needs_recovery = !is_healthy || is_cut || run.escalations().next().is_some();
     let recover = match run.mode {
         // bdd-qqlz. Nothing tells what an interrupted step of it did.
         RunMode::Deliver => {

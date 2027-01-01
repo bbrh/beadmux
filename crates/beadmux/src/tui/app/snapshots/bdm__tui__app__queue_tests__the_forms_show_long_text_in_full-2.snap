@@ -2,11 +2,11 @@
 source: crates/beadmux/src/tui/app/queue_tests.rs
 expression: draw(&app)
 ---
-"╭ Queue · 0 beads ─────────────────────────────────────────────────────────────╮"
-"│ Agent slots: counting…                                                       │"
-"│ ──────────────────────────────────────────────────────────────────────────── │"
-"│ The queue is empty.                                                          │"
-"│                                                                              │"
+"╭ beads · demo · 7 open · 2 agents ────────────────────────────────────────────╮"
+"│ ⌂ Project root                                                               │"
+"│   + Start in the project root                                                │"
+"│ ◷ Activity                                                                   │"
+"│ ≡ Queue                                                              0 beads │"
 "│ ╭ Start on bdtest-k2m.1 ───────────────────────────────────────────────────╮ │"
 "│ │ › Start      ● Claude Code  ○ Codex  ○ OpenCode  ○ Terminal              │ │"
 "│ │   Work       ● One agent  ○ Workflow  ○ One step  ○ Coordinate           │ │"
@@ -21,8 +21,8 @@ expression: draw(&app)
 "│ │                pull request                                              │ │"
 "│ │              1. an agent works on bead/bdtest-k2m.1, from main           │ │"
 "│ ╰──────────────────────────────────────────────────────────────────────────╯ │"
-"│ ──────────────────────────────────────────────────────────────────────────── │"
-"│ + adds bdtest-k2m.1  a title with many words a title with many words a titl… │"
+"│                                                                              │"
+"│                                                                              │"
 "├──────────────────────────────────────────────────────────────────────────────┤"
 "│ ←→ change  tab ↑↓ field  ⏎ add to the queue  esc cancel         bd ✓  tmux ✓ │"
 "╰──────────────────────────────────────────────────────────────────────────────╯"

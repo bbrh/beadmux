@@ -46,5 +46,7 @@ pub enum Event {
     Started {
         id: u64,
         result: Result<String, String>,
+        /// The coordinated run that started.
+        run: Option<String>,
     },
 }

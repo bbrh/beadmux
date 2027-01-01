@@ -1,12 +1,13 @@
-//! The commands of the Delegate window (ARCHITECTURE 8.21). Each command
+//! The reads and the repairs of a delegated run (ARCHITECTURE 8.21). Each command
 //! uses the operations of [`crate::delegate`], as `bdm delegate` does, so
 //! the TUI and the CLI have the same checks.
 
-use beadmux_core::delegate::{Reconciliation, RunMode, counted};
+use anyhow::ensure;
+use beadmux_core::delegate::Reconciliation;
 
 use super::Executor;
-use crate::delegate::recovery::{needs_attention, shown_error};
-use crate::delegate::{DelegateEnv, Delegation, DeliverOptions, takeover_text};
+use crate::delegate::recovery::shown_error;
+use crate::delegate::{DelegateEnv, Delegation, DeliverOptions};
 use crate::tui::app::{DelegateCmd, DelegateMsg, Msg, RunData};
 
 impl Executor {
@@ -34,46 +35,23 @@ impl Executor {
             }
         });
     }
-
-    /// Looks for a run that needs the operator.
-    pub(super) fn check_run(&self) {
-        let env = self.delegate.clone();
-        let tx = self.tx.clone();
-        tokio::spawn(async move {
-            if let Some(run) = run_that_needs_the_operator(&env).await {
-                let _ = tx.send(Msg::RunNeedsAttention(run));
-            }
-        });
-    }
 }
 
 /// The message for an error of `cmd`.
 fn failure(cmd: &DelegateCmd) -> fn(String) -> DelegateMsg {
     match cmd {
-        DelegateCmd::Open | DelegateCmd::Preview(_) | DelegateCmd::PlanRecovery(_) => {
-            DelegateMsg::ReadFailed
-        }
+        DelegateCmd::Open(_) | DelegateCmd::PlanRecovery { .. } => DelegateMsg::ReadFailed,
         DelegateCmd::Recover { .. } => DelegateMsg::RecoverFailed,
-        _ => DelegateMsg::Failed,
     }
 }
 
-/// The id of the open run when it needs the operator. The function changes
-/// nothing.
-async fn run_that_needs_the_operator(env: &DelegateEnv) -> Option<String> {
-    match env.delegation().recovery(None).await {
-        Ok(found) => found.filter(needs_attention).map(|found| found.run.id),
-        Err(error) => {
-            tracing::warn!(%error, "cannot check the delegated run after the start");
-            None
-        }
-    }
-}
-
-/// The run that the window shows. The recovery summary is only for a run
-/// that is not ended and is not a deliver run.
-async fn load(delegation: &Delegation<'_>) -> anyhow::Result<Option<Box<RunData>>> {
-    let (status, found) = tokio::try_join!(delegation.status(None), delegation.open_recovery())?;
+/// The run `id`, else the one that is not ended or the newest one. The recovery
+/// summary is only for a run that is not ended and is not a deliver run.
+async fn load(
+    delegation: &Delegation<'_>,
+    id: Option<&str>,
+) -> anyhow::Result<Option<Box<RunData>>> {
+    let (status, found) = tokio::try_join!(delegation.status(id), delegation.open_recovery())?;
     Ok(status.map(|status| {
         let found = found.filter(|found| found.run.id == status.run.id);
         Box::new(RunData { status, found })
@@ -83,77 +61,27 @@ async fn load(delegation: &Delegation<'_>) -> anyhow::Result<Option<Box<RunData>
 /// Runs the command `cmd` and gives its result.
 async fn step(env: &DelegateEnv, cmd: DelegateCmd) -> anyhow::Result<DelegateMsg> {
     let delegation = env.delegation();
-    let text = match cmd {
-        DelegateCmd::Open => {
-            return Ok(DelegateMsg::Opened {
-                run: load(&delegation).await?,
-                claimant: env.claimant().await,
-                deliver: deliver_options(&delegation).await,
-            });
-        }
-        DelegateCmd::PlanRecovery(request) => {
+    match cmd {
+        DelegateCmd::Open(id) => Ok(DelegateMsg::Opened {
+            run: load(&delegation, id.as_deref()).await?,
+            claimant: env.claimant().await,
+            deliver: deliver_options(&delegation).await,
+        }),
+        DelegateCmd::PlanRecovery { run, request } => {
             let plan = delegation.plan_recovery(request).await?;
-            return Ok(DelegateMsg::RecoveryPlanned(Box::new(plan)));
+            // The plan is for the run that is not ended now.
+            ensure!(plan.run() == run, "the delegated run {run} is ended");
+            Ok(DelegateMsg::RecoveryPlanned(Box::new(plan)))
         }
         DelegateCmd::Recover { plan, size } => {
             let text = delegation.recover(&plan, size).await?;
-            // The status bar has one line.
-            text.lines().collect::<Vec<_>>().join(" ")
+            Ok(DelegateMsg::Done {
+                // The status bar has one line.
+                text: text.lines().collect::<Vec<_>>().join(" "),
+                run: run_after(&delegation, plan.run()).await,
+            })
         }
-        DelegateCmd::Preview(id) => {
-            let (_, text, plan) = delegation.proposal_of(Some(&id)).await?;
-            let summary = plan.summary();
-            return Ok(DelegateMsg::Preview { text, summary });
-        }
-        DelegateCmd::Pause(id) => {
-            let run = delegation.pause_run(Some(&id)).await?;
-            let who = match run.mode {
-                RunMode::Plan | RunMode::Implement => "workers",
-                RunMode::Deliver => "sessions",
-            };
-            format!(
-                "The delegated run {} is paused. The {who} that run continue.",
-                run.id
-            )
-        }
-        DelegateCmd::Resume(id) => {
-            let run = delegation.resume_run(Some(&id)).await?;
-            format!("The delegated run {} is active again.", run.id)
-        }
-        DelegateCmd::Handoff(id) => {
-            let run = delegation.handoff_run(Some(&id)).await?;
-            format!(
-                "The delegated run {} is ended. bdm stopped no session.",
-                run.id
-            )
-        }
-        DelegateCmd::Takeover { run, bead } => {
-            let run = delegation.takeover_of(Some(&run), &bead).await?;
-            takeover_text(run.mode, &bead)
-        }
-        DelegateCmd::Reject(id) => {
-            delegation.run_to_reject().await?;
-            // This gives an error when the run that the operator saw is
-            // ended.
-            let run = delegation.reject(&id, None).await?;
-            format!(
-                "The proposal is rejected, and the run {} is ended. bdm removed nothing.",
-                run.id
-            )
-        }
-        DelegateCmd::Apply { run, text } => {
-            let report = delegation.accept_for(Some(&run), &text).await?;
-            format!(
-                "The accept made {} and {}. It started no session.",
-                counted(report.created.len(), "bead", "beads"),
-                counted(report.dependencies.len(), "dependency", "dependencies")
-            )
-        }
-    };
-    Ok(DelegateMsg::Done {
-        text,
-        run: run_after(&delegation).await,
-    })
+    }
 }
 
 /// The choices for a deliver run. An error does not hide the other modes of
@@ -170,8 +98,8 @@ async fn deliver_options(delegation: &Delegation<'_>) -> Option<DeliverOptions> 
 
 /// The run after a command that did its work. A status that `bdm` cannot
 /// read does not hide the result of the command.
-async fn run_after(delegation: &Delegation<'_>) -> Option<Box<RunData>> {
-    match load(delegation).await {
+async fn run_after(delegation: &Delegation<'_>, id: &str) -> Option<Box<RunData>> {
+    match load(delegation, Some(id)).await {
         Ok(run) => run,
         Err(error) => {
             tracing::warn!(%error, "cannot read the delegated run after a command");
@@ -193,15 +121,18 @@ mod tests {
         RunMode, RunRecord, RunScope, RunState, RunStatus, RunStore,
     };
     use beadmux_core::runtime::{Runtime, RuntimeOptions};
+    use beadmux_core::usage::Feature;
     use beadmux_core::{AgentRegistry, Config, Paths};
     use beadmux_tmux::Tmux;
     use chrono::Utc;
 
     use beadmux_core::start::{CoordinatedRequest, Preview, Request as Work};
 
+    use super::super::runs::{change_team, permit, plan as plan_of};
     use super::*;
     use crate::delegate::DeliverSource;
     use crate::delegate::recovery::RecoveryRequest;
+    use crate::tui::runs::{Plan as Accepted, PlanWork, TeamChange};
     use crate::tui::start::{Event, Order, Request, Timing};
 
     /// A project without tmux. `bd` has the epic `t-e` with two children.
@@ -284,10 +215,46 @@ mod tests {
         }
     }
 
-    fn takeover(run: &str, bead: String) -> DelegateCmd {
-        DelegateCmd::Takeover {
-            run: run.to_owned(),
-            bead,
+    /// The command `change` of the runs on the run `id`: its message and the
+    /// record of the run after it.
+    async fn change(
+        env: &DelegateEnv,
+        id: &str,
+        change: TeamChange,
+    ) -> Result<(String, RunRecord), String> {
+        let done = change_team(&env.delegation(), id, change).await;
+        let (text, used) = done.map_err(|error| format!("{error:#}"))?;
+        assert!(used.is_some());
+        Ok((text, store(env).load(id).unwrap()))
+    }
+
+    /// Why the run `id` gives no plan of its proposal.
+    async fn no_proposal(env: &DelegateEnv, id: &str) -> String {
+        let error = plan_of(env, id, PlanWork::Proposal).await.unwrap_err();
+        format!("{error:#}")
+    }
+
+    /// Why bdm does not accept the proposal of the run `id`.
+    async fn no_accept(env: &DelegateEnv, id: &str, proposal: &str) -> String {
+        let seen = Accepted::Proposal {
+            proposal: proposal.to_owned(),
+            text: String::new(),
+        };
+        format!("{:#}", permit(env, id, seen, None).await.unwrap_err())
+    }
+
+    fn take(bead: &str) -> TeamChange {
+        TeamChange::TakeBead(bead.to_owned())
+    }
+
+    /// The report of the run that is not ended, or of the newest run.
+    async fn newest(env: &DelegateEnv) -> Option<Box<RunData>> {
+        match step(env, DelegateCmd::Open(None)).await {
+            Ok(DelegateMsg::Opened { run, claimant, .. }) => {
+                assert!(!claimant.is_empty());
+                run
+            }
+            other => panic!("no answer to Open: {other:?}"),
         }
     }
 
@@ -323,7 +290,7 @@ mod tests {
             seen,
         };
         match super::super::start::run(env, request).await {
-            Event::Started { id: 2, result } => result,
+            Event::Started { id: 2, result, .. } => result,
             other => panic!("{other:?}"),
         }
     }
@@ -332,18 +299,9 @@ mod tests {
     async fn the_commands_of_an_implement_run_use_the_operations_of_the_cli() {
         let fx = fixture();
         let env = &fx.env;
-        // Without a run.
-        let Ok(DelegateMsg::Opened { run, claimant, .. }) = step(env, DelegateCmd::Open).await
-        else {
-            panic!("no answer to Open");
-        };
-        assert!(run.is_none());
-        assert!(!claimant.is_empty());
+        assert!(newest(env).await.is_none());
         let id = run_record(env, RunMode::Implement);
-        let Ok(DelegateMsg::Opened { run: Some(run), .. }) = step(env, DelegateCmd::Open).await
-        else {
-            panic!("no run");
-        };
+        let run = newest(env).await.unwrap();
         assert!(run.found.is_some());
         let run = run.status;
         assert_eq!(run.run.id, id);
@@ -356,37 +314,29 @@ mod tests {
             .collect();
         assert_eq!(starts, ["t-e.1", "t-e.2"]);
 
-        let (text, run) = done(env, DelegateCmd::Pause(id.clone())).await;
-        assert_eq!(run.run.state, RunState::Paused);
-        assert!(text.contains(&format!("run {id} is paused")), "{text}");
-        let (_, run) = done(env, DelegateCmd::Resume(id.clone())).await;
-        assert_eq!(run.run.state, RunState::Active);
+        let (text, run) = change(env, &id, TeamChange::Pause).await.unwrap();
+        assert_eq!(run.state, RunState::Paused);
+        assert!(text.contains(&format!("{id} is paused")), "{text}");
+        let (_, run) = change(env, &id, TeamChange::Resume).await.unwrap();
+        assert_eq!(run.state, RunState::Active);
 
-        let (text, run) = done(env, takeover(&id, "t-e.1".to_owned())).await;
+        let (text, run) = change(env, &id, take("t-e.1")).await.unwrap();
         assert!(text.starts_with("The bead t-e.1 is now yours."), "{text}");
-        assert_eq!(run.run.beads["t-e.1"].state, BeadState::Manual);
-        let text = error(env, takeover(&id, "t-9".to_owned())).await;
+        assert_eq!(run.beads["t-e.1"].state, BeadState::Manual);
+        let text = change(env, &id, take("t-9")).await.unwrap_err();
         assert!(text.contains("not in the scope"), "{text}");
 
         // An implement run has no proposal.
-        let text = error(env, DelegateCmd::Preview(id.clone())).await;
-        assert!(text.contains("Only a plan run has a proposal"), "{text}");
-        let text = error(
-            env,
-            DelegateCmd::Apply {
-                run: id.clone(),
-                text: String::new(),
-            },
-        )
-        .await;
-        assert!(text.contains("Only a plan run has a proposal"), "{text}");
+        for text in [no_proposal(env, &id).await, no_accept(env, &id, "").await] {
+            assert!(text.contains("Only a plan run has a proposal"), "{text}");
+        }
 
-        let (text, run) = done(env, DelegateCmd::Handoff(id.clone())).await;
+        let (text, run) = change(env, &id, TeamChange::HandOff).await.unwrap();
         assert!(text.contains("bdm stopped no session"), "{text}");
-        assert_eq!(run.run.state, RunState::HandedOff);
+        assert_eq!(run.state, RunState::HandedOff);
         // The next key names the ended run and does not change it.
-        let (_, again) = done(env, DelegateCmd::Handoff(id.clone())).await;
-        assert_eq!(again.run.ended_at, run.run.ended_at);
+        let (_, again) = change(env, &id, TeamChange::HandOff).await.unwrap();
+        assert_eq!(again.ended_at, run.ended_at);
     }
 
     /// Another run takes the place of the run on the screen.
@@ -395,32 +345,60 @@ mod tests {
         let fx = fixture();
         let env = &fx.env;
         let id = run_record(env, RunMode::Plan);
-        done(env, DelegateCmd::Handoff(id.clone())).await;
+        change(env, &id, TeamChange::HandOff).await.unwrap();
         let newer = run_record(env, RunMode::Plan);
-        let store = RunStore::for_workspace(&env.paths, &env.workspace);
+        let store = store(env);
         let proposal = "[[bead]]\nkey = \"parser\"\ntitle = \"Parse\"\n";
         std::fs::write(store.proposal_file(&newer).unwrap(), proposal).unwrap();
         let before = store.load(&newer).unwrap();
-        let apply = DelegateCmd::Apply {
-            run: id.clone(),
-            text: proposal.to_owned(),
-        };
-        for cmd in [
-            DelegateCmd::Pause(id.clone()),
-            DelegateCmd::Resume(id.clone()),
-            takeover(&id, "t-e.1".to_owned()),
-            DelegateCmd::Preview(id.clone()),
-            apply,
-        ] {
-            let text = error(env, cmd).await;
+        for work in [TeamChange::Pause, TeamChange::Resume, take("t-e.1")] {
+            let text = change(env, &id, work).await.unwrap_err();
             assert!(text.contains(&id), "{text}");
         }
+        for text in [
+            no_proposal(env, &id).await,
+            no_accept(env, &id, proposal).await,
+        ] {
+            assert!(text.contains(&id), "{text}");
+        }
+        // A repair is for the run that is not ended.
+        let (run, request) = (id.clone(), RecoveryRequest::ReplaceCoordinator);
+        error(env, DelegateCmd::PlanRecovery { run, request }).await;
         // The run on the screen is ended already, so this changes no run.
-        let (text, _) = done(env, DelegateCmd::Handoff(id.clone())).await;
+        let (text, _) = change(env, &id, TeamChange::HandOff).await.unwrap();
         assert!(text.contains(&id), "{text}");
         assert_eq!(store.load(&newer).unwrap(), before);
         assert_eq!(store.load(&id).unwrap().state, RunState::HandedOff);
         assert_eq!(fx.beads.calls(FakeOp::Create), 0);
+    }
+
+    /// The accept writes the text that the operator read, and not the present
+    /// text of the proposal.
+    #[tokio::test]
+    async fn the_accept_writes_only_the_proposal_that_the_operator_read() {
+        let fx = fixture();
+        let env = &fx.env;
+        let id = run_record(env, RunMode::Plan);
+        let file = store(env).proposal_file(&id).unwrap();
+        let text = |title: &str| {
+            format!(
+                "[[bead]]\nkey = \"parser\"\ntitle = \"{title}\"\n\
+                 description = \"The text.\"\nacceptance = \"It works.\"\n"
+            )
+        };
+        std::fs::write(&file, text("Parse")).unwrap();
+        let seen = plan_of(env, &id, PlanWork::Proposal).await.unwrap();
+        assert!(seen.text().contains("Parse"), "{}", seen.text());
+        assert_eq!(fx.beads.calls(FakeOp::Create), 0);
+        // The coordinator writes another proposal during the question.
+        std::fs::write(&file, text("Another")).unwrap();
+        let (done, used) = permit(env, &id, seen, None).await.unwrap();
+        assert!(done.contains("The accept made 1 bead"), "{done}");
+        assert_eq!(used, Some(Feature::DelegateApply));
+        assert_eq!(fx.beads.calls(FakeOp::Create), 1);
+        let beads = env.beads.list_all().await.unwrap();
+        let titles: Vec<&str> = beads.iter().map(|bead| bead.title.as_str()).collect();
+        assert!(titles.contains(&"Parse") && !titles.contains(&"Another"));
     }
 
     #[tokio::test]
@@ -429,25 +407,20 @@ mod tests {
         let id = run_record(&fx.env, RunMode::Implement);
         fx.env.caller = Some("bdm-t-e_1".to_owned());
         let env = &fx.env;
-        for cmd in [
-            DelegateCmd::Pause(id.clone()),
-            takeover(&id, "t-e.1".to_owned()),
-            DelegateCmd::Preview(id.clone()),
+        for text in [
+            change(env, &id, TeamChange::Pause).await.unwrap_err(),
+            change(env, &id, take("t-e.1")).await.unwrap_err(),
+            no_proposal(env, &id).await,
         ] {
-            let text = error(env, cmd).await;
             assert!(text.starts_with("only the operator can"), "{text}");
         }
         // A session that is not the coordinator of the run cannot end it.
-        let text = error(env, DelegateCmd::Handoff(id.clone())).await;
+        let text = change(env, &id, TeamChange::HandOff).await.unwrap_err();
         assert!(text.contains("or the operator can end the run"), "{text}");
         // The run did not change.
-        let Ok(DelegateMsg::Opened { run: Some(run), .. }) = step(env, DelegateCmd::Open).await
-        else {
-            panic!("no run");
-        };
-        let run = run.status;
-        assert_eq!(run.run.state, RunState::Active);
-        assert!(run.run.beads.is_empty());
+        let run = store(env).load(&id).unwrap();
+        assert_eq!(run.state, RunState::Active);
+        assert!(run.beads.is_empty());
     }
 
     #[tokio::test]
@@ -463,10 +436,7 @@ mod tests {
             text.contains("the agent runtime is not available"),
             "{text}"
         );
-        let Ok(DelegateMsg::Opened { run, .. }) = step(env, DelegateCmd::Open).await else {
-            panic!("no answer to Open");
-        };
-        assert!(run.is_none());
+        assert!(newest(env).await.is_none());
     }
 
     fn store(env: &DelegateEnv) -> RunStore {
@@ -474,44 +444,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_check_after_the_start_finds_only_a_run_that_needs_the_operator() {
-        let fx = fixture();
-        let env = &fx.env;
-        // Without a run, the check reads only the run records.
-        assert_eq!(run_that_needs_the_operator(env).await, None);
-        for op in [
-            FakeOp::ListAll,
-            FakeOp::ListSome,
-            FakeOp::Ready,
-            FakeOp::Show,
-        ] {
-            assert_eq!(fx.beads.calls(op), 0, "{op:?}");
-        }
-        // This run has no coordinator session.
-        let id = run_record(env, RunMode::Implement);
-        let before = store(env).load(&id).unwrap();
-        assert_eq!(run_that_needs_the_operator(env).await, Some(id.clone()));
-        assert_eq!(
-            store(env).load(&id).unwrap(),
-            before,
-            "the check only reads"
-        );
-        // An ended run gives no notice.
-        done(env, DelegateCmd::Handoff(id.clone())).await;
-        assert_eq!(run_that_needs_the_operator(env).await, None);
-    }
-
-    #[tokio::test]
-    async fn a_deliver_run_gets_no_notice_no_summary_and_no_recovery_action() {
+    async fn a_deliver_run_gets_no_summary_and_no_recovery_action() {
         let fx = fixture();
         let env = &fx.env;
         let id = run_record(env, RunMode::Deliver);
         let before = store(env).load(&id).unwrap();
-        assert_eq!(run_that_needs_the_operator(env).await, None);
-        let Ok(DelegateMsg::Opened { run: Some(run), .. }) = step(env, DelegateCmd::Open).await
-        else {
-            panic!("no run");
-        };
+        let run = newest(env).await.unwrap();
         assert_eq!(run.status.run.id, id);
         assert!(run.status.deliver.is_some());
         assert!(run.found.is_none());
@@ -522,7 +460,8 @@ mod tests {
             RecoveryRequest::Adopt(bead()),
             RecoveryRequest::Settle(bead()),
         ] {
-            let text = error(env, DelegateCmd::PlanRecovery(request)).await;
+            let run = id.clone();
+            let text = error(env, DelegateCmd::PlanRecovery { run, request }).await;
             assert!(text.contains("cannot recover a deliver run"), "{text}");
         }
         assert_eq!(store(env).load(&id).unwrap(), before);
@@ -569,13 +508,12 @@ mod tests {
         let calls = || std::fs::read_to_string(&log).unwrap_or_default();
         fx.env.runtime = Some(runtime);
         let env = &fx.env;
-        // Without a run, the check makes no tmux call.
-        let before = calls();
-        assert_eq!(run_that_needs_the_operator(env).await, None);
-        assert_eq!(calls(), before);
-
         let id = run_record(env, RunMode::Implement);
-        let restart = DelegateCmd::PlanRecovery(RecoveryRequest::Restart("t-e.1".to_owned()));
+        let repair = |request| DelegateCmd::PlanRecovery {
+            run: id.clone(),
+            request,
+        };
+        let restart = repair(RecoveryRequest::Restart("t-e.1".to_owned()));
         let text = error(env, restart).await;
         assert!(text.contains("has no entry for the bead t-e.1"), "{text}");
 
@@ -591,7 +529,7 @@ mod tests {
             store(env).update(&id, at, change).unwrap();
         };
         set(AttemptPhase::Claiming);
-        let settle = DelegateCmd::PlanRecovery(RecoveryRequest::Settle("t-e.1".to_owned()));
+        let settle = repair(RecoveryRequest::Settle("t-e.1".to_owned()));
         let plan = match step(env, settle).await {
             Ok(DelegateMsg::RecoveryPlanned(plan)) => plan,
             other => panic!("{other:?}"),
@@ -635,7 +573,7 @@ mod tests {
     }
 
     async fn options(env: &DelegateEnv) -> Option<DeliverOptions> {
-        match step(env, DelegateCmd::Open).await {
+        match step(env, DelegateCmd::Open(None)).await {
             Ok(DelegateMsg::Opened { deliver, .. }) => deliver,
             other => panic!("{other:?}"),
         }
@@ -670,7 +608,7 @@ mod tests {
             .unwrap();
         // The run is not ended.
         assert_eq!(options(env).await, None);
-        done(env, DelegateCmd::Handoff(id.clone())).await;
+        change(env, &id, TeamChange::HandOff).await.unwrap();
         let expected = DeliverOptions {
             sources: vec![DeliverSource {
                 run: id,
@@ -785,11 +723,7 @@ mod tests {
         assert!(runtime.sessions().borrow().is_empty());
 
         let text = start(env, order, seen).await.unwrap();
-        let Ok(DelegateMsg::Opened { run: Some(run), .. }) = step(env, DelegateCmd::Open).await
-        else {
-            panic!("no run");
-        };
-        let run = run.status;
+        let run = newest(env).await.unwrap().status;
         assert_eq!(run.run.mode, RunMode::Deliver);
         assert_eq!(run.run.source_run, Some(source));
         assert_eq!(run.run.state, RunState::Active);
@@ -800,7 +734,8 @@ mod tests {
         assert!(matches!(&run.deliver, Some(Ok(_))), "{:?}", run.deliver);
 
         // The end of the run stops no session.
-        done(env, DelegateCmd::Handoff(run.run.id)).await;
+        let ended = change(env, &run.run.id, TeamChange::HandOff).await;
+        ended.unwrap();
         assert!(tmux.has_session(&session).await.unwrap());
     }
 
@@ -808,21 +743,23 @@ mod tests {
     async fn a_rejection_ends_only_the_deliver_run_that_the_operator_saw() {
         let mut fx = fixture();
         let implement = run_record(&fx.env, RunMode::Implement);
-        let text = error(&fx.env, DelegateCmd::Reject(implement.clone())).await;
+        let reject = || TeamChange::Reject;
+        let text = change(&fx.env, &implement, reject()).await.unwrap_err();
         assert!(text.contains("deliver"), "{text}");
-        done(&fx.env, DelegateCmd::Handoff(implement)).await;
+        let ended = change(&fx.env, &implement, TeamChange::HandOff).await;
+        ended.unwrap();
 
         let id = run_record(&fx.env, RunMode::Deliver);
-        let old = DelegateCmd::Reject("run-0000000a".to_owned());
-        error(&fx.env, old).await;
+        let old = change(&fx.env, "run-0000000a", reject()).await;
+        old.unwrap_err();
         fx.env.caller = Some("bdm-t-e_1".to_owned());
-        let text = error(&fx.env, DelegateCmd::Reject(id.clone())).await;
+        let text = change(&fx.env, &id, reject()).await.unwrap_err();
         assert!(text.starts_with("only the operator can"), "{text}");
         fx.env.caller = None;
-        let (text, run) = done(&fx.env, DelegateCmd::Reject(id.clone())).await;
+        let (text, run) = change(&fx.env, &id, reject()).await.unwrap();
         assert!(text.contains("bdm removed nothing"), "{text}");
-        assert_eq!((run.run.id, run.run.state), (id, RunState::HandedOff));
-        let note = run.run.note.unwrap_or_default();
+        assert_eq!((run.id, run.state), (id, RunState::HandedOff));
+        let note = run.note.unwrap_or_default();
         assert!(note.contains("rejected the proposal"), "{note}");
     }
 }

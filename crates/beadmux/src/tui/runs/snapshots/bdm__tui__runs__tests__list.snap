@@ -50,5 +50,5 @@ expression: tui.draw()
 "│                                           │                                                                │"
 "│                                           │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ ⏎ details  ←→ filter  p pause  r resume  R retry  a answer  T take over  esc close            bd ✓  tmux ✓ │"
+"│ ⏎ details  a answer  r resume  p pause  R retry  T continue manually  b bead  esc close       bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

@@ -1092,8 +1092,10 @@ nothing and changes no record.
 the bead has no run. `Tab` changes between the two, and `←` `→` select a group. Each run
 has its bead, its state, its present step and the reason of a wait. `Enter` shows its
 steps, its agents, the next action, the checks and the pull request. `s` goes to the live
-agent, `b` goes to the bead, and `o` opens the place that has the controls of the run.
-The details of a bead also show its runs. When a selected run goes away, no other run
+agent, and `b` goes to the bead. The keys `a` (next action), `p` (pause), `r` (resume), `R`
+(retry), `T` (continue manually) and `x` (stop an agent) control each kind of run. The
+status bar shows those that the run has now. The details of a bead also show its runs.
+`i` opens the same list with only what waits for you, and `Q` with only the queue. When a selected run goes away, no other run
 gets its keys: select the next one. See [The runs](keys.md#the-runs) for the keys.
 
 **In a shell.** `bdm run` has the same runs and the same states:
@@ -1222,12 +1224,13 @@ for one run:
 
 `O` opens the start window with `Work` at `Coordinate`, for the selected epic
 or bead, or for the picked beads. `Enter` shows the whole plan, and `y` starts
-the run. During a run, `O` shows the run: you can pause
-it, take a bead over, accept or reject a proposal, or end the run. The
+the run. During a run, `O` shows the details of the run: you can pause
+it (`p`), take over a bead or the run or reject a proposal (`T`), and accept a proposal
+(`a`). The
 commands are `bdm delegate plan`, `bdm delegate implement`, `bdm delegate
 deliver` and `bdm delegate status` (see [Commands](#commands)).
 
-After a crash or a reboot, `O` or `bdm delegate recover` shows what is left of
+After a crash or a reboot, `O`, then `c`, or `bdm delegate recover` shows what is left of
 the run and what you can do. `bdm` starts no coordinator and no worker again by
 itself. See [Recover a run](delegation.md#recover-a-run).
 
@@ -1260,11 +1263,11 @@ POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
   open blockers.
 - The entry of a project session waits for your approval:
   `bdm queue approve <bead>...`. Your own entry is approved at once.
-- You can change the agent of an entry at the approval: in the form of the
-  Queue panel, or with `--agent <id>`. Without this option, the entry keeps its agent.
+- You can change the agent of an entry at the approval: in the form of
+  the TUI, or with `--agent <id>`. Without this option, the entry keeps its agent.
   The entry also keeps its position.
 - You confirm the [promotion](#the-promotion-of-a-bead) stage at the add or at
-  the approval: `bdm` asks on a terminal, and the form of the Queue panel has a field. An
+  the approval: `bdm` asks on a terminal, and the form of the TUI has a field. An
   agent cannot confirm a stage.
   Without your confirmation, the entry has the stage `none`, and `bdm` gives a
   warning. To change the stage or the agent of an approved entry, remove it and
@@ -1273,18 +1276,18 @@ POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
   the number of beads and the number that wait for your approval. Select the row
   to see the queue in the right panel: the used agent slots, the beads in their
   order and why each one waits. The tree stays on the screen.
-- Press `Enter` on the row, or `Q` on any row, to give the panel the focus and to
-  change the queue. The keys do the same as the commands below. `Esc` after `Q`
+- Press `Enter` on the row, or `Q` on any row, to open the queue in the [runs](#runs) and to
+  change it. The keys do the same as the commands below. `Esc`
   goes back to the row that you selected before. `+` adds the picked beads, else
-  the bead that you selected last. The last line of the panel shows its name. See
-  [keys.md](keys.md#the-queue-panel).
+  the bead that you selected last. See
+  [keys.md](keys.md#the-queue).
 - The status bar shows how many beads wait for your approval, for example
   `Q 2 to approve`.
 - `bdm queue add <bead> --workflow <name>` adds a workflow instead of one agent, and
   `--step <name>` adds one step alone. The options for the publishing are those of
   `bdm course start`.
 - A workflow that publishes does not start by itself, also when you approved it. `WAITS FOR`
-  shows the remote and the target. `bdm queue start <bead>` shows its plan now, asks you for
+  shows the remote and the target. `bdm queue start <bead>`, or `a` in the TUI, shows its plan now, asks you for
   the permission and starts it.
 - Each entry has the id of its run, which `bdm run list` and `bdm queue list --json` show. The
   commands of the queue take the bead or this id. The run keeps the id after its start.
@@ -1614,15 +1617,16 @@ An agent or a coordinator can ask the operator a question with
 `bdm decisions ask`. `bdm` keeps the question as a decision record in
 Beads. The beads that wait for the answer are not ready in `bd ready`.
 
-- Press `i` to open the inbox. Choose an option with `1`-`9`, answer in
-  free text with `a`, defer with `d`, reject with `x`, or take over the
-  work with `t`.
+- Press `i` to see what waits for you, then `a` on a question. Choose an option with
+  `1`-`9`, answer in free text with `a`, defer with `d`, reject with `x`, or take over the
+  work with `t`. `i` again shows all questions, also those with an answer and those of a
+  closed bead.
 - The answer closes only the decision record. The work bead keeps its
   status and gets one comment with the answer.
 - The asker takes the answer with `bdm decisions deliver <id>`. `bdm`
   sends nothing to a session.
-- The inbox also shows the agent sessions that show a dialog. Only you
-  answer a dialog, in the session. `Enter` selects the session.
+- The list also has the agent sessions that show a dialog. Only you
+  answer a dialog, in the session. `a` opens the session.
 - When a record waits, the Activity panel shows the counts in its first
   row.
 

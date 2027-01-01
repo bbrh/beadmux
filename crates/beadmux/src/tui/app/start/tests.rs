@@ -18,7 +18,9 @@ use crate::delegate::DeliverOptions;
 use crate::delegate::fixtures::{deliver_options, deliver_plan, implement_status};
 use crate::tui::app::delegate::{DelegateCmd, DelegateMsg, NO_PICKS, RunData, SCOPE_CHANGED};
 use crate::tui::app::{Msg, update};
-use crate::tui::testutil::{beads, beads_closed, key, loaded, press, select, type_text};
+use crate::tui::testutil::{
+    beads, beads_closed, key, loaded, press, select, type_text, with_team_run,
+};
 
 const EPIC: &str = "bdtest-hkd";
 /// A bead without a live agent, and a bead with one.
@@ -191,7 +193,14 @@ fn answer(app: &mut App, id: u64, plan: Box<Preview>) -> Vec<Cmd> {
 
 fn started(app: &mut App, id: u64, result: Result<&str, &str>) -> Vec<Cmd> {
     let result = result.map(str::to_owned).map_err(str::to_owned);
-    update(app, Msg::Start(Box::new(Event::Started { id, result })))
+    update(
+        app,
+        Msg::Start(Box::new(Event::Started {
+            id,
+            result,
+            run: None,
+        })),
+    )
 }
 
 /// The accepted start in `cmds`.
@@ -221,7 +230,7 @@ fn say_yes(app: &mut App) -> Vec<Cmd> {
 /// The executor answers the read of the runs of the project.
 fn runs_read(app: &mut App, cmds: &[Cmd], deliver: Option<DeliverOptions>) {
     let request = cmds.iter().find_map(|cmd| match cmd {
-        Cmd::Delegate(request, DelegateCmd::Open) => Some(*request),
+        Cmd::Delegate(request, DelegateCmd::Open(None)) => Some(*request),
         _ => None,
     });
     let msg = DelegateMsg::Opened {
@@ -644,10 +653,17 @@ fn an_epic_starts_one_coordinated_run_after_the_yes() {
     let title = question(&app).title();
     assert_eq!(title, " REAL WORK: start an implement run ");
     let (id, ..) = accepted(say_yes(&mut app));
-    // The window then shows the run.
-    let cmds = started(&mut app, id, Ok("Started the run."));
-    assert!(matches!(app.overlay, Some(Overlay::Delegate(_))));
-    assert!(matches!(&cmds[..], [Cmd::Delegate(_, DelegateCmd::Open)]));
+    // The details of the run show then.
+    let status = implement_status();
+    with_team_run(&mut app, &status.run);
+    let result = Ok("Started the run.".to_owned());
+    let run = Some(status.run.id.clone());
+    let event = Event::Started { id, result, run };
+    update(&mut app, Msg::Start(Box::new(event)));
+    let Some(Overlay::Runs(runs)) = &app.overlay else {
+        panic!("{:?}", app.overlay);
+    };
+    assert_eq!(runs.selected, Some(status.run.id));
     assert_eq!(flash(&app), "Started the run.");
 }
 
@@ -656,7 +672,7 @@ fn an_open_run_refuses_a_second_run() {
     let mut app = loaded(110, 40);
     open(&mut app, EPIC);
     let cmds = work(&mut app, Work::Coordinated);
-    let Some(Cmd::Delegate(request, DelegateCmd::Open)) = cmds.last() else {
+    let Some(Cmd::Delegate(request, DelegateCmd::Open(None))) = cmds.last() else {
         panic!("{cmds:?}");
     };
     let run = Some(Box::new(RunData {
@@ -874,16 +890,16 @@ fn a_permission_starts_only_after_the_end_of_the_text() {
     assert_eq!(flash(&app), READ_FIRST);
     // The operator can see each row of the text.
     let mut seen = BTreeSet::new();
-    let total = question(&app).rows(app.screen).len();
-    while question(&app).scroll < question(&app).last(app.screen) {
-        let first = question(&app).scroll;
-        seen.extend(first..first + StartQuestion::page(app.screen));
+    let total = question(&app).text.rows(app.screen).len();
+    while question(&app).text.scroll < question(&app).text.last(app.screen) {
+        let first = question(&app).text.scroll;
+        seen.extend(first..first + Reader::page(app.screen));
         assert!(press(&mut app, 'y').is_empty());
         press(&mut app, 'j');
-        assert_eq!(question(&app).scroll, first + 1);
+        assert_eq!(question(&app).text.scroll, first + 1);
     }
-    let first = question(&app).scroll;
-    seen.extend(first..first + StartQuestion::page(app.screen));
+    let first = question(&app).text.scroll;
+    seen.extend(first..first + Reader::page(app.screen));
     assert!((0..total).all(|row| seen.contains(&row)));
     app.flash = None;
     assert!(draw(&app).contains("start and authorize"));
@@ -1030,7 +1046,7 @@ fn the_end_of_a_run_lets_the_operator_start_the_next_one() {
     let cmds = press(&mut app, 'O');
     let mut status = implement_status();
     status.run.state = RunState::HandedOff;
-    let Some(Cmd::Delegate(request, DelegateCmd::Open)) = cmds.last() else {
+    let Some(Cmd::Delegate(request, DelegateCmd::Open(None))) = cmds.last() else {
         panic!("{cmds:?}");
     };
     let msg = DelegateMsg::Opened {

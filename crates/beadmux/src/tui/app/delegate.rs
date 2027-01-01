@@ -1,28 +1,30 @@
-//! The Delegate window (`O`, ARCHITECTURE 8.21): the delegated run of the
-//! project. Without a run that is not ended, `O` opens the start window on
-//! `Coordinate` ([`super::start`]).
+//! The report of a delegated run (ARCHITECTURE 8.21), which the runs open with
+//! `c`: what is left of the run after a stop, and the repairs. The other
+//! actions on the run are in the runs ([`super::runs`]).
 //!
-//! For a run that is not ended, the window shows the recovery summary. The
-//! recovery actions read the state again and ask before they act. A deliver
-//! run has no recovery for now (bdd-qqlz): the window shows its report.
+//! The repairs read the state again and ask before they act. The model tells
+//! if the run has them ([`ActionKind::Recover`]).
 //!
 //! Each command has a number, and the window waits for the answer with the
 //! number of its last command. Thus a late answer does not change another
 //! window.
 
-use beadmux_core::decisions::printable;
-use beadmux_core::delegate::{Action, Reconciliation, RunMode, RunState, RunStatus};
+use beadmux_core::decisions::{clean_line, printable};
+use beadmux_core::delegate::{Action, Reconciliation, RunMode, RunStatus};
+use beadmux_core::runs::ActionKind;
 use beadmux_core::usage::Feature;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
 use super::{App, Cmd, Level, Overlay};
+use crate::cli::runs::refusal_text;
 use crate::delegate::DeliverOptions;
 use crate::delegate::recovery::{
     NextStep, RecoveryPlan, RecoveryRequest, bead_steps, coordinator_steps, recovery_text, shown,
 };
 use crate::tui::app::start::RunsState;
+use crate::tui::runs;
 use crate::tui::text::{self, DocLine};
 
 /// The lines of one `PageUp` or `PageDown` in the report of a run.
@@ -46,40 +48,23 @@ pub const NO_PICKS: &str = "No bead of the scope is picked.";
 /// The message when the scope changes after `Enter` asked for the start text.
 pub const SCOPE_CHANGED: &str = "The scope changed. Press Enter to read the new start text.";
 
-/// The message of a recovery key for a bead when no bead is selected.
-pub const NO_BEAD: &str = "Select a bead of the run in the tree, then press O.";
-/// The message of a recovery key in a deliver run.
-pub const NO_RECOVERY: &str =
-    "bdm cannot recover a deliver run for now. Nothing changed. Use m, X or H.";
+/// The message of a repair for a bead when no bead of the run has one.
+pub const NO_BEAD: &str = "No bead of this run has a repair now.";
 
-/// A command of the Delegate window. Each command other than `Open`
-/// applies to the run of the project that is not ended.
+/// A command of the report, or of the start window.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DelegateCmd {
-    /// Reads the run of the project and the `bd` actor of the operator.
-    Open,
-    /// Pauses the run with this id. Each action names the run on the screen, so
-    /// it never reaches a newer run.
-    Pause(String),
-    /// Continues the paused run with this id.
-    Resume(String),
-    /// Ends the run with this id. It stops no session.
-    Handoff(String),
-    /// Gives the bead `bead` of the run `run` to the operator.
-    Takeover { run: String, bead: String },
-    /// Reads the proposal of the plan run with this id and what an accept
-    /// writes.
-    Preview(String),
-    /// Writes the beads of the proposal `text` of the run `run`.
-    Apply { run: String, text: String },
-    /// Ends the deliver run with this id, because the operator refuses its
-    /// proposal. It removes nothing.
-    Reject(String),
-    /// Reads the state again and checks this recovery action. It changes
+    /// Reads this run, else the run of the project that is not ended or the
+    /// newest one, and the `bd` actor of the operator.
+    Open(Option<String>),
+    /// Reads the state of this run again and checks the repair. It changes
     /// nothing.
-    PlanRecovery(RecoveryRequest),
-    /// Does the recovery action that the operator confirmed. A new session
-    /// gets the pane size `size`.
+    PlanRecovery {
+        run: String,
+        request: RecoveryRequest,
+    },
+    /// Does the repair that the operator confirmed. A new session gets the
+    /// pane size `size`.
     Recover {
         plan: Box<RecoveryPlan>,
         size: (u16, u16),
@@ -112,37 +97,21 @@ pub enum DelegateMsg {
         text: String,
         run: Option<Box<RunData>>,
     },
-    /// The answer to `Preview`: the proposal text, and what an accept of
-    /// this text writes.
-    Preview { text: String, summary: String },
     /// The answer to `PlanRecovery`: the action is possible.
     RecoveryPlanned(Box<RecoveryPlan>),
     /// A command that only reads the run failed.
     ReadFailed(String),
-    /// A command failed.
-    Failed(String),
     /// A confirmed recovery action failed, for example because the state
     /// changed after the question.
     RecoverFailed(String),
 }
 
-/// A question of the run view. `y` gives its command.
+/// The question before a repair.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Ask {
-    /// End the run.
-    Handoff,
-    /// Take this bead over.
-    Takeover(String),
-    /// Write the beads of the proposal with the text `text`. `summary` is
-    /// what the accept writes, one line for each element.
-    Accept { text: String, summary: Vec<String> },
-    /// End the deliver run and refuse its proposal.
-    Reject,
-    /// Do the recovery action `plan`. `summary` is the text of the plan.
-    Recover {
-        plan: Box<RecoveryPlan>,
-        summary: Vec<String>,
-    },
+pub struct Ask {
+    pub plan: Box<RecoveryPlan>,
+    /// The text of the plan.
+    summary: Vec<String>,
 }
 
 /// A recovery action that is possible now, for the hints and the lines below
@@ -227,21 +196,19 @@ impl RunView {
         }
     }
 
-    /// The lines that the window shows: what the accept or the recovery
-    /// action does while its question is open, else the recovery summary or
-    /// the report.
+    /// The lines that the window shows: what the repair does while its question
+    /// is open, else the recovery summary or the report.
     pub fn shown(&self) -> &[String] {
         match &self.ask {
-            Some(Ask::Accept { summary, .. } | Ask::Recover { summary, .. }) => summary,
-            _ if self.shows_summary() => &self.summary,
-            _ => &self.lines,
+            Some(ask) => &ask.summary,
+            None if self.shows_summary() => &self.summary,
+            None => &self.lines,
         }
     }
 
     /// True while the window shows the recovery summary.
     fn shows_summary(&self) -> bool {
-        let hidden = matches!(&self.ask, Some(Ask::Accept { .. } | Ask::Recover { .. }));
-        self.found.is_some() && !self.report && !hidden
+        self.found.is_some() && !self.report && self.ask.is_none()
     }
 
     /// The rows of [`RunView::shown`] on the screen `screen`.
@@ -254,12 +221,14 @@ impl RunView {
         self.status.run.is_open()
     }
 
-    /// True when the run has the bead `bead` in its scope or in its record.
-    fn has_bead(&self, bead: &str) -> bool {
-        let status = &self.status;
-        status.workers.iter().any(|worker| worker.bead == bead)
-            || status.selection.starts.iter().any(|s| s.bead == bead)
-            || status.selection.held.iter().any(|held| held.bead == bead)
+    /// The beads of the run that have a repair, in the order of the summary.
+    fn beads(&self) -> Vec<&str> {
+        let found = self.found.iter().filter(|_| self.is_open());
+        let reports = found.flat_map(|found| &found.beads);
+        reports
+            .filter(|report| report.actions.iter().any(|a| recovery_key(*a).is_some()))
+            .map(|report| report.bead.as_str())
+            .collect()
     }
 }
 
@@ -272,39 +241,31 @@ pub enum DelegateView {
     Run(Box<RunView>),
 }
 
-/// The state of the Delegate window.
+/// The report of a run.
 #[derive(Debug, Clone)]
 pub struct DelegateWindow {
-    /// `O` found beads for a new run: picked beads or the selected bead.
-    pub has_scope: bool,
-    /// The bead of the selected row: the bead of a takeover.
+    /// The id of the run. Each command names it.
+    pub run: String,
+    /// The bead of the repairs. `[` and `]` change it.
     pub bead: Option<String>,
+    /// Why the run has no repair, if so.
+    pub refusal: Option<String>,
     pub view: DelegateView,
     /// The number of the command whose answer the window waits for.
     waits: Option<u64>,
-    /// The window shows the run that the start window started.
-    after_start: bool,
+    /// The runs that opened the report. `Esc` goes back to them.
+    back: Box<runs::Window>,
 }
 
 impl DelegateWindow {
-    /// The bead that `m` takes over: the bead of the selected row, when the
-    /// open implement run or deliver run has it.
-    pub fn takeover_bead(&self) -> Option<&str> {
-        let DelegateView::Run(view) = &self.view else {
-            return None;
-        };
-        let bead = self.bead.as_deref()?;
-        let works = view.status.run.mode != RunMode::Plan;
-        (view.is_open() && works && view.has_bead(bead)).then_some(bead)
-    }
-
     /// The recovery actions that the summary permits for the run and for the
     /// bead of the selected row.
     pub fn recovery_keys(&self) -> Vec<RecoveryKey> {
         let DelegateView::Run(view) = &self.view else {
             return Vec::new();
         };
-        let Some(found) = view.found.as_ref().filter(|_| view.is_open()) else {
+        let found = view.found.as_ref().filter(|_| view.is_open());
+        let Some(found) = found.filter(|_| self.refusal.is_none()) else {
             return Vec::new();
         };
         let of = |step: NextStep, prefix: &str| {
@@ -328,25 +289,46 @@ impl DelegateWindow {
         matches!(&self.view, DelegateView::Run(view) if view.found.is_some())
     }
 
-    /// True when a recovery action is possible on a bead of the run that is
-    /// not the bead of the selected row.
-    pub fn other_bead_recovers(&self) -> bool {
+    /// True when `[` and `]` go to another bead.
+    pub fn has_other_bead(&self) -> bool {
+        match &self.view {
+            DelegateView::Run(view) => {
+                let beads = view.beads();
+                self.refusal.is_none()
+                    && beads.iter().any(|bead| Some(*bead) != self.bead.as_deref())
+            }
+            DelegateView::Loading => false,
+        }
+    }
+
+    /// Selects the next or the previous bead with a repair.
+    fn change_bead(&mut self, forward: bool) {
         let DelegateView::Run(view) = &self.view else {
-            return false;
+            return;
         };
-        view.is_open()
-            && view.found.as_ref().is_some_and(|found| {
-                found.beads.iter().any(|report| {
-                    Some(report.bead.as_str()) != self.bead.as_deref()
-                        && report.actions.iter().any(|a| recovery_key(*a).is_some())
-                })
-            })
+        let beads = view.beads();
+        let at = beads
+            .iter()
+            .position(|bead| Some(*bead) == self.bead.as_deref());
+        let count = beads.len();
+        let next = match at {
+            _ if count == 0 => return,
+            None => 0,
+            Some(at) => (at + if forward { 1 } else { count - 1 }) % count,
+        };
+        self.bead = Some(beads[next].to_owned());
     }
 
     /// Shows the run `data`. A reload keeps the selection of `Tab`.
     fn show_run(&mut self, data: RunData) {
         let report = matches!(&self.view, DelegateView::Run(view) if view.report);
-        self.view = DelegateView::Run(Box::new(RunView::new(data, report)));
+        let view = RunView::new(data, report);
+        // When the operator came from no bead of the run, the first repair shows.
+        let is_own = |bead: &String| view.status.run.beads.contains_key(bead);
+        if !self.bead.as_ref().is_some_and(is_own) {
+            self.bead = view.beads().first().map(|bead| (*bead).to_owned());
+        }
+        self.view = DelegateView::Run(Box::new(view));
     }
 
     /// Shows the question `ask` in the run view.
@@ -370,45 +352,18 @@ impl DelegateWindow {
             DelegateView::Loading => return vec![("esc", "close")],
             DelegateView::Run(view) => view,
         };
-        match &view.ask {
-            Some(Ask::Handoff) => return vec![("y", "end the run"), ("n", "cancel")],
-            Some(Ask::Takeover(_)) => return vec![("y", "take the bead over"), ("n", "cancel")],
-            Some(Ask::Accept { .. }) => {
-                return vec![("y", "write the beads"), ("j k", "scroll"), ("n", "cancel")];
-            }
-            Some(Ask::Recover { .. }) => {
-                return vec![("y", "confirm"), ("j k", "scroll"), ("n", "cancel")];
-            }
-            Some(Ask::Reject) => return vec![("y", "reject the proposal"), ("n", "cancel")],
-            None => {}
+        if view.ask.is_some() {
+            return vec![("y", "confirm"), ("j k", "scroll"), ("n", "cancel")];
         }
         let mut hints = vec![("j k", "scroll"), ("r", "reload")];
         if view.found.is_some() {
             hints.push(("tab", if view.report { "summary" } else { "report" }));
         }
-        if view.is_open() {
-            let run = &view.status.run;
-            hints.push(match run.state {
-                RunState::Paused => ("p", "continue the run"),
-                RunState::Active | RunState::HandedOff => ("p", "pause"),
-            });
-            if run.mode == RunMode::Plan {
-                hints.push(("a", "accept the proposal"));
-            }
-            if self.takeover_bead().is_some() {
-                hints.push(("m", "take the bead over"));
-            }
-            if run.mode == RunMode::Deliver {
-                hints.push(("X", "reject"));
-            }
-            hints.push(("H", "end the run"));
-            // The window shows these actions too, so they can come last.
-            let recovery = self.recovery_keys().into_iter();
-            hints.extend(recovery.map(|action| (action.key, action.hint)));
-        } else if self.has_scope {
-            hints.push(("n", "new run"));
-        }
-        hints.push(("esc", "close"));
+        // The window shows these actions too, so they can come last.
+        let recovery = self.recovery_keys().into_iter();
+        hints.extend(recovery.map(|action| (action.key, action.hint)));
+        hints.extend(self.has_other_bead().then_some(("[ ]", "another bead")));
+        hints.push(("esc", "back"));
         hints
     }
 }
@@ -430,54 +385,82 @@ pub(super) fn clean_lines(text: &str) -> Vec<String> {
 }
 
 impl App {
-    /// `O`: opens the Delegate window. The executor then reads the run of the
-    /// project, and without an open run the start window replaces this one. With the setting `delegate.enabled = false`, the key
-    /// shows a message and opens nothing.
+    /// `O`: the details of the delegated run that is not ended, else the start
+    /// window on `Coordinate`. With the setting `delegate.enabled = false`, the
+    /// key shows a message and opens nothing.
     pub(super) fn open_delegate(&mut self, cmds: &mut Vec<Cmd>) {
         if !self.project.delegate.enabled {
             self.flash(Level::Info, DELEGATE_OFF);
             return;
         }
+        let found = self.runs.as_ref();
+        if let Some(run) = found.and_then(runs::Found::open_team) {
+            let id = run.id.clone();
+            self.open_runs(Some(&id));
+            self.used(Feature::DelegateShow);
+            return;
+        }
         if !self.require_tmux() {
             return;
         }
+        let bead = self.selected_bead().map(|bead| bead.id.as_str().to_owned());
+        if !self.open_coordinated(bead.as_deref(), cmds) {
+            self.flash(Level::Info, NO_SCOPE);
+        }
+    }
+
+    /// `c` in the runs: the report of the delegated run of `back`.
+    pub(super) fn open_report(
+        &mut self,
+        back: Box<runs::Window>,
+        bead: Option<String>,
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<Overlay> {
+        let run = back.selected.clone().unwrap_or_default();
         let mut window = DelegateWindow {
-            has_scope: self.picked_count() > 0 || self.selected_bead().is_some(),
-            bead: self.selected_bead().map(|bead| bead.id.as_str().to_owned()),
+            refusal: self.refusal(&run),
+            bead,
             view: DelegateView::Loading,
             waits: None,
-            after_start: false,
+            back,
+            run,
         };
-        window.send(DelegateCmd::Open, &mut self.delegate_requests, cmds);
-        self.overlay = Some(Overlay::Delegate(Box::new(window)));
+        let open = DelegateCmd::Open(Some(window.run.clone()));
+        window.send(open, &mut self.delegate_requests, cmds);
+        Some(Overlay::Delegate(Box::new(window)))
     }
 
-    /// Shows the run that the start window started.
-    pub(super) fn show_started_run(&mut self, cmds: &mut Vec<Cmd>) {
-        self.open_delegate(cmds);
+    /// Why the run `id` has no repair now, as the model tells it.
+    fn refusal(&self, id: &str) -> Option<String> {
+        let run = self.runs.as_ref().and_then(|found| found.run(id));
+        let Some(run) = run else {
+            return Some("This run is not in the list any more.".to_owned());
+        };
+        let other = run.action(ActionKind::Recover).err()?;
+        Some(format!("Cannot {}.", refusal_text(&other)))
+    }
+
+    /// The runs changed: an open report asks the model again.
+    pub(super) fn sync_report(&mut self) {
+        let Some(Overlay::Delegate(window)) = &self.overlay else {
+            return;
+        };
+        let refusal = self.refusal(&window.run);
         if let Some(Overlay::Delegate(window)) = &mut self.overlay {
-            window.after_start = true;
+            window.refusal = refusal;
         }
     }
 
-    /// Looks for a run that needs the operator, one time after the start.
-    /// The check comes after the first load of the beads, so its `bd` calls
-    /// do not delay the tree. Without `O`, the notice has no use.
-    pub(super) fn check_run(&mut self, cmds: &mut Vec<Cmd>) {
-        if self.run_checked {
+    /// The notice of a delegated run that needs the operator, one time after
+    /// the start. The model decides it.
+    pub(super) fn notice_run(&mut self) {
+        if std::mem::replace(&mut self.run_checked, true) || !self.project.delegate.enabled {
             return;
         }
-        self.run_checked = true;
-        if self.project.delegate.enabled && self.tmux.is_ok() {
-            cmds.push(Cmd::CheckRun);
-        }
-    }
-
-    /// The notice of a run that needs the operator. An open Delegate window
-    /// shows the run already.
-    pub(super) fn on_run_needs_attention(&mut self, run: &str) {
-        if !matches!(self.overlay, Some(Overlay::Delegate(_))) {
-            let text = format!("Press O: the delegated run {run} needs you.");
+        let found = self.runs.as_ref();
+        let run = found.and_then(runs::Found::open_team);
+        if let Some(run) = run.filter(|run| run.needs_attention()) {
+            let text = format!("Press O: the delegated run {} needs you.", run.id);
             self.notice(Level::Warn, text);
         }
     }
@@ -503,7 +486,7 @@ impl App {
         self.used_delegate(request, &msg);
         match &msg {
             DelegateMsg::Done { text, .. } => self.flash(Level::Info, text.as_str()),
-            DelegateMsg::Failed(text) | DelegateMsg::RecoverFailed(text) => {
+            DelegateMsg::RecoverFailed(text) => {
                 self.flash(Level::Error, text.as_str());
             }
             _ => {}
@@ -537,218 +520,114 @@ impl App {
             view.busy = false;
         }
         match msg {
-            DelegateMsg::Opened {
-                run,
-                claimant,
-                deliver,
-            } => {
-                // An ended run does not hide the start of a new run. A
-                // reload of the run view shows the run again.
-                let reload = window.after_start || matches!(window.view, DelegateView::Run(_));
-                let shown =
-                    run.filter(|run| reload || run.status.run.is_open() || !window.has_scope);
-                if let Some(run) = shown {
-                    window.show_run(*run);
-                    if !reload {
-                        self.used(Feature::DelegateShow);
-                    }
-                    return;
-                }
-                let bead = window.bead.take();
-                self.overlay = None;
-                if !self.open_coordinated(bead.as_deref(), cmds) {
-                    self.flash(Level::Info, NO_SCOPE);
-                } else if let Some(Overlay::StartForm(form)) = &mut self.overlay
-                    && let Some(team) = &mut form.coordinated
-                {
-                    team.on_runs(None, claimant, deliver);
-                }
-            }
-            DelegateMsg::Done { run, .. } => {
-                if let Some(run) = run {
+            DelegateMsg::Opened { run, .. } | DelegateMsg::Done { run, .. } => {
+                // The answer can be about another run only after an error.
+                if let Some(run) = run.filter(|data| data.status.run.id == window.run) {
                     window.show_run(*run);
                 }
-            }
-            DelegateMsg::Preview { text, summary } => {
-                let summary = clean_lines(&summary);
-                window.ask(Ask::Accept { text, summary });
             }
             DelegateMsg::RecoveryPlanned(plan) => {
                 let summary = clean_lines(&plan.summary);
-                window.ask(Ask::Recover { plan, summary });
+                window.ask(Ask { plan, summary });
             }
             DelegateMsg::RecoverFailed(_) => {
                 // The summary is possibly not the state of the run now.
                 if let DelegateView::Run(view) = &mut window.view {
                     view.busy = true;
-                    window.send(DelegateCmd::Open, &mut self.delegate_requests, cmds);
+                    let open = DelegateCmd::Open(Some(window.run.clone()));
+                    window.send(open, &mut self.delegate_requests, cmds);
                 }
             }
             DelegateMsg::ReadFailed(text) => {
                 if matches!(window.view, DelegateView::Loading) {
-                    self.overlay = None;
+                    let back = (*window.back).clone();
+                    self.show_runs(back);
                 }
                 self.flash(Level::Error, text);
             }
-            DelegateMsg::Failed(_) => {}
         }
     }
 
-    /// The keys of the Delegate window.
-    ///
-    /// In the run view, `j` `k` scroll, `r` reads the run again, `p` pauses
-    /// or continues the run, `a` reads the proposal for an accept, `m`
-    /// takes the bead of the selected row over, `X` rejects the proposal of
-    /// a deliver run, and `H` ends the run. `Tab` changes between the recovery
-    /// summary and the report. `c` gives the run a new coordinator. `t` starts
-    /// a worker again on the bead of the selected row, `w` records its worker
-    /// and `s` settles its stopped step. `a`, `m`, `X`, `H` and each recovery
-    /// action ask first. In a deliver run, the recovery keys only tell that
-    /// `bdm` cannot recover it.
+    /// The keys of the report. `j` `k` scroll, `r` reads the run again, and `Tab`
+    /// changes between the recovery summary and the report. `c` gives the run a
+    /// new coordinator. `t` starts a worker again on the bead of the window,
+    /// `w` records its worker and `s` settles its stopped step. Each repair asks
+    /// first.
     pub(super) fn on_delegate_key(
         &mut self,
         mut window: Box<DelegateWindow>,
         key: KeyEvent,
         cmds: &mut Vec<Cmd>,
     ) -> Option<Overlay> {
-        let takeover = window.takeover_bead().map(str::to_owned);
-        let has_scope = window.has_scope;
-        let screen = self.screen;
-        let bead = window.bead.clone();
-        let mut send = None;
-        match &mut window.view {
-            DelegateView::Loading => {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
-                    return None;
-                }
+        let (screen, size) = (self.screen, self.pane_size());
+        let run = window.run.clone();
+        let is_close = matches!(key.code, KeyCode::Esc | KeyCode::Char('q'));
+        let view = match &mut window.view {
+            DelegateView::Run(view) => view,
+            DelegateView::Loading if is_close => return self.back_to_runs(*window.back),
+            DelegateView::Loading => return Some(Overlay::Delegate(window)),
+        };
+        let cmd = match (view.ask.take(), key.code) {
+            (Some(ask), KeyCode::Char('y' | 'Y') | KeyCode::Enter) => {
+                let plan = ask.plan;
+                Some(DelegateCmd::Recover { plan, size })
             }
-            DelegateView::Run(view) => {
-                let keys = RunKeys {
-                    bead,
-                    takeover,
-                    size: self.pane_size(),
-                    screen,
+            (Some(_), KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc) => {
+                view.scroll = 0;
+                None
+            }
+            (Some(ask), code) => {
+                view.ask = Some(ask);
+                scroll_key(view, code, screen);
+                None
+            }
+            (None, _) if is_close => return self.back_to_runs(*window.back),
+            (None, KeyCode::Char('r')) if !view.busy => Some(DelegateCmd::Open(Some(run))),
+            (None, KeyCode::Tab) if view.found.is_some() => {
+                view.report = !view.report;
+                view.scroll = 0;
+                None
+            }
+            (None, KeyCode::Char(c @ ('c' | 't' | 'w' | 's'))) if !view.busy => {
+                let is_plan = view.status.run.mode == RunMode::Plan;
+                let request = match (c, window.bead.clone()) {
+                    ('c', _) => Ok(RecoveryRequest::ReplaceCoordinator),
+                    (_, None) => Err(NO_BEAD.to_owned()),
+                    (_, Some(_)) if is_plan => Err(NO_BEAD.to_owned()),
+                    ('t', Some(bead)) => Ok(RecoveryRequest::Restart(bead)),
+                    ('w', Some(bead)) => Ok(RecoveryRequest::Adopt(bead)),
+                    (_, Some(bead)) => Ok(RecoveryRequest::Settle(bead)),
                 };
-                if let Some(cmd) = run_key(view, key.code, keys) {
-                    match cmd {
-                        RunKey::Close => return None,
-                        RunKey::NewRun if has_scope => {
-                            self.open_coordinated(window.bead.as_deref(), cmds);
-                            return self.overlay.take();
-                        }
-                        RunKey::NewRun => {}
-                        RunKey::NoBead => self.flash(Level::Info, NO_BEAD),
-                        RunKey::NoRecovery => self.flash(Level::Info, NO_RECOVERY),
-                        RunKey::Cmd(cmd) => {
-                            view.busy = true;
-                            send = Some(cmd);
-                        }
+                match window.refusal.clone().map_or(request, Err) {
+                    Ok(request) => Some(DelegateCmd::PlanRecovery { run, request }),
+                    Err(text) => {
+                        self.flash(Level::Info, clean_line(&text));
+                        None
                     }
                 }
             }
-        }
-        if let Some(cmd) = send {
+            (None, KeyCode::Char(c @ ('[' | ']'))) => {
+                window.change_bead(c == ']');
+                None
+            }
+            (None, code) => {
+                scroll_key(view, code, screen);
+                None
+            }
+        };
+        if let Some(cmd) = cmd {
+            if let DelegateView::Run(view) = &mut window.view {
+                view.busy = true;
+            }
             window.send(cmd, &mut self.delegate_requests, cmds);
         }
         Some(Overlay::Delegate(window))
     }
-}
 
-/// What a key of the run view does, when it does more than a change of
-/// the view.
-enum RunKey {
-    Close,
-    /// Opens the start window in place of an ended run.
-    NewRun,
-    /// The key needs a bead, and no bead is selected.
-    NoBead,
-    /// The run is a deliver run, which has no recovery.
-    NoRecovery,
-    Cmd(DelegateCmd),
-}
-
-/// The values that the keys of the run view use.
-struct RunKeys {
-    /// The bead of the selected row.
-    bead: Option<String>,
-    /// The bead that `m` takes over.
-    takeover: Option<String>,
-    /// The pane size of a new session.
-    size: (u16, u16),
-    screen: Rect,
-}
-
-/// The keys of the run view.
-fn run_key(view: &mut RunView, code: KeyCode, keys: RunKeys) -> Option<RunKey> {
-    let id = view.status.run.id.clone();
-    if let Some(ask) = view.ask.take() {
-        return match code {
-            KeyCode::Char('y' | 'Y') | KeyCode::Enter => Some(RunKey::Cmd(match ask {
-                Ask::Handoff => DelegateCmd::Handoff(id),
-                Ask::Takeover(bead) => DelegateCmd::Takeover { run: id, bead },
-                Ask::Accept { text, .. } => DelegateCmd::Apply { run: id, text },
-                Ask::Reject => DelegateCmd::Reject(id),
-                Ask::Recover { plan, .. } => DelegateCmd::Recover {
-                    plan,
-                    size: keys.size,
-                },
-            })),
-            KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => {
-                view.scroll = 0;
-                None
-            }
-            _ => {
-                view.ask = Some(ask);
-                scroll_key(view, code, keys.screen);
-                None
-            }
-        };
+    fn back_to_runs(&mut self, window: runs::Window) -> Option<Overlay> {
+        self.show_runs(window);
+        self.overlay.take()
     }
-    let open = view.is_open() && !view.busy;
-    let run = &view.status.run;
-    match code {
-        KeyCode::Esc | KeyCode::Char('q') => return Some(RunKey::Close),
-        KeyCode::Char('r') if !view.busy => return Some(RunKey::Cmd(DelegateCmd::Open)),
-        KeyCode::Char('n') if !view.is_open() => return Some(RunKey::NewRun),
-        KeyCode::Char('p') if open => {
-            return Some(RunKey::Cmd(match run.state {
-                RunState::Paused => DelegateCmd::Resume(id),
-                RunState::Active | RunState::HandedOff => DelegateCmd::Pause(id),
-            }));
-        }
-        KeyCode::Char('a') if open && run.mode == RunMode::Plan => {
-            return Some(RunKey::Cmd(DelegateCmd::Preview(id)));
-        }
-        KeyCode::Char('X') if open && run.mode == RunMode::Deliver => {
-            view.ask = Some(Ask::Reject);
-        }
-        KeyCode::Char('H') if open => view.ask = Some(Ask::Handoff),
-        KeyCode::Char('m') if open => view.ask = keys.takeover.map(Ask::Takeover),
-        KeyCode::Char('c' | 't' | 'w' | 's') if open && run.mode == RunMode::Deliver => {
-            return Some(RunKey::NoRecovery);
-        }
-        KeyCode::Tab if view.found.is_some() => {
-            view.report = !view.report;
-            view.scroll = 0;
-        }
-        KeyCode::Char('c') if open => {
-            let request = RecoveryRequest::ReplaceCoordinator;
-            return Some(RunKey::Cmd(DelegateCmd::PlanRecovery(request)));
-        }
-        KeyCode::Char(c @ ('t' | 'w' | 's')) if open && run.mode == RunMode::Implement => {
-            let request = match c {
-                't' => RecoveryRequest::Restart,
-                'w' => RecoveryRequest::Adopt,
-                _ => RecoveryRequest::Settle,
-            };
-            return Some(match keys.bead {
-                Some(bead) => RunKey::Cmd(DelegateCmd::PlanRecovery(request(bead))),
-                None => RunKey::NoBead,
-            });
-        }
-        _ => scroll_key(view, code, keys.screen),
-    }
-    None
 }
 
 /// The scroll keys of the run view.

@@ -272,7 +272,7 @@ beadmux/
 │           ├── start.rs        # the preview and the start of each request for the CLI and the TUI (8.49)
 │           ├── course_worker.rs # the starts of the workers of a voyage (8.41)
 │           ├── delegate.rs     # the delegated runs for the CLI and the TUI (8.21); the commands are in cli/delegate.rs, the Delegate window in tui/app/delegate.rs, tui/view/delegate.rs and tui/exec/delegate.rs
-│           ├── queue_ops.rs    # the changes of the queue for `bdm queue` and the Queue panel (8.30)
+│           ├── queue_ops.rs    # the changes of the queue for `bdm queue` and the TUI (8.30)
 │           ├── queue_starter.rs # the start of the queue entries while the TUI is open (8.30)
 │           ├── usage.rs        # the usage recorder of a process of the operator (8.34)
 │           └── tui/
@@ -287,7 +287,7 @@ beadmux/
 │               ├── details.rs  # the Details view, with markdown.rs
 │               ├── diff.rs     # the lines of the diff view (8.19); the state is in app/diff.rs, the drawing in view/diff.rs
 │               ├── activity.rs # the Activity panel and its loads (9.15). The keys are in app/activity.rs
-│               ├── decisions.rs # the decision inbox: rows and text (8.22); the keys are in app/decisions.rs, the drawing in view/decisions.rs
+│               ├── decisions.rs # the questions for the operator: rows and text (8.22); the keys are in app/decisions.rs, the drawing in view/decisions.rs
 │               ├── queue.rs    # the Queue row and panel: the state, the changes and the text (8.30); the keys are in app/queue.rs, the drawing in view/queue.rs
 │               ├── history/    # the browser of the conversation history (8.23): mod.rs (state and keys), view.rs, jobs.rs. The hooks of App are in app/history.rs
 │               ├── deployments.rs # the Deployments row, the panel and its loads (9.16). The keys are in app/deployments.rs
@@ -5985,28 +5985,30 @@ retry also reads the remote branch and the pull requests, so a process that
 stops before a write of the record gives no second pull request. `bdm` never
 pushes the target branch and never merges the pull request.
 
-**The Delegate window.** `O` calls `App::open_delegate`. With
-`delegate.enabled = false`, the key shows a message and opens no window.
-Else the window opens and the executor reads the run (`DelegateCmd::Open`).
+**The run in the TUI.** `O` calls `App::open_delegate`. With
+`delegate.enabled = false`, the key shows a message and opens no window. With a run that is
+not ended, it opens the details of this run (9.18), and its keys give the pause, the resume, the
+accept, the takeover, the rejection and the handoff (`TeamChange`, `Plan::Proposal`). Without
+such a run, `O` opens the start window with the work `Coordinate` (9.5), and the answer to
+`DelegateCmd::Open` gives it the claimant and the choices for a deliver run. `c` in the runs
+opens the Delegate window (`App::open_report`), which has only the report and the repairs.
 
-- With a run that is not ended, the window shows the recovery summary
+- For a run that is not ended, the window shows the recovery summary
   (`RunView`, `recovery_text`). `Tab` changes between the summary and the
-  report. `r` reads the run again. `p` pauses or continues, `a` shows what an
-  accept writes, `m` takes the bead of the selected row over, `H` ends the run,
-  and `X` rejects the proposal of a deliver run. `a`, `m`, `H` and `X` ask
-  first. The window has no key for the coordinator steps of a deliver run.
-- A deliver run has no recovery for now (bdd-qqlz). The window shows its
-  report, the recovery keys only show a message, and `Cmd::CheckRun` gives no
-  notice (`Delegation::open_recovery`).
-- `c` is `replace_coordinator`. On the bead of the selected row, `t` is
-  `restart`, `w` is `adopt` and `s` is `settle`. Below the summary, the window
+  report. `r` reads the run again. The window has no key for the coordinator steps of a
+  deliver run.
+- A deliver run has no recovery for now (bdd-qqlz). The model refuses `ActionKind::Recover`
+  (8.47), and the window shows its reason (`DelegateWindow::refusal`).
+- `c` is `replace_coordinator`. On the bead of the window, `t` is
+  `restart`, `w` is `adopt` and `s` is `settle`. `[` and `]` go to another bead with a repair.
+  Below the summary, the window
   shows the actions that the finding permits (`recovery_keys`). A prompt to an
   idle worker has no key: it needs a text.
 - A recovery key gives `DelegateCmd::PlanRecovery`, which only reads. A
   refusal shows its reason. Else the window shows the text and the question of
   the `RecoveryPlan`. `y` gives `DelegateCmd::Recover` with this plan, not with a
   new one. After an error, the window shows the error and loads the summary
-  again.
+  again. A plan of another run is an error.
 - Each command has a number, and the window takes only the answer to its last
   command (`DelegateWindow::waits`). Thus a late answer does not change a
   window that the operator opened later. The result of an action still shows in
@@ -6014,18 +6016,12 @@ Else the window opens and the executor reads the run (`DelegateCmd::Open`).
 - The visit (`Cmd::RecordVisit`) comes with the first key or tick after the
   draw of the summary (`App::record_run_visit`). The report, a question with its
   own text and the notice are not a visit.
-- Each action of the run view names the run on the screen (`DelegateCmd::Pause` and the
-  others have its id). Thus a key never changes a newer run.
-- Without such a run, `O` opens the start window with the work `Coordinate` (9.5). The
-  same answer of the executor gives it the claimant and the choices for a deliver run.
+- Each command names the run on the screen. Thus a key never changes a newer run.
 
-**The notice after the start.** After the first load of the beads, the TUI
-sends `Cmd::CheckRun` one time. The executor calls `Delegation::recovery`. When
-`needs_attention` is true, the status bar shows a message with the run id and
-the key `O`. The notice opens no window and starts nothing. A project without an
-open run gets only the read of the run records: no `bd`, tmux or git call. There
-is no check without tmux or with `delegate.enabled = false`, because `O` then
-opens no window. The TUI writes an error of the check only to the log.
+**The notice after the start.** With the first runs (9.18), `App::notice_run` looks one time at
+the delegated run that is not ended. When `Run::needs_attention` is true, the status bar shows
+a message with the run id and the key `O`. The notice opens no window, starts nothing and reads
+nothing more. With `delegate.enabled = false`, there is no notice.
 
 **Tests.** The unit tests of the core use a fake `WorkerHost` and the fake
 beads client: independent, overlapping, dependent and claimed beads, the
@@ -6052,7 +6048,7 @@ repositories and a fake `bd`, `gh`, `ssh` and agent, and no network.
 
 An agent or a coordinator asks the operator a question with
 `bdm decisions ask`. `bdm` keeps the question as a decision record in
-Beads. The operator answers in the inbox of the TUI (`i`) or with
+Beads. The operator answers in the TUI (`i`, then `a`) or with
 `bdm decisions`. [docs/decisions.md](docs/decisions.md) gives the record
 format, the commands, the exit codes and the rules for when to ask.
 
@@ -6181,12 +6177,17 @@ or gives an agent a permission. `bdm send` refuses a `Waiting` session
 `bd ready`. `bdm start --next` and the key `S` skip the records
 (`decisions::is_record`).
 
-**The TUI.** The inbox is one overlay (`Overlay::Decisions`). `App` has
-no other state for it.
+**The TUI.** `i` opens the runs (9.18) with the filter `Needs attention`. It has each open
+question with the other requests, also a question without a run. The window of the
+records is one overlay (`Overlay::Decisions`), and `App` has no other state for it. The
+operator comes to it from a question of a run, with `i` in the runs (the history: all
+records), or with `i` on a decision record in the tree. `Inbox::back` has the runs for `Esc`.
 
-- `i` opens the inbox and sends `Cmd::LoadDecisions`. The executor loads
+- The window sends `Cmd::LoadDecisions` when it opens. The executor loads
   the records with `Decisions::list` and `inspect_all`, and answers with
   `Msg::DecisionsLoaded`.
+- The selection is the id of a record. When the record is not in the list now, no key acts on
+  another record.
 - `App::sync_decisions` runs after each message. The mark of the inbox
   is a hash of the decision records in the snapshot: id, status and
   `updated_at`. When the mark is not the mark of the last load, `bdm`
@@ -6198,6 +6199,7 @@ no other state for it.
 - The rows and the text come from `tui/decisions.rs`, for the view and
   the keys together. The lists have the order and the filter of
   `bdm decisions list` (`Record::list_order`, `Record::is_current`).
+- An agent that shows a dialog is a request of its run, and not a row of this window.
 - The Activity panel (9.15) gets one text row at its top when a record
   waits: the counts of `decisions::counts` on the snapshot, and the
   number of dialogs. Without a record that waits, the panel has no such
@@ -6213,7 +6215,6 @@ agent on a private tmux server.
 
 **Not in this version.**
 
-- A view of the history of the decisions.
 - A notification for a new question.
 - An orchestrator that asks or takes answers. A coordinator uses the
   commands above.
@@ -7599,7 +7600,7 @@ with this `Consent`. An entry that changed after the preview does not start.
 
 **The stage.** The operator confirms the promotion stage on the terminal at the
 add or at the approval, with the plan and the question of `bdm start`
-(`Starter::finish`, `agent::ask_finish`), or in the form of the Queue panel.
+(`Starter::finish`, `agent::ask_finish`), or in the form of the approval in the TUI.
 `QueueStore::add` ignores a stage of an agent. Without a confirmation, the entry
 has the stage `none`, and the command gives a warning. This applies to an agent,
 to a command without a terminal, to the answer no, and to a promotion that `bdm`
@@ -7618,52 +7619,39 @@ approval: to change its stage or its agent, remove it and add it again.
 `bdm queue approve` takes several beads, with one question for each. An entry that it
 cannot approve does not stop the others.
 
-**The panel.** The project section has the row `≡ Queue` below `◷ Activity`
+**The TUI.** The project section has the row `≡ Queue` below `◷ Activity`
 (9.7) at all times, also with an empty queue. The row shows the number of beads
 and the number that wait for the approval, and `paused` or `error`. A narrow
 tree panel gets the numbers without their words. On the row, `App::selected_id`
-is `None`, and the right panel shows the queue, without view tabs. The title has
-the numbers. The panel shows the pause, the agent slots, the entries, and in its
-last line the bead that `+` adds.
+is `None`, and the right panel shows the queue, without view tabs: the pause, the agent
+slots and the queued runs. This panel has no keys and no selection. `Q` on any row, `Enter` on
+the row and a click on the panel open the runs (9.18) with the filter `Queued`, the one place
+that changes the queue.
 
-- `App::queue` is the `QueueState`: the record, the count of the slots, the focus
-  and the selected entry (`Cursor`). `tui/queue.rs` has the state and the text,
-  `app/queue.rs` the keys, and `view/queue.rs` the drawing. `PanelRows` gives the
-  places of the entries to the view and to a click.
-- The focus starts and ends as in the Activity panel (9.15): `Enter` on the row
-  or a click in the panel starts it, and a click on an entry also selects the
-  entry. `Esc`, the exit key, a change of the selection, and `Tab` in a one-panel
-  layout end it. `Alt-Tab` goes to the panel (9.12). During the focus, the wheel
-  and `PgUp` `PgDn` move the selected entry by 3 entries. Without the focus, the
-  tree has the keys, the wheel over the panel does nothing, and the panel shows
-  no selected entry.
-- `Q` selects the row and starts the focus from each row. When the bead of the
-  row is in the queue, `Q` selects its entry. `QueueState::back` keeps the row
-  before `Q`, and in a one-panel layout the panel. `Esc`, `Q` and the exit key go
-  back to this place. Another change of the selection removes it. After `Enter`
-  or a click, there is no such place, and the end of the focus keeps the row
-  `≡ Queue`.
-- The row has no bead. `App::sync_queue` keeps the id of the bead that the tree
+- `App::queue` is the `QueueState`: the record and the count of the slots. `tui/queue.rs` has the
+  state and the text, `app/queue.rs` the hooks, and `view/queue.rs` the drawing. The list
+  comes from the model (8.47), so the reasons and the order are those of `bdm run list`.
+- When the bead of the row is in the queue, `Q` selects its entry. `Esc` and a second `Q` close
+  the runs, and the tree keeps its row.
+- `App::sync_queue` keeps the id of the bead that the tree
   selected last (`QueueState::bead`). `App::queue_bead` finds the bead in the
   current tree. `+` adds the picked beads, else this bead. When the tree does not
   have the bead, `+` shows a message. The key opens the start window (9.5) with `When`
-  at `Queue`.
-- The selected entry shows its texts in full. The other entries have two lines
-  each. The second line starts with the reason why the entry waits, because a
-  narrow panel cuts the line.
-- The form of `a` (`Overlay::QueueForm`) and the question of `x`
-  (`Overlay::QueueRemove`) are dialogs over the panel. The focus stays during a
-  dialog. The question goes away when its entry leaves the queue.
+  at `Queue`. `StartForm::back` has the runs, so the add and `Esc` go back to them.
+- `a` on the entry of an agent opens the form of the approval (`Dialog::Form`), and `Enter`
+  asks the executor for the plan (`PlanWork::Entry`). The plan shows each value that the start uses.
+  `y` at the end of the text sends `Work::Permit`. The executor makes the plan again and
+  refuses another text (`StartError::Changed`), and `QueueOps::approve` refuses a replaced entry.
+- `a` on an approved workflow that publishes is `bdm queue start`: `QueueOps::check_start` makes
+  a new plan, and the yes is a `Consent` for exactly this plan.
 - The task `queue_records` of the executor reads the record each second and
   sends `Event::Record` when it changed. Thus a change of another process shows
-  without a restart. When `bdm` cannot read the record, the panel keeps the last
+  without a restart. When `bdm` cannot read the record, the TUI keeps the last
   entries and shows the error.
-- While the panel is on the screen, with or without the focus, `App::sync_queue`
-  sends `Request::LoadRoom` at once, after a new record and each 5 seconds. In a
+- While the queue is on the screen, in the runs or in the panel of the row, `App::sync_queue`
+  sends `Request::LoadRoom` at once and each 5 seconds. In a
   one-panel layout that shows the tree, it sends no request. The answer is
   `Delegation::room`, the use of the machine that `bdm queue list` shows (8.33).
-- The view calculates the reasons with `all_reasons`, from the beads and the
-  sessions of the `App`.
 - A key gives a `Change`, one for each command. The executor runs it with
   `run_change` and `QueueOps`, and the answer `Event::Done` has the record after
   the change. `QueueState::changing` holds the next change until this answer,
@@ -7684,8 +7672,8 @@ last line the bead that `+` adds.
 - The right side of the status bar shows the entries that wait for the approval
   (`QueueState::approvals`) at all times.
 - A change counts as the feature of its command (8.34). `Outcome::used` names it
-  only when the queue changed, also after the end of the focus. The start of the focus with `Q`,
-  `Enter` or a click counts as `queue.list`.
+  only when the queue changed, also after the end of the window. `Q`,
+  `Enter` or a click on the panel counts as `queue.list`.
 
 **The start.** `queue_starter::Starter` runs in the TUI, one step each 10
 seconds. A TUI that runs in an agent session starts nothing.
@@ -7973,7 +7961,8 @@ before `Cmd::Quit` are not lost.
   operator is `Msg::ActionUsed` with the feature, and the queue sends only
   `Msg::ActionDone`. For the starts, the Delegate window, `R` and a search in the
   history, `App` remembers the request and compares it with the result.
-- The changes of the Queue panel (8.30) and of `bdm queue` have the same features.
+  `runs::Event::Done` has the feature of a command on a run.
+- The changes of the queue in the TUI (8.30) and of `bdm queue` have the same features.
   An add of some picked beads is one use. `Event::Done` has the feature only when the
   queue changed.
 - The automatic selections, the refreshes, the starts of the queue (8.30) and the automatic
@@ -10713,7 +10702,7 @@ way. A pane is a live agent session or a terminal (8.14). A second
   something. A mouse event that the TUI ignores is not an input: for
   example the horizontal wheel, a right click, a click on empty space,
   or the wheel under a dialog. The wheel over the
-  Activity panel, the Queue panel or the Deployments panel is an input only during the
+  Activity panel or the Deployments panel is an input only during the
   focus on the panel. A key release, a modifier key alone, a mouse move
   and a message of a background task are not inputs.
 - A move by rows is `j` `k`, `J` `K`, the arrows, `↑` `↓` in the filter, and
@@ -10736,7 +10725,7 @@ way. A pane is a live agent session or a terminal (8.14). A second
   its session row. For another entry, `Alt-Tab` selects its row and shows
   it in the right panel, also in a one-panel layout.
 - The focus goes with the selection. During the live focus (9.4), or the
-  focus on the Activity panel, the Queue panel or the Deployments panel,
+  focus on the Activity panel or the Deployments panel,
   `Alt-Tab` ends this focus and selects the row. Then the pane or the panel
   of the row gets the focus. The agent does not get the key. Without a
   focus, the tree keeps the keys.
@@ -10765,12 +10754,12 @@ the exit key (9.4).
   true in the narrow layout and in the mode, and the keys of the narrow
   layout apply: `Tab` changes the panel, and `Esc` in the right panel goes
   back to the tree panel. Thus a change of the active panel shows the other
-  panel on the full screen. When `Tab` hides the Activity panel, the
-  Queue panel or the Deployments panel, its focus ends. Only the full-screen key ends the
+  panel on the full screen. When `Tab` hides the Activity panel
+  or the Deployments panel, its focus ends. Only the full-screen key ends the
   mode.
 - At the key, the right panel is the active panel while it has the keys:
   during the live focus (9.4), in the diff view (8.19) and during the focus
-  on the Activity panel (9.15), the Queue panel (8.30) or the Deployments panel
+  on the Activity panel (9.15) or the Deployments panel
   (9.16). Else the tree panel is the active panel.
 - The key stays in `bdm` during the live focus, so the agent does not get
   it. Claude Code and a shell use `Ctrl-z` to suspend a program. An
@@ -11230,22 +11219,34 @@ status, the group and the order of each run, and the TUI does not decide them ag
   a change (`exec/runs.rs`). It uses the sessions of the runtime of the TUI and the beads of
   BeadsSync, so it starts no `bd`. It also reads the voyages (8.42), because their attempts
   are not in the model.
-- To open the window or to move in it sends no command. Only the controls of a voyage send
-  `Cmd::Voyage`, after a question or an input.
+- To open the window or to move in it sends no command. Only an action sends
+  `Cmd::Runs`, `Cmd::Queue` or `Cmd::Decision`.
+- The old places are filters or selections of this window: `i` is `Needs attention`, `Q` is
+  `Queued`, and `O` is the details of the delegated run. `Needs attention` has each
+  `Runs::attention` item, also a question without a run (`Row::Question`), because its bead can be
+  closed or gone.
 - The window opens with the runs of the selected bead, when it has one, else with those of
   the project. A delegated run belongs to its epic and to each of its beads. With the scope
   of a bead, the first line still counts the runs of the project that need the operator.
 - The selection is the id of a run. When this run is not in the list now, the list has no
   selected row, and no key acts on another run. The next move selects the run at its old
   place. Only a change of the filter or the scope selects a row by itself.
-- The keys of a voyage ask `Run::action` (8.47). Without the action, a message has its reason. A
-  question closes when the run does not offer the same action any more, for example after a new
-  attempt, so a command never goes to another attempt.
-  `cli::course::control_voyage` does each command, as for the CLI: the same caller check,
-  locks, inbox and driver.
-- The other sources keep their places for the controls: `o` opens the Queue panel, the
-  Delegate window or the agent. A dialog goes to its session, and a question of the inbox
-  goes to the inbox. Only a question that is on the voyage gets its answer in this window.
+- Each key asks `Run::action` (8.47), and the hints and the details show only the actions of the
+  run. Without the action, a message has its reason. `tui/runs/dialog.rs` has the questions. A
+  dialog keeps its `Action`. It closes when the run does not offer the same action any more
+  (`Run::offers`), for example after a new attempt, so a command never goes to another attempt.
+- `a` does the next action: a dialog opens its session and types nothing, a question gets its
+  answer (on the voyage) or opens its record, and an approval shows its plan. Several requests
+  or actions give a menu.
+- A plan (`Plan`) needs `y` at the end of its text. `Enter` permits nothing. The executor makes
+  the plan (`Request::Plan`), and makes it again before it acts (`Request::Do` with
+  `Work::Permit`).
+- The executor does each command with the operation of the CLI: `control_voyage` for a
+  voyage, `Delegation` for a delegated run, `QueueOps` for the queue, and `Runtime` for an agent.
+  Each one checks its caller again. A command on an agent also needs the mark of the start that
+  the operator saw (`check_attempt`).
+- `T` is "Continue manually". On a delegated run, its menu has the whole run, one bead, or the
+  rejection of the proposal. `x` stops one agent and does not end the run.
 - `s` opens only a session that is present. An agent that is gone shows as `gone`, because a
   later session can have its name.
 - The checks in the details are those of the pull request list (8.16), when it has the pull
@@ -11635,7 +11636,7 @@ escape applies to the system prompt of a project session.
 | Integration | `bdm history` with the binary: off by default, the project file, an agent as the caller, the read of one project without a write, and a dry run of a share. | Temporary directories for `HOME`, the configuration, the data and each provider, and a fake `bd` script. No tmux. |
 | Unit | The delegated runs (8.21): the run record and its locks, the dispatch selection, the outcome of a worker, the steps, the start point, the reconcile step, the recovery actions, the proposal and its accept, the start checks and the guards. | A fake `WorkerHost`, the fake beads client, temporary directories and temporary git repositories. The fixture has independent, overlapping, dependent and claimed beads. |
 | Unit | The start window (9.5, `tui/app/start/tests.rs`, `tui/exec/start.rs`): each kind of work, the queue, the plan and its yes, the changes that remove a plan, a missing setup, the way back to the editor, and small screens. | `update` with keys and messages, snapshots, and the fake `tmux` script of the starter. |
-| Unit | The Delegate window (8.21): the keys of the run view, the commands of the executor, and the manual keys `t`, `Enter`, `w`, `P` and `S` with and without a run. | `update` with keys and messages, snapshots, and a run record in a temporary directory. |
+| Unit | The Delegate window (8.21): the report, the repairs, the commands of the executor on a delegated run, and the manual keys `t`, `Enter`, `w`, `P` and `S` with and without a run. | `update` with keys and messages, snapshots, and a run record in a temporary directory. |
 | Integration | `bdm delegate` (8.21): a plan run with an accept, an implement run with the limit of workers, the guards of `bdm start` and `bdm send`, takeover, handoff, the recovery commands, `delegate.enabled = false`, an unknown `BDM_SESSION`, and a call from an agent pane without `BDM_SESSION` or with the name of a different session. | The binary with a fake `bd` script, the fake agent and a private tmux server. The state after a reboot: a fake `tmux` without a server. |
 | Unit | The deliver run (8.21): the proposal record, the verdict, the integration and its holds, the reviews, the findings, the fixes, the checks, the summary and the publishing. | Fake hosts and clients, temporary directories and temporary git repositories. The tests never call GitHub. |
 | Integration | `bdm delegate deliver` (8.21, `crates/beadmux/tests/deliver.rs`): a ready proposal without a remote call, a finding with its fix, stale evidence, a conflict, a check that cannot run, a failed check, a failed publishing that continues with one pull request, reject, escalation, takeover, the refusal of each recovery command, and the start text. | The binary with temporary git repositories and a fake `bd`, `gh`, `ssh`, `tmux` and agent. Three live tests use a private tmux server. No network. |
@@ -11648,7 +11649,8 @@ escape applies to the system prompt of a project session.
 | Integration | The usage counts of the commands (8.34, `crates/beadmux/tests/usage.rs`): successful, failed and cancelled commands, a batch, a long attach, pipes, probes and agents, a save that fails or hangs, the same output with and without the counts, and the content of the file. The report and the reset: a key of the TUI and a command in one row, no change by an agent, a probe, a hook and the report, no project, no program, a fresh install, the collection off, a damaged file and a newer version. | The binary on a pseudoterminal with a fake `bd`, a fake agent and a fake `tmux`. No tmux server. |
 | Unit | The start of the queue entries (8.30, `queue_starter/tests.rs`): an agent that ends, an idle moment, starts of other processes, little memory, a pause, two TUIs, a failed start, a claim of another person, a crash before and after the start, the id of the run, and a workflow. | A fake `tmux` script that keeps its sessions in files. No agent and no tmux server. |
 | Unit | `bdm queue start` (8.30, `queue_ops/tests.rs`): a workflow that publishes, an agent, a changed entry, the answer to another plan, and a remote that is gone. | The fake `tmux` script. No driver runs, so nothing is published. |
-| Unit | The Queue row and panel (8.30, `tui/app/queue_tests.rs`): snapshots of each state, the row, the focus, the mouse, `Alt-Tab`, the way back after `Q`, the one-panel layout, the bead of `+`, the form, the approvals in the status bar, a change of another process, each key against the record, and the refused changes. | `TestBackend`, and the fake `tmux` script of the starter. No tmux server. |
+| Unit | The queue in the TUI (8.30, `tui/app/queue_tests.rs`): snapshots of each state, the row, the mouse, the way back after `Q`, the one-panel layout, the bead of `+`, the form, the approvals in the status bar, a change of another process, each key against the record, and the refused changes. | `TestBackend`, and the fake `tmux` script of the starter. No tmux server. |
+| Unit | The runs (9.18, `tui/runs/tests.rs`, `tui/exec/runs.rs`): each key against the actions of the model, a dialog, a question of a closed bead, the approvals, a run that changes or goes away during a question, the old keys, and small screens. | The records of a workspace in a temporary directory, `update` with keys, and snapshots. No tmux server. |
 | Integration | The caller checks (8.20, `crates/beadmux/tests/caller.rs`): a helper session and a bead agent that remove or change `BDM_SESSION`, an agent of a different project, a tmux that does not work, `BDM_SOCKET` and `BDM_BD`, and the operator in a shell and in a terminal of `bdm`. | The binary with a fake `bd` script and a fake `tmux` script, as for `bdm queue`. No tmux server. |
 | Integration | `bdm set --path` (8.26, `crates/beadmux/tests/set.rs`): the warning for a path that the last commit does not have, a caller and a workspace in a subdirectory, a project without a repository, and the saved value. | The binary with a temporary git repository, a fake `bd` and a fake `tmux`. No tmux server. |
 | Unit | The runs (8.47): a mixed workspace with a voyage, a coordinated run with helpers, two agents on one bead and a queue entry; a reused session name; closed beads with checks that wait; each end and each stop; broken and newer records; the same ids after a second read; the limits of the list and the summary. | Records in the present formats in `runs/fixtures/`, and session views. |

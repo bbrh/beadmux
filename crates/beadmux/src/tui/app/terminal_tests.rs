@@ -399,7 +399,7 @@ fn the_remove_dialog_counts_the_terminals_of_the_worktree() {
     update(&mut app, key(KeyCode::Esc));
     let removed = RemovedWorktree {
         worktree: exited.session.worktree.clone().expect("worktree"),
-        branch: BranchOutcome::Deleted,
+        branch: beadmux_core::runtime::BranchOutcome::Deleted,
         terminals: 2,
     };
     update(

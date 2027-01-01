@@ -2,7 +2,6 @@
 //! dialog, the status menu, the start window, the terminal menu, the base
 //! branch menu of a pull request, the bead form, confirmations and errors.
 
-use beadmux_core::decisions::clean_line;
 use beadmux_core::terminal::TerminalDir;
 use beadmux_core::{BaseBranch, is_valid_session_name};
 use ratatui::buffer::Buffer;
@@ -111,20 +110,6 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
         Overlay::Decisions(inbox) => super::decisions::render(app, inbox, area, buf),
         Overlay::Course(window) => super::course::render(window, app.machine.as_ref()?, area, buf),
         Overlay::Runs(window) => super::runs::render(app, window, area, buf),
-        Overlay::QueueForm(form) => {
-            super::queue::render_form(form, area, buf);
-            None
-        }
-        Overlay::QueueRemove(target) => {
-            let line = Line::from(vec![
-                Span::raw("Remove "),
-                Span::styled(clean_line(&target.bead), theme::accent()),
-                Span::raw(" from the queue? y/n"),
-            ]);
-            let color = theme::ACCENT_BRIGHT;
-            dialog(area, buf, " Remove from the queue ", color, 64, &[line]);
-            None
-        }
         Overlay::ConfirmStart { bead, choice, .. } => {
             let live = app.sessions_of(bead).iter().filter(|s| s.is_live()).count();
             let question = if live == 1 {

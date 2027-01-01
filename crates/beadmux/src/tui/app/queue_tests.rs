@@ -1,8 +1,9 @@
-//! Tests of the Queue panel: its row, its focus, its keys and its forms.
+//! Tests of the queue: its row, its key `Q`, the form of an approval and the
+//! changes of its keys. The tests of the runs have the filter itself.
 
 use beadmux_core::delegate::SessionIdentity;
 use beadmux_core::promote::{Stage, Via};
-use beadmux_core::queue::{Adder, QueueEntry, QueueRecord, StartState};
+use beadmux_core::queue::{Adder, ConfirmedStage, QueueEntry, QueueRecord, StartState};
 use beadmux_core::slots::{Room, SlotUser};
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
@@ -13,7 +14,8 @@ use super::*;
 use crate::queue_ops::QueueOps;
 use crate::queue_starter::tests::Fixture;
 use crate::tui::queue::{Change, Event, Outcome, QueueForm, Request, Target, run_change};
-use crate::tui::testutil::{beads, clock, key, loaded, press, select};
+use crate::tui::runs::{self, Dialog, Filter, PlanWork};
+use crate::tui::testutil::{beads, clock, key, loaded, press, select, with_queue};
 
 /// The bead that `bdtest-hkd.1` blocks, and a bead without a blocker.
 const BLOCKED: &str = "bdtest-hkd.3";
@@ -89,10 +91,10 @@ fn set_record(app: &mut App, entries: Vec<QueueEntry>, paused: bool) {
         entries,
         ..QueueRecord::default()
     };
-    send(app, Event::Record(Ok(record)));
+    with_queue(app, record);
 }
 
-/// An app with the focus on the panel, `entries` and one of three slots in use.
+/// An app with the queue on the screen, `entries` and one of three slots in use.
 fn open(size: (u16, u16), entries: Vec<QueueEntry>) -> App {
     let mut app = loaded(size.0, size.1);
     set_record(&mut app, entries, false);
@@ -101,15 +103,43 @@ fn open(size: (u16, u16), entries: Vec<QueueEntry>) -> App {
     app
 }
 
-fn form(app: &App) -> &QueueForm {
+fn window(app: &App) -> &runs::Window {
     match &app.overlay {
-        Some(Overlay::QueueForm(form)) => form,
+        Some(Overlay::Runs(window)) => window,
+        other => panic!("no runs: {other:?}"),
+    }
+}
+
+fn form(app: &App) -> &QueueForm {
+    match &window(app).dialog {
+        Some(Dialog::Form(_, form)) => form,
         other => panic!("no form: {other:?}"),
     }
 }
 
+/// The bead of the selected entry.
 fn selected(app: &App) -> &str {
-    app.queue.cursor.selected.as_deref().unwrap_or_default()
+    let run = window(app).target(app.runs.as_ref().unwrap());
+    run.map_or("", |run| run.scope.beads[0].id.as_str())
+}
+
+/// The entry, the agent and the stage of the plan that `cmds` ask for.
+fn plan(cmds: &[Cmd]) -> (QueueEntry, Option<String>, Option<ConfirmedStage>) {
+    let [
+        Cmd::Runs(runs::Request::Plan {
+            work:
+                PlanWork::Entry {
+                    seen,
+                    agent,
+                    confirmed,
+                },
+            ..
+        }),
+    ] = cmds
+    else {
+        panic!("no plan: {cmds:?}");
+    };
+    ((**seen).clone(), agent.clone(), confirmed.clone())
 }
 
 fn changes(cmds: &[Cmd]) -> Vec<Change> {
@@ -137,29 +167,26 @@ fn with_stage(app: &mut App, ids: &[&str]) {
 #[test]
 fn an_empty_queue() {
     let mut app = open((100, 20), Vec::new());
-    assert_snapshot!(draw(&app));
-    for c in ['a', 'x'] {
-        assert!(changes(&press(&mut app, c)).is_empty());
-        assert_eq!(flash_text(&app), "The queue is empty.");
-    }
-    for c in ['J', 'K', 'j', 'k', 'G'] {
+    assert!(draw(&app).contains("The queue is empty. + adds a bead."));
+    for c in ['a', 'x', 'J', 'K', 'j', 'k', 'G'] {
         assert!(press(&mut app, c).is_empty());
     }
-    assert!(app.overlay.is_none() && app.queue.focus);
+    assert!(window(&app).dialog.is_none());
     press(&mut app, 'Q');
-    assert!(!app.queue.focus && !app.queue_selected());
+    assert!(app.overlay.is_none());
 }
 
 #[test]
 fn a_paused_queue() {
     let mut app = open((100, 20), Vec::new());
     set_record(&mut app, vec![entry(INVOICE)], true);
-    assert_snapshot!(draw(&app));
-    assert_eq!(changes(&press(&mut app, 'p')), [Change::SetPaused(false)]);
+    let screen = draw(&app);
+    assert!(screen.contains("P continues it"), "{screen}");
+    assert_eq!(changes(&press(&mut app, 'P')), [Change::SetPaused(false)]);
 }
 
 #[test]
-fn entries_that_wait_for_the_approval_a_blocker_a_live_agent_and_a_failed_start() {
+fn entries_that_wait_for_the_approval_a_blocker_and_a_failed_start() {
     let mut failed = entry("bdtest-hkd");
     failed.start = Some(StartState {
         attempts: 1,
@@ -167,57 +194,28 @@ fn entries_that_wait_for_the_approval_a_blocker_a_live_agent_and_a_failed_start(
         at: clock(),
         error: Some("git\u{1b}[2J failed".to_owned()),
     });
-    let entries = vec![
-        asked(INVOICE),
-        entry(BLOCKED),
-        entry("bdtest-hkd.2"),
-        failed,
-        entry("bdtest-gone"),
-        entry("bdtest-k2m"),
-    ];
-    let app = open((110, 26), entries);
+    let entries = vec![asked(INVOICE), entry(BLOCKED), failed, entry("bdtest-gone")];
+    let app = open((110, 30), entries);
     let screen = draw(&app);
     assert!(!screen.contains('\u{1b}'));
     assert_snapshot!(screen);
 }
 
 #[test]
-fn a_full_limit_shows_the_numbers_and_the_reason() {
+fn a_full_limit_shows_the_numbers() {
     let mut app = open((100, 20), vec![entry(INVOICE), entry(BLOCKED)]);
-    assert!(draw(&app).contains("ready to start"));
     send(&mut app, Event::Room(Ok(Some(room(3)))));
-    assert_snapshot!(draw(&app));
-    // Without a count, the panel does not tell that the bead can start.
+    assert!(draw(&app).contains("Agent slots: 3 of 3"), "{}", draw(&app));
     send(&mut app, Event::Room(Err("no server".to_owned())));
-    let screen = draw(&app);
-    assert!(screen.contains("Agent slots: no server"), "{screen}");
-    assert!(!screen.contains("ready to start"), "{screen}");
-}
-
-/// The selected entry shows its long title and its reasons in full.
-#[test]
-fn long_titles() {
-    let mut app = loaded(80, 20);
-    let mut all = beads();
-    for bead in &mut all {
-        bead.title = format!(
-            "{} and a title that is much longer than one row",
-            bead.title
-        );
-    }
-    update(&mut app, Msg::BeadsLoaded(Ok(all)));
-    set_record(&mut app, vec![asked(BLOCKED), asked(INVOICE)], false);
-    press(&mut app, 'Q');
-    send(&mut app, Event::Room(Ok(Some(room(1)))));
-    assert_snapshot!(draw(&app));
+    assert!(draw(&app).contains("Agent slots: no server"));
 }
 
 #[test]
 fn a_small_terminal_keeps_the_selected_entry_and_the_question_on_the_screen() {
     let ids = [INVOICE, BLOCKED, "bdtest-k2m", "bdtest-hkd"];
-    let mut app = open((44, 12), ids.map(asked).to_vec());
+    let mut app = open((44, 14), ids.map(asked).to_vec());
     press(&mut app, 'G');
-    assert_snapshot!(draw(&app));
+    assert!(draw(&app).contains("› bdtest-hkd"), "{}", draw(&app));
     press(&mut app, 'x');
     assert!(draw(&app).contains("Remove bdtest-hkd from"));
     // The smallest screen, with each header line and each dialog.
@@ -246,7 +244,6 @@ fn the_status_bar_shows_the_approvals_at_all_times() {
     let screen = draw(&app);
     let last = screen.lines().rev().nth(1).unwrap();
     assert!(last.contains("Q 1 to approve  bd ✓  tmux ✓"), "{last}");
-    assert!(screen.contains("1 waits for approval"), "{screen}");
     press(&mut app, 'Q');
     // A narrow screen has only the key and the number.
     update(&mut app, Msg::Resize(44, 12));
@@ -263,11 +260,14 @@ fn a_change_of_another_process_keeps_the_selected_entry() {
     press(&mut app, 'x');
     set_record(&mut app, vec![entry("x-3"), entry("x-2")], false);
     assert_eq!(selected(&app), "x-2");
-    assert!(matches!(app.overlay, Some(Overlay::QueueRemove(_))));
-    // The entry is gone: no question about it, and its place is selected.
+    assert!(window(&app).dialog.is_some());
+    // The entry is gone: no question about it, and no other entry gets its keys.
     set_record(&mut app, vec![entry("x-3")], false);
+    assert_eq!(selected(&app), "");
+    assert!(window(&app).dialog.is_none());
+    assert!(press(&mut app, 'p').is_empty());
+    press(&mut app, 'j');
     assert_eq!(selected(&app), "x-3");
-    assert!(app.overlay.is_none() && app.queue.focus);
     // An error keeps the last entries.
     send(&mut app, Event::Record(Err("version 9".to_owned())));
     let screen = draw(&app);
@@ -276,7 +276,7 @@ fn a_change_of_another_process_keeps_the_selected_entry() {
 }
 
 #[test]
-fn the_slots_are_counted_only_while_the_panel_is_on_the_screen() {
+fn the_slots_are_counted_only_while_the_queue_is_on_the_screen() {
     let mut app = open((100, 20), vec![entry(INVOICE)]);
     let tick = |app: &mut App, seconds| {
         let now = clock() + TimeDelta::seconds(seconds);
@@ -290,47 +290,24 @@ fn the_slots_are_counted_only_while_the_panel_is_on_the_screen() {
     send(&mut app, Event::Room(Ok(None)));
     assert!(draw(&app).contains("tmux is not available"));
     update(&mut app, key(KeyCode::Esc));
+    send(&mut app, Event::Room(Ok(None)));
     assert!(!tick(&mut app, 120));
 
-    // In a one-panel layout, the row can be selected without its panel.
-    for (width, full_screen) in [(60, false), (100, true)] {
-        let mut app = loaded(width, 20);
-        app.full_screen = full_screen;
-        assert!(!press(&mut app, 'Q').is_empty());
-        send(&mut app, Event::Room(Ok(None)));
-        update(&mut app, key(KeyCode::Tab));
-        assert!(app.queue_selected() && !app.right_visible() && !app.queue.focus);
-        assert!(!tick(&mut app, 60));
-        let cmds = update(&mut app, key(KeyCode::Tab));
-        assert_eq!(cmds, [Cmd::Queue(Request::LoadRoom)]);
-    }
-}
+    // The details of a run do not show the slots.
+    assert!(!press(&mut app, 'Q').is_empty());
+    send(&mut app, Event::Room(Ok(None)));
+    update(&mut app, key(KeyCode::Enter));
+    assert!(!tick(&mut app, 180));
 
-#[test]
-fn a_second_change_waits_for_the_first() {
-    let mut app = open((100, 20), vec![entry("x-1"), entry("x-2"), entry("x-3")]);
-    let to = |position| Change::Move {
-        target: Target::from(&entry("x-1")),
-        position,
-    };
-    assert_eq!(changes(&press(&mut app, 'J')), [to(2)]);
-    assert!(changes(&press(&mut app, 'J')).is_empty());
-    assert!(flash_text(&app).contains("still runs"));
-    let record = QueueRecord {
-        entries: vec![entry("x-2"), entry("x-1"), entry("x-3")],
-        ..QueueRecord::default()
-    };
-    let done = Event::Done {
-        outcome: Outcome {
-            level: Level::Info,
-            text: "Moved x-1 to position 2.".to_owned(),
-            used: Some(Feature::QueueMove),
-        },
-        record: Ok(record),
-    };
-    send(&mut app, done);
-    assert_eq!(flash_text(&app), "Moved x-1 to position 2.");
-    assert_eq!(changes(&press(&mut app, 'J')), [to(3)]);
+    // In a one-panel layout, the row can be selected without its panel.
+    let mut app = loaded(60, 20);
+    press(&mut app, 'g');
+    while !app.queue_selected() {
+        press(&mut app, 'j');
+    }
+    assert!(!app.right_visible() && !tick(&mut app, 60));
+    let cmds = update(&mut app, key(KeyCode::Tab));
+    assert_eq!(cmds, [Cmd::Queue(Request::LoadRoom)]);
 }
 
 #[test]
@@ -342,44 +319,35 @@ fn the_approval_has_the_stage_of_the_bead_and_chooses_none() {
     send(&mut app, Event::Room(Ok(Some(room(1)))));
     press(&mut app, 'a');
     assert_snapshot!(draw(&app));
-    let approve = |cmds: &[Cmd]| match &changes(cmds)[..] {
-        [
-            Change::Approve {
-                seen,
-                agent,
-                confirmed,
-            },
-        ] => {
-            assert_eq!(**seen, asked(INVOICE));
-            assert_eq!(agent.as_deref(), Some("codex"));
-            confirmed.as_ref().map(|stage| stage.promotion.to.clone())
-        }
-        other => panic!("no approval: {other:?}"),
+    let approve = |cmds: &[Cmd]| {
+        let (seen, agent, confirmed) = plan(cmds);
+        assert_eq!(seen, asked(INVOICE));
+        assert_eq!(agent.as_deref(), Some("codex"));
+        confirmed.map(|stage| stage.promotion.to)
     };
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert_eq!(approve(&cmds), None);
-    app.queue.changing = false;
+    update(&mut app, key(KeyCode::Esc));
     press(&mut app, 'a');
     press(&mut app, 'l');
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert_eq!(approve(&cmds).as_deref(), Some("main"));
-    app.queue.changing = false;
+    update(&mut app, key(KeyCode::Esc));
+    // An approved entry asks for nothing.
     press(&mut app, 'j');
-    assert!(changes(&press(&mut app, 'a')).is_empty());
-    assert!(flash_text(&app).ends_with("is approved."));
+    assert!(press(&mut app, 'a').is_empty());
+    assert_eq!(flash_text(&app), "This run asks for nothing.");
 }
 
 #[test]
 fn the_approval_changes_the_agent() {
     let mut app = open((100, 24), vec![entry(BLOCKED), asked(INVOICE)]);
     press(&mut app, 'j');
-    let approved = |app: &mut App| match &changes(&update(app, key(KeyCode::Enter)))[..] {
-        [Change::Approve { seen, agent, .. }] => {
-            assert_eq!(**seen, asked(INVOICE));
-            app.queue.changing = false;
-            agent.clone()
-        }
-        other => panic!("no approval: {other:?}"),
+    let approved = |app: &mut App| {
+        let (seen, agent, _) = plan(&update(app, key(KeyCode::Enter)));
+        assert_eq!(seen, asked(INVOICE));
+        update(app, key(KeyCode::Esc));
+        agent
     };
     // The form starts at the agent of the entry.
     press(&mut app, 'a');
@@ -508,22 +476,12 @@ fn a_form_that_is_higher_than_the_screen_scrolls() {
 #[test]
 fn a_bead_without_a_valid_stage_can_only_get_none() {
     let mut app = open((100, 24), vec![asked("bdtest-gone")]);
+    // The entry has two requests: the approval and the bead that is gone.
     press(&mut app, 'a');
+    update(&mut app, key(KeyCode::Enter));
     assert!(draw(&app).contains("the tree has no bead bdtest-gone"));
     press(&mut app, 'l');
     assert!(!form(&app).promote);
-}
-
-#[test]
-fn enter_goes_to_the_bead() {
-    let mut app = open((100, 24), vec![entry(BLOCKED), entry("bdtest-gone")]);
-    update(&mut app, key(KeyCode::End));
-    update(&mut app, key(KeyCode::Enter));
-    assert!(app.queue.focus && flash_text(&app).contains("bdtest-gone"));
-    press(&mut app, 'g');
-    update(&mut app, key(KeyCode::Enter));
-    assert!(!app.queue.focus);
-    assert_eq!(app.selected_id().map(BeadId::as_str), Some(BLOCKED));
 }
 
 /// The row of the panel is below Activity, also with an empty queue.
@@ -564,18 +522,23 @@ fn the_row_is_below_activity_and_shows_the_numbers() {
     assert!(app.activity_selected());
 }
 
-/// Without the focus, the tree keeps its keys and the panel shows no
-/// selected entry.
+/// The row shows the queue, and the tree keeps its keys.
 #[test]
-fn the_selected_row_shows_the_queue_and_the_tree_keeps_its_keys() {
-    let mut app = open((100, 20), vec![asked(INVOICE), entry(BLOCKED)]);
-    press(&mut app, 'Q');
+fn the_selected_row_shows_the_queue_and_opens_it() {
+    let mut app = loaded(100, 20);
+    set_record(&mut app, vec![asked(INVOICE), entry(BLOCKED)], false);
     press(&mut app, 'g');
     while !app.queue_selected() {
         press(&mut app, 'j');
     }
-    assert!(!app.queue.focus && !app.right_has_keys());
+    send(&mut app, Event::Room(Ok(Some(room(1)))));
+    assert!(!app.right_has_keys());
     assert_snapshot!(draw(&app));
+    update(&mut app, key(KeyCode::Enter));
+    assert_eq!(window(&app).filter, Filter::QUEUED);
+    assert_eq!(selected(&app), INVOICE);
+    update(&mut app, key(KeyCode::Esc));
+    assert!(app.queue_selected());
     for c in ['x', 'J', 'k'] {
         assert!(changes(&press(&mut app, c)).is_empty());
         assert!(app.overlay.is_none());
@@ -586,10 +549,8 @@ fn the_selected_row_shows_the_queue_and_the_tree_keeps_its_keys() {
 #[test]
 fn escape_and_q_go_back_to_the_row_before_q() {
     for size in [(100, 24), (60, 24)] {
-        for back in [key(KeyCode::Esc), key(KeyCode::Char('Q'))] {
+        for back in [KeyCode::Esc, KeyCode::Char('q'), KeyCode::Char('Q')] {
             let mut app = loaded(size.0, size.1);
-            // The rows of the project section, and the bead rows with the
-            // rows below them.
             press(&mut app, 'g');
             for _ in 0..12 {
                 let place = |app: &App| {
@@ -597,67 +558,21 @@ fn escape_and_q_go_back_to_the_row_before_q() {
                     (app.project_row(), app.sub_row.clone(), id, app.panel)
                 };
                 let before = place(&app);
-                let on_queue = app.queue_selected();
                 press(&mut app, 'Q');
-                assert!(app.queue_selected() && app.queue.focus && app.right_visible());
-                update(&mut app, back.clone());
-                assert!(!app.queue.focus);
+                assert_eq!(window(&app).filter, Filter::QUEUED);
+                update(&mut app, key(back));
+                assert!(app.overlay.is_none());
                 assert_eq!(place(&app), before);
-                assert_eq!(app.queue_selected(), on_queue);
                 press(&mut app, 'j');
             }
         }
     }
-    // The right panel of a narrow screen shows again.
-    let mut app = loaded(60, 24);
-    select(&mut app, INVOICE);
-    update(&mut app, key(KeyCode::Tab));
-    assert_eq!(app.panel, Panel::Right);
-    press(&mut app, 'Q');
-    update(&mut app, key(KeyCode::Esc));
-    assert_eq!(app.panel, Panel::Right);
-    assert_eq!(app.selected_id().map(BeadId::as_str), Some(INVOICE));
-    // In the full-screen mode, the tree shows again.
+}
+
+#[test]
+fn a_click_on_the_row_shows_the_queue_and_a_click_on_the_panel_opens_it() {
     let mut app = loaded(100, 24);
-    app.full_screen = true;
-    press(&mut app, 'Q');
-    assert_eq!(app.panel, Panel::Right);
-    press(&mut app, 'Q');
-    assert_eq!(app.panel, Panel::Tree);
-}
-
-/// `Enter` on the row gives the focus, and `Esc` keeps the row.
-#[test]
-fn enter_on_the_row_and_the_exit_key() {
-    for size in [(100, 20), (60, 20)] {
-        let mut app = open(size, vec![entry("x-1"), entry("x-2")]);
-        press(&mut app, 'Q');
-        press(&mut app, 'g');
-        while !app.queue_selected() {
-            press(&mut app, 'j');
-        }
-        let exit = Msg::Key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
-        assert!(
-            app.exit_key
-                .matches(&KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL))
-        );
-        for end in [key(KeyCode::Esc), key(KeyCode::Char('Q')), exit] {
-            update(&mut app, key(KeyCode::Enter));
-            assert!(app.queue.focus && app.right_has_keys());
-            press(&mut app, 'G');
-            assert_eq!(selected(&app), "x-2");
-            update(&mut app, end);
-            assert!(!app.queue.focus && app.queue_selected());
-            assert_eq!(app.panel, Panel::Tree);
-        }
-    }
-}
-
-#[test]
-fn a_click_gives_the_focus_and_the_wheel_moves_the_entry() {
-    let entries: Vec<_> = (1..9).map(|n| entry(&format!("x-{n}"))).collect();
-    let mut app = open((100, 24), entries);
-    press(&mut app, 'Q');
+    set_record(&mut app, vec![entry("x-1"), entry("x-2")], false);
     let mouse = |app: &mut App, kind, (column, row): (u16, u16)| {
         let modifiers = KeyModifiers::NONE;
         let event = MouseEvent {
@@ -684,63 +599,12 @@ fn a_click_gives_the_focus_and_the_wheel_moves_the_entry() {
     let left = MouseEventKind::Down(MouseButton::Left);
     let row = place(&app, "≡ Queue");
     mouse(&mut app, left, row);
-    assert!(app.queue_selected() && !app.queue.focus);
-    // The wheel needs the focus.
-    let x_3 = place(&app, "x-3");
-    mouse(&mut app, MouseEventKind::ScrollDown, x_3);
-    assert!(!app.queue.focus);
-    assert_eq!(selected(&app), "x-1");
-    mouse(&mut app, left, x_3);
-    assert!(app.queue.focus);
-    assert_eq!(selected(&app), "x-3");
-    // The second line of an entry, after a scroll of the list.
-    press(&mut app, 'G');
-    let x_7 = place(&app, "x-7");
-    mouse(&mut app, left, (x_7.0, x_7.1 + 1));
-    assert_eq!(selected(&app), "x-7");
-    mouse(&mut app, MouseEventKind::ScrollUp, x_7);
-    assert_eq!(selected(&app), "x-4");
-    // A click that is not on an entry keeps the selected entry.
-    let slots = place(&app, "Agent slots");
-    mouse(&mut app, left, slots);
-    assert_eq!(selected(&app), "x-4");
-    // The Queue row stays after `Esc`.
-    update(&mut app, key(KeyCode::Esc));
-    assert!(app.queue_selected());
-    // A dialog takes no mouse events.
-    update(&mut app, key(KeyCode::Enter));
-    press(&mut app, 'x');
-    mouse(&mut app, left, slots);
-    assert!(matches!(app.overlay, Some(Overlay::QueueRemove(_))));
-}
-
-#[test]
-fn alt_tab_goes_back_to_the_panel_with_the_focus() {
-    let alt_tab = || Msg::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::ALT));
-    for size in [(100, 24), (60, 24)] {
-        let mut app = open(size, vec![entry("x-1")]);
-        // The numbers go to a row also during the focus.
-        update(
-            &mut app,
-            Msg::Key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::ALT)),
-        );
-        assert!(app.title_selected() && !app.queue.focus);
-        assert_eq!(app.last_pane(), Some(&RecentEntry::Queue));
-        update(&mut app, alt_tab());
-        assert!(app.queue_selected() && !app.queue.focus && app.right_visible());
-        // From the focus on Activity, the focus goes with the selection.
-        press(&mut app, 'g');
-        app.panel = Panel::Tree;
-        while !app.activity_selected() {
-            press(&mut app, 'j');
-        }
-        update(&mut app, key(KeyCode::Enter));
-        assert!(app.activity.focus);
-        update(&mut app, alt_tab());
-        assert!(app.queue.focus && !app.activity.focus);
-        update(&mut app, alt_tab());
-        assert!(app.activity.focus && !app.queue.focus);
-    }
+    assert!(app.queue_selected() && app.overlay.is_none());
+    let entry = place(&app, "x-2");
+    mouse(&mut app, MouseEventKind::ScrollDown, entry);
+    assert!(app.queue_selected() && app.overlay.is_none());
+    mouse(&mut app, left, entry);
+    assert_eq!(window(&app).filter, Filter::QUEUED);
 }
 
 /// `+` adds the bead that was selected before the Queue row, while the tree
@@ -754,7 +618,6 @@ fn plus_adds_the_bead_that_was_selected_before() {
     while !app.queue_selected() {
         press(&mut app, 'j');
     }
-    assert!(draw(&app).contains(&format!("+ adds {INVOICE}")));
     update(&mut app, key(KeyCode::Enter));
     press(&mut app, '+');
     let Some(Overlay::StartForm(start)) = &app.overlay else {
@@ -762,40 +625,24 @@ fn plus_adds_the_bead_that_was_selected_before() {
     };
     assert_eq!(start.bead.as_str(), INVOICE);
     assert!(start.queues());
+    // `Esc` goes back to the queue, and then to its row.
     update(&mut app, key(KeyCode::Esc));
-    assert!(app.queue.focus);
+    assert_eq!(window(&app).filter, Filter::QUEUED);
+    update(&mut app, key(KeyCode::Esc));
+    assert!(app.queue_selected());
     // A load changes the title, and then removes the bead.
     let mut all = beads();
     let bead = all.iter_mut().find(|b| b.id.as_str() == INVOICE).unwrap();
     bead.title = "New title".to_owned();
     update(&mut app, Msg::BeadsLoaded(Ok(all.clone())));
-    assert!(draw(&app).contains(&format!("+ adds {INVOICE}  New title")));
+    assert_eq!(app.queue_bead().unwrap().title, "New title");
     all.retain(|bead| bead.id.as_str() != INVOICE);
     update(&mut app, Msg::BeadsLoaded(Ok(all)));
     assert!(app.queue_bead().is_none());
-    assert!(draw(&app).contains("Select a bead in the tree"));
+    press(&mut app, 'Q');
     press(&mut app, '+');
-    assert!(app.overlay.is_none());
+    assert!(matches!(app.overlay, Some(Overlay::Runs(_))));
     assert!(flash_text(&app).contains("Select a bead"));
-}
-
-/// The keys of a form do not reach the list, and its end keeps the focus.
-#[test]
-fn a_form_keeps_the_focus_and_the_entry_of_the_panel() {
-    let mut app = open((44, 12), vec![entry("x-1"), asked(INVOICE), entry("x-3")]);
-    press(&mut app, 'j');
-    press(&mut app, 'a');
-    for code in [KeyCode::PageDown, KeyCode::PageUp, KeyCode::Down] {
-        update(&mut app, key(code));
-        assert_eq!(selected(&app), INVOICE);
-    }
-    update(&mut app, key(KeyCode::Esc));
-    assert!(app.overlay.is_none() && app.queue.focus);
-    // Without a form, the page keys move the selected entry.
-    update(&mut app, key(KeyCode::PageDown));
-    assert_eq!(selected(&app), "x-3");
-    update(&mut app, key(KeyCode::PageUp));
-    assert_eq!(selected(&app), "x-1");
 }
 
 /// Makes the project a git repository with the branch `branch`.
@@ -821,8 +668,15 @@ async fn run(app: &mut App, fx: &Fixture, cmds: &[Cmd]) -> Level {
     };
     let outcome = run_change(&ops, change.clone()).await;
     let level = outcome.level;
-    let record = fx.store().load().map_err(|e| e.to_string());
-    send(app, Event::Done { outcome, record });
+    let record = fx.store().load().unwrap();
+    with_queue(app, record.clone());
+    send(
+        app,
+        Event::Done {
+            outcome,
+            record: Ok(record),
+        },
+    );
     level
 }
 
@@ -840,12 +694,11 @@ async fn the_change_of_another_process_shows_without_a_restart() {
     let msg = tokio::time::timeout(wait, rx.recv()).await.unwrap();
     update(&mut app, msg.unwrap());
     assert_eq!(app.queue.approvals(), 1);
-    assert!(draw(&app).contains("x-1"));
     let operator = beadmux_core::delegate::StepCaller::Operator;
     store.remove(&operator, "x-1").unwrap();
     let msg = tokio::time::timeout(wait, rx.recv()).await.unwrap();
     update(&mut app, msg.unwrap());
-    assert!(draw(&app).contains("The queue is empty."));
+    assert!(app.queue.record.entries.is_empty());
     task.abort();
 }
 
@@ -894,7 +747,9 @@ async fn each_key_does_the_same_as_its_command() {
         update(&mut app, msg);
         let cmds = update(&mut app, key(KeyCode::Enter));
         assert_eq!(run(&mut app, &fx, &cmds).await, Level::Info);
-        press(&mut app, 'Q');
+        // The add goes back to the queue.
+        assert_eq!(window(&app).filter, Filter::QUEUED);
+        update(&mut app, key(KeyCode::Esc));
         assert_eq!(app.take_uses(), [Feature::QueueList, Feature::QueueAdd]);
     }
     assert_eq!(fx.queue(), ["x-1", "x-2"]);
@@ -906,7 +761,7 @@ async fn each_key_does_the_same_as_its_command() {
     let session = Adder::Session(SessionIdentity::unknown("bdm-root-project"));
     let store = fx.store();
     store.add(session, "x-3", None, None, clock()).unwrap();
-    send(&mut app, Event::Record(Ok(store.load().unwrap())));
+    with_queue(&mut app, store.load().unwrap());
     press(&mut app, 'Q');
     press(&mut app, 'G');
     press(&mut app, 'a');
@@ -916,7 +771,15 @@ async fn each_key_does_the_same_as_its_command() {
         press(&mut app, 'l');
     }
     let cmds = update(&mut app, key(KeyCode::Enter));
-    assert_eq!(run(&mut app, &fx, &cmds).await, Level::Info);
+    let (seen, agent, confirmed) = plan(&cmds);
+    update(&mut app, key(KeyCode::Esc));
+    let approve = Change::Approve {
+        seen: Box::new(seen),
+        agent,
+        confirmed,
+    };
+    let cmd = Cmd::Queue(Request::Change(approve));
+    assert_eq!(run(&mut app, &fx, &[cmd]).await, Level::Info);
     assert!(fx.entry("x-3").approved_at.is_some());
     assert_eq!(fx.entry("x-3").stage(), "main");
     assert_eq!(fx.entry("x-3").agent.as_deref(), Some("codex"));
@@ -934,7 +797,7 @@ async fn each_key_does_the_same_as_its_command() {
 
     // bdm queue pause and bdm queue resume
     for paused in [true, false] {
-        let cmds = press(&mut app, 'p');
+        let cmds = press(&mut app, 'P');
         run(&mut app, &fx, &cmds).await;
         assert_eq!(fx.store().load().unwrap().paused, paused);
     }
@@ -963,9 +826,9 @@ async fn each_key_does_the_same_as_its_command() {
     assert_eq!(app.take_uses(), [Feature::QueueAdd]);
 }
 
-/// The agent replaces its entry while the operator reads the form.
+/// The agent replaces its entry while the operator reads the plan.
 #[tokio::test]
-async fn an_entry_that_was_replaced_during_the_form_is_not_approved() {
+async fn an_entry_that_was_replaced_during_the_plan_is_not_approved() {
     let fx = Fixture::new();
     let store = fx.store();
     let session = Adder::Session(SessionIdentity::unknown("bdm-root-project"));
@@ -976,20 +839,27 @@ async fn an_entry_that_was_replaced_during_the_form_is_not_approved() {
     };
     add("claude", 0);
     let mut app = open((100, 24), store.load().unwrap().entries);
+    // The tree has no x-1, so the approval is one of two requests.
     press(&mut app, 'a');
-    update(&mut app, key(KeyCode::Tab));
-    press(&mut app, 'l');
+    update(&mut app, key(KeyCode::Enter));
+    let (seen, agent, confirmed) = plan(&update(&mut app, key(KeyCode::Enter)));
     let operator = beadmux_core::delegate::StepCaller::Operator;
     store.remove(&operator, "x-1").unwrap();
     add("opencode", 1);
     let replaced = store.load().unwrap();
-    // The new record does not change the entry of the open form.
-    send(&mut app, Event::Record(Ok(replaced.clone())));
-    let cmds = update(&mut app, key(KeyCode::Enter));
-    assert_eq!(run(&mut app, &fx, &cmds).await, Level::Error);
+    // The record changed also for the change that is on its way.
+    let approve = Change::Approve {
+        seen: Box::new(seen),
+        agent,
+        confirmed,
+    };
+    let cmd = Cmd::Queue(Request::Change(approve));
+    assert_eq!(run(&mut app, &fx, &[cmd]).await, Level::Error);
     let text = flash_text(&app);
     assert!(text.contains("changed during the approval"), "{text}");
     assert_eq!(store.load().unwrap(), replaced);
+    // The question is closed, because its run is gone.
+    assert!(window(&app).dialog.is_none());
 }
 
 #[tokio::test]

@@ -198,7 +198,7 @@ impl Run {
         match (self.source, self.needs.first()) {
             (Source::Voyage, _) => Some('W'),
             (Source::Queue, _) => Some('Q'),
-            // The inbox has the questions and the dialogs of all sessions.
+            // The key has the questions and the dialogs of all sessions.
             (Source::Session | Source::Delegated, Some(Need::Dialog | Need::Decision)) => Some('i'),
             (Source::Delegated, _) => Some('O'),
             (Source::Session | Source::Unknown, _) => None,
