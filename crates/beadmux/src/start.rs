@@ -15,8 +15,10 @@ use beadmux_core::course::runner::{Runner, State, Voyage};
 use beadmux_core::course::{CheckedStart, CourseStore, Environment, Fact};
 use beadmux_core::delegate::StepCaller;
 use beadmux_core::delegate::deliver::publish_hooks;
+use beadmux_core::finish::{AgentWork, Finish};
 use beadmux_core::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV};
 use beadmux_core::promote::StartValues;
+use beadmux_core::promoter::{self, Outlook};
 use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runs::session_run;
 use beadmux_core::runtime::{Runtime, SessionView, StartOptions};
@@ -157,12 +159,41 @@ impl<'a> Starter<'a> {
             }
             None => read_values(runtime, self.env.config, self.beads, &bead, &mut options).await?,
         }
+        let finish = self.finish(runtime, bead.as_str(), &options).await?;
         Ok(AgentPreview {
             bead,
             title,
             detail,
             options,
+            finish,
         })
+    }
+
+    /// The plan of an agent, with what can hold the stage of the bead.
+    async fn finish(
+        &self,
+        runtime: &Runtime,
+        bead: &str,
+        options: &StartOptions,
+    ) -> anyhow::Result<Finish> {
+        let branch = runtime.planned_branch(bead, options).await?;
+        // Without a worktree, no promotion applies.
+        let promotion = options.promotion.as_ref().filter(|_| branch.is_some());
+        let outlook = match promotion.filter(|found| !found.is_none()) {
+            Some(stage) => {
+                let runner = SystemRunner::default();
+                promoter::outlook(&runner, self.env.project_root, stage).await
+            }
+            None => Outlook::default(),
+        };
+        let work = AgentWork {
+            bead,
+            branch: branch.as_deref(),
+            promotion,
+            paths: options.paths.as_ref(),
+            outlook: &outlook,
+        };
+        Ok(Finish::of_agent(&self.env.config.promote, &work))
     }
 
     async fn check_cli(&self, agent: Option<&str>) -> anyhow::Result<()> {
@@ -249,6 +280,10 @@ impl<'a> Starter<'a> {
         run: Option<String>,
     ) -> anyhow::Result<Started> {
         let (runtime, caller) = self.host()?;
+        // A consent is the yes of the operator, so no agent can give one.
+        if consent.is_some() {
+            caller.check_operator("permit where the work stops")?;
+        }
         match preview.authorize(consent)? {
             Work::Agent(plan) => self.start_agent(runtime, *plan, run).await,
             Work::Workflow(start, how) => start_workflow(runtime, caller, start, how, run)
@@ -269,6 +304,7 @@ impl<'a> Starter<'a> {
             title,
             detail,
             mut options,
+            ..
         } = plan;
         // A workflow can have taken the bead since the preview.
         runtime.check_voyage(bead.as_str(), None).await?;

@@ -18,7 +18,7 @@ use beadmux_core::diff::{self, DiffSource, FileDiff, FilterError};
 use beadmux_core::merged::Merged;
 use beadmux_core::pr_list;
 use beadmux_core::promote::StartValues;
-use beadmux_core::promoter::RUN_TIMEOUT;
+use beadmux_core::promoter::{RUN_TIMEOUT, outlook};
 use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::queue::{QueueRecord, QueueStore};
 use beadmux_core::root_pull::RootPullFiles;
@@ -531,6 +531,13 @@ impl Executor {
                     let _ = tx.send(Msg::ModelsLoaded { agent, result });
                 });
             }
+            Cmd::LoadOutlook(bead, stage) => {
+                self.spawn_agent_job(move |rt, tx| async move {
+                    let root = &rt.options().project_root;
+                    let found = outlook(&SystemRunner::default(), root, &stage).await;
+                    let _ = tx.send(Msg::Outlook { bead, stage, found });
+                });
+            }
             Cmd::LoadReady => {
                 let (beads, tx) = (Arc::clone(&self.beads), self.tx.clone());
                 tokio::spawn(async move {
@@ -860,7 +867,10 @@ impl Executor {
                     let job = promoter::promote_finished(&rt, beads.as_ref(), &bd, &view);
                     let result = match tokio::time::timeout(RUN_TIMEOUT, job).await {
                         Ok(Ok(None)) => None,
-                        Ok(Ok(Some(report))) => Some(promoter::message(&name, &report)),
+                        Ok(Ok(Some(report))) => {
+                            let stage = view.session.promotion.as_ref();
+                            Some(promoter::message(&name, stage, &report))
+                        }
                         Ok(Err(e)) => Some(Err(format!("Cannot promote {name}: {e:#}"))),
                         Err(_) => Some(Err(format!(
                             "The promotion of {name} did not finish in {}s.",

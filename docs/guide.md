@@ -281,13 +281,13 @@ session, `±` tells that the project root changed during the session. `▌` at t
 
 ## The promotion of a bead
 
-The promotion tells how far the finished work of a bead goes before you must
-decide. The start of an agent uses it, and `bdm promote` moves the finished
+"Finish at" tells how far the finished work of a bead goes before you must
+decide. This is the promotion of the bead. The start of an agent uses it, and `bdm promote` moves the finished
 work.
 
-Set the field `Promote to` in the bead form (`+` or `e`), or use `bdm set`:
+Set the field `Finish at` in the bead form (`+` or `e`), or use `bdm set`:
 
-| Promote to | The work |
+| Finish at | The work |
 | --- | --- |
 | `inherit` | The value of the parent. Without one, as `none` |
 | `none` | Stays on the branch of the agent and waits for you |
@@ -311,7 +311,9 @@ The start of an agent in a worktree uses these values:
   Else the agent does not start. `bdm` does not make the branch. A feature
   branch that is not valid also stops the start.
 - You confirm the stage: `bdm start` asks, and the start window has the field
-  `Promote`. The first choice is `none`, because an agent can change the
+  `Finish at`. Both show the plan first: each step, the branches, the permitted
+  files, what goes to GitHub, each hold that `bdm` can see now, and what
+  stays with you. The first choice is `none`, which is local work, because an agent can change the
   stage of a bead. A start that does not ask, for example `S`, picked beads,
   `bdm start --json`, a delegated run or a start by another agent, gives
   `none` and a warning.
@@ -325,7 +327,8 @@ The start of an agent in a worktree uses these values:
 ### Move the finished work
 
 `bdm promote <bead|session>` checks the work of an agent and moves it one
-stage. Run it again for the next stage.
+stage. Run it again for the next stage. The output tells what moved, where the
+work stopped and what you do next.
 
 - A stage with `via = "merge"`: `bdm` merges the work into the local branch.
   It does not push this branch.
@@ -2053,7 +2056,7 @@ bdm remove <bead-id|session> --delete-branch --yes  # Also delete its branch, wi
 bdm pr <bead-id|session>        # Push the branch of an agent and open a pull request with gh
 bdm pr <bead-id|session> --base release  # Open the pull request to another base branch
 bdm set <bead-id>               # Show how far the finished work of a bead goes
-bdm set <bead-id> --promote main --feature-branch feature/login  # Change it (--promote inherit and --no-feature-branch remove the values)
+bdm set <bead-id> --promote main --feature-branch feature/login  # Change it (--finish-at is the same as --promote; --promote inherit and --no-feature-branch remove the values)
 bdm set <bead-id> --path crates/login --path docs  # Set the folders that the work of a bead changes (--no-paths removes them)
 bdm paths <bead-id|session>     # Show the expected paths of an agent and its changes outside them (--accept asks you to accept the changes)
 bdm promote <bead-id|session>   # Check the finished work of an agent and move it one stage (asks you before it releases a hold)

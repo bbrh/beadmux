@@ -483,6 +483,9 @@ async fn a_failed_job_goes_back_to_the_worker_and_the_same_draft_gets_ready() {
     let pulls = port.pulls();
     assert!(pulls.len() == 1 && !pulls[0].draft);
     assert_eq!(port.remote_head(), port.harbor.head());
+    // The merge stays with the operator.
+    let next = port.harbor.store.status(&done.id).unwrap().status().next;
+    assert!(next.starts_with("merge https://"), "{next}");
     let entries = port.harbor.store.ci(&done.id).unwrap().entries;
     let commits: Vec<&str> = entries.iter().map(|entry| entry.commit.as_str()).collect();
     let pushed = done

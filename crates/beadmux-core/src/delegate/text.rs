@@ -17,7 +17,7 @@ use crate::hidden::{filter_hidden, is_line_separator};
 /// ([`crate::hidden::is_hidden`]) and without white space at the two ends.
 /// A line separator or a paragraph separator becomes a space. The control
 /// characters stay, so a check can refuse them.
-pub(super) fn clean_line(text: &str) -> String {
+pub(crate) fn clean_line(text: &str) -> String {
     let plain = text.replace(is_line_separator, " ");
     filter_hidden(&plain, |_, _| {}).trim().to_owned()
 }

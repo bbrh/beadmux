@@ -165,8 +165,9 @@ Start this voyage and permit this publishing? [y/N]
 ```
 
 Compare each line with your plan. Only `y` or `yes` starts the voyage. `--yes` answers the
-question before it comes, so use it only after a preview. A `WARNING` line tells that a git
-hook or `promote.evaluator` will stop the publishing. The
+question before it comes, so use it only after a preview. The plan above these lines
+starts with `Finish at`. Its `held` lines tell that a git hook or `promote.evaluator` will stop the
+publishing. The
 [table of the options](guide.md#push-a-branch-and-open-a-pull-request) gives the other choices.
 
 A saved course, `--reuse`, a bead, an agent and an answer never give this permission. You

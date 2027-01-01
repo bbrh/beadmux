@@ -16,9 +16,12 @@ use crate::delegate::RunStore;
 use crate::delegate::run::lock;
 use crate::flock::Flock;
 use crate::paths::Paths;
+use crate::promote::{RouteStep, SessionPromotion, Via};
 use crate::queue::QueueStore;
 use crate::runtime::SessionView;
+use crate::session::model::Worktree;
 use crate::session::store::SessionStore;
+use crate::worktree::{WorktreeCounts, WorktreeState};
 
 const VOYAGE: &str = "voyage-0123456789ab";
 const DELEGATED: &str = "run-1a2b3c4d";
@@ -532,6 +535,40 @@ fn a_direct_agent_never_shows_as_completed() {
         assert_eq!(needs(run).is_empty(), group != Group::NeedsAttention);
         assert_eq!(run.progress.done, 0);
     }
+}
+
+#[test]
+fn a_direct_run_tells_what_stays_with_the_operator() {
+    let mut space = Space::empty();
+    space.sessions(include_str!("fixtures/sessions.json"));
+    let next = |space: &Space| space.runs().find("bdm-t-2").unwrap().next.clone();
+    let view = space.session("bdm-t-2");
+    view.status = AgentStatus::Idle;
+    view.session.worktree = Some(Worktree {
+        path: "/app/tree".into(),
+        branch: "bead/t-2".to_owned(),
+        chosen: false,
+    });
+    assert_eq!(next(&space), None, "the bead is open");
+    space.close(2);
+    assert!(next(&space).unwrap().starts_with("review bead/t-2, then"));
+    space.session("bdm-t-2").session.promotion = Some(SessionPromotion {
+        base: "main".to_owned(),
+        to: "main".to_owned(),
+        route: vec![RouteStep {
+            branch: "main".to_owned(),
+            via: Via::Pr,
+        }],
+    });
+    assert_eq!(next(&space).unwrap(), "run bdm promote bdm-t-2");
+    // All the work is in the base branch.
+    let state = WorktreeState::Known(WorktreeCounts::default());
+    space.session("bdm-t-2").worktree_state = Some(state);
+    assert_eq!(next(&space), None);
+    let view = space.session("bdm-t-2");
+    view.worktree_state = None;
+    view.status = AgentStatus::Running;
+    assert_eq!(next(&space), None);
 }
 
 #[test]

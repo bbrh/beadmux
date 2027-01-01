@@ -266,6 +266,8 @@ async fn a_finished_implementation_is_not_a_finished_voyage() {
     assert_eq!((status.phase, status.need), (Phase::Completed, None));
     assert_eq!(status.milestone().unwrap(), "The voyage is finished.");
     assert_eq!(status.tests, Some(value(Fact::Tests)));
+    // A simulation leaves no work.
+    assert_eq!(status.next, "nothing");
     let pull_request = "https://example.test/pull/7".to_owned();
     voyage
         .progress

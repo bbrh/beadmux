@@ -1282,7 +1282,8 @@ fn a_failed_publication_goes_on_and_makes_one_pull_request() {
     assert_eq!(fx.remote_branches()[1], branches[1]);
     assert_eq!(fx.comments("t-e.1"), format!("PR: {url}\n"));
     // bdm never merges, never forces and never pushes the target.
-    let calls = read(&fx.base.join("github/calls.log"));
+    // `mergeCommit` is a field that it reads.
+    let calls = read(&fx.base.join("github/calls.log")).replace("mergeCommit", "");
     assert!(!calls.contains("merge"), "{calls}");
 }
 

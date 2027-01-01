@@ -110,7 +110,7 @@ impl FormField {
             Self::Priority => "Priority",
             Self::Parent => "Parent",
             Self::Assignee => "Assignee",
-            Self::Promote => "Promote to",
+            Self::Promote => "Finish at",
             Self::Feature => "Feature",
             Self::Paths => "Paths",
             Self::Labels => "Labels",

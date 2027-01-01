@@ -48,6 +48,18 @@ pub(crate) enum Newest {
     Diverged,
 }
 
+/// How the source branch on the remote compares with the commit for a push.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Pushed {
+    /// The branch is at the commit. A push is not necessary.
+    Current,
+    /// The branch is absent, or the commit contains its head.
+    Behind,
+    /// The branch has this head, which the commit does not contain. `bdm`
+    /// never overwrites it.
+    Foreign(String),
+}
+
 /// The programs of the git configuration that a promotion can start.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Programs {
@@ -605,6 +617,26 @@ impl<R: Runner> Repo<'_, R> {
         };
         self.stdout(&call).await?;
         Ok(())
+    }
+
+    /// Compares `remote`, the head of a branch on the remote, with `commit`.
+    /// Each push of `bdm` asks here first, so a new try after a lost answer
+    /// finds the push.
+    pub async fn pushed(&self, remote: Option<&str>, commit: &str) -> Result<Pushed> {
+        Ok(match remote {
+            Some(found) if found == commit => Pushed::Current,
+            Some(found)
+                if !(self.has_commit(found).await? && self.is_ancestor(found, commit).await?) =>
+            {
+                Pushed::Foreign(found.to_owned())
+            }
+            _ => Pushed::Behind,
+        })
+    }
+
+    /// The hooks that a push would run on the host.
+    pub async fn push_hooks(&self) -> Result<Vec<String>> {
+        self.hooks(&PUSH_HOOKS, &self.programs().await?).await
     }
 
     /// The worktree that has the branch checked out.

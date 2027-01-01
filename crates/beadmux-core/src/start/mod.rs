@@ -14,6 +14,7 @@ use crate::course::{
     CheckedStart, Course, CourseError, CourseStore, Environment, Fact, NavpointDef, StartInputs,
     examples,
 };
+use crate::finish::{self, Finish};
 use crate::promote::{SessionPromotion, StartValues};
 use crate::runtime::StartOptions;
 
@@ -190,6 +191,9 @@ pub struct AgentPreview {
     pub detail: Option<BeadDetail>,
     /// The options with the promotion and the expected paths.
     pub options: StartOptions,
+    /// The plan with the stage of the bead. Without a consent, the work stays
+    /// on its branch.
+    pub finish: Finish,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,6 +214,24 @@ pub struct Publishing {
     pub hooks: Vec<String>,
     /// `promote.evaluator` is on, and a run cannot ask it.
     pub evaluator: bool,
+}
+
+impl WorkflowPreview {
+    fn finish(&self) -> Finish {
+        let publishing = self.publishing.as_ref();
+        let stops = publishing.map(|own| finish::publishing_stops(&own.hooks, own.evaluator));
+        let refusal = self.refusal.as_deref().map(finish::refused);
+        Finish::of_workflow(
+            self.start.course(),
+            self.start.inputs(),
+            self.is_simulation,
+            publishing.map(|own| &own.permission),
+            refusal
+                .into_iter()
+                .chain(stops.unwrap_or_default())
+                .collect(),
+        )
+    }
 }
 
 /// What needs the operator before a start.
@@ -243,6 +265,15 @@ pub enum How {
 }
 
 impl Preview {
+    /// The steps of the run and where it stops. It is a part of what the
+    /// operator accepts, and it permits nothing by itself.
+    pub fn finish(&self) -> Finish {
+        match self {
+            Self::Agent(plan) => plan.finish.clone(),
+            Self::Workflow(plan) => plan.finish(),
+        }
+    }
+
     /// Why this start is not possible, also with a consent.
     pub fn check(&self) -> Result<(), StartError> {
         let Self::Workflow(plan) = self else {
@@ -283,7 +314,12 @@ impl Preview {
         if consent.is_some_and(|consent| consent.0 != self) {
             return Err(StartError::Changed);
         }
-        let is_accepted = consent.is_some();
+        // No agent can confirm a stage, also with a consent.
+        let is_operator = match &self {
+            Self::Agent(plan) => plan.options.caller.is_none(),
+            Self::Workflow(_) => true,
+        };
+        let is_accepted = consent.is_some() && is_operator;
         Ok(match self {
             Self::Agent(mut plan) => {
                 plan.options.stage_confirmed = is_accepted;

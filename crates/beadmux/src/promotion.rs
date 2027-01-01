@@ -74,10 +74,13 @@ pub struct Row {
 /// parent to the root. A value that no bead of the chain has gives no row.
 pub fn rows<'a>(config: &PromoteConfig, chain: impl IntoIterator<Item = &'a Bead>) -> Vec<Row> {
     let promotion = config.resolve(chain);
-    let to = promotion
-        .to
-        .as_ref()
-        .map(|setting| row("promote", setting, stage_text(config, &promotion, setting)));
+    let to = promotion.to.as_ref().map(|setting| {
+        row(
+            "finish at",
+            setting,
+            stage_text(config, &promotion, setting),
+        )
+    });
     let feature = promotion
         .feature_branch
         .as_ref()

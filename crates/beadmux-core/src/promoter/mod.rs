@@ -37,7 +37,7 @@ pub use evaluator::{Doubt, Evaluator, EvaluatorConfig};
 use host::{CommitChecks, PullState};
 use ledger::{Carried, Ledger, Own, Owner, Pull};
 use origin::Session;
-use repo::{Newest, PUSH_HOOKS, REF_HOOKS, Repo};
+use repo::{Newest, PUSH_HOOKS, Pushed, REF_HOOKS, Repo};
 
 /// The time limit of [`run`] for a caller that must end, for example the TUI.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(900);
@@ -381,6 +381,86 @@ impl fmt::Display for Hold {
     }
 }
 
+/// What [`outlook`] knows before the work exists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Outlook {
+    /// The project has the remote `origin`.
+    pub has_remote: bool,
+    /// The holds that [`run`] would find now.
+    pub holds: Vec<Hold>,
+    /// Why the facts are not known.
+    pub unread: Option<String>,
+}
+
+/// The holds of the route that the repository has already at the start of an
+/// agent. It makes no remote call and changes nothing. [`run`] makes all its
+/// checks again, so this only informs the operator.
+pub async fn outlook<R: Runner>(
+    runner: &R,
+    root: &std::path::Path,
+    promotion: &SessionPromotion,
+) -> Outlook {
+    let found = route_holds(&Repo { runner, root }, promotion).await;
+    match found {
+        Ok((has_remote, holds)) => Outlook {
+            has_remote,
+            holds,
+            unread: None,
+        },
+        Err(err) => Outlook {
+            unread: Some(crate::pr_list::clean(&err.to_string())),
+            ..Outlook::default()
+        },
+    }
+}
+
+async fn route_holds<R: Runner>(
+    repo: &Repo<'_, R>,
+    promotion: &SessionPromotion,
+) -> Result<(bool, Vec<Hold>)> {
+    let remote = repo.has_remote().await?;
+    let targets = promotion.route.iter().map(|step| step.branch.as_str());
+    let heads = repo.heads(&targets.collect::<Vec<_>>(), false).await?;
+    let mut holds = Vec::new();
+    for step in &promotion.route {
+        let update = step.via == Via::Merge;
+        let local = heads
+            .get(&step.branch)
+            .and_then(|heads| heads.local.as_ref());
+        if update && local.is_none() {
+            holds.push(Hold::NoBranch {
+                branch: step.branch.clone(),
+                remote: false,
+            });
+        }
+        if let Some(path) = repo.checked_out(&step.branch).await? {
+            holds.push(Hold::CheckedOut {
+                branch: step.branch.clone(),
+                path,
+                update,
+            });
+        }
+    }
+    let has = |via| promotion.route.iter().any(|step| step.via == via);
+    if !remote {
+        holds.push(Hold::NoChecks);
+        if has(Via::Pr) {
+            holds.push(Hold::NoRemote);
+        }
+    }
+    let mut names: Vec<&str> = Vec::new();
+    if remote {
+        names.extend(PUSH_HOOKS);
+    } else if has(Via::Merge) {
+        names.extend(REF_HOOKS);
+    }
+    let hooks = repo.hooks(&names, &repo.programs().await?).await?;
+    if !hooks.is_empty() {
+        holds.push(Hold::Hooks(hooks));
+    }
+    Ok((remote, holds))
+}
+
 /// The holds that the operator saw and releases, for one step and one commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
@@ -666,10 +746,8 @@ async fn check<R: Runner>(
         }
         return Ok(Checked::Stop(Report::held(None, holds)));
     };
-    // A push must be a fast-forward.
-    if let Some(on_origin) = &source_heads.remote
-        && !repo.is_ancestor(on_origin, commit).await?
-    {
+    let push = repo.pushed(source_heads.remote.as_deref(), commit).await?;
+    if matches!(push, Pushed::Foreign(_)) {
         holds.push(Hold::Diverged(source.to_owned()));
     }
 
@@ -725,7 +803,7 @@ async fn check<R: Runner>(
     if tree.is_none() {
         holds.push(Hold::Conflict);
     }
-    let pushed = source_heads.remote.as_ref() == Some(commit);
+    let pushed = push == Pushed::Current;
     let mut names: Vec<&str> = Vec::new();
     if remote && !pushed {
         names.extend(PUSH_HOOKS);
@@ -802,7 +880,9 @@ async fn check<R: Runner>(
     if checks == Some(CommitChecks::Pending) {
         return waits(Wait::Checks);
     }
-    if let Some(pull) = current {
+    // GitHub can show an older head for a moment after a push. The pull request
+    // is the one of this step, so bdm opens no second one.
+    if let Some(pull) = open {
         return waits(Wait::PullRequest(pull.url.clone()));
     }
     Ok(Checked::Ready(Box::new(ready)))

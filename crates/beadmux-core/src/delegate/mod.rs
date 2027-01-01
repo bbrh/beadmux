@@ -34,7 +34,7 @@ pub mod route;
 pub mod run;
 pub mod select;
 pub mod start_point;
-mod text;
+pub(crate) mod text;
 
 #[cfg(test)]
 mod faults;

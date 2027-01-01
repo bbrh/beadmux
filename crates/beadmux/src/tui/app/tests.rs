@@ -5,6 +5,7 @@ use beadmux_beads::{BeadChanges, BeadEdit, BeadId, BeadsClient, BeadsError};
 use beadmux_core::config::PanelView;
 use beadmux_core::expected::SessionPaths;
 use beadmux_core::promote::{SessionPromotion, Stage, Via};
+use beadmux_core::promoter::Outlook;
 use beadmux_core::runtime::StartWarning;
 use beadmux_core::{AgentStatus, LockState, WorktreeCounts};
 use chrono::TimeDelta;
@@ -5398,6 +5399,16 @@ fn the_start_window_confirms_the_stage_only_when_the_operator_chooses_it() {
         tab_to(app, StartField::Promote);
         if choose {
             press(app, ' ');
+            // The operator cannot accept a plan before it is there.
+            assert!(update(app, key(KeyCode::Enter)).is_empty());
+            assert!(flash_text(app).contains("Press Enter again"));
+            let stage = start_form(app).values.clone().unwrap().promotion.unwrap();
+            let other = stage.clone().without_stage();
+            for stage in [other, stage] {
+                assert!(start_form(app).outlook.is_none(), "not for this stage");
+                let (bead, found) = (id("bdtest-hkd.3"), Outlook::default());
+                update(app, Msg::Outlook { bead, stage, found });
+            }
         }
         let cmds = update(app, key(KeyCode::Enter));
         app.starting.clear();
