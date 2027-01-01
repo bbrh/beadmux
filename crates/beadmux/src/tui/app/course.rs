@@ -14,7 +14,7 @@ use crate::tui::runs;
 
 /// Why `r` does not simulate a workflow with a push or a pull request.
 const NO_SIMULATION: &str = "Cannot simulate: it writes to a remote service. p shows the plan. For \
-    real work, use bdm course start.";
+    real work, press t.";
 
 impl App {
     /// Sets the agents and the configuration for the workflows.
@@ -69,6 +69,10 @@ impl App {
                 .confirmed
                 .map(|plan| self.confirmed(window.id, plan)),
         );
+        if outcome.starts {
+            self.open_start_of_editor(window, cmds);
+            return self.overlay.take();
+        }
         if outcome.close {
             // The editor of a paused run goes back to that run.
             if let Some(revision) = window.revision {
@@ -139,6 +143,11 @@ impl App {
     /// An answer of the executor. The result of a save or of a start shows
     /// also when its window is closed.
     pub(super) fn on_course(&mut self, event: Event, cmds: &mut Vec<Cmd>) {
+        if let (Event::Loaded(found), Some(Overlay::StartForm(form))) = (&event, &mut self.overlay)
+        {
+            form.on_library(found);
+            return;
+        }
         let mut open = match &mut self.overlay {
             Some(Overlay::Course(window)) => Some(window),
             _ => None,

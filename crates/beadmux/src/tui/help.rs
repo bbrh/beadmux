@@ -400,10 +400,10 @@ mod tests {
         assert!(
             found.lines[first]
                 .to_string()
-                .contains("by default in a worktree")
+                .contains("an agent in a worktree")
         );
         assert_eq!(
-            key_color(&app, "worktree", "by default in a worktree"),
+            key_color(&app, "worktree", "an agent in a worktree"),
             Some(theme::ACCENT)
         );
         assert_eq!(

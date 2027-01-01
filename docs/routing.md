@@ -113,7 +113,7 @@ new values can end the hold earlier.
 ## The start window
 
 With `mode = "recommend"` and at least one list, the start window (`t`) has the field
-`Task` with your types. `None` is selected first. When you select a type, the field
+`Task` with your types, below `Advanced`. `None` is selected first. When you select a type, the field
 `Complexity` and the answer show below it, with the same text as in the command. While
 another field is active, only the first line of the answer shows.
 

@@ -5093,8 +5093,36 @@ fn start_form(app: &App) -> &StartForm {
     }
 }
 
-/// Moves to the field `field` of the start window with `Tab`.
+/// The fields of an agent on a bead, while `Advanced` hides the others.
+const BEAD_FIELDS: [StartField; 4] = [
+    StartField::Start,
+    StartField::Work,
+    StartField::When,
+    StartField::Advanced,
+];
+
+/// The fields of `Advanced`, which is open.
+fn advanced_fields(app: &App) -> Vec<StartField> {
+    let fields = start_form(app).fields();
+    assert_eq!(fields[..4], BEAD_FIELDS);
+    fields[4..].to_vec()
+}
+
+/// Opens `Advanced` and goes back to the first field.
+fn open_advanced(app: &mut App) {
+    tab_to(app, StartField::Advanced);
+    press(app, 'l');
+    tab_to(app, StartField::Start);
+}
+
+/// Moves to the field `field` of the start window with `Tab`. It opens
+/// `Advanced` when that hides the field.
 fn tab_to(app: &mut App, field: StartField) {
+    let fields = start_form(app).fields();
+    if !fields.contains(&field) && fields.last() == Some(&StartField::Advanced) {
+        tab_to(app, StartField::Advanced);
+        press(app, 'l');
+    }
     for _ in 0..start_form(app).fields().len() {
         if start_form(app).field == field {
             return;
@@ -5120,17 +5148,7 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
     assert!(form.prompt);
     assert_eq!(form.default_branch, "bead/bdtest-k2m.1");
     assert_eq!(form.session_name().as_deref(), Some("bdm-bdtest-k2m_1"));
-    assert_eq!(
-        form.fields(),
-        [
-            StartField::Start,
-            StartField::Model,
-            StartField::Effort,
-            StartField::Directory,
-            StartField::Branch,
-            StartField::Prompt
-        ]
-    );
+    assert_eq!(form.fields(), BEAD_FIELDS);
     let cmds = update(&mut app, key(KeyCode::Enter));
     assert!(app.overlay.is_none());
     let expected = StartOptions {
@@ -5169,9 +5187,7 @@ fn t_opens_the_start_window_and_enter_starts_with_the_default_values() {
     assert!(press(&mut app, 'q').is_empty());
     assert!(app.overlay.is_none());
     press(&mut app, 't');
-    update(&mut app, key(KeyCode::Up));
-    update(&mut app, key(KeyCode::Up));
-    assert_eq!(start_form(&app).field, StartField::Branch);
+    tab_to(&mut app, StartField::Branch);
     press(&mut app, 'q');
     assert_eq!(start_form(&app).branch.value(), "q");
 }
@@ -5205,8 +5221,7 @@ fn the_start_window_changes_the_agent_the_directory_the_branch_and_the_prompt() 
     press(&mut app, 'j');
     press(&mut app, 'k');
     assert_eq!(start_form(&app).start, 1);
-    update(&mut app, key(KeyCode::Down));
-    assert_eq!(start_form(&app).field, StartField::Model);
+    tab_to(&mut app, StartField::Model);
     update(&mut app, key(KeyCode::Down));
     assert_eq!(start_form(&app).field, StartField::Effort);
     update(&mut app, key(KeyCode::Down));
@@ -5214,9 +5229,8 @@ fn the_start_window_changes_the_agent_the_directory_the_branch_and_the_prompt() 
     update(&mut app, key(KeyCode::Right));
     assert!(!start_form(&app).worktree);
     assert_eq!(
-        start_form(&app).fields(),
+        advanced_fields(&app),
         [
-            StartField::Start,
             StartField::Model,
             StartField::Effort,
             StartField::Directory,
@@ -5706,10 +5720,11 @@ fn t_with_picked_beads_starts_an_agent_on_each_picked_bead() {
         Some(picked_target(&["bdtest-k2m.1", "bdtest-q7d"], 1)),
         "the order of the tree"
     );
+    assert_eq!(form.fields(), BEAD_FIELDS);
+    open_advanced(&mut app);
     assert_eq!(
-        form.fields(),
+        advanced_fields(&app),
         [
-            StartField::Start,
             StartField::Model,
             StartField::Effort,
             StartField::Directory,
@@ -6126,6 +6141,7 @@ fn the_effort_field_shows_only_for_an_agent_with_effort_levels() {
     let mut app = loaded(120, 30);
     select(&mut app, "bdtest-k2m.1");
     press(&mut app, 't');
+    open_advanced(&mut app);
     let has_effort = |app: &App| start_form(app).fields().contains(&StartField::Effort);
     let shown: Vec<(Option<String>, bool)> = (0..4)
         .map(|_| {
@@ -6240,6 +6256,7 @@ fn an_agent_without_model_arguments_has_no_model_field() {
     update(&mut app, Msg::BeadsLoaded(Ok(beads())));
     select(&mut app, "bdtest-k2m.1");
     assert!(press(&mut app, 't').is_empty());
+    open_advanced(&mut app);
     assert!(!start_form(&app).fields().contains(&StartField::Model));
     // Without a list command, the field has the default and the setting.
     assert!(press(&mut app, 'l').is_empty());
@@ -6860,6 +6877,7 @@ fn the_profile_field_shows_only_the_profiles_of_the_project() {
 
     app.project.routing.allowed_profiles = Some(Vec::new());
     press(&mut app, 't');
+    open_advanced(&mut app);
     assert!(!start_form(&app).fields().contains(&StartField::Profile));
 }
 

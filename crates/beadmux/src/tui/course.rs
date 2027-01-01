@@ -159,10 +159,8 @@ impl Issue {
             Self::None => Some("No issue. Press i to give a bead or a Linear issue.".into()),
             Self::Bead { id, state, .. } => match state {
                 BeadState::Open => None,
-                BeadState::Closed => Some(format!("{id} is closed. Press i for another issue.")),
-                BeadState::Gone => Some(format!(
-                    "{id} is not in the list of beads now. Press i for another issue."
-                )),
+                BeadState::Closed => Some(format!("{id} is closed.")),
+                BeadState::Gone => Some(format!("{id} is not in the list of beads now.")),
                 BeadState::Live(session) => {
                     Some(format!("The agent session {session} works on {id}."))
                 }
@@ -303,8 +301,7 @@ impl Editor {
 
     /// The facts of the start that the operator types.
     pub fn asks(&self) -> Vec<Fact> {
-        let facts = self.course.starts_with.iter().copied();
-        facts.filter(|f| !is_issue(*f)).collect()
+        typed_facts(&self.course)
     }
 
     fn len(&self) -> usize {
@@ -321,6 +318,12 @@ impl Editor {
         let index = self.cursor.checked_sub(self.course.navpoints.len())?;
         self.asks().get(index).copied()
     }
+}
+
+/// The start values of `course` in addition to its issue.
+pub fn typed_facts(course: &Course) -> Vec<Fact> {
+    let facts = course.starts_with.iter().copied();
+    facts.filter(|fact| !is_issue(*fact)).collect()
 }
 
 fn is_issue(fact: Fact) -> bool {
@@ -412,6 +415,9 @@ pub struct Outcome {
     pub proposal: Option<Proposal>,
     /// The plan of [`Window::ask`] that the operator confirmed.
     pub confirmed: Option<Proposal>,
+    /// The operator wants to start the workflow of the editor. The opener shows
+    /// its start window.
+    pub starts: bool,
     pub message: Option<(Level, String)>,
     pub close: bool,
 }
@@ -540,51 +546,32 @@ impl Window {
         rows
     }
 
-    /// The start of `course` on the issue, or why it is not possible.
+    /// [`check_start`] with the key that changes the issue.
     fn check(
         &self,
         course: &Course,
         values: &BTreeMap<Fact, String>,
         machine: &Machine,
     ) -> Result<Box<CheckedStart>, Vec<String>> {
-        if let Some(problem) = self.issue.problem() {
-            let mut problems = vec![problem];
-            // The definition does not need the issue.
-            problems.extend(course.problems().iter().map(ToString::to_string));
-            return Err(problems);
+        check_start(&self.issue, course, values, machine).map_err(|mut problems| {
+            if let Some(first) = problems.first_mut()
+                && self.needs_other_issue(course)
+            {
+                first.push_str(" Press i for another issue.");
+            }
+            problems
+        })
+    }
+
+    fn needs_other_issue(&self, course: &Course) -> bool {
+        match &self.issue {
+            Issue::Bead { state, .. } => match state {
+                BeadState::Closed | BeadState::Gone => true,
+                BeadState::Open => course.starts_with.contains(&Fact::LinearIssue),
+                BeadState::Live(_) => false,
+            },
+            Issue::None | Issue::Linear(_) => false,
         }
-        let alone = course.is_standalone();
-        let imports = course.starts_with.contains(&Fact::LinearIssue);
-        let mut inputs: StartInputs = values.clone();
-        let course = match &self.issue {
-            Issue::Linear(key) if alone && !imports => {
-                return Err(vec![format!(
-                    "It needs a bead, and {key} is a Linear issue. Run Import from Linear first."
-                )]);
-            }
-            Issue::Bead { .. } if imports => {
-                return Err(vec![
-                    "It starts from a Linear issue. Press i and type its key.".to_owned(),
-                ]);
-            }
-            Issue::Linear(key) => {
-                inputs.insert(Fact::LinearIssue, key.clone());
-                course.clone().for_linear()
-            }
-            Issue::Bead { id, .. } => {
-                inputs.insert(Fact::Bead, id.clone());
-                course.clone().for_bead()
-            }
-            Issue::None => return Err(Vec::new()),
-        };
-        inputs.retain(|fact, _| course.starts_with.contains(fact));
-        let env = Environment {
-            agents: &machine.agents,
-            config: &machine.config,
-            project_root: &machine.project_root,
-        };
-        let start = course.start(inputs, &env).map_err(problem_texts)?;
-        Ok(Box::new(start))
     }
 
     /// Why the workflow of a row cannot start on the issue now.
@@ -651,7 +638,7 @@ impl Window {
             let id = self.issue.id().unwrap_or_default();
             let text = format!("{id} changed, so nothing started.");
             match self.issue.problem() {
-                Some(problem) => format!("{text} {problem}"),
+                Some(problem) => format!("{text} {problem} Press i for another issue."),
                 None => format!("{text} Press p to see the plan again."),
             }
         })
@@ -762,7 +749,7 @@ impl Window {
                 }
                 return true;
             }
-            KeyCode::Char('i' | 'p' | 'r' | 'n' | 'S') => {
+            KeyCode::Char('i' | 'p' | 'r' | 't' | 'n' | 'S') => {
                 let text = "Only the remaining steps can change. s saves them.";
                 out.say(Level::Info, text);
                 return true;
@@ -806,6 +793,14 @@ impl Window {
                 self.editor = Some(open(row));
                 self.recheck(ctx.machine);
                 self.show_plan(key.code == KeyCode::Char('r'), out);
+            }
+            KeyCode::Char('t') => {
+                let Some(row) = row.filter(|row| **row != Row::New) else {
+                    out.say(Level::Info, "Press Enter to add the steps first.");
+                    return;
+                };
+                self.editor = Some(open(row));
+                self.open_start(out);
             }
             KeyCode::Char(' ') => match row {
                 Some(Row::Run { voyage, .. }) => {
@@ -881,6 +876,11 @@ impl Window {
                 self.editor = Some(editor);
                 self.recheck(ctx.machine);
                 self.show_plan(key.code == KeyCode::Char('r'), out);
+                return self.editor.take();
+            }
+            KeyCode::Char('t') => {
+                self.editor = Some(editor);
+                self.open_start(out);
                 return self.editor.take();
             }
             KeyCode::Enter | KeyCode::Char('e') => {
@@ -1006,6 +1006,35 @@ impl Window {
                 out.say(Level::Warn, format!("Not ready: {first}"));
             }
         }
+    }
+
+    /// `t`: the start window takes the workflow of the editor. It asks for the
+    /// values that are missing.
+    fn open_start(&self, out: &mut Outcome) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let problem = self.issue.problem();
+        let problems = editor.course.problems();
+        let problem = problem.or_else(|| problems.first().map(problem_text));
+        if self.busy.is_some() {
+            out.say(
+                Level::Info,
+                "The last save still runs. Press the key again.",
+            );
+        } else if let Some(problem) = problem {
+            out.say(Level::Warn, format!("Not ready: {problem}"));
+        } else {
+            out.starts = true;
+        }
+    }
+
+    /// Opens the workflow of `row` in the editor.
+    pub fn edit(&mut self, row: &Row, values: BTreeMap<Fact, String>, machine: &Machine) {
+        let mut editor = open(row);
+        editor.values = values;
+        self.editor = Some(editor);
+        self.recheck(machine);
     }
 
     fn propose(&self, start: Box<CheckedStart>, out: &mut Outcome) {
@@ -1215,6 +1244,52 @@ impl Window {
     }
 }
 
+/// The start of `course` on `issue`, or why it is not possible. `values` are
+/// the other start values.
+pub fn check_start(
+    issue: &Issue,
+    course: &Course,
+    values: &BTreeMap<Fact, String>,
+    machine: &Machine,
+) -> Result<Box<CheckedStart>, Vec<String>> {
+    if let Some(problem) = issue.problem() {
+        let mut problems = vec![problem];
+        // The definition does not need the issue.
+        problems.extend(course.problems().iter().map(ToString::to_string));
+        return Err(problems);
+    }
+    let alone = course.is_standalone();
+    let imports = course.starts_with.contains(&Fact::LinearIssue);
+    let mut inputs: StartInputs = values.clone();
+    let course = match issue {
+        Issue::Linear(key) if alone && !imports => {
+            return Err(vec![format!(
+                "It needs a bead, and {key} is a Linear issue. Run Import from Linear first."
+            )]);
+        }
+        Issue::Bead { .. } if imports => {
+            return Err(vec!["It starts from a Linear issue.".to_owned()]);
+        }
+        Issue::Linear(key) => {
+            inputs.insert(Fact::LinearIssue, key.clone());
+            course.clone().for_linear()
+        }
+        Issue::Bead { id, .. } => {
+            inputs.insert(Fact::Bead, id.clone());
+            course.clone().for_bead()
+        }
+        Issue::None => return Err(Vec::new()),
+    };
+    inputs.retain(|fact, _| course.starts_with.contains(fact));
+    let env = Environment {
+        agents: &machine.agents,
+        config: &machine.config,
+        project_root: &machine.project_root,
+    };
+    let start = course.start(inputs, &env).map_err(problem_texts)?;
+    Ok(Box::new(start))
+}
+
 /// The editor for a row.
 fn open(row: &Row) -> Editor {
     let origin = match row {
@@ -1275,7 +1350,7 @@ fn problem_texts(error: CourseError) -> Vec<String> {
 fn problem_text(problem: &Problem) -> String {
     match problem {
         Problem::MissingValue(fact) => {
-            format!("It needs {fact}. Type the value below the steps.")
+            format!("It needs {fact}. Type its value.")
         }
         problem => format!("{}.", capital(problem)),
     }

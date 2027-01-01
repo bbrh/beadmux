@@ -50,6 +50,10 @@ fn words(screen: &str) -> String {
 /// Opens the window and selects the type `fix`.
 fn open(app: &mut App) -> Vec<Cmd> {
     let mut cmds = press(app, 't');
+    // `Advanced` is the last field, and the task is its first one.
+    cmds.extend(update(app, key(KeyCode::BackTab)));
+    assert_eq!(form(app).field, StartField::Advanced);
+    cmds.extend(press(app, 'l'));
     cmds.extend(update(app, key(KeyCode::Tab)));
     assert_eq!(form(app).field, StartField::Task);
     cmds.extend(press(app, 'l'));
@@ -83,8 +87,10 @@ fn values(app: &App) -> (usize, Option<usize>, Option<String>, Option<usize>) {
 fn without_the_mode_the_window_has_no_task() {
     let mut app = app(RoutingMode::Off, 100, 30);
     press(&mut app, 't');
+    update(&mut app, key(KeyCode::BackTab));
+    press(&mut app, 'l');
     let fields = form(&app).fields();
-    assert_eq!(fields[..2], [StartField::Start, StartField::Profile]);
+    assert_eq!(fields[3..5], [StartField::Advanced, StartField::Profile]);
     assert!(!fields.contains(&StartField::Task));
     let now = app.clock + TimeDelta::seconds(1_000);
     let cmds = update(&mut app, Msg::Tick(now));
@@ -96,6 +102,8 @@ fn the_window_shows_the_text_of_the_command_and_changes_nothing() {
     let mut app = app(RoutingMode::Recommend, 120, 60);
     let first = press(&mut app, 't');
     assert_eq!(first, [Cmd::LoadModels("claude".to_owned())]);
+    update(&mut app, key(KeyCode::BackTab));
+    press(&mut app, 'l');
     assert!(!form(&app).fields().contains(&StartField::Complexity));
     let before = values(&app);
     assert_eq!(before.1, None);

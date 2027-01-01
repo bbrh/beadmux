@@ -181,7 +181,8 @@ question of the voyage. Read it in the session and answer it there.
 1. Press `V` on a bead. Select a workflow, and change its steps with `a`, `x`, `J`, `K` and
    `Enter`. `p` shows the plan and starts nothing.
 2. Press `s` to save it, or `S` to save a copy with a new name.
-3. Start the real voyage in a shell. The editor of `V` starts only simulations.
+3. Press `t` to start the real work: the start window shows the plan, and `y` starts it. Or
+   start the voyage in a shell. `r` in the editor starts only simulations.
 
 ```sh
 bdm course list                                        # the saved and the recent courses

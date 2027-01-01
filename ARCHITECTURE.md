@@ -291,6 +291,7 @@ beadmux/
 │               ├── queue.rs    # the Queue row and panel: the state, the changes and the text (8.30); the keys are in app/queue.rs, the drawing in view/queue.rs
 │               ├── history/    # the browser of the conversation history (8.23): mod.rs (state and keys), view.rs, jobs.rs. The hooks of App are in app/history.rs
 │               ├── deployments.rs # the Deployments row, the panel and its loads (9.16). The keys are in app/deployments.rs
+│               ├── start.rs    # the requests of the start window (9.5). The state and the keys are in app/start.rs and app/start/, the drawing in view/start.rs and view/start/work.rs, the executor in exec/start.rs
 │               ├── course.rs   # the workflow editor (9.17): the state and the keys, with the form of a step in course/step.rs. The hooks of App are in app/course.rs, the drawing in view/course.rs, the requests in exec/course.rs
 │               ├── runs.rs     # the runs (9.18): the state, the keys and the text. The hooks of App are in app/runs.rs, the drawing in view/runs.rs, the reads and the commands in exec/runs.rs
 │               ├── summary.rs  # the project summary: the Details view of the project section
@@ -5008,7 +5009,7 @@ the description for the operator.
 **Rules that keep the manual workflow.**
 
 - A run starts only from `bdm delegate plan`, `bdm delegate implement`,
-  `bdm delegate deliver` or the start form of the Delegate window (`O`). No other key, command,
+  `bdm delegate deliver` or the work `Coordinate` of the start window (`O`, 9.5). No other key, command,
   prompt or default value changes.
 - The manual starts do not read the run record: `bdm start` and
   `bdm review` of the operator, and the keys `t`, `Enter`, `w`, `P`
@@ -5075,7 +5076,7 @@ The binary has these parts:
   `bdm run-checks` of a validation session.
 - `crates/beadmux/src/tui/app/delegate.rs`, `tui/view/delegate.rs` and
   `tui/exec/delegate.rs`: the Delegate window (`DelegateWindow`,
-  `DelegateForm`, `RunView`), its drawing, and its commands
+  `RunView`), its drawing, and its commands
   (`Executor::run_delegate`). The window uses `Delegation` through
   `DelegateEnv`, so the TUI and the CLI have the same checks.
 
@@ -5382,7 +5383,7 @@ session.
   character that is left, for example in a bead id, as an escape such as
   `\u{202e}`.
 - `bdm delegate apply` is the accept of the operator. The command reads
-  the file one time (`Delegation::proposal_to_accept`), shows the summary,
+  the file one time (`Delegation::proposal_of`), shows the summary,
   asks, and gives the same text to `apply`. Thus a later change of the
   file has no effect on the accept.
 - `apply` reads `bd` again and makes the plan again. A proposed bead is a
@@ -6013,25 +6014,10 @@ Else the window opens and the executor reads the run (`DelegateCmd::Open`).
 - The visit (`Cmd::RecordVisit`) comes with the first key or tick after the
   draw of the summary (`App::record_run_visit`). The report, a question with its
   own text and the notice are not a visit.
-- Without such a run, the window shows the start form (`DelegateForm`)
-  for the picked beads, else for the selected bead. The form shows each
-  value of the run, and `Enter` gives `DelegateCmd::Start`. The default
-  mode is `Plan`. A default value gives no value in the request, so the
-  settings apply.
-- `App::sync_delegate_picks` removes a bead that is not picked now (9.6) from
-  the scope of the form. The other values stay. The window then leaves a start
-  text and a request for one, because their plan has the old scope. A form
-  without a picked bead starts no run: a deliver run does not get all verified
-  beads.
-- The form selects the agents only. The model and the effort level come
-  from the settings.
-- The form has the mode `Deliver` only when an ended implement run has a
-  verified bead (`Delegation::deliver_options`). The scope is the picked
-  beads, else all verified beads of the source run. `Enter` then starts
-  nothing: it opens the start text of the CLI, and `y` starts the run only
-  when the end of the text is visible. Thus the operator can see the
-  authorized remote and target. A reload and a change of the mode set the
-  publishing to off, and a reload also sets the mode to `Plan`.
+- Each action of the run view names the run on the screen (`DelegateCmd::Pause` and the
+  others have its id). Thus a key never changes a newer run.
+- Without such a run, `O` opens the start window with the work `Coordinate` (9.5). The
+  same answer of the executor gives it the claimant and the choices for a deliver run.
 
 **The notice after the start.** After the first load of the beads, the TUI
 sends `Cmd::CheckRun` one time. The executor calls `Delegation::recovery`. When
@@ -7660,11 +7646,12 @@ last line the bead that `+` adds.
 - The row has no bead. `App::sync_queue` keeps the id of the bead that the tree
   selected last (`QueueState::bead`). `App::queue_bead` finds the bead in the
   current tree. `+` adds the picked beads, else this bead. When the tree does not
-  have the bead, `+` shows a message.
+  have the bead, `+` shows a message. The key opens the start window (9.5) with `When`
+  at `Queue`.
 - The selected entry shows its texts in full. The other entries have two lines
   each. The second line starts with the reason why the entry waits, because a
   narrow panel cuts the line.
-- The form of `+` and `a` (`Overlay::QueueForm`) and the question of `x`
+- The form of `a` (`Overlay::QueueForm`) and the question of `x`
   (`Overlay::QueueRemove`) are dialogs over the panel. The focus stays during a
   dialog. The question goes away when its entry leaves the queue.
 - The task `queue_records` of the executor reads the record each second and
@@ -7685,18 +7672,15 @@ last line the bead that `+` adds.
   values of `App::start_values` and starts at the stage `none`, as the start
   window (9.5). `QueueOps::check_stage` checks a stage that the operator chose. A
   stage that a session cannot use gives a warning and the stage `none`.
-- The form of an approval has the same fields `Agent` and `Finish at` as the form
-  of an add. It starts at the agent of the entry. An agent without a definition
+- The form of an approval has the fields `Agent` and `Finish at`. It starts at the
+  agent of the entry. An agent without a definition
   is one more choice, so the form does not change it.
 - `FormRows` wraps each text of the form. When the form is higher than the
   screen, `FormRows::top` keeps the active field and its selected choice on the
   screen. `PgUp` and `PgDn` set `QueueForm::scroll`, and the bottom border shows
   the number of hidden rows.
-- The picked beads give one `Change::Add` after the last form. A bead that `bdm`
-  cannot add does not stop the others. `QueueForm::keep_beads` removes a bead that
-  is not picked now (9.6), also when it has its answer. The form stays on the
-  current bead (`FormKind::Add::dropped`), and `Enter` skips it. Thus `Enter`
-  does not confirm the values of a bead that the operator did not see.
+- The picked beads give one `Change::Add`. A bead that `bdm` cannot add does not stop
+  the others. The start window drops a bead that is not picked now (9.6).
 - The right side of the status bar shows the entries that wait for the approval
   (`QueueState::approvals`) at all times.
 - A change counts as the feature of its command (8.34). `Outcome::used` names it
@@ -9355,8 +9339,8 @@ gives one run with a coordinator. `start::coordinated::check` does the checks wi
 `start/coordinated.rs` in `beadmux` reads the facts and starts the coordinator. Each start needs a consent
 (`Ask::Coordinate`), also without a publication. The start checks the setting and the caller again,
 and `RunStore::create` and `RunRecord::check_first_coordinator` prevent a second coordinator. A
-coordinated run cannot wait in the queue (`StartError::NotQueued`). `--yes` of the CLI, and `Enter` in the
-form of a plan run or an implement run, are the yes to the preview.
+coordinated run cannot wait in the queue (`StartError::NotQueued`). `--yes` of the CLI, and `y` below the
+plan of the start window (9.5), are the yes to the preview.
 
 | Preset | Steps | Finish at |
 | --- | --- | --- |
@@ -9894,6 +9878,31 @@ terminal too.
   Below `Complexity`, the window shows the recommendation (8.37): all lines while
   `Task` or `Complexity` is active, else only the first one. It changes no field. `a`
   in these two fields selects the recommended profile.
+- **The work of the start window.** On a bead and on the picked beads, the window also has
+  the fields `Work` (`start::Work`) and `When` (`Timing`). `Advanced` hides the fields below
+  `Start`, and one line gives their values (`StartForm::collapses`). `t`, then `Enter`, still
+  starts one agent with the defaults: it needs no plan, no library and no run record.
+  - `Workflow` and `One step` have a `WorkflowForm`: the built-in and the saved definitions,
+    the start values, `Run as`, and for a definition that publishes the values of a `Grant`.
+    A change of the definition removes the grant. One bead only.
+  - `Coordinate` has a `CoordinatedForm`. It reads the runs of the project one time
+    (`DelegateCmd::Open`). A change of the mode sets the publishing to off.
+    `App::sync_scope` removes a bead that is not picked now.
+  - `App::sync_start` checks the window again after each message. `StartForm::problems` has
+    each reason against the start, and the window shows it before `Enter`.
+  - `Enter` gives `start::Request::Preview` (`tui/start.rs`) with an `Order`: the request of
+    8.49 and the timing. `StartQuestion` shows the whole plan. `y` works only when the end of
+    the text is visible. It gives `Request::Start` with the preview that the operator saw and its
+    `Consent`. The title, the first line, the question and the hint are different for real
+    work, the queue and a simulation.
+  - `tui/exec/start.rs` makes the preview again and compares it (`Preview::is_current`). A
+    different plan starts nothing. Then it starts exactly the plan that the operator saw.
+  - A change of the bead or of the picked beads removes the plan. An answer to an older
+    request changes nothing.
+  - `When` at `Queue` gives `Change::Add` for an agent and `QueueOps::add_workflow` for a
+    workflow. The yes to a queued workflow permits no publishing: `bdm queue start` asks (8.30).
+  - The opener of `V` gives the steps of the editor with `t` (9.17). `O` and `+` of the queue
+    open the same window with another first choice.
 - `Enter` in the start window starts with the values. A model, an effort, a
   directory or a branch that is the default value gives `None` in
   `StartChoice`. Thus `t`, then `Enter`, starts with `StartOptions.agent`
@@ -9919,8 +9928,8 @@ terminal too.
   `BeadTarget::Picked { ids, skipped }`: the picked beads without a live
   agent and without an agent that is starting (`App::start_skips`), in the
   order of the tree, and the number of the other picked beads. The title
-  gives the numbers, for example `Start on 2 of 3 picked beads`. The window
-  has the fields `Start`, `Model`, `Effort`, `Directory` and `Prompt`. The
+  gives the numbers, for example `Start on 2 of 3 picked beads`. Below `Advanced`, the
+  window has the fields `Model`, `Effort`, `Directory` and `Prompt`. The
   field `Start` has no `Terminal`. There is no field `Branch`, because one
   branch cannot go to two worktrees: each worktree gets the default branch
   of its bead (8.9). When the start skips all picked beads, no window
@@ -9994,8 +10003,7 @@ terminal too.
   example `The list does not show 2 picked beads now. They are not picked.`
 - After each message, `App::sync_dialog_picks` makes an open dialog on the
   picked beads (`Overlay::on_picks`) agree with the set: the status menu, the
-  close reason input, the start window, the add form of the queue (8.30) and
-  the Delegate window (8.21). Thus a command never applies to a bead that left
+  close reason input and the start window (9.5). Thus a command never applies to a bead that left
   the set. The dialog stays open also without a bead, because its next key
   must not go to the tree. The confirmation then shows a message and sends no
   command. It does not use the selected bead. A dialog on the selected bead
@@ -11192,10 +11200,11 @@ add a step. The list shows the prerequisite that is missing.
 
 **The forms.** `tui/fields.rs` has the order of the fields, the choices and the keys for them, and
 `tui/view/fields.rs` has the rows with the pointer, the label, the values and the cursor. The bead
-form, the start window, the Delegate window and the form of a step use them.
+form, the start window and the form of a step use them.
 
 **Not in this version.** The editor cannot remove a saved workflow or save a
-step in the library. Only simulations start from `V`.
+step in the library. Only simulations start from the editor. `t` gives its steps and values to the
+start window (9.5), and `Esc` there gives the editor back.
 
 ### 9.18 The runs
 
@@ -11611,7 +11620,8 @@ escape applies to the system prompt of a project session.
 | Unit | The conversation history (8.23): the readers, the project scope, the links, the search, the excerpt, the checks of a share, the CLI output and the browser. | Synthetic conversation files from `beadmux-testutil/fixtures/history/`, written into temporary provider directories: an old and a current form, worktrees, two projects, ambiguous ids, malformed and cut lines, and terminal escape sequences. A fake sender stands for the runtime. The browser tests use `update` and a test buffer. |
 | Integration | `bdm history` with the binary: off by default, the project file, an agent as the caller, the read of one project without a write, and a dry run of a share. | Temporary directories for `HOME`, the configuration, the data and each provider, and a fake `bd` script. No tmux. |
 | Unit | The delegated runs (8.21): the run record and its locks, the dispatch selection, the outcome of a worker, the steps, the start point, the reconcile step, the recovery actions, the proposal and its accept, the start checks and the guards. | A fake `WorkerHost`, the fake beads client, temporary directories and temporary git repositories. The fixture has independent, overlapping, dependent and claimed beads. |
-| Unit | The Delegate window (8.21): the keys of the start form and of the run view, the commands of the executor, and the manual keys `t`, `Enter`, `w`, `P` and `S` with and without a run. | `update` with keys and messages, snapshots, and a run record in a temporary directory. |
+| Unit | The start window (9.5, `tui/app/start/tests.rs`, `tui/exec/start.rs`): each kind of work, the queue, the plan and its yes, the changes that remove a plan, a missing setup, the way back to the editor, and small screens. | `update` with keys and messages, snapshots, and the fake `tmux` script of the starter. |
+| Unit | The Delegate window (8.21): the keys of the run view, the commands of the executor, and the manual keys `t`, `Enter`, `w`, `P` and `S` with and without a run. | `update` with keys and messages, snapshots, and a run record in a temporary directory. |
 | Integration | `bdm delegate` (8.21): a plan run with an accept, an implement run with the limit of workers, the guards of `bdm start` and `bdm send`, takeover, handoff, the recovery commands, `delegate.enabled = false`, an unknown `BDM_SESSION`, and a call from an agent pane without `BDM_SESSION` or with the name of a different session. | The binary with a fake `bd` script, the fake agent and a private tmux server. The state after a reboot: a fake `tmux` without a server. |
 | Unit | The deliver run (8.21): the proposal record, the verdict, the integration and its holds, the reviews, the findings, the fixes, the checks, the summary and the publishing. | Fake hosts and clients, temporary directories and temporary git repositories. The tests never call GitHub. |
 | Integration | `bdm delegate deliver` (8.21, `crates/beadmux/tests/deliver.rs`): a ready proposal without a remote call, a finding with its fix, stale evidence, a conflict, a check that cannot run, a failed check, a failed publishing that continues with one pull request, reject, escalation, takeover, the refusal of each recovery command, and the start text. | The binary with temporary git repositories and a fake `bd`, `gh`, `ssh`, `tmux` and agent. Three live tests use a private tmux server. No network. |

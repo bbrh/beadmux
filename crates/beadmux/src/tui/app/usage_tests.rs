@@ -12,6 +12,7 @@ use beadmux_core::expected::SessionPaths;
 use beadmux_core::history::{Author, Conversation, Entry, Link, Loaded, Place, Provider};
 use beadmux_core::queue::{Adder, QueueEntry, QueueRecord};
 use beadmux_core::routing::RoutingMode;
+use beadmux_core::start::{CoordinatedRequest, Preview, Request as Work};
 use beadmux_core::usage::Policy;
 use beadmux_core::{LockState, Review, WorktreeCounts};
 use ratatui::Terminal;
@@ -31,6 +32,7 @@ use crate::tui::keymap::{
     START_TASK_HINTS, When,
 };
 use crate::tui::queue;
+use crate::tui::start::{Event as Planned, Order, Request as Plan, Timing};
 use crate::tui::testutil::{self, beads, clock, ctrl, extra_session, key, loaded, session};
 use Feature::*;
 
@@ -787,6 +789,15 @@ impl Tui {
                 result: self.result("Done.".to_owned()),
             }],
             Cmd::Delegate(request, cmd) => vec![Msg::Delegate(request, self.delegated(cmd))],
+            Cmd::Start(Plan::Preview { id, .. }) => {
+                let plan = Preview::Coordinated(Box::new(deliver_plan(true, |_| {})));
+                let result = Ok(Box::new(plan));
+                vec![Msg::Start(Box::new(Planned::Previewed { id, result }))]
+            }
+            Cmd::Start(Plan::Start { id, .. }) => {
+                let result = self.result("Done.".to_owned());
+                vec![Msg::Start(Box::new(Planned::Started { id, result }))]
+            }
             Cmd::History(request) => self.history(request),
             Cmd::Queue(request) => vec![Msg::Queue(Box::new(self.queue(request)))],
             _ => Vec::new(),
@@ -801,8 +812,7 @@ impl Tui {
                 claimant: "Operator".to_owned(),
                 deliver: Some(deliver_options()),
             },
-            DelegateCmd::Plan(_) => DelegateMsg::Planned(Box::new(deliver_plan(true, |_| {}))),
-            DelegateCmd::Preview => DelegateMsg::Preview {
+            DelegateCmd::Preview(_) => DelegateMsg::Preview {
                 text: "beads".to_owned(),
                 summary: "It writes beads.".to_owned(),
             },
@@ -817,7 +827,6 @@ impl Tui {
             _ => DelegateMsg::Done {
                 text: "Done.".to_owned(),
                 run,
-                deliver: None,
             },
         }
     }
@@ -1117,6 +1126,9 @@ fn with_routing() -> Tui {
 
 /// Selects the task `fix` in the open start window, and gives `report`.
 fn select_task(tui: &mut Tui, report: Report) {
+    // `Advanced` is the last field, and the task is its first one.
+    tui.send(key(KeyCode::BackTab));
+    tui.keys("l");
     tui.send(key(KeyCode::Tab));
     tui.keys("l");
     for id in ["claude", "codex"] {
@@ -1473,14 +1485,13 @@ fn queue_window() -> BTreeSet<Feature> {
     // The selection, a new count and the end of the window.
     tui.keys("jkgGRQ");
     tui.used(&[]);
-    // Two picked beads are one use, after the last form.
+    // Two picked beads are one use.
     for id in ["bdtest-k2m.1", "bdtest-k2m"] {
         tui.select(id);
         tui.keys(" ");
     }
     tui.used(&[BeadPick]);
     tui.keys("Q+");
-    tui.enter();
     tui.used(&[QueueList]);
     tui.enter();
     tui.used(&[QueueAdd]);
@@ -1568,12 +1579,13 @@ fn delegate() -> BTreeSet<Feature> {
         ("ll", deliver_status(true, |_, _| {}), DelegateDeliver),
     ] {
         tui.keys("O");
+        tui.send(key(KeyCode::Tab));
         tui.keys(mode);
         tui.run = Some(data(status));
+        // The plan is not a start.
         tui.enter();
-        if feature == DelegateDeliver {
-            tui.keys("Gy");
-        }
+        tui.used(&[]);
+        tui.keys("Gy");
         tui.used(&[feature]);
         tui.esc();
         tui.run = None;
@@ -1750,7 +1762,6 @@ fn a_recovery_counts_the_action_of_its_plan() {
         let done = || DelegateMsg::Done {
             text: String::new(),
             run: None,
-            deliver: None,
         };
         // The window is closed, and only the first answer counts.
         update(&mut app, Msg::Delegate(6, done()));
@@ -1799,6 +1810,7 @@ async fn a_failed_action_does_not_count() {
     tui.select("bdtest-hkd");
     tui.keys("O");
     tui.enter();
+    tui.keys("Gy");
     tui.used(&[]);
     tui.esc();
     tui.sessions(vec![
@@ -1955,11 +1967,12 @@ fn text_and_the_input_of_an_agent_do_not_count() {
     tui.used(&[]);
 }
 
-/// The operator confirms a routed run and a deliver run with the same command.
+/// Only the accepted plan of the start window counts, and only its success.
 #[test]
-fn a_confirmed_run_has_the_features_of_its_mode() {
+fn an_accepted_run_has_the_features_of_its_mode() {
     for (mode, routes, features) in [
-        (RunMode::Deliver, false, &[DelegateDeliver][..]),
+        (RunMode::Plan, false, &[DelegatePlan][..]),
+        (RunMode::Deliver, false, &[DelegateDeliver]),
         (RunMode::Implement, false, &[DelegateImplement]),
         (
             RunMode::Implement,
@@ -1967,56 +1980,32 @@ fn a_confirmed_run_has_the_features_of_its_mode() {
             &[DelegateImplement, DelegateRouteWorkers],
         ),
     ] {
-        let mut plan = deliver_plan(false, |_| {});
-        plan.new.mode = mode;
-        plan.new.routing = routes.then(fix_routing);
-        let (plan, size) = (Box::new(plan), (80, 24));
-        let start = DelegateCmd::StartPlan { plan, size };
-        let cmds = [Cmd::Delegate(1, start)];
-        let mut app = loaded(110, 30);
-        app.expect_uses(&cmds, false);
-        let failed = DelegateMsg::Failed(FAILED.to_owned());
-        update(&mut app, Msg::Delegate(1, failed));
-        assert_eq!(app.take_uses(), []);
-        app.expect_uses(&cmds, false);
-        let done = DelegateMsg::Done {
-            text: String::new(),
-            run: None,
-            deliver: None,
+        let request = CoordinatedRequest {
+            route_workers: routes,
+            ..CoordinatedRequest::new(mode)
         };
-        update(&mut app, Msg::Delegate(1, done));
+        let order = Box::new(Order {
+            work: Work::Coordinated(Box::new(request)),
+            timing: Timing::Now,
+        });
+        let seen = Box::new(Preview::Coordinated(Box::new(deliver_plan(false, |_| {}))));
+        let start = |id| {
+            [Cmd::Start(Plan::Start {
+                id,
+                order: order.clone(),
+                consent: Box::new(seen.accept()),
+                seen: seen.clone(),
+            })]
+        };
+        let ended = |id, result| Msg::Start(Box::new(Planned::Started { id, result }));
+        let mut app = loaded(110, 30);
+        app.expect_uses(&start(1), false);
+        update(&mut app, ended(1, Err(FAILED.to_owned())));
+        assert_eq!(app.take_uses(), []);
+        app.expect_uses(&start(2), false);
+        // Only the first answer counts.
+        update(&mut app, ended(2, Ok(String::new())));
+        update(&mut app, ended(2, Ok(String::new())));
         assert_eq!(app.take_uses(), features);
-    }
-}
-
-#[test]
-fn each_delegated_mode_has_its_feature() {
-    for (mode, feature) in [
-        (RunMode::Plan, DelegatePlan),
-        (RunMode::Implement, DelegateImplement),
-        (RunMode::Deliver, DelegateDeliver),
-    ] {
-        let request = Box::new(beadmux_core::start::CoordinatedRequest::new(mode));
-        let size = (80, 24);
-        let mut app = loaded(110, 30);
-        app.expect_uses(
-            &[Cmd::Delegate(1, DelegateCmd::Start { request, size })],
-            false,
-        );
-        let failed = DelegateMsg::Failed(FAILED.to_owned());
-        update(&mut app, Msg::Delegate(1, failed));
-        assert_eq!(app.take_uses(), []);
-        let request = Box::new(beadmux_core::start::CoordinatedRequest::new(mode));
-        app.expect_uses(
-            &[Cmd::Delegate(2, DelegateCmd::Start { request, size })],
-            false,
-        );
-        let done = DelegateMsg::Done {
-            text: String::new(),
-            run: None,
-            deliver: None,
-        };
-        update(&mut app, Msg::Delegate(2, done));
-        assert_eq!(app.take_uses(), [feature]);
     }
 }

@@ -105,7 +105,7 @@ impl App {
         match index {
             Some(index) => {
                 form.select_profile(Some(index));
-                form.field = StartField::Profile;
+                form.select_field(StartField::Profile);
                 self.used(Feature::RoutingAccept);
             }
             None => self.flash(Level::Info, NO_PROFILE.to_owned()),

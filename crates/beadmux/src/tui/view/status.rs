@@ -10,9 +10,10 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::context::ToolState;
-use crate::tui::app::{App, BeadForm, FormField, Level, Overlay, StartField};
+use crate::tui::app::{
+    App, BeadForm, FormField, Level, Overlay, StartField, StartForm, StartView, Work,
+};
 use crate::tui::keymap;
-use crate::tui::queue::FormKind;
 use crate::tui::text;
 use crate::tui::theme;
 
@@ -94,6 +95,37 @@ impl Hints {
     }
 }
 
+/// The hints of the start window.
+fn start_hints(form: &StartForm, screen: Rect) -> Vec<(&'static str, &'static str)> {
+    let set = match &form.view {
+        StartView::Reading { .. } => return keymap::START_READING_HINTS.to_vec(),
+        StartView::Starting(_) => return keymap::START_RUNS_HINTS.to_vec(),
+        StartView::Question(question) => {
+            let back = ("n", "back to the form");
+            return match question.at_end(screen) {
+                true => vec![("y", question.yes_hint()), ("j k", "scroll"), back],
+                false => vec![("j k", "scroll to the end"), back],
+            };
+        }
+        StartView::Form => match form.field {
+            StartField::Branch => keymap::START_BRANCH_HINTS,
+            StartField::Model => keymap::START_MODEL_HINTS,
+            StartField::Task | StartField::Complexity => keymap::START_TASK_HINTS,
+            StartField::Workflow => keymap::START_STEPS_HINTS,
+            _ if form.types() => keymap::START_TEXT_HINTS,
+            _ => keymap::START_CHOICE_HINTS,
+        },
+    };
+    let enter = match form.work {
+        Work::Agent if form.queues() => keymap::START_QUEUE_HINT,
+        Work::Agent => return set.to_vec(),
+        Work::Workflow | Work::Step | Work::Coordinated => keymap::START_PLAN_HINT,
+    };
+    let set = set.iter().copied();
+    set.map(|hint| if hint.0 == enter.0 { enter } else { hint })
+        .collect()
+}
+
 /// The hints for the open dialog, else for the selected bead and its agent.
 fn hint_set(app: &App) -> Hints {
     let set = match app.overlay {
@@ -110,34 +142,17 @@ fn hint_set(app: &App) -> Hints {
             keymap::DECISION_PROMPT_HINTS
         }
         Some(Overlay::Decisions(_)) => keymap::DECISIONS_HINTS,
-        Some(Overlay::QueueForm(ref form)) => {
-            let set = match form.kind {
-                FormKind::Add { .. } => keymap::QUEUE_ADD_HINTS,
-                FormKind::Approve(_) => keymap::QUEUE_APPROVE_HINTS,
-            };
-            return keep_last(set.to_vec());
-        }
+        Some(Overlay::QueueForm(_)) => return keep_last(keymap::QUEUE_APPROVE_HINTS.to_vec()),
         Some(Overlay::Course(ref window)) => return keep_last(window.hints().to_vec()),
         Some(Overlay::Runs(ref window)) => return keep_last(window.hints(app.runs.as_ref())),
         Some(Overlay::QueueRemove(_)) => keymap::QUEUE_REMOVE_HINTS,
         Some(Overlay::Capacity(_)) => keymap::CAPACITY_HINTS,
         Some(Overlay::StatusMenu { .. }) => keymap::STATUS_HINTS,
-        Some(Overlay::StartForm(ref form)) if form.field == StartField::Branch => {
-            keymap::START_BRANCH_HINTS
-        }
-        Some(Overlay::StartForm(ref form)) if form.field == StartField::Model => {
-            keymap::START_MODEL_HINTS
-        }
-        Some(Overlay::StartForm(ref form))
-            if matches!(form.field, StartField::Task | StartField::Complexity) =>
-        {
-            keymap::START_TASK_HINTS
-        }
-        Some(Overlay::StartForm(_)) => keymap::START_CHOICE_HINTS,
+        Some(Overlay::StartForm(ref form)) => return keep_last(start_hints(form, app.screen)),
         Some(Overlay::Delegate(ref window)) => {
             // With the recovery keys, the hints are long. The last hint tells
             // how to leave the window or the question.
-            let mut set = window.hints(app.screen);
+            let mut set = window.hints();
             let last = if window.has_recovery() {
                 set.pop()
             } else {

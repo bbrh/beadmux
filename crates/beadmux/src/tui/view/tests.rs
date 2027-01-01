@@ -805,6 +805,23 @@ fn new_bead_form_with_a_long_description() {
     assert_snapshot!(format!("{end}\n{start}\n{design}"));
 }
 
+/// Opens `Advanced` and selects the field `field` of the start window.
+fn start_field(app: &mut App, field: StartField) {
+    let selected = |app: &App, field| matches!(&app.overlay, Some(Overlay::StartForm(form)) if form.field == field);
+    let shows = matches!(&app.overlay, Some(Overlay::StartForm(f)) if f.fields().contains(&field));
+    if !shows {
+        start_field(app, StartField::Advanced);
+        press(app, 'l');
+    }
+    for _ in 0..20 {
+        if selected(app, field) {
+            return;
+        }
+        update(app, key(KeyCode::Tab));
+    }
+    panic!("no field {field:?}");
+}
+
 #[test]
 fn start_window_of_the_picked_beads() {
     let mut app = loaded(110, 14);
@@ -825,20 +842,18 @@ fn start_window_of_the_picked_beads() {
 
 #[test]
 fn start_window_of_a_bead_a_terminal_and_the_project_section() {
-    let mut app = loaded(110, 14);
+    let mut app = loaded(110, 18);
     select(&mut app, "bdtest-k2m.1");
     press(&mut app, 't');
     press(&mut app, 'j');
-    for _ in 0..4 {
-        update(&mut app, key(KeyCode::Tab));
-    }
+    start_field(&mut app, StartField::Branch);
     let mut at_branch = terminal(&app);
     let bead = at_branch.backend().to_string();
     // The window starts in the column 17. Then come the border, the
     // padding, the pointer and the label `Directory` with 2 spaces.
     at_branch
         .backend_mut()
-        .assert_cursor_position(Position::new(17 + 2 + 2 + 11, 7));
+        .assert_cursor_position(Position::new(17 + 2 + 2 + 11, 12));
     type_text(&mut app, "bug");
     let invalid = draw(&app);
     type_text(&mut app, "/login fix");
@@ -954,11 +969,13 @@ fn start_window_with_the_model_list() {
     let others = ["Beta", "Gamma", "Delta"].map(|name| model(name, name, Some(&[])));
     let models = std::iter::once(first).chain(others).collect();
     models_loaded(&mut app, "claude", models);
+    start_field(&mut app, StartField::Model);
+    start_field(&mut app, StartField::Start);
     let short = draw(&app);
-    update(&mut app, key(KeyCode::Tab));
+    start_field(&mut app, StartField::Model);
     update(&mut app, key(KeyCode::Right));
     let active = draw(&app);
-    update(&mut app, key(KeyCode::BackTab));
+    start_field(&mut app, StartField::Start);
     press(&mut app, 'l');
     update(
         &mut app,
@@ -973,7 +990,7 @@ fn start_window_with_the_model_list() {
     let models = values.map(|value| model(&value, &value, None)).collect();
     models_loaded(&mut app, "opencode", models);
     let closed = draw(&app);
-    update(&mut app, key(KeyCode::Tab));
+    start_field(&mut app, StartField::Model);
     for _ in 0..20 {
         update(&mut app, key(KeyCode::Right));
     }
@@ -1005,7 +1022,7 @@ fn start_window_with_the_profiles() {
         vec![model("model-a", "Alpha", Some(&["low", "high"]))],
     );
     let none = draw(&app);
-    update(&mut app, key(KeyCode::Tab));
+    start_field(&mut app, StartField::Profile);
     press(&mut app, 'l');
     let supported = draw(&app);
     press(&mut app, 'l');
@@ -1027,7 +1044,7 @@ fn the_cursor_is_in_the_filter_of_the_model_field() {
     let mut app = loaded(80, 18);
     select(&mut app, "bdtest-k2m.1");
     press(&mut app, 't');
-    update(&mut app, key(KeyCode::Tab));
+    start_field(&mut app, StartField::Model);
     type_text(&mut app, "def");
     let mut screen = terminal(&app);
     let text = screen.backend().to_string();
@@ -1048,8 +1065,7 @@ fn start_window_with_the_effort_of_the_setting() {
         update(&mut app, Msg::BeadsLoaded(Ok(beads())));
         select(&mut app, "bdtest-k2m.1");
         press(&mut app, 't');
-        update(&mut app, key(KeyCode::Tab));
-        update(&mut app, key(KeyCode::Tab));
+        start_field(&mut app, StartField::Effort);
         app
     };
     let valid = draw(&open("high", (80, 14)));

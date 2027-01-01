@@ -370,6 +370,8 @@ pub enum Msg {
     Queue(Box<crate::tui::queue::Event>),
     /// A message for the workflow editor (9.17).
     Course(Box<crate::tui::course::Event>),
+    /// An answer for the start window (9.5).
+    Start(Box<crate::tui::start::Event>),
     /// The runs, or the end of a command on a voyage (9.18).
     Runs(Box<crate::tui::runs::Event>),
     /// The usage limits and the agents that work (`%`, 8.35).
@@ -389,6 +391,8 @@ pub enum Cmd {
     Queue(crate::tui::queue::Request),
     /// A request of the workflow editor (9.17).
     Course(crate::tui::course::Request),
+    /// A plan of the start window, or its start (9.5).
+    Start(crate::tui::start::Request),
     /// A command of the operator on a voyage (9.18).
     Voyage(crate::tui::runs::Request),
     /// Copies `text` to the system clipboard (ARCHITECTURE 9.9). `label`
@@ -1203,8 +1207,6 @@ impl Overlay {
                 beads.skipped().is_some()
             }
             Self::StartForm(form) => form.picked.is_some(),
-            Self::QueueForm(form) => form.on_picks(),
-            Self::Delegate(window) => window.form.as_ref().is_some_and(DelegateForm::on_picks),
             _ => false,
         }
     }
@@ -1419,6 +1421,8 @@ pub struct App {
     pub machine: Option<crate::tui::course::Machine>,
     /// The number of the last window of the workflow editor.
     course_windows: u64,
+    /// The number of the last request of the start window for a plan.
+    start_requests: u64,
     /// The number of the last command of a Delegate window.
     delegate_requests: u64,
     /// The check for a run that needs the operator started.
@@ -1563,6 +1567,7 @@ impl App {
             history: crate::tui::history::Setting::default(),
             machine: None,
             course_windows: 0,
+            start_requests: 0,
             delegate_requests: 0,
             run_checked: false,
             flash: None,
@@ -3411,10 +3416,14 @@ impl App {
                 insert(&mut form.filter);
                 form.follow_filter();
             }
-            Some(Overlay::Delegate(window)) => match window.text_input() {
-                Some(input) => insert(input),
-                None => return false,
-            },
+            Some(Overlay::StartForm(form))
+                if matches!(form.view, StartView::Form) && form.types() =>
+            {
+                match form.plain_input() {
+                    Some(input) => insert(input),
+                    None => return false,
+                }
+            }
             Some(Overlay::Help { query, .. }) => {
                 insert(query);
                 self.follow_help_match();
@@ -5093,6 +5102,8 @@ impl App {
         }
         self.sync_focus();
         self.sync_course();
+        self.sync_start();
+        self.load_start(cmds);
         self.sync_detail(cmds);
         self.sync_summary(cmds);
         self.sync_prs(cmds);
@@ -5356,6 +5367,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::History(event) => app.on_history(*event),
         Msg::Queue(event) => app.on_queue(*event),
         Msg::Course(event) => app.on_course(*event, &mut cmds),
+        Msg::Start(event) => app.on_start_event(*event, &mut cmds),
         Msg::Runs(event) => app.on_runs(*event),
         Msg::AgentFailed { bead, error } => app.on_start_failed(vec![(bead, error)]),
         Msg::AgentsFailed { failures } => app.on_start_failed(failures),
@@ -5503,8 +5515,8 @@ mod usage;
 
 pub use capacity::CapacityWindow;
 pub use delegate::{
-    Ask, DelegateCmd, DelegateField, DelegateForm, DelegateMsg, DelegateView, DelegateWindow,
-    DeliverForm, RunData, RunView, StartQuestion, TEXT_MARGIN, TEXT_WIDTH, text_columns,
+    Ask, DelegateCmd, DelegateMsg, DelegateView, DelegateWindow, RunData, RunView, TEXT_MARGIN,
+    TEXT_WIDTH, text_columns,
 };
 pub use diff::{DiffEntry, DiffStatus, DiffTarget, DiffView, RenderedFiles};
 pub use form::{BeadForm, FormField, is_newline};
@@ -5514,7 +5526,10 @@ use prs::{PrSend, not_listed_text};
 pub use recent::RecentEntry;
 pub use rename::{RenameDialog, RenameTarget};
 pub use runs::done_text;
-pub use start::{ModelOption, StartChoice, StartField, StartForm, StartRow, no_model_text};
+pub use start::{
+    CoordinatedField, CoordinatedForm, DeliverForm, MODES, ModelOption, RunsState, StartChoice,
+    StartField, StartForm, StartQuestion, StartRow, StartView, Work, WorkflowForm, no_model_text,
+};
 
 #[cfg(test)]
 mod activity_tests;

@@ -2,15 +2,13 @@
 
 use beadmux_beads::{Bead, BeadId};
 use beadmux_core::decisions::clean_line;
-use beadmux_core::queue::{QueueEntry, check_bead};
+use beadmux_core::queue::QueueEntry;
 use beadmux_core::usage::Feature;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{App, Cmd, Level, Overlay, ProjectRow};
 use crate::tui::layout::{self, Panel};
-use crate::tui::queue::{
-    Add, Back, Change, Event, FormKind, QueueField, QueueForm, Request, Target, live_session,
-};
+use crate::tui::queue::{Back, Change, Event, QueueField, QueueForm, Request, Target};
 use crate::tui::view::queue::{PanelRows, scrolled};
 
 impl App {
@@ -170,10 +168,7 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => self.move_queue(-1),
             KeyCode::Char('g') | KeyCode::Home => self.move_queue(isize::MIN),
             KeyCode::Char('G') | KeyCode::End => self.move_queue(isize::MAX),
-            KeyCode::Char('+') => {
-                let form = self.add_form();
-                self.overlay = form.map(|form| Overlay::QueueForm(Box::new(form)));
-            }
+            KeyCode::Char('+') => self.open_queue_start(cmds),
             KeyCode::Char('p') => {
                 let paused = !self.queue.record.paused;
                 self.change_queue(Change::SetPaused(paused), cmds);
@@ -261,7 +256,7 @@ impl App {
         self.change_queue(Change::Move { target, position }, cmds);
     }
 
-    fn change_queue(&mut self, change: Change, cmds: &mut Vec<Cmd>) {
+    pub(super) fn change_queue(&mut self, change: Change, cmds: &mut Vec<Cmd>) {
         if self.queue.changing {
             let text = "The last change of the queue still runs. Press the key again.";
             self.flash(Level::Info, text);
@@ -271,55 +266,26 @@ impl App {
         cmds.push(Cmd::Queue(Request::Change(change)));
     }
 
-    /// `+`: the form for the picked beads, else for
-    /// [`Self::queue_bead`]. A picked bead that the queue refuses is skipped.
-    fn add_form(&mut self) -> Option<QueueForm> {
-        let picked = self.picked_count() > 0;
-        let beads = if picked {
-            self.picked_beads()
-        } else {
-            self.queue_bead().into_iter().collect()
-        };
-        if beads.is_empty() {
-            let text = "Select a bead in the tree, or pick beads with space.";
-            self.flash(Level::Info, text);
-            return None;
-        }
-        let (mut ids, mut refused) = (Vec::new(), Vec::new());
-        for bead in beads {
-            let id = bead.id.as_str();
-            let check = self.queue.record.check_new(id);
-            match check.and_then(|()| check_bead(id, Some(bead), live_session(self, id))) {
-                Ok(()) => ids.push(bead.id.clone()),
-                Err(error) => refused.push(error.to_string()),
-            }
-        }
-        if !refused.is_empty() {
-            let level = if ids.is_empty() {
-                Level::Error
-            } else {
-                Level::Warn
-            };
-            self.flash(level, format!("Not added: {}.", refused.join("; ")));
-        }
-        if ids.is_empty() {
-            return None;
-        }
-        let first = ids.remove(0);
-        let kind = FormKind::Add {
-            done: Vec::new(),
-            next: ids,
-            picked,
-            dropped: false,
-        };
-        Some(self.queue_form(kind, &first, 0))
-    }
-
     /// The form of an approval. It starts at the agent of the entry, also when
     /// no definition has this id.
     fn approve_form(&self, entry: QueueEntry, id: &BeadId) -> QueueForm {
         let agent = entry.agent.clone();
-        let mut form = self.queue_form(FormKind::Approve(Box::new(entry)), id, 0);
+        let bead = self.tree.as_ref().and_then(|tree| tree.bead(id));
+        let values = match bead {
+            Some(bead) => self.start_values(bead, None),
+            None => Err(format!("the tree has no bead {id}")),
+        };
+        let agents = self.agents.iter();
+        let mut form = QueueForm {
+            field: QueueField::Promote,
+            entry: Box::new(entry),
+            title: bead.map(|bead| bead.title.clone()).unwrap_or_default(),
+            agents: agents.map(|a| (a.id.clone(), a.name.clone())).collect(),
+            agent: 0,
+            values,
+            promote: false,
+            scroll: None,
+        };
         if let Some(agent) = agent {
             let found = form.agents.iter().position(|(id, _)| *id == agent);
             form.agent = 1 + found.unwrap_or_else(|| {
@@ -331,32 +297,8 @@ impl App {
         form
     }
 
-    fn queue_form(&self, kind: FormKind, id: &BeadId, agent: usize) -> QueueForm {
-        let bead = self.tree.as_ref().and_then(|tree| tree.bead(id));
-        let values = match bead {
-            Some(bead) => self.start_values(bead, None),
-            None => Err(format!("the tree has no bead {id}")),
-        };
-        let agents = self.agents.iter();
-        QueueForm {
-            field: match kind {
-                FormKind::Add { .. } => QueueField::Agent,
-                FormKind::Approve(_) => QueueField::Promote,
-            },
-            kind,
-            bead: id.to_string(),
-            title: bead.map(|bead| bead.title.clone()).unwrap_or_default(),
-            agents: agents.map(|a| (a.id.clone(), a.name.clone())).collect(),
-            agent,
-            values,
-            promote: false,
-            scroll: None,
-        }
-    }
-
-    /// The keys of the form, as in the start window. `Enter` goes to the next
-    /// picked bead, or starts the change. It skips a bead that is not picked
-    /// now. `Esc` changes nothing.
+    /// The keys of the form, as in the start window. `Enter` approves the entry.
+    /// `Esc` changes nothing.
     pub(super) fn on_queue_form_key(
         &mut self,
         mut form: QueueForm,
@@ -376,59 +318,18 @@ impl App {
                 let text = "The last change of the queue still runs. Press the key again.";
                 self.flash(Level::Info, text);
             }
-            KeyCode::Enter => return self.submit_queue_form(form, cmds),
-            _ => {}
-        }
-        Some(form)
-    }
-
-    fn submit_queue_form(&mut self, form: QueueForm, cmds: &mut Vec<Cmd>) -> Option<QueueForm> {
-        let (confirmed, agent) = (form.confirmed(), form.agent_id());
-        match form.kind {
-            FormKind::Approve(seen) => {
+            KeyCode::Enter => {
+                let (confirmed, agent) = (form.confirmed(), form.agent_id());
                 let change = Change::Approve {
-                    seen,
+                    seen: form.entry,
                     agent,
                     confirmed,
                 };
                 self.change_queue(change, cmds);
-                None
+                return None;
             }
-            FormKind::Add {
-                mut done,
-                mut next,
-                picked,
-                dropped,
-            } => {
-                if !dropped {
-                    done.push(Add {
-                        bead: form.bead,
-                        agent,
-                        confirmed,
-                    });
-                }
-                if next.is_empty() && done.is_empty() {
-                    let text = "Added 0 beads to the queue. No bead of the form is picked.";
-                    self.flash(Level::Info, text);
-                    return None;
-                }
-                if next.is_empty() {
-                    if picked {
-                        self.tree_state.clear_picked();
-                    }
-                    self.change_queue(Change::Add(done), cmds);
-                    return None;
-                }
-                let id = next.remove(0);
-                let kind = FormKind::Add {
-                    done,
-                    next,
-                    picked,
-                    dropped: false,
-                };
-                // The next bead starts with the same agent.
-                Some(self.queue_form(kind, &id, form.agent))
-            }
+            _ => {}
         }
+        Some(form)
     }
 }

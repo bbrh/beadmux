@@ -4,7 +4,7 @@ expression: draw(&app)
 ---
 "╭ beads · demo · 7 open · 2 agents ────────────────────────────────────────────╮"
 "│ ⌂ Project root                                                               │"
-"│ ╭ Start a deliver run ─────────────────────────────────────────────────────╮ │"
+"│ ╭ REAL WORK: start a deliver run ──────────────────────────────────────────╮ │"
 "│ │     pre-push                                                             │ │"
 "│ │   1. bdm combines the verified commits on the proposal branch:           │ │"
 "│ │     bdm-deliver/<run id>                                                 │ │"

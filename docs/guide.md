@@ -178,7 +178,9 @@ session, `±` tells that the project root changed during the session. `▌` at t
   the same. `Enter` without a change starts the default agent in a new
   worktree with the bead prompt. While some beads are picked, the window
   starts one agent on each picked bead (see
-  [The picked beads](keys.md#the-picked-beads)). See [keys.md](keys.md).
+  [The picked beads](keys.md#the-picked-beads)). The same window starts a
+  workflow, one step or a coordinated run, now or through the queue. See
+  [The start window](keys.md#the-start-window).
 - The model of an agent. Select a model in the field `Model` of the start
   window, or use `bdm start <id> --model <model>`. The list comes from the
   installed CLI of the agent, so `bdm` needs no update for a new model. Type
@@ -1164,10 +1166,9 @@ for one run:
   it and opens a pull request only when you authorize this at the start.
   You merge the proposal.
 
-`O` opens the Delegate window on the selected epic or bead, or on the
-picked beads. The window shows each value of the run before the start, and
-`Enter` starts the run. For a deliver run, `Enter` shows the start text
-first, and `y` starts the run. During a run, `O` shows the run: you can pause
+`O` opens the start window with `Work` at `Coordinate`, for the selected epic
+or bead, or for the picked beads. `Enter` shows the whole plan, and `y` starts
+the run. During a run, `O` shows the run: you can pause
 it, take a bead over, accept or reject a proposal, or end the run. The
 commands are `bdm delegate plan`, `bdm delegate implement`, `bdm delegate
 deliver` and `bdm delegate status` (see [Commands](#commands)).

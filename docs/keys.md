@@ -25,13 +25,13 @@ Press `?` in `bdm` to see and search these keys.
 | `Enter` on `▲ Deployments` | Give the focus to the [Deployments panel](#the-deployments-panel). The row shows only in a project with a link to a Vercel project |
 | `Ctrl-z` | Change the full-screen mode on or off (setting `ui.full_screen_key`). The active panel fills the screen, and `bdm` hides the other panel. The same key shows the two panels again. Also during the focus on an agent or a terminal: the agent does not get the key. Only on a screen of 100 columns or more. See [The full-screen mode](#the-full-screen-mode) |
 | `<` `>` | Make the tree panel narrower or wider, in steps of 5% of the screen width. Only on a screen of 100 columns or more. `bdm` keeps the last width for the next start of the workspace. A change of the setting `ui.tree_width` replaces the kept width |
-| `t` | Open the start window of the selected bead, of the project section or of the selected pull request. The fields are `Start` (the agent, or `Terminal`), `Task` and `Complexity` (the type and the complexity of the task for a [recommendation](routing.md#the-start-window): `a` selects the recommended profile; only with `routing.mode = "recommend"`), `Profile` (a [profile](configuration.md#the-profiles) that sets the agent, the model and the effort together, or `None`: the default agent with its settings; only when the project can use a profile), `Model` (a model from the list of the agent CLI, or `Default`: the agent uses its own setting; type to filter the list), `Effort` (the effort level of the agent, or `Default`: the agent uses its own setting; only for an agent and a model with effort levels), `Directory` (a new worktree or the project root for an agent, the project root or a worktree of the row for a terminal), `Branch` (the branch of the new worktree, for example `bug/abc-123`; the session and the worktree directory get the name `bdm-bug-abc-123`), `Finish at` (`none`: local work, or the stage of the bead that you confirm; also shows the expected paths and the plan with its holds; only when a stage, a feature branch or expected paths apply), `Prompt` (the bead prompt, or `Empty`: you type the first prompt) and `Files` (only for a project session: `Locked`, or `Unlocked` for an agent that can change the project files). `Tab` and `↑` `↓` select a field, `←` `→` change the value (also `h` `l` `j` `k` and space outside the fields `Model` and `Branch`), `Enter` starts, `Esc` closes the window (also `q` outside the fields `Model` and `Branch`). The window opens with the default values: the agent of the setting `agent.default`, the model of the setting `agents.<id>.model` and the effort of the setting `agents.<id>.effort` (else `Default`), a new git worktree (setting `agent.worktree`) and the prompt. Thus `t`, then `Enter`, starts an agent on the bead. On a pull request row, the window starts a review agent in a new detached worktree (ARCHITECTURE 8.17). On a row with a live agent, `bdm` asks before it starts a second agent. `Enter` on the row `+ Start in the project root` also opens the window. An empty field `Branch` gives the default branch `bead/<id>`. A branch has the form `<prefix>/<name>`, with one `/`. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, when the model of the setting is not valid, when the agent does not have the effort level of the setting, or when the sandbox refuses the start. A profile that the agent does not have keeps the window open, with an error. While some beads are picked, the window starts one agent on each picked bead. See [The picked beads](#the-picked-beads) |
+| `t` | Open [the start window](#the-start-window) of the selected bead, of the project section or of the selected pull request. On a bead, the field `Work` also selects a workflow, one step or a coordinated run, `When` selects now or the queue, and `Advanced` shows the other fields of an agent. The fields of an agent are `Start` (the agent, or `Terminal`), `Task` and `Complexity` (the type and the complexity of the task for a [recommendation](routing.md#the-start-window): `a` selects the recommended profile; only with `routing.mode = "recommend"`), `Profile` (a [profile](configuration.md#the-profiles) that sets the agent, the model and the effort together, or `None`: the default agent with its settings; only when the project can use a profile), `Model` (a model from the list of the agent CLI, or `Default`: the agent uses its own setting; type to filter the list), `Effort` (the effort level of the agent, or `Default`: the agent uses its own setting; only for an agent and a model with effort levels), `Directory` (a new worktree or the project root for an agent, the project root or a worktree of the row for a terminal), `Branch` (the branch of the new worktree, for example `bug/abc-123`; the session and the worktree directory get the name `bdm-bug-abc-123`), `Finish at` (`none`: local work, or the stage of the bead that you confirm; also shows the expected paths and the plan with its holds; only when a stage, a feature branch or expected paths apply), `Prompt` (the bead prompt, or `Empty`: you type the first prompt) and `Files` (only for a project session: `Locked`, or `Unlocked` for an agent that can change the project files). `Tab` and `↑` `↓` select a field, `←` `→` change the value (also `h` `l` `j` `k` and space outside the fields `Model` and `Branch`), `Enter` starts, `Esc` closes the window (also `q` outside the fields `Model` and `Branch`). The window opens with the default values: the agent of the setting `agent.default`, the model of the setting `agents.<id>.model` and the effort of the setting `agents.<id>.effort` (else `Default`), a new git worktree (setting `agent.worktree`) and the prompt. Thus `t`, then `Enter`, starts an agent on the bead. On a pull request row, the window starts a review agent in a new detached worktree (ARCHITECTURE 8.17). On a row with a live agent, `bdm` asks before it starts a second agent. `Enter` on the row `+ Start in the project root` also opens the window. An empty field `Branch` gives the default branch `bead/<id>`. A branch has the form `<prefix>/<name>`, with one `/`. A start shows an error, and does not claim the bead, when the CLI of the agent is missing, when the model of the setting is not valid, when the agent does not have the effort level of the setting, or when the sandbox refuses the start. A profile that the agent does not have keeps the window open, with an error. While some beads are picked, the window starts one agent on each picked bead. See [The picked beads](#the-picked-beads) |
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
-| `V` | Open the workflow editor: build, preview, save and reuse a workflow for the selected bead or a Linear issue, or select one step. The TUI only simulates. The key itself starts nothing. See [The workflow editor](#the-workflow-editor) |
+| `V` | Open the workflow editor: build, preview, save and reuse a workflow for the selected bead or a Linear issue, or select one step. `r` only simulates, and `t` opens the start window for real work. The key itself starts nothing. See [The workflow editor](#the-workflow-editor) |
 | `W` | Show the runs of the selected bead or the project: their progress, their questions and their controls. The key itself starts nothing. See [The runs](#the-runs) |
-| `O` | Open the Delegate window: start a delegated run on the selected epic or bead, or on the picked beads, or show the run of the project. This is an opt-in start: the other start keys do not change. See [The Delegate window](#the-delegate-window) |
+| `O` | Show the delegated run of the project. Without an open run, open the start window with `Work` at `Coordinate`, for the selected epic or bead, or for the picked beads. This is an opt-in start: `t`, then `Enter`, does not change. See [The Delegate window](#the-delegate-window) |
 | `T` | Start a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` starts the terminal and gives it the keyboard, `w` opens the directory in a window outside `bdm`, `Esc` closes the menu |
 | `[` `]` | Select the previous or next agent session of the bead |
 | `Enter` | Focus the selected agent or terminal: the keys go to it in the right panel. Only `Ctrl-q`, `Ctrl-z`, `Alt-Tab` and `Alt-0` to `Alt-9` stay in `bdm`. An `Alt` digit without a root bead also goes to the agent or the terminal |
@@ -125,7 +125,7 @@ caller.
 | `j` `k` or `↓` `↑`, `g` `G` or `Home` `End` | Select a bead of the queue | |
 | `PgUp` `PgDn` | Move the selection up or down 3 beads | |
 | `Ctrl-u` `Ctrl-d` | Move the selection up or down half a page | |
-| `+` | Add the picked beads. Without picked beads, add the bead that you selected in the tree before you went to the queue. The form has the agent and the promotion stage | `bdm queue add` |
+| `+` | Add the picked beads. Without picked beads, add the bead that you selected in the tree before you went to the queue. The key opens [the start window](#the-start-window) with `When` at `Queue` | `bdm queue add` |
 | `a` | Approve the entry of an agent. The form has the agent and the promotion stage. For a workflow, the panel shows the command for a shell | `bdm queue approve` |
 | `J` `K` or `Shift-↓` `Shift-↑` | Move the bead one place down or up | `bdm queue move` |
 | `x` | Remove the bead from the queue after a confirmation (`y` or `Enter`) | `bdm queue remove` |
@@ -136,8 +136,8 @@ caller.
 | `Esc`, `Q` or the exit key (`ui.focus_exit_key`, default `Ctrl-q`) | End the focus. After `Q`, go back to the row that you selected before `Q`. After `Enter` or a click, keep `≡ Queue` selected | |
 | `Alt-Tab` | Go back to the panel, or from the panel. See [The last pane](#the-last-pane) | |
 
-In the form, `Tab` and `↑` `↓` select a field, and `←` `→` or space change its
-value. `Enter` adds or approves the bead. `Esc` or `q` closes the form without
+In the form of an approval, `Tab` and `↑` `↓` select a field, and `←` `→` or space
+change its value. `Enter` approves the bead. `Esc` or `q` closes the form without
 a change. Long text continues in the next row. When the form is higher than the
 screen, it shows the active field, and `PgUp` `PgDn` show the other rows.
 
@@ -146,16 +146,6 @@ screen, it shows the active field, and `PgUp` `PgDn` show the other rows.
 - In the form of an approval, the field `Agent` starts at the agent of the
   entry. The approval writes the agent that you select. The active field at the
   start is `Finish at`.
-- With picked beads, the form comes for each bead, for example `1 of 3`,
-  because each bead has its own stage. `bdm` adds the beads after the last
-  form. `Esc` in one of the forms adds none of them. `bdm` skips a picked bead
-  that is closed, in the queue or has a live agent, and tells you why.
-- A bead that does not stay picked while a form is open is not added, also
-  when you already pressed `Enter` in its form. When it is the bead of the open
-  form, the form tells you, and `Enter` skips the bead. See
-  [The picked beads](#the-picked-beads).
-- When you press a key while the last change still runs, `bdm` shows a message.
-  Press the key again.
 
 A change by a command or by another `bdm` shows in the panel after about one
 second. While beads wait for your approval, the right side of the status bar
@@ -216,8 +206,8 @@ that changes while you hide it stays picked. A bead that leaves the
 workspace leaves the picked beads.
 
 A dialog that you open for the picked beads follows them while it is open.
-This applies to the status menu, the close reason input, the start window,
-the form of `+` in the queue and the Delegate window:
+This applies to the status menu, the close reason input and the start window,
+also for the queue and for a coordinated run:
 
 - A bead that does not stay picked also leaves the dialog. The numbers and
   the scope in the dialog change at once, and the other values that you
@@ -267,7 +257,9 @@ ids of the beads that failed, and keeps the picked beads. One exception:
 row is not a bead. The title gives the number of beads, for example
 `Start on 2 of 3 picked beads`. `Enter` starts one agent on each bead. All
 agents get the values of the window: the agent, the model, the effort, the
-directory and the prompt. The window has no choice `Terminal` and no field
+directory and the prompt. For a workflow or one step, use one bead. `Coordinate` gives
+one run for all picked beads, and `When` at `Queue` adds each bead to the queue. The
+window has no choice `Terminal` and no field
 `Branch`: each new worktree gets the default branch `bead/<id>` of its
 bead. `bdm` skips a picked bead that has a live agent or an agent that is
 starting. For a second agent on a bead, remove the picked beads with `Esc`,
@@ -304,6 +296,85 @@ sort mode that is not `default`, for example `· by priority`.
 kept sort mode, the setting `beads.sort` gives the sort mode at the start.
 A change of the setting replaces the kept sort mode.
 
+## The start window
+
+`t` opens the window for the selected bead, or for the picked beads. `t`, then `Enter`,
+starts one agent with the defaults of the settings. No other choice is necessary, and no
+question follows.
+
+| Field | Value |
+| --- | --- |
+| `Work` | `One agent`; `Workflow`: a workflow of `bdm` or a saved one; `One step`, for example one check; `Coordinate`: one run with a coordinator |
+| `Start` | `One agent`: the agent, or `Terminal` |
+| `Steps of` | The workflow or the step. `e` opens [the workflow editor](#the-workflow-editor) with it |
+| `Target`, `Commit` and other values | The values that the selected steps need |
+| `Run as` | `Real work` or `Simulation`. A simulation changes no bead, starts no agent and uses no network |
+| `Push to` | Only for a workflow that publishes: the remote that you permit |
+| `When` | `Now`, or `Queue`: the work starts when an agent slot is free. A simulation and a coordinated run cannot wait |
+| `Advanced` | `Shown` gives the other fields. `Hidden` gives their values in one line |
+
+The window also shows the steps, and with `Finish at` where the work stops. A missing
+check, an agent that is not available, a closed bead or a setting that is off shows in red
+before you start, and `Enter` starts nothing.
+
+| Key | Action |
+| --- | --- |
+| `Tab` `↓` or `Shift-Tab` `↑` | Go to the next or previous field |
+| `←` `→` | Change the value. In a field that is not a text field, `h` `l` `j` `k` and space do the same |
+| `PgUp` `PgDn` | Show the other rows when the window is higher than the screen |
+| `Enter` | `One agent`: start it, or add it to the queue. Other work: show the plan. This starts nothing |
+| `Esc` | Close the window, or go back to the workflow editor. In a field that is not a text field, `q` does the same |
+
+**The plan.** A workflow, one step and a coordinated run show the whole plan first. The
+title and the question tell what follows: `REAL WORK`, `REAL WORK in the queue` or
+`SIMULATION`.
+
+| Key | Action |
+| --- | --- |
+| `j` `k` or `↓` `↑`, `PgUp` `PgDn`, `g` `G` or `Home` `End` | Scroll the text |
+| `y` | Start exactly this plan, and permit the publishing that the text shows. The key works only when the end of the text is visible |
+| `n`, `q` or `Esc` | Go back to the window. Nothing starts |
+
+`Enter` is not a yes. `bdm` makes the plan again after your `y`. When the plan is not the
+same, nothing starts. When the bead or the picked beads change, the plan goes away.
+
+**The queue.** With `When` at `Queue`, an agent starts with the settings of that time. Only
+the agent and the stage of the bead are in the entry. With picked beads, `Finish at` is one
+choice for all of them: `none`, or the stage that the window shows for each bead. `bdm`
+does not add a bead that has an agent or an entry, and it shows the reason. For a workflow
+that publishes, `y` only adds the entry. You permit the publishing with
+`bdm queue start <bead>`.
+
+### A coordinated run
+
+`Workflow` selects `Plan beads`, `Implement beads` or `Deliver beads`. The scope is the
+picked beads, else the selected bead. An epic in the scope is the epic of the run. A bead
+that does not stay picked leaves the scope, and when no picked bead is left, no run starts.
+
+| Field | Value |
+| --- | --- |
+| `Exclude` | Implement an epic: the beads that the run does not touch, with a comma between two ids |
+| `Source run` | Deliver: the ended implement run, the newest one first |
+| `Publishing` | Deliver: `Off`, or the remote that the run can publish to. For a remote that `bdm` cannot use, the window shows the reason |
+| `Target branch` | Only with a publishing: the target branch of the pull request |
+
+`Advanced` has these fields:
+
+| Field | Value |
+| --- | --- |
+| `Goal` | The outcome that you want. Empty: the goal that the window shows |
+| `Base branch` | Deliver: the base branch of the proposal |
+| `Coordinator`, `Workers`, `Reviews` | The agents. The model and the effort come from the settings. To set them for one run, use `bdm delegate` |
+| `Profiles` | Implement, when the configuration has a list of profiles: one agent for all workers, or [a profile for each bead](delegation.md#a-profile-for-each-bead) |
+| `Max workers`, `Max attempts` | The run limits. They cannot be more than `delegate.max_workers` and `delegate.max_attempts` |
+
+A deliver run needs an ended implement run with a verified bead. Without picked beads, its
+scope is all verified beads of the source run. After a change of the mode, and each time the
+window opens, `Publishing` is `Off` and `Profiles` has its default. The publishing also covers
+later commits that you did not see: see
+[The approval points](delegation.md#the-approval-points). After the start, the Delegate
+window shows the run.
+
 ## The workflow editor
 
 A workflow is a list of steps for one issue, with a rule for each failure. The
@@ -314,7 +385,9 @@ run of a workflow a voyage.
 when another process changes the beads. `i` selects another issue: type a
 bead id, a Linear key such as `ENG-123`, or the address of a Linear issue.
 To open, edit or save a workflow starts nothing. The editor shows a preview of a
-plan, and it can simulate the plan. It does no real work. See
+plan, and it can simulate the plan. For real work, `t` opens
+[the start window](#the-start-window) with the steps and the values of the editor.
+`Esc` in that window goes back to the editor, and no change is lost. See
 [Courses](guide.md#courses) for the limits of this version. The keys `t` and `w`
 start an agent directly, as before.
 
@@ -329,6 +402,7 @@ The selected row shows why it is not ready.
 | `Enter` | Open the workflow or the step in the editor |
 | `p` | Show the preview of the row. If a value is missing, the editor opens and the status bar shows the reason |
 | `r` | Show the question before a simulation of the row. A missing value does the same as for `p` |
+| `t` | Open the start window for real work with the row |
 | `i` | Select another issue |
 | Space | Mark a step that ran alone |
 | `s` | Propose a new workflow from two or more marked steps, in the order of their runs. You can edit it before you save it. It gets no retry, value, permission or result |
@@ -352,10 +426,11 @@ a real run, and each problem:
 | `i` | Select another issue |
 | `p` | Show the preview |
 | `r` | Show the question before a simulation |
+| `t` | Open the start window for real work with these steps |
 | `PgUp` `PgDn` | Scroll |
 | `Esc` | Go back. The window asks before it drops a change |
 
-One step alone has only `Enter`, `p`, `r`, `i` and the scroll keys.
+One step alone has only `Enter`, `p`, `t`, `r`, `i` and the scroll keys.
 
 A return goes to a step, not to a position. When a move or a remove
 changes what a return runs again, the window shows the route before and
@@ -411,79 +486,13 @@ machine, only `A` saves it.
 
 ## The Delegate window
 
-`O` opens the Delegate window. A project has one delegated run that is not
-ended. When the project has such a run, the window shows the run. If not,
-the window shows the start form. See [Delegated runs](delegation.md) for
-the three modes and their limits.
+A project has one delegated run that is not ended. When the project has such a run,
+`O` opens the Delegate window with this run. If not, `O` opens
+[the start window](#the-start-window) with `Work` at `Coordinate`. See
+[Delegated runs](delegation.md) for the three modes and their limits.
 
 `O` needs tmux. With `delegate.enabled = false`, `O` opens no window and
 the status bar tells you why.
-
-### The start form
-
-The form shows each value of the run before the start: the project, the
-scope, the mode, the goal, the agents and the run limits. For an implement
-run, the form also shows the number of beads in the scope and the claimant.
-The scope is the picked beads. Without picked beads, the scope is the
-selected bead. An epic in the scope is the epic of the run. A bead that does
-not stay picked leaves the scope of the open form, and a start text with this
-bead goes back to the form: press `Enter` to read the new text. When no picked
-bead is left, `Enter` starts no run. A deliver run
-has a different scope and form: see
-[The form of a deliver run](#the-form-of-a-deliver-run).
-
-| Key | Action |
-| --- | --- |
-| `Tab` `↓` or `Shift-Tab` `↑` | Go to the next or previous field |
-| `←` `→` | Change the value of the field. In a field that is not a text field, `h` `l` `j` `k` and `Space` also change the value |
-| Text keys in a text field | Write the text. The text fields are `Goal`, and in a deliver run also `Base branch` and `Target branch`. An empty field gives the default value that the form shows. A paste also goes into the field |
-| `Enter` | Start the run with the values that the form shows. In the mode `Deliver`, and with a profile for each bead, show the start text first |
-| `Esc` | Close the window. No run starts. In a field that is not a text field, `q` also closes the window |
-
-The field `Profiles` is in the form of an implement run when the configuration has a
-list of profiles. `One agent for all workers` is the default. With
-`A profile for each bead`, the form has no field `Workers`, and `Enter` shows the start
-text with the profiles to approve. The keys of the start text are those of
-[a deliver run](#the-form-of-a-deliver-run). A change of the mode sets the default
-again. See [A profile for each bead](delegation.md#a-profile-for-each-bead).
-
-The fields `Workers` and `Max workers` are only in the form of an implement
-run. A deliver run also has the field `Max attempts`. A run limit cannot be
-more than its setting (`delegate.max_workers`, `delegate.max_attempts`). The
-form selects the agents only. The model and the effort come from the settings. To set them
-for one run, use `bdm delegate plan`, `bdm delegate implement` or
-`bdm delegate deliver`.
-
-### The form of a deliver run
-
-The field `Mode` has the value `Deliver` only when an ended implement run has
-a verified bead. The scope is the picked beads. Without picked beads, it is
-all verified beads of the source run: a bead that is only selected is not the
-scope. The form has these fields:
-
-| Field | Value |
-| --- | --- |
-| `Source run` | The ended implement run, the newest one first |
-| `Goal` | The outcome that you want |
-| `Base branch` | The base branch of the proposal |
-| `Coordinator` | The agent of the coordinator |
-| `Reviews` | The agent of the reviews and of the checks |
-| `Max attempts` | The limit of fixes for each bead |
-| `Publishing` | `Off`, or the remote that the run can publish to. For a remote that `bdm` cannot use, the form shows the reason |
-| `Target branch` | Only with a publishing: the target branch of the pull request |
-
-`Enter` starts nothing. It opens the start text of `bdm delegate deliver`:
-
-| Key | Action |
-| --- | --- |
-| `j` `k` or `↓` `↑`, `PgUp` `PgDn`, `g` `G` or `Home` `End` | Scroll the text |
-| `y` | Start the run, and authorize the publishing that the text shows. The key works only when the end of the text is visible |
-| `n`, `q` or `Esc` | Go back to the form. No run starts |
-
-After a change of the mode, and each time the window reads the project again,
-`Publishing` is `Off`. Then set it again. After such a read, the mode is also
-`Plan` again. The publishing also covers later commits that you did not see:
-see [The approval points](delegation.md#the-approval-points).
 
 ### The run view
 
@@ -516,7 +525,7 @@ steps. The view does not change with time. Press `r` to read the run again.
 | `t` | Implement run: start a worker again on the bead of the selected tree row, in the worktree of the worker that is gone (`bdm delegate restart`) |
 | `w` | Implement run: record the session of a start that stopped before its end as the worker of the bead (`bdm delegate adopt`) |
 | `s` | Implement run: give a stopped step or an abandoned claim of the bead a clear state (`bdm delegate settle`) |
-| `n` | Ended run: show the start form for a new run |
+| `n` | Ended run: open the start window for a new run |
 | `Esc` or `q` | Close the window. The run continues |
 
 The keys `c`, `t`, `w` and `s` do the recovery actions. Below the summary, the

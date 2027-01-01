@@ -9,14 +9,21 @@
 //! the recommended profile and the reasons. For the picked
 //! beads, the title gives their number, and the window has no terminal and
 //! no branch field.
+//!
+//! For a bead, the fields below `Advanced` are hidden at first, and a row tells
+//! the steps and where the work stops. The plan of a workflow or of a
+//! coordinated run is a text of its own with the question.
+
+mod work;
 
 use beadmux_core::decisions::clean_line;
+use beadmux_core::delegate::counted;
 use beadmux_core::promote::{NONE, StartValues};
 use beadmux_core::routing::{Complexity, ProfileCheck};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
-use ratatui::text::Span;
+use ratatui::text::{Line, Span};
 
 use super::capacity::tone_style;
 use super::fields::{Rows, input_cursor, radio};
@@ -24,7 +31,8 @@ use super::overlay::{dialog, input_span, mark_hidden};
 use crate::promotion::route_of;
 use crate::recommend;
 use crate::tui::app::{
-    ModelList, ModelOption, StartField, StartForm, StartRow, label, no_model_text,
+    ModelList, ModelOption, StartField, StartForm, StartQuestion, StartRow, StartView, TEXT_WIDTH,
+    label, no_model_text,
 };
 use crate::tui::text::DocLine;
 use crate::tui::{text, theme};
@@ -43,9 +51,76 @@ const ASKING: &str = "asking Codex for new limits…";
 /// The note of the model field until the list is there.
 const LOADING: &str = "loading the model list…";
 
-/// Draws the start window. Returns the cursor position when the branch field
-/// or the model field is active.
+/// Draws the start window. Returns the cursor position when a text field is
+/// active.
 pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position> {
+    if let StartView::Question(view) = &form.view {
+        question(view, area, buf);
+        return None;
+    }
+    let rows = form_rows(form, area);
+    let height = form_height(area);
+    let top = rows.top(form.scroll, height);
+    let below = rows.lines.len().saturating_sub(top + height);
+    let shown = &rows.lines[top..rows.lines.len() - below];
+    let verb = match form.steps().is_some_and(|steps| steps.simulates) {
+        true => "Simulate",
+        false => "Start",
+    };
+    let title = match (&form.picked, form.row()) {
+        (Some(beads), _) => format!(" {verb} on {} ", beads.title()),
+        (None, StartRow::Project) => " Start in the project root ".to_owned(),
+        (None, _) => format!(" {verb} on {} ", label(&form.bead)),
+    };
+    let inner = dialog(area, buf, &title, theme::ACCENT_BRIGHT, WIDTH, shown);
+    mark_hidden(inner, buf, top, below);
+    rows.position(inner, top)
+}
+
+/// The most rows of the form on the screen, without the border.
+fn form_height(screen: Rect) -> usize {
+    usize::from(screen.height.saturating_sub(4)).max(1)
+}
+
+/// The first row of the form after `PgDn` (`down`) or `PgUp`. One row of the
+/// last page stays.
+pub fn scrolled(form: &StartForm, screen: Rect, down: bool) -> usize {
+    let rows = form_rows(form, screen);
+    let height = form_height(screen);
+    let top = rows.top(form.scroll, height);
+    let step = height.saturating_sub(1).max(1);
+    if down {
+        (top + step).min(rows.lines.len().saturating_sub(height))
+    } else {
+        top.saturating_sub(step)
+    }
+}
+
+/// Draws a plan. The question shows only when the end of the text is visible,
+/// because `y` works only then. A simulation has its own color.
+fn question(view: &StartQuestion, area: Rect, buf: &mut Buffer) {
+    let rows = view.rows(area);
+    let page = StartQuestion::page(area);
+    let first = view.scroll.min(view.last(area));
+    let hidden = rows.len().saturating_sub(first + page);
+    let mut lines: Vec<Line<'static>> = rows.into_iter().skip(first).take(page).collect();
+    let (color, style) = match view.is_simulation() {
+        true => (theme::TEAL, theme::sent()),
+        false => (theme::ACCENT_BRIGHT, theme::accent_bold()),
+    };
+    if hidden > 0 {
+        let left = counted(hidden, "more line", "more lines");
+        let more = format!("… {left}. Scroll to the end to answer.");
+        lines.push(Line::styled(more, style));
+    } else {
+        lines.push(Line::default());
+        lines.push(Line::styled(format!("{} y/n", view.question()), style));
+    }
+    dialog(area, buf, view.title(), color, TEXT_WIDTH, &lines);
+}
+
+/// The rows of the form in the width of the screen.
+fn form_rows(form: &StartForm, area: Rect) -> Rows {
     // The border and the padding of the dialog.
     let inner_width = usize::from(WIDTH.min(area.width.saturating_sub(4))).saturating_sub(4);
     let labels = [
@@ -62,12 +137,17 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
     let labels = labels.into_iter().chain(form.fields());
     let mut rows = Rows::new(labels.map(StartField::label), inner_width);
     let field = rows.field;
-    for kind in form.fields() {
-        let active = kind == form.field;
+    let fields = form.fields();
+    for (at, &kind) in fields.iter().enumerate() {
+        // The steps and the end of the work come before the other settings.
+        if kind == StartField::Advanced {
+            work::facts(form, &mut rows);
+        }
+        let active = kind == form.field && matches!(form.view, StartView::Form);
         let input = match kind {
             StartField::Model => Some(&form.filter),
             StartField::Branch => Some(&form.branch),
-            _ => None,
+            kind => work::input(form, kind),
         };
         let cursor = input.map(|input| input_cursor(input, field));
         let values = match kind {
@@ -98,6 +178,7 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
                     vec![note],
                 ]
             }
+            StartField::Promote if form.picked.is_some() => work::stages(form, field),
             StartField::Promote => {
                 let mut rows = promotion(&form.values, form.promote, field, field);
                 rows.extend(plan(form, field));
@@ -106,7 +187,9 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
             StartField::Prompt => {
                 let first = match form.row() {
                     StartRow::Review => "Review prompt",
-                    StartRow::Bead | StartRow::Project | StartRow::Picked => "Bead prompt",
+                    StartRow::Bead | StartRow::Project | StartRow::Picked | StartRow::Linear => {
+                        "Bead prompt"
+                    }
                 };
                 let names = [first, "Empty"].map(str::to_owned).into_iter();
                 radio(names, |i| (i == 0) == form.prompt, field)
@@ -122,21 +205,15 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
                 rows.push(note(text, theme::dim(), field));
                 rows
             }
+            kind => work::values(form, kind, field),
         };
         rows.push(kind.label(), active, cursor, values);
+        if at + 1 == fields.len() && !fields.contains(&StartField::Advanced) {
+            work::facts(form, &mut rows);
+        }
     }
-    let title = match (&form.picked, form.row()) {
-        (Some(beads), _) => format!(" Start on {} ", beads.title()),
-        (None, StartRow::Project) => " Start in the project root ".to_owned(),
-        (None, _) => format!(" Start on {} ", label(&form.bead)),
-    };
-    let inner = dialog(area, buf, &title, theme::ACCENT_BRIGHT, WIDTH, &rows.lines);
-    if form.task.is_some() || form.promote {
-        // The reasons and the plan can be longer than the screen.
-        let below = rows.lines.len().saturating_sub(usize::from(inner.height));
-        mark_hidden(inner, buf, 0, below);
-    }
-    rows.position(inner)
+    work::notes(form, &mut rows, inner_width);
+    rows
 }
 
 /// The rows of the task field: `None` and the types.
@@ -421,7 +498,7 @@ fn directories(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
         StartRow::Bead | StartRow::Picked if form.worktree => (&[NEW, ROOT], 0),
         StartRow::Bead | StartRow::Picked => (&[NEW, ROOT], 1),
         StartRow::Project => (&[ROOT], 0),
-        StartRow::Review => (&[NEW], 0),
+        StartRow::Review | StartRow::Linear => (&[NEW], 0),
     };
     let names = names.iter().map(|name| (*name).to_owned());
     radio(names, |i| i == selected, field)
