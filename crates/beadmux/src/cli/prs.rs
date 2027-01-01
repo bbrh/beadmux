@@ -150,7 +150,8 @@ struct JsonPr<'a> {
     /// `approved`, `changes_requested`, `review_required`, or `null` when
     /// the repository needs no review.
     review_decision: Option<ReviewDecision>,
-    /// `passing`, `failing`, `pending`, or `null` without checks.
+    /// `passing`, `failing`, `pending`, `none_passed`, or `null` without
+    /// checks.
     checks: Option<Checks>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -221,6 +222,7 @@ fn render_table(prs: &[Linked<'_>], scope: PrScope) -> String {
             Some(Checks::Passing) => "passing",
             Some(Checks::Failing) => "failing",
             Some(Checks::Pending) => "pending",
+            Some(Checks::NonePassed) => "none passed",
             None => NONE_CELL,
         };
         let review = match pr.review {
@@ -563,6 +565,22 @@ mod tests {
         assert_eq!(table, expected);
         assert_eq!(render_table(&[], PrScope::All), "No open pull requests.\n");
         assert!(render_table(&[], PrScope::Mine).contains("--all"));
+    }
+
+    #[tokio::test]
+    async fn skipped_checks_alone_do_not_show_as_passing() {
+        let output = OUTPUT.replace(r#""conclusion": "SUCCESS""#, r#""conclusion": "SKIPPED""#);
+        let gh = FakeGh::new(true, &output, "");
+        let (prs, known) = load(&gh, &fake_beads(), Path::new("/repo"), PrScope::All)
+            .await
+            .unwrap();
+        let linked = link(&prs, &[], &known);
+        let value: serde_json::Value =
+            serde_json::from_str(&render_json(&linked).unwrap()).unwrap();
+        assert_eq!(value[0]["checks"], "none_passed");
+        let table = render_table(&linked, PrScope::All);
+        assert!(table.contains("#8   none passed  approved"), "{table}");
+        assert!(!table.contains("passing"), "{table}");
     }
 
     #[tokio::test]

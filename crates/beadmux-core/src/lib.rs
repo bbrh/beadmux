@@ -27,6 +27,7 @@ pub mod error;
 pub mod expected;
 mod flock;
 mod fsutil;
+mod github;
 pub mod heavy;
 mod hidden;
 pub mod history;

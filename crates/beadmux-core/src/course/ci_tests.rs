@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::course::ci::{CheckState, CiEntry};
-use crate::delegate::deliver::publish::fake::{Look, Trigger, Workflow};
+use crate::delegate::deliver::publish::fake::{Look, Trigger, Workflow, answer};
+use crate::github::fixtures;
+use crate::pr_list;
 
 /// The workflow of this project.
 const CI_YML: &str = include_str!("../../../../.github/workflows/ci.yml");
@@ -468,6 +470,12 @@ async fn no_pull_request_opens_or_gets_ready_with_the_check_of_another_app() {
             workflow.ruleset = Some(rule.clone());
             workflow.apps = vec![app(OTHER_APP)];
         });
+        // The list of the pull requests shows the same checks as green.
+        let found = answer("a1", &PASSED.to_vec(), &[app(OTHER_APP)]);
+        let rollup = &found["data"]["repository"]["object"]["statusCheckRollup"];
+        let nodes = rollup["contexts"]["nodes"].as_array().unwrap();
+        let shown = fixtures::shown(nodes).await;
+        assert_eq!(shown, Some(pr_list::Checks::Passing));
         let stopped = quay.go(&course).await;
         assert!(held(&stopped).contains("ubuntu-latest (app 123)"));
         assert!(!stopped.facts.contains_key(&Fact::Ci));

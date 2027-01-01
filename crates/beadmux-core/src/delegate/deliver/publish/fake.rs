@@ -98,7 +98,7 @@ impl Workflow {
 
 /// The answer of GitHub for the checks of `commit`. Without a job there is no
 /// workflow run.
-fn answer(commit: &str, look: &Look, apps: &[serde_json::Value]) -> serde_json::Value {
+pub fn answer(commit: &str, look: &Look, apps: &[serde_json::Value]) -> serde_json::Value {
     let is_open = |state: &str| matches!(state, "QUEUED" | "IN_PROGRESS");
     let words = |state: &'static str| match is_open(state) {
         true => (state, None),

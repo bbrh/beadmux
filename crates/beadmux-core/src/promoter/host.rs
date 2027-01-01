@@ -5,12 +5,11 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+pub(super) use crate::github::PullState;
+use crate::github::{self, CheckState, Invalid, PullFacts, RawCheck, Rollup};
 use crate::pr_list::clean;
 use crate::pull_request::{Call, Program, PullRequestError, Runner};
-use crate::worktree::is_commit_id;
 
-/// The most checks that one call reads. More checks are unreadable.
-const CHECK_LIMIT: usize = 100;
 /// The most pull requests that one call reads, the newest first.
 const PULL_LIMIT: &str = "100";
 const PULL_FIELDS: &str =
@@ -30,52 +29,6 @@ pub(super) enum CommitChecks {
     /// No check ran.
     Missing,
     Unreadable(String),
-}
-
-#[derive(Deserialize)]
-struct Response {
-    data: Data,
-}
-
-#[derive(Deserialize)]
-struct Data {
-    repository: Repository,
-}
-
-#[derive(Deserialize)]
-struct Repository {
-    object: Option<Commit>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Commit {
-    #[serde(default)]
-    oid: String,
-    #[serde(default)]
-    status_check_rollup: Option<Rollup>,
-}
-
-#[derive(Deserialize)]
-struct Rollup {
-    contexts: Contexts,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Contexts {
-    total_count: usize,
-    nodes: Vec<Check>,
-}
-
-#[derive(Deserialize)]
-struct Check {
-    #[serde(default)]
-    status: Option<String>,
-    #[serde(default)]
-    conclusion: Option<String>,
-    #[serde(default)]
-    state: Option<String>,
 }
 
 /// Reads the checks of the commit `oid`, never of a branch.
@@ -105,50 +58,32 @@ pub(super) async fn checks<R: Runner>(runner: &R, root: &Path, oid: &str) -> Com
         return CommitChecks::Unreadable(clean(if text.is_empty() { "gh failed" } else { text }));
     }
     read_checks(&finished.stdout, oid)
+        .unwrap_or_else(|err| CommitChecks::Unreadable(clean(&err.to_string())))
 }
 
-fn read_checks(text: &str, oid: &str) -> CommitChecks {
-    let unreadable = |reason: &str| CommitChecks::Unreadable(reason.to_owned());
-    let Ok(response) = serde_json::from_str::<Response>(text.trim()) else {
-        return unreadable("the answer of gh is not valid");
-    };
-    let Some(commit) = response.data.repository.object.filter(|c| c.oid == oid) else {
-        return unreadable("GitHub does not have the commit");
-    };
-    let Some(rollup) = commit.status_check_rollup else {
-        return CommitChecks::Missing;
-    };
-    let Contexts { total_count, nodes } = rollup.contexts;
-    if total_count != nodes.len() || total_count > CHECK_LIMIT {
-        return unreadable("the commit has more checks than bdm reads");
+fn read_checks(text: &str, oid: &str) -> Result<CommitChecks, Invalid> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Fields {
+        status_check_rollup: Option<Rollup<RawCheck>>,
     }
-    let mut passed = false;
-    let mut pending = false;
-    for check in &nodes {
-        match (
-            check.state.as_deref(),
-            check.status.as_deref(),
-            check.conclusion.as_deref(),
-        ) {
-            (Some("SUCCESS"), ..) | (None, Some("COMPLETED"), Some("SUCCESS")) => passed = true,
-            (Some("PENDING" | "EXPECTED"), ..) => pending = true,
-            (None, Some("COMPLETED"), Some("NEUTRAL" | "SKIPPED")) => {}
-            (None, Some(status), _) if status != "COMPLETED" => pending = true,
-            _ => return CommitChecks::Failing,
-        }
-    }
-    match (pending, passed) {
-        (true, _) => CommitChecks::Pending,
-        (false, true) => CommitChecks::Passing,
-        (false, false) => CommitChecks::Missing,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PullState {
-    Open,
-    Closed,
-    Merged,
+    let fields: Fields = github::commit(text, oid)?;
+    let checks = match fields.status_check_rollup {
+        Some(rollup) => rollup.contexts.whole()?,
+        None => Vec::new(),
+    };
+    let states: Vec<CheckState> = checks.iter().map(RawCheck::state).collect();
+    let has = |state| states.contains(&state);
+    // A check that did not judge the work is no evidence, so it holds too.
+    Ok(if has(CheckState::Failed) || has(CheckState::Unclear) {
+        CommitChecks::Failing
+    } else if has(CheckState::Pending) {
+        CommitChecks::Pending
+    } else if has(CheckState::Passed) {
+        CommitChecks::Passing
+    } else {
+        CommitChecks::Missing
+    })
 }
 
 /// A pull request of the repository, not of a fork.
@@ -163,20 +98,10 @@ pub(super) struct Pull {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct RawPull {
     url: String,
-    state: String,
-    head_ref_name: String,
-    head_ref_oid: String,
-    base_ref_name: String,
-    is_cross_repository: bool,
-    merge_commit: Option<RawOid>,
-}
-
-#[derive(Deserialize)]
-struct RawOid {
-    oid: String,
+    #[serde(flatten)]
+    facts: PullFacts,
 }
 
 /// The pull requests to `target`, the newest first. With `source`, only from
@@ -198,32 +123,23 @@ pub(super) async fn pulls<R: Runner>(
     if !finished.success {
         return Err(call.failed(&finished));
     }
-    let raw: Vec<RawPull> = serde_json::from_str(finished.stdout.trim())
-        .map_err(|err| call.unexpected(format!("invalid JSON: {err}")))?;
-    let same = |pull: &RawPull| {
-        !pull.is_cross_repository
-            && pull.base_ref_name == target
-            && source.is_none_or(|source| pull.head_ref_name == source)
-    };
+    read_pulls(&finished.stdout, source, target).map_err(|err| call.unexpected(err.to_string()))
+}
+
+/// Each pull request here can prove a merge, so each one needs valid commits.
+fn read_pulls(text: &str, source: Option<&str>, target: &str) -> Result<Vec<Pull>, Invalid> {
+    let raw: Vec<RawPull> = github::json(text)?;
     let mut out = Vec::new();
-    for pull in raw.into_iter().filter(same) {
-        let state = match pull.state.as_str() {
-            "OPEN" => PullState::Open,
-            "CLOSED" => PullState::Closed,
-            "MERGED" => PullState::Merged,
-            _ => return Err(call.unexpected("an unknown state of a pull request")),
-        };
-        // git gets these ids as arguments.
-        let merge = pull.merge_commit.map(|commit| commit.oid);
-        if !is_commit_id(&pull.head_ref_oid) || merge.as_ref().is_some_and(|id| !is_commit_id(id)) {
-            return Err(call.unexpected("a pull request without a valid commit id"));
+    for RawPull { url, facts } in raw {
+        if facts.base()? != target || !facts.is_from(source.unwrap_or(&facts.head_ref_name)) {
+            continue;
         }
         out.push(Pull {
-            url: clean(&pull.url),
-            state,
-            source: pull.head_ref_name,
-            head: pull.head_ref_oid,
-            merge,
+            url: clean(&url),
+            state: facts.state()?,
+            head: facts.head()?.to_owned(),
+            merge: facts.merge()?.map(str::to_owned),
+            source: facts.head_ref_name,
         });
     }
     Ok(out)
@@ -232,12 +148,13 @@ pub(super) async fn pulls<R: Runner>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::github::fixtures::{self, Answer, BRANCH, COMMIT, MERGE, OTHER_COMMIT, TARGET};
 
     fn read(total: usize, nodes: &str) -> CommitChecks {
         let text = format!(
             r#"{{"data":{{"repository":{{"object":{{"oid":"a1","statusCheckRollup":{{"contexts":{{"totalCount":{total},"nodes":[{nodes}]}}}}}}}}}}}}"#
         );
-        read_checks(&text, "a1")
+        read_checks(&text, "a1").unwrap()
     }
 
     #[test]
@@ -261,7 +178,6 @@ mod tests {
         // Skipped checks tell nothing about the commit.
         assert_eq!(read(1, &skipped), CommitChecks::Missing);
         assert_eq!(read(0, ""), CommitChecks::Missing);
-        assert!(matches!(read(101, &ok), CommitChecks::Unreadable(_)));
     }
 
     #[test]
@@ -270,9 +186,70 @@ mod tests {
         let other = r#"{"data":{"repository":{"object":{"oid":"b2","statusCheckRollup":null}}}}"#;
         let same = r#"{"data":{"repository":{"object":{"oid":"a1","statusCheckRollup":null}}}}"#;
         for text in [none, other, "{}", "", "[]"] {
-            let found = read_checks(text, "a1");
-            assert!(matches!(found, CommitChecks::Unreadable(_)), "{text}");
+            assert!(read_checks(text, "a1").is_err(), "{text}");
         }
-        assert_eq!(read_checks(same, "a1"), CommitChecks::Missing);
+        assert_eq!(read_checks(same, "a1").unwrap(), CommitChecks::Missing);
+    }
+
+    #[tokio::test]
+    async fn a_promotion_needs_a_check_of_the_commit_that_passed() {
+        let root = Path::new("/repo");
+        for fixture in fixtures::checks() {
+            let name = fixture.name;
+            let gh = Answer::new(&fixture.answer(COMMIT));
+            let found = checks(&gh, root, COMMIT).await;
+            let expected = match name {
+                "success" | "success and skipped" => CommitChecks::Passing,
+                "queued" | "expected" => CommitChecks::Pending,
+                "skipped only" | "absent" => CommitChecks::Missing,
+                "failure" | "failure and queued" | "stale" | "cancelled" | "error"
+                | "malformed" => CommitChecks::Failing,
+                "partial" => {
+                    CommitChecks::Unreadable("the commit has more checks than bdm reads".into())
+                }
+                _ => panic!("no decision for {name}"),
+            };
+            assert_eq!(found, expected, "{name}");
+            // The checks of another commit are never evidence.
+            let other = Answer::new(&fixture.answer(OTHER_COMMIT));
+            let other = checks(&other, root, COMMIT).await;
+            assert!(matches!(other, CommitChecks::Unreadable(_)), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_promotion_reads_only_pull_requests_of_the_repository_with_commits() {
+        let root = Path::new("/repo");
+        for fixture in fixtures::pulls() {
+            let name = fixture.name;
+            let gh = Answer::new(&serde_json::json!([fixture.json]));
+            let found = pulls(&gh, root, Some(BRANCH), TARGET).await.unwrap();
+            let state = match name {
+                // The caller compares the commit, and the state tells no draft.
+                "open" | "draft" | "wrong commit" => PullState::Open,
+                "closed" => PullState::Closed,
+                "merged" => PullState::Merged,
+                "fork" => {
+                    assert_eq!(found, [], "{name}");
+                    continue;
+                }
+                _ => panic!("no decision for {name}"),
+            };
+            assert_eq!(found[0].state, state, "{name}");
+            assert_eq!(found[0].head == COMMIT, name != "wrong commit", "{name}");
+            let merge = (name == "merged").then_some(MERGE);
+            assert_eq!(found[0].merge.as_deref(), merge, "{name}");
+            for (source, target) in [("other", TARGET), (BRANCH, "other")] {
+                let none = pulls(&gh, root, Some(source), target).await.unwrap();
+                assert_eq!(none, [], "{name}");
+            }
+        }
+        for (key, value) in [("state", "NEW_WORD"), ("headRefOid", "--exec=x")] {
+            let mut pull = fixtures::pull("open");
+            pull[key] = value.into();
+            let gh = Answer::new(&serde_json::json!([pull]));
+            let found = pulls(&gh, root, Some(BRANCH), TARGET).await;
+            assert!(found.is_err(), "{key}");
+        }
     }
 }
