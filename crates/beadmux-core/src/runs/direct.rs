@@ -159,6 +159,8 @@ fn direct(id: String, views: &[&SessionView], claims: &Claims<'_>, work: &Work) 
         agents: views.iter().map(|view| agent(role, view)).collect(),
         actions: actions(view),
         parent: parent(session, claims, work),
+        work: Vec::new(),
+        combined: None,
         pull_request: None,
         started_at: session.created_at,
         updated_at: view.last_activity,
@@ -361,6 +363,8 @@ fn waiting(position: usize, entry: &QueueEntry, work: &Work) -> Run {
         agents,
         actions,
         parent: None,
+        work: Vec::new(),
+        combined: None,
         pull_request: None,
         started_at: entry.added_at,
         updated_at: start

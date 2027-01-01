@@ -8,6 +8,12 @@ pub fn next_attempt(used: u32, allowed: u32) -> Option<u32> {
     (used < allowed).then(|| used + 1)
 }
 
+/// The one rule of a limit of work at the same time: the agents of the machine
+/// and of a project, and the workers of a coordinated run.
+pub fn is_full(used: usize, limit: u8) -> bool {
+    used >= usize::from(limit)
+}
+
 /// The report of a step about its operation. Only trusted adapters construct
 /// reports. Agent text is evidence.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -37,7 +37,7 @@
 use crate::engine::Command;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use beadmux_beads::{Bead, BeadDetail, BeadId, BeadStatus, BeadsClient};
 use chrono::{DateTime, Utc};
@@ -50,8 +50,8 @@ use super::outcome::{SessionFacts, WorkerFacts, WorkerOutcome, classify};
 use super::reconcile::{Finding, SeenSession, UnknownFact, given_at};
 use super::route::{Route, RouteFacts, Router, Tasks, classified};
 use super::run::{
-    Attempt, AttemptCheck, AttemptKind, AttemptPhase, BeadEntry, BeadState, BranchRelease,
-    CheckOutcome, RunMode, RunRecord, RunStore, SessionIdentity, StepLock,
+    AttemptPhase, BeadEntry, BeadState, BeadStep, BranchRelease, CheckOutcome, Launched, RunMode,
+    RunRecord, RunStore, SessionIdentity, StepLock,
 };
 use super::select::{
     BlockerCheck, DependentBead, Held, HoldReason, Prerequisite, SelectInput, Selection, Start,
@@ -59,7 +59,7 @@ use super::select::{
 };
 use super::start_point::{StartPoint, StartPointError};
 use super::{DelegateError, Result};
-use crate::routing::{Profile, Task};
+use crate::routing::Task;
 use crate::session::model::AgentStatus;
 
 /// The note of a bead that had all attempts of the run.
@@ -127,22 +127,6 @@ pub struct AdoptRequest<'a> {
     /// Where its worktree had to start. `None`: a restart in the worktree of
     /// an earlier worker, which has the commits of that worker.
     pub start_point: Option<&'a StartPoint>,
-}
-
-/// A worker that started.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Launched {
-    /// The session of the worker.
-    pub session: SessionIdentity,
-    /// The worktree of the worker.
-    pub worktree: Option<PathBuf>,
-    /// The branch of the worktree.
-    pub branch: Option<String>,
-    /// The head commit of the worktree at the start.
-    pub base_commit: Option<String>,
-    /// The agent, the model and the effort in the session record. `None`: the
-    /// choice of the request.
-    pub choice: Option<Profile>,
 }
 
 /// What the steps of a run need from the machine.
@@ -447,9 +431,10 @@ impl<H: WorkerHost> Steps<'_, H> {
         }
         for held in &selection.held {
             if matches!(held.reason, HoldReason::AttemptsSpent { .. }) {
-                let note = Some(ATTEMPTS_SPENT.to_owned());
-                self.set_entry(id, &held.bead, now, BeadState::Escalated, note)
-                    .await?;
+                self.change_entry(id, &held.bead, now, |entry| {
+                    entry.escalate(ATTEMPTS_SPENT.to_owned());
+                })
+                .await?;
             }
         }
         report.run = self.store.load_async(id).await?;
@@ -486,7 +471,7 @@ impl<H: WorkerHost> Steps<'_, H> {
         let (_steps, run) = self.begin(id, "record a check", now).await?;
         check_implement(&run)?;
         run.check_open()?;
-        let entry = entry_in(&run, bead, &[BeadState::Running], "verify")?;
+        let entry = run.entry_for(bead, BeadStep::Verify, "verify")?;
         let stopped = entry.open_attempt().map(|attempt| attempt.phase);
         if let Some(phase) = stopped.filter(|phase| *phase != AttemptPhase::Prompting) {
             let reason = format!(
@@ -516,19 +501,6 @@ impl<H: WorkerHost> Steps<'_, H> {
             .and_then(|facts| facts.worktree.as_ref()?.head.clone());
         let result_at = facts.as_ref().and_then(|facts| facts.result_at);
         let outcome = classify(&WorkerFacts::of(facts, detail.status));
-        let check = move |entry: &mut BeadEntry, outcome, head| {
-            // A failed attempt has no result.
-            let mut attempts = entry.history.iter_mut().rev();
-            let Some(attempt) = attempts.find(|a| a.phase != AttemptPhase::Failed) else {
-                return;
-            };
-            attempt.check = Some(AttemptCheck { outcome, at: now });
-            attempt.result_commit = head;
-            // Some agents give their session id after the start.
-            if session.is_some() {
-                attempt.session = session;
-            }
-        };
         match checks {
             Checks::Passed { commit: reviewed } => {
                 if let WorkerOutcome::ReadyForCheck { .. } = &outcome
@@ -542,11 +514,10 @@ impl<H: WorkerHost> Steps<'_, H> {
                 let commit = checked_commit(bead, &outcome, &reviewed)?;
                 let stored = commit.clone();
                 self.change_entry(id, bead, now, move |entry| {
-                    entry.state = BeadState::Verified;
-                    check(entry, CheckOutcome::Passed, Some(stored.clone()));
-                    entry.commit = Some(stored);
+                    entry.checked(CheckOutcome::Passed, Some(stored.clone()), session, now);
                     // Without a new note, the warning of the start stays.
-                    entry.note = note.or(entry.note.take());
+                    let note = note.or(entry.note.take());
+                    entry.verified(stored, note);
                 })
                 .await?;
                 Ok(VerifyReport {
@@ -564,9 +535,8 @@ impl<H: WorkerHost> Steps<'_, H> {
                     None => self.reopen(&detail).await?,
                 };
                 self.change_entry(id, bead, now, move |entry| {
-                    entry.state = BeadState::Failed;
-                    check(entry, CheckOutcome::Failed, head);
-                    entry.note = note;
+                    entry.checked(CheckOutcome::Failed, head, session, now);
+                    entry.rejected(note);
                 })
                 .await?;
                 Ok(VerifyReport {
@@ -598,12 +568,12 @@ impl<H: WorkerHost> Steps<'_, H> {
     ) -> Result<RetryReport> {
         let (_steps, run) = self.begin(id, "send a retry", now).await?;
         check_can_start(&run)?;
-        let states = [BeadState::Running, BeadState::Failed];
-        let entry = entry_in(&run, bead, &states, "retry")?;
+        let entry = run.entry_for(bead, BeadStep::Retry, "retry")?;
         let Some(attempt) = run.next_attempt(entry.attempts) else {
-            let note = Some(ATTEMPTS_SPENT.to_owned());
-            self.set_entry(id, bead, now, BeadState::Escalated, note)
-                .await?;
+            self.change_entry(id, bead, now, |entry| {
+                entry.escalate(ATTEMPTS_SPENT.to_owned());
+            })
+            .await?;
             return Ok(RetryReport::Escalated {
                 attempts: entry.attempts,
             });
@@ -638,45 +608,24 @@ impl<H: WorkerHost> Steps<'_, H> {
                 status: status.unwrap_or_else(|| "unknown".to_owned()),
             });
         }
-        let intent = Attempt {
-            session: facts
-                .identity
-                .or_else(|| Some(SessionIdentity::unknown(&session))),
-            worktree: entry.worktree.clone(),
-            branch: entry.branch.clone(),
-            base_commit: facts.worktree.and_then(|counts| counts.head),
-            // The prompt goes to the same session.
-            route: entry.route().cloned(),
-            ..Attempt::new(
-                attempt,
-                AttemptKind::Retry,
-                AttemptPhase::Prompting,
-                self.host.now(),
-            )
-        };
+        let worker = facts.identity;
+        let worker = worker.unwrap_or_else(|| SessionIdentity::unknown(&session));
+        let (head, at) = (facts.worktree.and_then(|tree| tree.head), self.host.now());
         self.change_entry(id, bead, now, move |entry| {
-            entry.state = BeadState::Running;
-            entry.attempts = attempt;
-            entry.note = None;
-            entry.history.push(intent);
+            entry.prompt(attempt, worker, head, at);
         })
         .await?;
         if let Err(reason) = self.host.send(&session, prompt).await {
-            // The attempt does not count, but the prompt can be in the
-            // input of the agent. Thus the attempt stays in the history.
             let (at, before) = (self.host.now(), entry.clone());
             self.change_entry(id, bead, now, move |entry| {
-                entry.state = before.state;
-                entry.attempts = before.attempts;
-                entry.note = before.note;
-                enter(entry, AttemptPhase::Failed, at);
+                entry.prompt_failed(&before, at);
             })
             .await?;
             return Err(DelegateError::Send { session, reason });
         }
         let at = self.host.now();
         self.change_entry(id, bead, now, move |entry| {
-            enter(entry, AttemptPhase::Prompted, at);
+            entry.prompted(at);
         })
         .await?;
         Ok(RetryReport::Sent { session, attempt })
@@ -694,8 +643,9 @@ impl<H: WorkerHost> Steps<'_, H> {
         now: DateTime<Utc>,
     ) -> Result<RunRecord> {
         let (_steps, run) = self.begin(id, "escalate a bead", now).await?;
-        let (state, note) = (BeadState::Escalated, Some(note));
-        self.mark(&run, bead, state, note, "escalate", now).await
+        let change = |entry: &mut BeadEntry| entry.escalate(note);
+        self.mark(&run, bead, (BeadStep::Escalate, "escalate"), now, change)
+            .await
     }
 
     /// The operator takes the bead `bead` of the run `id` over. The run
@@ -704,8 +654,8 @@ impl<H: WorkerHost> Steps<'_, H> {
     /// run. A second takeover changes nothing. Only the operator can do this.
     pub async fn takeover(&self, id: &str, bead: &str, now: DateTime<Utc>) -> Result<RunRecord> {
         let (_steps, run) = self.begin_operator(id, "take a bead over").await?;
-        self.mark(&run, bead, BeadState::Manual, None, "takeover", now)
-            .await
+        let step = (BeadStep::TakeOver, "takeover");
+        self.mark(&run, bead, step, now, BeadEntry::take_over).await
     }
 
     /// Releases the work of the bead `bead` of the run `id`: the beads that
@@ -950,25 +900,16 @@ impl<H: WorkerHost> Steps<'_, H> {
     ) -> Result<StartResult> {
         let bead_id = BeadId::new(&start.bead);
         // The choice is in the record before the claim, so a recovery has it.
-        let intent = Attempt {
-            route: route.clone(),
-            ..Attempt::new(
-                start.attempt,
-                AttemptKind::Start,
-                AttemptPhase::Claiming,
-                self.host.now(),
-            )
-        };
-        let warning = start.warning.clone();
+        let (number, at) = (start.attempt, self.host.now());
+        let (choice, warning) = (route.clone(), start.warning.clone());
         self.change_entry(&run.id, &start.bead, now, move |entry| {
-            entry.state = BeadState::Running;
-            entry.note = warning;
-            entry.history.push(intent);
+            entry.claim(number, choice, warning, at);
         })
         .await?;
         match self.beads.claim_unassigned(&bead_id, &run.claimant).await {
             Ok(true) => {
-                self.enter_phase(run, start, AttemptPhase::Claimed, now)
+                let at = self.host.now();
+                self.change_entry(&run.id, &start.bead, now, move |entry| entry.claimed(at))
                     .await?;
             }
             Ok(false) => {
@@ -980,9 +921,11 @@ impl<H: WorkerHost> Steps<'_, H> {
                 let mut reason = format!("cannot claim the bead: {error}");
                 if self.is_possibly_claimed(&bead_id, &run.claimant).await {
                     reason.push_str(CLAIM_UNKNOWN);
-                    let note = Some(reason.clone());
-                    self.set_entry(&run.id, &start.bead, now, BeadState::Running, note)
-                        .await?;
+                    let note = reason.clone();
+                    self.change_entry(&run.id, &start.bead, now, move |entry| {
+                        entry.claim_unknown(note);
+                    })
+                    .await?;
                 } else {
                     self.withdraw_claim(run, start, now).await?;
                 }
@@ -993,11 +936,9 @@ impl<H: WorkerHost> Steps<'_, H> {
             Ok(point) => point,
             Err(StartPointError::Hold(reason) | StartPointError::OldBranch(reason)) => {
                 let note = self.with_release(run, &start.bead, reason).await;
-                let (stored, at) = (Some(note.clone()), self.host.now());
+                let (stored, at) = (note.clone(), self.host.now());
                 self.change_entry(&run.id, &start.bead, now, move |entry| {
-                    entry.state = BeadState::Escalated;
-                    entry.note = stored;
-                    enter(entry, AttemptPhase::Failed, at);
+                    entry.hold(stored, at);
                 })
                 .await?;
                 return Ok(StartResult::Skipped(note));
@@ -1021,13 +962,7 @@ impl<H: WorkerHost> Steps<'_, H> {
             StartPoint::Branch { commit, .. } => Some(commit.clone()),
         };
         self.change_entry(&run.id, &start.bead, now, move |entry| {
-            entry.attempts = attempt;
-            entry.session = None;
-            entry.commit = None;
-            enter(entry, AttemptPhase::Launching, at);
-            if let Some(attempt) = entry.history.last_mut() {
-                attempt.base_commit = base;
-            }
+            entry.launch(attempt, base, at);
         })
         .await?;
         let request = WorkerRequest {
@@ -1066,27 +1001,8 @@ impl<H: WorkerHost> Steps<'_, H> {
         now: DateTime<Utc>,
     ) -> Result<()> {
         let (stored, at) = (worker.clone(), self.host.now());
-        self.change_entry(id, bead, now, move |entry| {
-            entry.session = Some(stored.session.name.clone());
-            entry.sessions.push(stored.session.name.clone());
-            entry.worktree = stored.worktree.clone();
-            entry.branch = stored.branch.clone();
-            if let Some(attempt) = entry.history.last_mut() {
-                attempt.enter(AttemptPhase::Launched, at);
-                attempt.session = Some(stored.session);
-                attempt.worktree = stored.worktree;
-                attempt.branch = stored.branch;
-                attempt.base_commit = stored.base_commit;
-                // An adopted session keeps what it has.
-                if let (Some(route), Some(choice)) = (&mut attempt.route, stored.choice)
-                    && route.choice != choice
-                {
-                    route.choice = choice;
-                    route.reason = "the operator adopted a session with another choice".to_owned();
-                }
-            }
-        })
-        .await
+        self.change_entry(id, bead, now, move |entry| entry.launched(stored, at))
+            .await
     }
 
     /// Records a failed launch: releases the claim, counts the attempt and
@@ -1101,29 +1017,10 @@ impl<H: WorkerHost> Steps<'_, H> {
         let note = self.with_release(run, &start.bead, reason).await;
         let (attempt, stored, at) = (start.attempt, note.clone(), self.host.now());
         self.change_entry(&run.id, &start.bead, now, move |entry| {
-            entry.state = BeadState::Failed;
-            entry.attempts = attempt;
-            entry.session = None;
-            entry.note = Some(stored);
-            enter(entry, AttemptPhase::Failed, at);
+            entry.launch_failed(attempt, stored, at);
         })
         .await?;
         Ok(StartResult::Failed(note))
-    }
-
-    /// Writes the phase `phase` of the last attempt of the bead of `start`.
-    async fn enter_phase(
-        &self,
-        run: &RunRecord,
-        start: &Start,
-        phase: AttemptPhase,
-        now: DateTime<Utc>,
-    ) -> Result<()> {
-        let at = self.host.now();
-        self.change_entry(&run.id, &start.bead, now, move |entry| {
-            enter(entry, phase, at);
-        })
-        .await
     }
 
     /// Removes the intent of a claim that did not occur: the entry of the
@@ -1177,23 +1074,6 @@ impl<H: WorkerHost> Steps<'_, H> {
         }
     }
 
-    /// Sets the state and the note of the entry of `bead`. Makes the entry
-    /// when the run has none.
-    async fn set_entry(
-        &self,
-        id: &str,
-        bead: &str,
-        now: DateTime<Utc>,
-        state: BeadState,
-        note: Option<String>,
-    ) -> Result<()> {
-        self.change_entry(id, bead, now, move |entry| {
-            entry.state = state;
-            entry.note = note;
-        })
-        .await
-    }
-
     /// Changes the entry of `bead` in the record of the run `id`. Makes an
     /// entry in the state `running` first when the run has none.
     pub(super) async fn change_entry(
@@ -1217,30 +1097,24 @@ impl<H: WorkerHost> Steps<'_, H> {
             .await
     }
 
-    /// Sets the state `state` for a bead of the scope: the escalation and
-    /// the takeover. The caller holds the step lock.
+    /// Does the escalation or the takeover `change` of a bead of the scope.
+    /// `step` has the rule and the name of it. The caller holds the step lock.
     async fn mark(
         &self,
         run: &RunRecord,
         bead: &str,
-        state: BeadState,
-        note: Option<String>,
-        step: &'static str,
+        step: (BeadStep, &'static str),
         now: DateTime<Utc>,
+        change: impl FnOnce(&mut BeadEntry) + Send + 'static,
     ) -> Result<RunRecord> {
         if run.mode == RunMode::Deliver {
             run.check_open()?;
             // Each bead of a deliver run is verified at the start, so the
             // state does not prevent the step.
-            let entry = self.entry_to_mark(run, bead, step, now).await?;
-            self.change_entry(&run.id, bead, now, move |stored| {
-                *stored = BeadEntry {
-                    state,
-                    note,
-                    ..entry
-                };
-            })
-            .await?;
+            let mut entry = self.entry_to_mark(run, bead, step.1, now).await?;
+            change(&mut entry);
+            self.change_entry(&run.id, bead, now, move |stored| *stored = entry)
+                .await?;
             return self.store.load_async(&run.id).await;
         }
         check_implement(run)?;
@@ -1254,18 +1128,13 @@ impl<H: WorkerHost> Steps<'_, H> {
                 bead: bead.to_owned(),
             });
         }
-        match run.beads.get(bead).map(|entry| entry.state) {
-            Some(BeadState::Manual) if state == BeadState::Manual => return Ok(run.clone()),
-            Some(found @ (BeadState::Verified | BeadState::Manual)) => {
-                return Err(DelegateError::WrongState {
-                    bead: bead.to_owned(),
-                    state: found,
-                    step,
-                });
+        if let Some(entry) = run.beads.get(bead) {
+            entry.check(bead, step.0, step.1)?;
+            if entry.state == BeadState::Manual {
+                return Ok(run.clone());
             }
-            _ => {}
         }
-        self.set_entry(&run.id, bead, now, state, note).await?;
+        self.change_entry(&run.id, bead, now, change).await?;
         self.store.load_async(&run.id).await
     }
 }
@@ -1302,13 +1171,6 @@ enum StartResult {
     Started(Box<Started>),
     Failed(String),
     Skipped(String),
-}
-
-/// Writes the phase `phase` of the last attempt of `entry`.
-pub(super) fn enter(entry: &mut BeadEntry, phase: AttemptPhase, at: DateTime<Utc>) {
-    if let Some(attempt) = entry.history.last_mut() {
-        attempt.enter(phase, at);
-    }
 }
 
 fn not_started(start: &Start, reason: String) -> NotStarted {
@@ -1439,30 +1301,9 @@ fn old_result(entry: &BeadEntry, result_at: Option<DateTime<Utc>>) -> Option<Fin
         .is_some_and(|given_at| result_at < given_at)
         .then_some(Finding::StaleResult)
 }
-
-/// The entry of `bead` when its state is one of `states`.
-fn entry_in<'a>(
-    run: &'a RunRecord,
-    bead: &str,
-    states: &[BeadState],
-    step: &'static str,
-) -> Result<&'a BeadEntry> {
-    let entry = run.beads.get(bead).ok_or_else(|| DelegateError::NotInRun {
-        bead: bead.to_owned(),
-    })?;
-    if states.contains(&entry.state) {
-        Ok(entry)
-    } else {
-        Err(DelegateError::WrongState {
-            bead: bead.to_owned(),
-            state: entry.state,
-            step,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead, dependency};
@@ -1475,7 +1316,7 @@ mod tests {
     use crate::delegate::fixture::{BEAD, Bd, Machine, Point, Stop, World as Recovered};
     use crate::delegate::outcome::ResultState;
     use crate::delegate::reconcile::Action;
-    use crate::delegate::run::{NewRun, RunAgent, RunLimits, RunScope};
+    use crate::delegate::run::{AttemptCheck, AttemptKind, NewRun, RunAgent, RunLimits, RunScope};
     use crate::worktree::WorktreeCounts;
 
     const CLAIMANT: &str = "Operator";
@@ -1790,6 +1631,7 @@ mod tests {
                 scope: RunScope {
                     epic: Some("x".to_owned()),
                     beads: Vec::new(),
+                    excluded: Vec::new(),
                 },
                 limits: RunLimits {
                     max_workers,
@@ -1862,6 +1704,32 @@ mod tests {
 
     fn started(report: &DispatchReport) -> Vec<&str> {
         report.started.iter().map(|s| s.bead.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn only_the_approved_beads_of_an_epic_start_within_the_limits() {
+        let world = World::new(2, 2);
+        let exclude = |run: &mut RunRecord| {
+            run.scope.excluded = vec!["x.2".to_owned()];
+            Ok(())
+        };
+        world.store.update(&world.run, at(1), exclude).unwrap();
+        // `x.2` is excluded, `x.4` shares an area, `x.5` is blocked, and alice
+        // has `x.6`.
+        let report = world.dispatch().await;
+        assert_eq!(started(&report), ["x.1", "x.3"]);
+        let wanted = ["x.2".to_owned()];
+        let steps = world.steps();
+        let asked = steps
+            .dispatch(&world.run, &wanted, &Tasks::new(), at(2))
+            .await;
+        assert!(asked.map_or(true, |report| report.started.is_empty()));
+        assert_eq!(world.bead("x.2").await.status, BeadStatus::Open);
+        assert_eq!(world.bead("x.6").await.assignee.as_deref(), Some("alice"));
+        assert_eq!(world.record().beads.len(), 2);
+        // An agent and the operator cannot bring the bead into the run.
+        let taken = steps.takeover(&world.run, "x.2", at(3)).await;
+        assert!(matches!(taken, Err(DelegateError::OutOfScope { .. })));
     }
 
     /// A check that passed for the commit `commit`.

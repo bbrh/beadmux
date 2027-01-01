@@ -478,6 +478,26 @@ pub enum CoordinatorFinding {
 }
 
 impl CoordinatorFinding {
+    /// What can follow, with the rule of the engine. Only `Repeat` permits a
+    /// new coordinator, so a run never has two of them.
+    pub fn recovery(&self) -> Recovery {
+        let session = match self {
+            Self::NotStarted | Self::ReusedName | Self::Gone | Self::Exited => Found::No,
+            Self::Interrupted { sessions } if sessions.is_empty() => Found::No,
+            Self::Interrupted { sessions } => Found::Unknown(sessions.join(", ")),
+            Self::Dialog | Self::Live(_) => Found::Yes("the coordinator".to_owned()),
+            Self::HandedOff | Self::InStep | Self::Unknown | Self::UnknownIdentity => {
+                Found::Unknown(self.to_string())
+            }
+        };
+        let observed = Observed {
+            session,
+            effect: Found::No,
+            result: None,
+        };
+        observed.recovery()
+    }
+
     /// The short name in the JSON output.
     pub fn name(&self) -> &'static str {
         match self {
@@ -783,12 +803,6 @@ fn worker_of<'a>(entry: &BeadEntry, sessions: &'a [SeenSession]) -> Option<&'a S
     }
 }
 
-/// The last attempt that gave work to a worker.
-fn last_work(entry: &BeadEntry) -> Option<&Attempt> {
-    let mut attempts = entry.history.iter().rev();
-    attempts.find(|attempt| attempt.phase != AttemptPhase::Failed)
-}
-
 /// The commit where the work of the worker of `entry` started: the base of
 /// its launch. The base of a retry is only the head at the prompt, and a
 /// worker can replace its own commits.
@@ -801,7 +815,8 @@ pub(super) fn start_commit(entry: &BeadEntry) -> Option<&str> {
 
 /// The commit of the last check, when no later attempt gave new work.
 fn checked_commit(entry: &BeadEntry) -> Option<&str> {
-    last_work(entry)
+    entry
+        .last_work()
         .filter(|attempt| attempt.check.is_some())
         .and_then(|attempt| attempt.result_commit.as_deref())
 }
@@ -969,7 +984,7 @@ fn classify_verified(input: &BeadInput<'_>, bead: &Bead) -> Finding {
             status: bead.status,
         });
     }
-    let check = last_work(entry).and_then(|attempt| attempt.check);
+    let check = entry.last_work().and_then(|attempt| attempt.check);
     let verified_at = check.map_or(entry.updated_at, |check| check.at) + BD_CLOCK;
     if bead.updated_at > verified_at || bead.closed_at.is_some_and(|at| at > verified_at) {
         return changed(VerifiedChange::Bead);
@@ -1038,7 +1053,10 @@ fn classify_work(input: &BeadInput<'_>, bead: &Bead, worker: Option<&SeenSession
     let gone = Finding::WorkerGone {
         has_work: files > 0 || commits > 0,
     };
-    if last_work(entry).is_some_and(|attempt| attempt.check.is_some()) {
+    if entry
+        .last_work()
+        .is_some_and(|attempt| attempt.check.is_some())
+    {
         return match result {
             // The check did not know the commit, for example of a worker
             // without a session record.
@@ -1107,7 +1125,7 @@ fn classify_work(input: &BeadInput<'_>, bead: &Bead, worker: Option<&SeenSession
 /// The time when the worker got its last work. A result that is older is a
 /// result of earlier work.
 pub(super) fn given_at(entry: &BeadEntry) -> Option<DateTime<Utc>> {
-    let attempt = last_work(entry)?;
+    let attempt = entry.last_work()?;
     match attempt.kind {
         AttemptKind::Start => attempt.session.as_ref()?.started_at,
         AttemptKind::Retry => Some(attempt.phase_at),
@@ -1187,20 +1205,13 @@ pub fn classify_coordinator(
 
 /// The actions that are possible for the coordinator of `run`.
 fn coordinator_actions(run: &RunRecord, finding: &CoordinatorFinding) -> Vec<Action> {
-    let mut actions = match finding {
-        CoordinatorFinding::HandedOff => return Vec::new(),
-        CoordinatorFinding::InStep => Vec::new(),
-        CoordinatorFinding::Unknown => vec![Action::Inspect],
-        CoordinatorFinding::Dialog | CoordinatorFinding::Live(_) => vec![Action::Attach],
-        CoordinatorFinding::UnknownIdentity => vec![Action::Attach, Action::Inspect],
-        CoordinatorFinding::Interrupted { sessions } if !sessions.is_empty() => {
-            vec![Action::Inspect]
-        }
-        CoordinatorFinding::NotStarted
-        | CoordinatorFinding::Interrupted { .. }
-        | CoordinatorFinding::ReusedName
-        | CoordinatorFinding::Gone
-        | CoordinatorFinding::Exited => vec![Action::ReplaceCoordinator],
+    let mut actions = match (finding, finding.recovery()) {
+        (CoordinatorFinding::HandedOff, _) => return Vec::new(),
+        (CoordinatorFinding::InStep, _) => Vec::new(),
+        (CoordinatorFinding::UnknownIdentity, _) => vec![Action::Attach, Action::Inspect],
+        (_, Recovery::Repeat) => vec![Action::ReplaceCoordinator],
+        (_, Recovery::Follow(_)) => vec![Action::Attach],
+        (_, Recovery::Inspect(_) | Recovery::Reuse(_)) => vec![Action::Inspect],
     };
     if run.state == RunState::Paused {
         actions.push(Action::Resume);
@@ -1237,8 +1248,7 @@ fn bead_actions(
         actions.push(Action::Inspect);
         return actions;
     }
-    let has_slot =
-        entry.state == BeadState::Running || run.running() < usize::from(run.limits.max_workers);
+    let has_slot = entry.state == BeadState::Running || run.has_slot(0);
     let has_attempt =
         run.check_launch().is_ok() && run.next_attempt(entry.attempts).is_some() && has_slot;
     let (bead_status, is_claimed) = match input.bead {
@@ -1754,13 +1764,11 @@ mod tests {
     use super::*;
     use crate::decisions::{ISSUE_TYPE, LABEL, METADATA_KEY};
     use crate::delegate::caller::StepCaller;
-    use crate::delegate::dispatch::{
-        AdoptRequest, Launched, RestartError, RestartRequest, WorkerRequest,
-    };
+    use crate::delegate::dispatch::{AdoptRequest, RestartError, RestartRequest, WorkerRequest};
     use crate::delegate::git_facts::read_git_facts;
     use crate::delegate::outcome::ResultState;
     use crate::delegate::run::{
-        AttemptCheck, DecisionRef, NewRun, RunAgent, RunLimits, RunScope, RunStore,
+        AttemptCheck, DecisionRef, Launched, NewRun, RunAgent, RunLimits, RunScope, RunStore,
     };
     use crate::delegate::select::HoldReason;
     use crate::delegate::select::{BlockerCheck, DependentBead, Prerequisite};
@@ -1832,6 +1840,7 @@ mod tests {
             scope: RunScope {
                 epic: None,
                 beads: vec![BEAD.to_owned()],
+                excluded: Vec::new(),
             },
             limits: RunLimits {
                 max_workers: 1,

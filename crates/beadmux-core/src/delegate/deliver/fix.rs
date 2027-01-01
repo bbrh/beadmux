@@ -35,7 +35,7 @@ use crate::delegate::dispatch::{
     other_than,
 };
 use crate::delegate::outcome::{ResultState, SessionFacts, WorkerFacts, WorkerOutcome, classify};
-use crate::delegate::run::{BeadEntry, BeadState, RunRecord};
+use crate::delegate::run::{BeadEntry, BeadState, BeadStep, RunRecord};
 use crate::delegate::text::{clean_block, clean_line, printable};
 use crate::delegate::{DelegateError, Result};
 use crate::session::model::AgentStatus;
@@ -158,10 +158,10 @@ impl<H> Steps<'_, H> {
         let proposal = self.proposals().load_async(&run.id).await?;
         let target = target(&proposal, bead)?;
         match run.beads.get(bead) {
-            Some(entry) if entry.state == BeadState::Manual => {
-                Err(wrong_state(bead, entry.state, step))
+            Some(entry) => {
+                entry.check(bead, BeadStep::Fix, step)?;
+                Ok(entry.clone())
             }
-            Some(entry) => Ok(entry.clone()),
             None => self.new_entry(run, target, now).await,
         }
     }
@@ -250,10 +250,8 @@ impl<H: DeliverHost> Steps<'_, H> {
         let proposal = self.proposals().load_async(id).await?;
         let target = target(&proposal, bead)?;
         let old_entry = run.beads.get(bead).cloned();
-        if let Some(entry) = &old_entry
-            && entry.state == BeadState::Manual
-        {
-            return Err(wrong_state(bead, entry.state, "fix"));
+        if let Some(entry) = &old_entry {
+            entry.check(bead, BeadStep::Fix, "fix")?;
         }
         let problems = self.problems(&proposal, bead, request).await?;
         let claimants = self.claimants(&run).await?;
@@ -266,7 +264,7 @@ impl<H: DeliverHost> Steps<'_, H> {
         let detail = self.beads.show(&BeadId::new(bead)).await?;
         check_claimant(&detail, &claimants, "fix")?;
 
-        let entry = match &old_entry {
+        let mut entry = match &old_entry {
             Some(entry) => entry.clone(),
             None => self.new_entry(&run, target, now).await?,
         };
@@ -316,15 +314,9 @@ impl<H: DeliverHost> Steps<'_, H> {
             verified: false,
         };
         self.set_fix(id, bead, Some(fix), now).await?;
-        self.change_entry(id, bead, now, move |stored| {
-            *stored = BeadEntry {
-                state: BeadState::Running,
-                attempts: attempt,
-                note: None,
-                ..entry
-            };
-        })
-        .await?;
+        entry.fix(attempt);
+        self.change_entry(id, bead, now, move |stored| *stored = entry)
+            .await?;
         if let Err(error) = self.start_again(&detail, &claimants, "fix").await {
             self.undo_fix(id, target, old_entry, now).await;
             // After another error, `bd` possibly wrote the status.
@@ -368,13 +360,14 @@ impl<H: DeliverHost> Steps<'_, H> {
         let proposal = self.proposals().load_async(id).await?;
         let target = target(&proposal, bead)?;
         let mut entry = match run.beads.get(bead) {
-            Some(entry)
-                if entry.state == BeadState::Manual
-                    || (entry.state == BeadState::Failed && target.fix_open()) =>
-            {
+            // A failed check of a fix needs a new fix first.
+            Some(entry) if entry.state == BeadState::Failed && target.fix_open() => {
                 return Err(wrong_state(bead, entry.state, "verify"));
             }
-            Some(entry) => entry.clone(),
+            Some(entry) => {
+                entry.check(bead, BeadStep::Fix, "verify")?;
+                entry.clone()
+            }
             None => self.new_entry(&run, target, now).await?,
         };
         let detail = self.beads.show(&BeadId::new(bead)).await?;
@@ -385,8 +378,7 @@ impl<H: DeliverHost> Steps<'_, H> {
                 let commit = self
                     .record_verified(id, bead, &outcome, commit, now)
                     .await?;
-                entry.state = BeadState::Verified;
-                entry.commit = Some(commit.clone());
+                entry.verified(commit.clone(), note);
                 Some(commit)
             }
             Checks::Failed => {
@@ -396,11 +388,10 @@ impl<H: DeliverHost> Steps<'_, H> {
                     self.start_again(&detail, &claimants, "verify").await?;
                     bead_status = BeadStatus::InProgress;
                 }
-                entry.state = BeadState::Failed;
+                entry.rejected(note);
                 None
             }
         };
-        entry.note = note;
         let state = entry.state;
         self.change_entry(id, bead, now, move |stored| *stored = entry)
             .await?;
@@ -435,12 +426,8 @@ impl<H: DeliverHost> Steps<'_, H> {
         check_open(&run)?;
         let proposal = self.proposals().load_async(id).await?;
         let target = target(&proposal, bead)?;
-        let entry = run.beads.get(bead).ok_or_else(|| DelegateError::NotInRun {
-            bead: bead.to_owned(),
-        })?;
-        if entry.state != BeadState::Manual {
-            return Err(wrong_state(bead, entry.state, "verify the takeover of"));
-        }
+        let step = BeadStep::VerifyTakeover;
+        let mut entry = run.entry_for(bead, step, "verify the takeover of")?.clone();
         let worktree = match &target.session {
             Some(session) => self.host.facts(session).await.worktree,
             None => None,
@@ -455,12 +442,7 @@ impl<H: DeliverHost> Steps<'_, H> {
         let commit = self
             .record_verified(id, bead, &outcome, commit, now)
             .await?;
-        let entry = BeadEntry {
-            state: BeadState::Verified,
-            commit: Some(commit.clone()),
-            note,
-            ..entry.clone()
-        };
+        entry.verified(commit.clone(), note);
         self.change_entry(id, bead, now, move |stored| *stored = entry)
             .await?;
         Ok(VerifyReport {
@@ -632,21 +614,15 @@ impl<H: DeliverHost> Steps<'_, H> {
     async fn escalate_fix(
         &self,
         id: &str,
-        entry: BeadEntry,
+        mut entry: BeadEntry,
         bead: &str,
         reason: String,
         now: DateTime<Utc>,
     ) -> Result<FixReport> {
         let attempts = entry.attempts;
-        let note = Some(reason.clone());
-        self.change_entry(id, bead, now, move |stored| {
-            *stored = BeadEntry {
-                state: BeadState::Escalated,
-                note,
-                ..entry
-            };
-        })
-        .await?;
+        entry.escalate(reason.clone());
+        self.change_entry(id, bead, now, move |stored| *stored = entry)
+            .await?;
         Ok(FixReport::Escalated { attempts, reason })
     }
 

@@ -45,9 +45,11 @@ use super::send;
 use crate::context::AppContext;
 use crate::delegate::recovery::{RecoveryRequest, recovery_json, recovery_text};
 use crate::delegate::{
-    Delegation, FixChoice, PublishChoice, REJECT_QUESTION, RuntimeHost, StartRequest, held_json,
-    reject_text, status_json, takeover_text,
+    Delegation, FixChoice, REJECT_QUESTION, RuntimeHost, held_json, reject_text, status_json,
+    takeover_text,
 };
+use crate::start::Started;
+use beadmux_core::start::{Ask, CoordinatedRequest, PublishChoice, Request};
 
 /// The largest note of a check and the largest reason of an escalation,
 /// in bytes.
@@ -112,6 +114,9 @@ pub struct RunArgs {
     /// Start the run without a question.
     #[arg(short, long)]
     yes: bool,
+    /// Show the run and where it stops. It starts nothing.
+    #[arg(long, conflicts_with = "yes")]
+    preview: bool,
     /// Print the new run as one JSON object. Needs --yes.
     #[arg(long, requires = "yes")]
     json: bool,
@@ -190,6 +195,9 @@ pub struct DeliverArgs {
     /// publishing that you name with --publish-remote and --publish-target.
     #[arg(short, long)]
     yes: bool,
+    /// Show the run and where it stops. It starts nothing.
+    #[arg(long, conflicts_with = "yes")]
+    preview: bool,
     /// Print the new run as one JSON object. Needs --yes.
     #[arg(long, requires = "yes")]
     json: bool,
@@ -287,6 +295,10 @@ pub enum DelegateCommand {
     Implement {
         #[command(flatten)]
         run: RunArgs,
+        /// A bead of the epic that the run does not work on. Give the option
+        /// one time for each bead. A bead that depends on it waits for it.
+        #[arg(long = "exclude", value_name = "ID", requires = "epic")]
+        excluded: Vec<String>,
         /// The limit of workers at the same time. It cannot be more than
         /// the setting `delegate.max_workers`.
         #[arg(long, value_name = "N")]
@@ -591,6 +603,7 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
         }
         DelegateCommand::Implement {
             run,
+            excluded,
             max_workers,
             max_attempts,
             worker_agent,
@@ -599,6 +612,7 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             route_workers,
         } => {
             let mut request = request(RunMode::Implement, &run).await?;
+            request.excluded = excluded;
             request.max_workers = max_workers;
             request.max_attempts = max_attempts;
             request.worker = RunAgent {
@@ -618,6 +632,7 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             let options = StartOutput {
                 size: args.size,
                 yes: args.yes,
+                preview: args.preview,
                 json: args.json,
             };
             let started = start(&delegation, &options, request).await?;
@@ -932,9 +947,9 @@ fn print_json(value: &Value) -> anyhow::Result<()> {
 }
 
 /// The start request of `bdm delegate deliver`.
-async fn deliver_request(args: &DeliverArgs) -> anyhow::Result<StartRequest> {
+async fn deliver_request(args: &DeliverArgs) -> anyhow::Result<CoordinatedRequest> {
     let publish = args.publish_remote.clone().zip(args.publish_target.clone());
-    Ok(StartRequest {
+    Ok(CoordinatedRequest {
         goal: goal(args.goal.as_ref(), args.goal_file.as_deref()).await?,
         beads: args.beads.clone(),
         max_attempts: args.max_attempts,
@@ -951,7 +966,7 @@ async fn deliver_request(args: &DeliverArgs) -> anyhow::Result<StartRequest> {
         source: args.source.clone(),
         base: args.base.clone(),
         publish: publish.map(|(remote, target)| PublishChoice { remote, target }),
-        ..StartRequest::new(RunMode::Deliver)
+        ..CoordinatedRequest::new(RunMode::Deliver)
     })
 }
 
@@ -1267,8 +1282,8 @@ fn steps<'s>(
 
 /// The start request of `args` for a run of `mode`, with the limits and
 /// the workers of the settings.
-async fn request(mode: RunMode, args: &RunArgs) -> anyhow::Result<StartRequest> {
-    Ok(StartRequest {
+async fn request(mode: RunMode, args: &RunArgs) -> anyhow::Result<CoordinatedRequest> {
+    Ok(CoordinatedRequest {
         goal: goal(args.goal.as_ref(), args.goal_file.as_deref()).await?,
         epic: args.epic.clone(),
         beads: args.beads.clone(),
@@ -1277,7 +1292,7 @@ async fn request(mode: RunMode, args: &RunArgs) -> anyhow::Result<StartRequest> 
             model: args.model.clone(),
             effort: args.effort.clone(),
         },
-        ..StartRequest::new(mode)
+        ..CoordinatedRequest::new(mode)
     })
 }
 
@@ -1294,6 +1309,7 @@ async fn goal(goal: Option<&String>, file: Option<&Path>) -> anyhow::Result<Opti
 struct StartOutput {
     size: Option<PaneSize>,
     yes: bool,
+    preview: bool,
     json: bool,
 }
 
@@ -1302,6 +1318,7 @@ impl From<RunArgs> for StartOutput {
         Self {
             size: args.size,
             yes: args.yes,
+            preview: args.preview,
             json: args.json,
         }
     }
@@ -1313,18 +1330,32 @@ impl From<RunArgs> for StartOutput {
 async fn start(
     delegation: &Delegation<'_>,
     args: &StartOutput,
-    request: StartRequest,
+    mut request: CoordinatedRequest,
 ) -> anyhow::Result<bool> {
-    let plan = delegation.plan_start(&request).await?;
+    let size = args.size.unwrap_or_else(PaneSize::of_terminal);
+    request.size = (size.cols, size.rows);
+    let starter = delegation.starter().await?;
+    let preview = starter
+        .preview(Request::Coordinated(Box::new(request)))
+        .await?;
+    let Some(Ask::Coordinate(plan)) = preview.asks() else {
+        bail!("the preview is not of a coordinated run");
+    };
     if !args.json {
         print_untrusted(&plan.summary)?;
+    }
+    if args.preview {
+        println!("Nothing started.");
+        return Ok(false);
     }
     if !args.yes && !confirm(plan.question()).await? {
         println!("Nothing changed.");
         return Ok(false);
     }
-    let size = args.size.unwrap_or_else(PaneSize::of_terminal);
-    let run = delegation.start(plan, (size.cols, size.rows)).await?;
+    let yes = preview.accept();
+    let Started::Coordinated(run) = starter.start(preview, Some(&yes)).await? else {
+        bail!("the start gave no coordinated run");
+    };
     if args.json {
         println!("{}", serde_json::to_string(&run)?);
         return Ok(true);
@@ -1846,6 +1877,7 @@ mod tests {
         match command.unwrap() {
             DelegateCommand::Implement {
                 run,
+                excluded,
                 max_workers,
                 max_attempts,
                 worker_agent,
@@ -1853,7 +1885,7 @@ mod tests {
                 worker_effort,
                 route_workers,
             } => {
-                assert!(!route_workers);
+                assert!(!route_workers && excluded.is_empty() && !run.preview);
                 assert_eq!(run.epic, None);
                 assert_eq!(run.beads, ["a", "b"]);
                 assert_eq!(run.goal_file, Some(PathBuf::from("-")));
@@ -1868,6 +1900,10 @@ mod tests {
         // A run needs a scope. A plan run has no worker options.
         usage_error(&["plan"]);
         usage_error(&["implement", "--goal", "g"]);
+        // Only an epic has beads to exclude, and a preview starts nothing.
+        usage_error(&["implement", "--bead", "a", "--exclude", "b"]);
+        usage_error(&["plan", "--epic", "x", "--exclude", "b"]);
+        usage_error(&["plan", "--epic", "x", "--preview", "--yes"]);
         usage_error(&["plan", "--epic", "x", "--max-workers", "2"]);
         usage_error(&["plan", "--epic", "x", "--worker-agent", "codex"]);
         usage_error(&["plan", "--epic", "x", "--goal", "g", "--goal-file", "f"]);
@@ -1883,9 +1919,9 @@ mod tests {
             panic!("no implement command");
         };
         let made = request(RunMode::Implement, &run).await.unwrap();
-        let expected = StartRequest {
+        let expected = CoordinatedRequest {
             epic: Some("x".to_owned()),
-            ..StartRequest::new(RunMode::Implement)
+            ..CoordinatedRequest::new(RunMode::Implement)
         };
         assert_eq!(made, expected);
         assert_eq!(made.goal, None);
@@ -2120,7 +2156,7 @@ mod tests {
             model: Some(model.to_owned()),
             effort: Some(effort.to_owned()),
         };
-        let expected = StartRequest {
+        let expected = CoordinatedRequest {
             goal: Some("Ship it.".to_owned()),
             beads: vec!["a".to_owned(), "b".to_owned()],
             max_attempts: Some(1),
@@ -2132,7 +2168,7 @@ mod tests {
                 remote: "origin".to_owned(),
                 target: "main".to_owned(),
             }),
-            ..StartRequest::new(RunMode::Deliver)
+            ..CoordinatedRequest::new(RunMode::Deliver)
         };
         assert_eq!(deliver_request(&args).await.unwrap(), expected);
 
@@ -2141,7 +2177,7 @@ mod tests {
             panic!("no deliver command");
         };
         let made = deliver_request(&args).await.unwrap();
-        assert_eq!(made, StartRequest::new(RunMode::Deliver));
+        assert_eq!(made, CoordinatedRequest::new(RunMode::Deliver));
         assert_eq!(made.publish, None);
 
         usage_error(&["deliver", "--yes", "--publish-remote", "origin"]);
@@ -2306,6 +2342,7 @@ mod tests {
             scope: RunScope {
                 epic: Some("x".to_owned()),
                 beads: Vec::new(),
+                excluded: Vec::new(),
             },
             limits: RunLimits {
                 max_workers: 2,

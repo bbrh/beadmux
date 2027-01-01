@@ -64,7 +64,11 @@ pub fn default_goal(mode: RunMode, scope: &RunScope) -> String {
 pub fn scope_text(scope: &RunScope) -> String {
     let mut parts = Vec::new();
     if let Some(epic) = &scope.epic {
-        parts.push(format!("the epic {epic}"));
+        let without = match scope.excluded.as_slice() {
+            [] => String::new(),
+            beads => format!(" without {}", beads.join(", ")),
+        };
+        parts.push(format!("the epic {epic}{without}"));
     }
     match scope.beads.as_slice() {
         [] => {}
@@ -580,6 +584,7 @@ mod tests {
             scope: RunScope {
                 epic: Some("x".to_owned()),
                 beads: vec!["y.1".to_owned(), "y.2".to_owned()],
+                excluded: Vec::new(),
             },
             limits: RunLimits {
                 max_workers: 2,
@@ -707,6 +712,7 @@ Read the full file now, before other work. Follow it for the full run.";
         let scope = |epic: Option<&str>, beads: &[&str]| RunScope {
             epic: epic.map(str::to_owned),
             beads: beads.iter().map(|id| (*id).to_owned()).collect(),
+            excluded: Vec::new(),
         };
         assert_eq!(scope_text(&scope(Some("x"), &[])), "the epic x");
         assert_eq!(scope_text(&scope(None, &["a"])), "the bead a");

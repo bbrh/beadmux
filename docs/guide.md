@@ -1119,6 +1119,8 @@ not know.
 | `agents` | `role`, `session`, `is_present`, `agent`, `bead`, `status`, `started_at`. With `is_present: false`, the session is gone and another one can have its name. |
 | `actions` | `kind` and `command` (argv). The command checks again if it can run. |
 | `parent` | The run that started this run, or `null` |
+| `work` | Only for an implement run and a deliver run: each bead with `bead`, `state` (`running`, `verified`, `failed`, `escalated`, `manual`, or `null` when the run did not start it), `attempts`, `branch`, `commit` and `reason` |
+| `combined` | Only when a deliver run has a proposal: `run`, `branch`, `base`, `head`, `beads` (on the branch now) and `total`. An implement run shows the one of its newest deliver run. It permits no publish and no merge |
 | `pull_request` | The address of the pull request of the run, or `null` |
 | `started_at`, `updated_at`, `ended_at` | The times in UTC. A finished run can have `ended_at: null`: no open `bdm` recorded the end yet. |
 
@@ -2092,7 +2094,7 @@ bdm history show <conversation> --at 7  # Show one conversation, or the exchange
 bdm history share <conversation> --entries 7-8 --to <session>  # Send an excerpt to an idle agent, after a preview and a question
 bdm doctor                      # Check bd, tmux, the sandbox, the CLI of each agent definition and gh
 bdm delegate plan --epic <epic-id>  # Opt-in: start a plan run, a project agent proposes beads below the epic
-bdm delegate implement --epic <epic-id>  # Opt-in: start an implement run on the beads of the epic (also --bead <bead-id>, --max-workers, --max-attempts, --route-workers)
+bdm delegate implement --epic <epic-id>  # Opt-in: start an implement run on the beads of the epic (also --bead <bead-id>, --exclude <bead-id>, --preview, --max-workers, --max-attempts, --route-workers)
 bdm delegate deliver            # Opt-in: start a deliver run, one reviewed proposal from the verified beads of the newest implement run (also --bead, --base, --publish-remote with --publish-target)
 bdm delegate status             # Show the delegated run: its beads, their agents and what holds each other bead (--json)
 bdm delegate proposal           # Plan run: show the proposal and what an accept writes

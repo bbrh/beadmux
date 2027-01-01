@@ -13,8 +13,8 @@ use beadmux_core::agent::launch::BD_ENV;
 use beadmux_core::course::publish::{Grant, permit};
 use beadmux_core::course::runner::{Runner, State, Voyage};
 use beadmux_core::course::{CheckedStart, CourseStore, Environment, Fact};
-use beadmux_core::delegate::StepCaller;
 use beadmux_core::delegate::deliver::publish_hooks;
+use beadmux_core::delegate::{RunRecord, StepCaller};
 use beadmux_core::finish::{AgentWork, Finish};
 use beadmux_core::paths::{CONFIG_DIR_ENV, DATA_DIR_ENV};
 use beadmux_core::promote::StartValues;
@@ -56,6 +56,7 @@ pub enum Started {
         warnings: Vec<String>,
     },
     Workflow(Box<Voyage>),
+    Coordinated(Box<RunRecord>),
 }
 
 impl Started {
@@ -64,6 +65,7 @@ impl Started {
         match self {
             Self::Agent { view, .. } => session_run(&view.session),
             Self::Workflow(voyage) => voyage.start.id.clone(),
+            Self::Coordinated(run) => run.id.clone(),
         }
     }
 }
@@ -123,6 +125,9 @@ impl<'a> Starter<'a> {
             }
             Request::Workflow(request) => {
                 Preview::Workflow(Box::new(self.preview_workflow(request).await?))
+            }
+            Request::Coordinated(request) => {
+                Preview::Coordinated(Box::new(self.preview_coordinated(&request).await?))
             }
         })
     }
@@ -289,6 +294,11 @@ impl<'a> Starter<'a> {
             Work::Workflow(start, how) => start_workflow(runtime, caller, start, how, run)
                 .await
                 .map(|voyage| Started::Workflow(Box::new(voyage))),
+            Work::Coordinated(_) if run.is_some() => Err(StartError::NotQueued.into()),
+            Work::Coordinated(plan) => {
+                let run = self.start_coordinated(*plan).await?;
+                Ok(Started::Coordinated(Box::new(run)))
+            }
         }
     }
 
@@ -431,6 +441,8 @@ fn driver(runtime: &Runtime, voyage: &Voyage) -> anyhow::Result<NewSession> {
         user_options: vec![],
     })
 }
+
+mod coordinated;
 
 #[cfg(test)]
 mod tests;

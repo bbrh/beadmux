@@ -119,7 +119,7 @@ impl<'a> QueueOps<'a> {
         preview.check()?;
         match preview {
             Preview::Workflow(plan) => Ok(*plan),
-            Preview::Agent(_) => anyhow::bail!("the request is no workflow"),
+            _ => anyhow::bail!("the request is no workflow"),
         }
     }
 

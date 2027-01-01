@@ -105,13 +105,16 @@ bdm delegate implement --bead app-31 --bead app-32 --goal "Make the list command
 `bdm` shows the run before the start: the project, the goal, the scope and
 the agent of the coordinator. For an implement run, `bdm` also shows the
 number of beads, the agent of the workers, the run limits and the
-claimant. Then `bdm` asks `Start this run?`. `--yes` starts the run without the question.
+claimant. The last lines tell where the run stops and what you do then. Then `bdm` asks
+`Start this run?`. `--yes` starts the run without the question. `--preview` shows the same text and
+starts nothing.
 `--json` prints the new run as one JSON object and needs `--yes`.
 
 | Option | Meaning |
 | --- | --- |
 | `--epic <ID>` | The epic of the run. An implement run works on its descendants that are not epics. A plan run proposes children for it |
 | `--bead <ID>` | A bead of the run. Give the option one time for each bead. The limit is 50 beads |
+| `--exclude <ID>` | Implement run with `--epic`: a bead of the epic that the run does not work on. Give the option one time for each bead. A bead that depends on it waits. An older `bdm` cannot read such a run |
 | `--goal <TEXT>` or `--goal-file <FILE>` | The outcome that you want. The limit is 2000 bytes. The default goal names the scope |
 | `--agent`, `--model`, `--effort` | The agent of the coordinator. The defaults are the settings `agent.default`, `agents.<id>.model` and `agents.<id>.effort` |
 | `--size <COLSxROWS>` | The pane size of the coordinator |
@@ -740,6 +743,7 @@ bdm delegate deliver --publish-remote origin --publish-target main
 | `--max-attempts <N>` | The limit of fixes for each bead. It cannot be more than `delegate.max_attempts`. The attempts of the source run do not count |
 | `--publish-remote <REMOTE>`, `--publish-target <BRANCH>` | Authorize the publishing. Each option needs the other. See [The publishing](#the-publishing) |
 | `--size <COLSxROWS>` | The pane size of the coordinator |
+| `--preview` | Show the start text and start nothing |
 | `--yes`, `--json` | Start without the question, and print JSON. `--json` needs `--yes`. `--yes` also authorizes the publishing that you name |
 
 `bdm` first shows the source run, the base branch with its commit, the beads
@@ -759,6 +763,9 @@ implement run has a verified bead. See
 - The source run is not an implement run, or is not ended.
 - No bead of the source run is verified, or a bead of `--bead` is not
   verified.
+- The record has no passed check of the coordinator for the verified commit of
+  a bead. A record of an old `bdm` has no checks, and the start text names
+  these beads.
 - A bead of the scope needs another bead of the source run that is not in the
   scope and whose commit is not in the base branch.
 - The limit of fixes is 0 or is more than its setting.

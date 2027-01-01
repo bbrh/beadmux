@@ -29,9 +29,10 @@ use super::record::{
     BaseRevision, Hold, HoldKind, NewProposal, PendingMove, ProposalBead, ProposalRecord,
     ProposalStore,
 };
-use crate::delegate::run::{BeadState, RunMode, RunRecord, RunState, RunStore};
+use crate::delegate::run::{BeadEntry, BeadState, RunMode, RunRecord, RunState, RunStore};
 use crate::delegate::select::blockers;
 use crate::delegate::{DelegateError, Result};
+use crate::engine::bead::Evidence;
 use crate::error::CoreError;
 use crate::expected::{PathState, Permitted, shown};
 use crate::merged::host_branch;
@@ -88,6 +89,7 @@ pub struct IntegrationReport {
 ///
 /// - a source that is not an implement run, or that is not ended,
 /// - a bead without a verified commit in the source run,
+/// - a bead whose attempts have no passed check of this commit,
 /// - a bead with a blocker that the source run worked on, when the blocker
 ///   is not in the scope and its verified commit is not in the base.
 pub async fn prepare<R: Runner>(
@@ -125,6 +127,13 @@ pub async fn prepare<R: Runner>(
             run: source.id.clone(),
             bead: (*id).to_owned(),
         })?;
+        let evidence = source.beads.get(*id).map(BeadEntry::evidence);
+        if evidence == Some(Evidence::Missing) {
+            return Err(DelegateError::NoEvidence {
+                run: source.id.clone(),
+                bead: (*id).to_owned(),
+            });
+        }
         entries.insert(*id, entry);
     }
     let by_id: HashMap<&str, &Bead> = beads.iter().map(|bead| (bead.id.as_str(), bead)).collect();

@@ -6,7 +6,8 @@ use beadmux_beads::fake::{bead, dependency};
 use chrono::TimeZone;
 
 use super::*;
-use crate::delegate::run::{BeadEntry, NewRun, RunAgent, RunLimits, RunScope};
+use crate::delegate::run::{BeadEntry, CheckOutcome, NewRun, RunAgent, RunLimits, RunScope};
+use crate::engine::bead::Evidence;
 use crate::expected::SessionPaths;
 use crate::pull_request::{Call, Finished, PullRequestError, SystemRunner};
 
@@ -822,6 +823,27 @@ async fn the_source_run_must_be_ended_and_have_the_verified_beads() {
     let order: Vec<&str> = new.beads.iter().map(|bead| bead.bead.as_str()).collect();
     assert_eq!(order, ["a", "b"]);
     assert_eq!((new.base.commit, new.authority), (w.head("main"), None));
+
+    // The check of the last work must have passed at the verified commit. The
+    // beads above have no attempts, as in a record of the version 1.
+    let mut checked = source.clone();
+    let entry = checked.beads.get_mut("a").unwrap();
+    entry.claim(1, None, None, at(1));
+    entry.checked(CheckOutcome::Passed, entry.commit.clone(), None, at(1));
+    entry.state = BeadState::Verified;
+    assert_eq!(entry.evidence(), Evidence::Passed);
+    w.prepare(&checked, &["a"]).await.unwrap();
+    for (outcome, commit) in [
+        (CheckOutcome::Failed, w.head("bead/a")),
+        (CheckOutcome::Passed, w.head("main")),
+    ] {
+        let entry = checked.beads.get_mut("a").unwrap();
+        entry.checked(outcome, Some(commit), None, at(1));
+        assert!(matches!(
+            w.prepare(&checked, &[]).await,
+            Err(DelegateError::NoEvidence { bead, .. }) if bead == "a"
+        ));
+    }
 
     // The blocker is not in the scope and not in the base.
     let error = w.prepare(&source, &["b"]).await.unwrap_err();

@@ -5027,7 +5027,8 @@ the description for the operator.
 | --- | --- |
 | `mod.rs` | `DelegateError`, with the text of each refusal. |
 | `caller.rs` | The caller of a step: `StepCaller`, `check_operator`, `check_coordinator`. |
-| `run.rs` | `RunRecord`, `RunMode`, `RunState`, `BeadState`, `BeadEntry`, `Attempt`, `AttemptPhase`, `SessionIdentity`, `DecisionRef` and `RunStore` (`create`, `update`, `open_run`, `resolve`, `lock_steps`, `record_visit`, `refer_decision`). |
+| `run.rs` | `RunRecord`, `RunMode`, `RunState`, `SessionIdentity`, `DecisionRef` and `RunStore` (`create`, `update`, `open_run`, `resolve`, `lock_steps`, `record_visit`, `refer_decision`). |
+| `preset.rs` | `Preset`: the title and the steps of each mode, for the preview and for the runs. |
 | `select.rs` | The dispatch selection: `select`, `scope_beads`, `Selection`, `HoldReason`. No I/O. |
 | `outcome.rs` | The outcome of a worker from facts: `classify`, `WorkerFacts`, `WorkerOutcome`. No I/O. |
 | `blockers.rs` | The check of the blockers before the claim: `check_blockers`, `unknown_blockers`. |
@@ -5056,8 +5057,8 @@ the description for the operator.
 The binary has these parts:
 
 - `crates/beadmux/src/delegate.rs`: the operations that the CLI and the
-  TUI share. `check_start` checks a start request. `Delegation` has
-  `plan_start`, `start`, `status`, `pause`, `resume`, `takeover`, `release`,
+  TUI share. `Delegation` has
+  `starter` (the common start of 8.49), `status`, `pause`, `resume`, `takeover`, `release`,
   `handoff`, `proposal`, `proposal_to_accept` and `accept`, one method for
   each step of a deliver run (for example `integrate`, `fix` and `publish`),
   and the caller check `require_operator`. `caller_of` gives the caller of a
@@ -5107,12 +5108,12 @@ The fields of `RunRecord`:
 
 | Field | Content |
 | --- | --- |
-| `version`, `id` | The version of the format (`RUN_VERSION`) and the run id. |
+| `version`, `id` | The version of the format and the run id: 2, 3 with `routing`, or 4 with excluded beads. An older `bdm` refuses a higher version, so it never starts an excluded bead. |
 | `mode` | `plan`, `implement` or `deliver`. |
 | `source_run` | The id of the source run. Only a deliver run has it. |
 | `state` | `active`, `paused` or `handed_off`. |
 | `goal` | The goal of the operator. |
-| `scope` | The approved scope: `epic` and `beads`. |
+| `scope` | The approved scope: `epic` and `beads`. `excluded` has the beads of the epic that the run does not touch. Without one, the field is not there. |
 | `limits` | `max_workers` and `max_attempts`. |
 | `routing` | The approved policy of a routed run (8.38). Another run does not have the field. |
 | `coordinator`, `worker` | The agent choice of each: an agent id, a model and an effort level. In a deliver run, `worker` is the choice for the reviews and the checks. |
@@ -5206,8 +5207,8 @@ next write stores it as version 2. Its session identities are unknown and
 its `history` is empty: `bdm` does not guess them. The names, the counts and
 the commits stay. A newer version gives `UnsupportedVersion`.
 
-**The start of a run.** `Delegation::plan_start` reads the run that is not
-ended, the beads and the claimant, and calls `check_start`. `check_start`
+**The start of a run.** The preview of the common start (8.49) reads the run that is
+not ended, the beads and the claimant, and calls `start::coordinated::check`. This function
 does no I/O and refuses a request in these conditions:
 
 - `delegate.enabled` is `false`.
@@ -5228,8 +5229,10 @@ does no I/O and refuses a request in these conditions:
 - The run is an implement run, and the agent of the workers has the
   setting `agents.<id>.actor`. `bd` 1.3 refuses a close from an actor that
   is not the assignee, so each worker must use the claimant.
+- An implement run excludes a bead that it names or that its epic does not have, or
+  another run excludes beads.
 
-`plan_start` then checks the agent programs. `Delegation::start` makes the
+The preview then checks the agent programs. After the yes of the operator, the start makes the
 run record (`RunStore::create`) and calls `Steps::start_coordinator`. This
 step writes `coordinator_intent`, writes `brief.md` and starts the coordinator
 with `Runtime::start_project_session_with` (`allow_more`, no caller). The
@@ -5243,7 +5246,7 @@ each character that is not of a name, so an id cannot add an instruction. The
 step records the identity and
 releases the step lock before it checks that the agent runs, so the first
 command of the coordinator waits only a short time. When the coordinator does
-not start, `start` ends the run with a note.
+not start, the start ends the run with a note.
 
 The start of a deliver run is described in "The deliver run" below.
 
@@ -5285,7 +5288,7 @@ of a workspace on the tmux server with a `pane_pid` that is an ancestor of `bdm`
 
 | Commands | Check |
 | --- | --- |
-| `plan`, `implement`, `deliver`, `pause`, `resume`, `takeover`, `release`, `apply`, `reject`, `verify` of a bead in the state `manual`, and each recovery action | `require_operator`: only the operator. `check_operator` (8.29) also refuses a process that cannot write in the project root. `plan_start` does the same for `plan`, `implement` and `deliver`. |
+| `plan`, `implement`, `deliver`, `pause`, `resume`, `takeover`, `release`, `apply`, `reject`, `verify` of a bead in the state `manual`, and each recovery action | `require_operator`: only the operator. `check_operator` (8.29) also refuses a process that cannot write in the project root. The common start (8.49) does the same for `plan`, `implement` and `deliver`, at the preview and again at the start. |
 | `propose`, `dispatch`, `verify`, `retry`, `escalate`, `handoff`, `integrate`, `review`, `findings`, `fix`, `check`, `summary`, `publish` | `check_coordinator`: the coordinator of the run, or the operator. |
 | `status`, `recover`, `proposal` | No check. The commands only read. `recover` records a visit only for the operator. |
 
@@ -5821,10 +5824,11 @@ operator approves its scope and its publishing authority at its own start.
 [docs/delegation.md](docs/delegation.md#the-deliver-run) has the workflow,
 the start options, each hold, each verdict reason and the way out of each one.
 
-- **The start.** `Delegation::plan_start` calls `prepare`, which fixes the
+- **The start.** The preview (8.49) calls `prepare`, which fixes the
   verified commit of each bead and the base commit. It refuses a bead that
   needs another bead of the source run, when that bead is not in the scope and
-  its commit is not in the base. With checks in the configuration, the agent of
+  its commit is not in the base, and a bead without a passed check of its verified
+  commit (`BeadEntry::evidence`). With checks in the configuration, the agent of
   the reviews must have an enforced sandbox. The start text shows the commits
   and the publishing. Before the answer of the operator, `bdm` writes nothing
   and makes no remote call.
@@ -8415,7 +8419,7 @@ has the fixed choice `RunRecord::worker`, and no code of this section runs.
 [docs/delegation.md](docs/delegation.md#a-profile-for-each-bead) is the description for
 the operator.
 
-**The opt-in** is `StartRequest::route_workers`: `--route-workers`, or the field `Profiles`
+**The opt-in** is `CoordinatedRequest::route_workers`: `--route-workers`, or the field `Profiles`
 of the start form. No setting has this value, so a project and a coordinator cannot turn it on.
 
 **The policy.** `RoutingConfig::approve` makes it from the configuration of the start: a
@@ -9170,6 +9174,9 @@ the cause:
   `running` when its bead is closed, with the open steps and the reason.
 - A delegated run that ended while a worker still works stays in `running` with the outcome
   `handed-off`.
+- A delegated run has `work`: the state, the attempts, the branch, the verified commit and the reason
+  of each bead of its scope. `combined` is its proposal. An implement run has the one of its newest
+  deliver run. It is no permission to publish or to merge.
 - A simulation has `simulation: true`.
 - A question of the decision inbox belongs to the run in its `run` value, else to the present
   session that asked it. A session that started after the question did not ask it. A deferred
@@ -9222,9 +9229,10 @@ use the same functions.
 | Part | Decision | Used by |
 | --- | --- | --- |
 | `control.rs` | `Control` is `active`, `paused` or `handed_off`. `Control::apply` does a pause, a resume and a handoff. `check_launch` is the test before each launch, and `check_open` the one before each other change. Nothing ends a handoff. | Voyages and delegated runs |
-| `attempt.rs` | `next_attempt` applies a limit. `Observed::recovery` tells what follows after an interruption. | Voyages and delegated runs |
+| `attempt.rs` | `next_attempt` applies a limit of attempts, and `is_full` a limit of work at the same time. `Observed::recovery` tells what follows after an interruption. | Voyages and delegated runs |
 | `owner.rs` | The lock of the one process that drives a run. | The driver lock of a voyage and the look at the step lock of a delegated run |
 | `progress.rs` | `Progress`, `State`, `Attempt` and `Outcome`, and each transition of them. | Voyages |
+| `bead.rs` | `BeadState`, `BeadEntry` and its attempts. `BeadState::permits` tells which step a state permits, the methods of `BeadEntry` are all transitions, and `Settlement` decides about an interrupted step. `BeadEntry::evidence` compares a verified commit with its check. | Delegated runs |
 
 **The identity.** The id of a voyage exists before its first step and stays to its end. The
 operation id of an attempt exists before the effect, and each poll, resume and repeat keeps it.
@@ -9243,7 +9251,8 @@ No present id changes: 8.47 has the ids of the other runs.
 **The recovery.** A new driver never launches an operation before it knows what the old one did.
 The table of 8.39 is `Observed::recovery`: `Reuse` the result, `Follow` the session, `Repeat` the
 operation that left nothing, or `Inspect`. A doubt always gives `Inspect`. A delegated run uses the
-same rule for an interrupted start (`InterruptedWorker::recovery`), but there only the operator
+same rule for an interrupted start (`InterruptedWorker::recovery`) and for its coordinator
+(`CoordinatorFinding::recovery`: only `Repeat` permits a new coordinator), but there only the operator
 starts the recovery (8.21).
 
 **One owner.** A resume writes `resuming` under the driver lock. A second resume finds this state
@@ -9251,7 +9260,7 @@ and fails. Each driver tries the driver lock, and only one gets it. A driver tha
 finds a state that it cannot continue, and it launches nothing.
 
 **The versions.** The engine adds no record and no version: `progress.json` has version 4,
-`control.json` has version 1, and `run.json` has version 2, or 3 with profiles.
+`control.json` has version 1, and `run.json` has version 2, 3 with profiles, or 4 with excluded beads.
 
 - An older version is readable. What it does not have is empty or unknown. A look does not change
   it. The next write, which needs the lock of the record, stores the present version.
@@ -9262,10 +9271,12 @@ finds a state that it cannot continue, and it launches nothing.
 operator. The answers, the sessions, the facts and the permission of an older run stay in its
 directory, so they are never a default.
 
-**The decisions that are not here yet.** The states of a bead in a delegated run and the phases of
-its attempts stay in `delegate/dispatch.rs` and `recover.rs`, because the coordinator and not a
-driver does these steps. The start of the coordinator, the queue and the direct sessions have
-their own records too.
+**The steps of a coordinated run.** The coordinator and not a driver does these steps, so
+`delegate::Steps` does the I/O and stores each transition of `bead.rs` under the step lock.
+
+**The decisions that are not here.** `delegate/select.rs` selects the beads that can start, because
+only a coordinated run has an order of beads. The integration, the reviews and the verdict of a
+proposal stay in `delegate/deliver/`. The queue and the direct sessions have their own records.
 
 ### 8.49 The start of a run
 
@@ -9276,6 +9287,7 @@ I/O. `bdm start`, `bdm course start` and the executor of the TUI use it.
 | --- | --- |
 | `Request::Agent` | One bead, the options of its agent and, when the caller has them, its promotion and its expected paths. |
 | `Request::Workflow` | One issue (`Issue`), the steps (`Steps`), the other values, and the mode. |
+| `Request::Coordinated` | A scope of beads, the preset (`RunMode`), the excluded beads, the limits, the agents, and for a deliver run the source, the base and the publishing (`CoordinatedRequest`). |
 | `Steps` | `Named`: a built-in or a saved workflow. `OfRun`: the definition of an earlier run. `Alone`: one step. `Given`: a definition in hand, for example a recent one. |
 | `Mode` | `Simulation`, or `Real` with the choices of the operator for a publication. An agent has no mode: it is always real. |
 
@@ -9294,6 +9306,23 @@ other. The request of an agent reads no library and no configured check.
    permits nothing. Without a consent, an agent starts and its work stays on its branch, and a
    workflow that publishes does not start.
 
+**A coordinated run.** A picked selection gives independent runs. Only an explicit coordinated request
+gives one run with a coordinator. `start::coordinated::check` does the checks without I/O: the setting
+`delegate.enabled`, the caller, one open run for each project, the scope and the limits.
+`start/coordinated.rs` in `beadmux` reads the facts and starts the coordinator. Each start needs a consent
+(`Ask::Coordinate`), also without a publication. The start checks the setting and the caller again,
+and `RunStore::create` and `RunRecord::check_first_coordinator` prevent a second coordinator. A
+coordinated run cannot wait in the queue (`StartError::NotQueued`). `--yes` of the CLI, and `Enter` in the
+form of a plan run or an implement run, are the yes to the preview.
+
+| Preset | Steps | Finish at |
+| --- | --- | --- |
+| Plan beads (`plan`) | Plan, Accept the plan | A proposal of beads. `bd` gets a bead only after `bdm delegate apply` |
+| Implement beads (`implement`) | Implement | A local branch for each bead |
+| Deliver beads (`deliver`) | Integrate, Review, Run tests, and Publish with an authority | The local proposal branch, or a pull request |
+
+Each preset is a run of its own, so it ends without the others. A preset gives no authority.
+
 **The limits.** A request holds no permission and no evidence of an older run. Only the operator
 starts a workflow (`StepCaller`). Before the claim of a bead, `start` looks again for a voyage that
 owns it, because the question can take a long time. `Runtime` compares again under its
@@ -9307,7 +9336,7 @@ commands for the output, the attachment, the stop and the resume use the session
 **The queue.** `Starter::start_queued` starts a queued run (8.30) with its id. Without the claim of the
 bead, it starts no agent.
 
-**The other starts.** The coordinators and the workers of the delegated runs
+**The other starts.** The workers of the delegated runs and a new coordinator for an existing run
 (8.21), the review agents (8.17) and the project sessions (8.12) have their own starts.
 
 ### 8.50 Finish at
@@ -9317,12 +9346,13 @@ start, and a promotion (8.27) and a workflow (8.44) have the same form.
 
 | Field | Content |
 | --- | --- |
-| `at` | The last point that `bdm` can reach: local work, a local branch, the pushed branch, a draft pull request or a pull request. |
+| `at` | The last point that `bdm` can reach: a proposal of beads, a local branch for each bead, local work, a local branch, the pushed branch, a draft pull request or a pull request. |
 | `scope`, `source`, `base` | The bead or the issue, the branch of the work, and the branch where it starts. |
 | `steps` | Each step in its order, and if it stays local, reads a remote service, writes to one, or is a step of the operator. |
 | `remote`, `files`, `updates`, `accepted` | What the yes of the operator permits. |
 | `permission` | Nothing is necessary, the consent is necessary, or the request does not ask for it. |
 | `stops` | Each hold that `bdm` can see now, and if the operator can release it. |
+| `covers` | What the yes also covers later. Only a deliver run that publishes has it. |
 
 `Finish::lines` gives the text for the CLI and the TUI, and `Finish::remains` the action of the
 operator at the end. `finish::next` gives this action after a run of `bdm promote`, and

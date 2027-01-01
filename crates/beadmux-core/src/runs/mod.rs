@@ -25,11 +25,14 @@ mod read;
 #[cfg(test)]
 mod tests;
 
+use std::fmt;
+
 use beadmux_beads::Bead;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Serialize, Serializer};
 
 use crate::decisions::one_line;
+use crate::engine::bead::BeadState;
 use crate::queue::WaitReason;
 use crate::session::model::AgentStatus;
 
@@ -317,6 +320,62 @@ pub struct Current {
     pub attempt: u32,
 }
 
+/// The work of a coordinated run on one bead.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct BeadWork {
+    pub bead: String,
+    /// `None`: the run did not start the bead.
+    #[serde(serialize_with = "bead_word")]
+    pub state: Option<BeadState>,
+    /// The starts, the retries and the fixes.
+    pub attempts: u8,
+    pub branch: Option<String>,
+    /// The verified commit.
+    pub commit: Option<String>,
+    /// Why the bead has this state. The text can come from an agent: it is
+    /// untrusted.
+    pub reason: Option<String>,
+}
+
+impl BeadWork {
+    pub fn label(&self) -> &'static str {
+        self.state.map_or("not started", BeadState::as_str)
+    }
+}
+
+fn bead_word<S: Serializer>(state: &Option<BeadState>, out: S) -> Result<S::Ok, S::Error> {
+    state.map(BeadState::as_str).serialize(out)
+}
+
+/// The proposal of a deliver run. It tells what is on the branch. It gives no
+/// permission to publish or to merge.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Combined {
+    /// The deliver run.
+    pub run: String,
+    pub branch: String,
+    /// The branch where the proposal starts.
+    pub base: String,
+    /// The commit of the branch. `None`: nothing is combined yet.
+    pub head: Option<String>,
+    /// The beads whose verified commit is on the branch.
+    pub beads: Vec<String>,
+    /// The beads of the proposal.
+    pub total: usize,
+}
+
+impl fmt::Display for Combined {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (beads, total) = (self.beads.len(), self.total);
+        write!(
+            f,
+            "{beads} of {total} beads on {} from {}",
+            self.branch, self.base
+        )?;
+        write!(f, " ({})", self.run)
+    }
+}
+
 /// What [`Progress`] counts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -437,6 +496,14 @@ pub struct Run {
     /// The run whose agent started this run, or the implement run of a
     /// deliver run.
     pub parent: Option<String>,
+    /// The work on each bead of a coordinated run, in the order of
+    /// [`Scope::beads`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub work: Vec<BeadWork>,
+    /// The combined result of a coordinated run. An implement run has the one
+    /// of its newest deliver run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combined: Option<Combined>,
     /// The pull request that the run made.
     pub pull_request: Option<String>,
     pub started_at: DateTime<Utc>,

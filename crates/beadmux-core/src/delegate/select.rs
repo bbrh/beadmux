@@ -614,7 +614,7 @@ pub fn areas(bead: &Bead) -> impl Iterator<Item = &str> {
 }
 
 /// The beads of `scope` that `beads` has: the descendants of the epic that
-/// are not epics, and the beads that the operator named. The order is the
+/// are not epics and not excluded, and the beads that the operator named. The order is the
 /// priority, then the id.
 pub fn scope_beads<'a>(scope: &RunScope, beads: &'a [Bead]) -> Vec<&'a Bead> {
     let mut children: HashMap<&str, Vec<&'a Bead>> = HashMap::new();
@@ -637,7 +637,8 @@ pub fn scope_beads<'a>(scope: &RunScope, beads: &'a [Bead]) -> Vec<&'a Bead> {
             continue;
         }
         for child in children.get(parent).map(Vec::as_slice).unwrap_or_default() {
-            if child.issue_type != EPIC_TYPE {
+            let is_excluded = scope.excluded.iter().any(|id| id == child.id.as_str());
+            if child.issue_type != EPIC_TYPE && !is_excluded {
                 found.insert(child.id.as_str(), child);
             }
             stack.push(child.id.as_str());
@@ -690,8 +691,6 @@ pub(super) fn select_with(
         (Ok(()), RunMode::Implement) => None,
     };
     let mut in_use = areas_in_use(run, input.beads);
-    let max_workers = usize::from(run.limits.max_workers);
-    let running = run.running();
     for bead in scope {
         let id = bead.id.as_str();
         if !input.wanted.is_empty() && !input.wanted.iter().any(|wanted| wanted == id) {
@@ -701,7 +700,8 @@ pub(super) fn select_with(
             .or_else(|| stop.clone())
             .or_else(|| overlap_in(&in_use, bead))
             .or_else(|| {
-                (running + selection.starts.len() >= max_workers).then_some(HoldReason::NoSlot {
+                let has_slot = run.has_slot(selection.starts.len());
+                (!has_slot).then_some(HoldReason::NoSlot {
                     max_workers: run.limits.max_workers,
                 })
             })
@@ -1003,6 +1003,7 @@ mod tests {
             scope: RunScope {
                 epic: Some("x".to_owned()),
                 beads: Vec::new(),
+                excluded: Vec::new(),
             },
             limits: RunLimits {
                 max_workers,
@@ -1543,6 +1544,7 @@ mod tests {
         run.scope = RunScope {
             epic: None,
             beads: vec!["x.7".to_owned(), "x.1".to_owned(), "gone".to_owned()],
+            excluded: Vec::new(),
         };
         let selection = select_in(&run, &beads);
         assert_eq!(starts(&selection), ["x.1"]);

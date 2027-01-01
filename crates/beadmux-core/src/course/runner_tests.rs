@@ -345,6 +345,7 @@ async fn simultaneous_starts_reserve_one_issue_and_ignore_an_unrelated_run() {
                 scope: RunScope {
                     beads: vec!["other".into()],
                     epic: None,
+                    excluded: Vec::new(),
                 },
                 limits: RunLimits {
                     max_workers: 1,

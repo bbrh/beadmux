@@ -2,11 +2,14 @@
 //! uses the operations of [`crate::delegate`], as `bdm delegate` does, so
 //! the TUI and the CLI have the same checks.
 
+use anyhow::bail;
 use beadmux_core::delegate::{Reconciliation, RunMode, counted};
+use beadmux_core::start::{CoordinatedPreview, CoordinatedRequest, Preview, Request};
 
 use super::Executor;
 use crate::delegate::recovery::{needs_attention, shown_error};
-use crate::delegate::{DelegateEnv, Delegation, DeliverOptions, StartPlan, takeover_text};
+use crate::delegate::{DelegateEnv, Delegation, DeliverOptions, takeover_text};
+use crate::start::Started;
 use crate::tui::app::{DelegateCmd, DelegateMsg, Msg, RunData};
 
 impl Executor {
@@ -92,8 +95,7 @@ async fn step(env: &DelegateEnv, cmd: DelegateCmd) -> anyhow::Result<DelegateMsg
             });
         }
         DelegateCmd::Plan(request) => {
-            let plan = delegation.plan_start(&request).await?;
-            return Ok(DelegateMsg::Planned(Box::new(plan)));
+            return Ok(DelegateMsg::Planned(preview(&delegation, request).await?));
         }
         DelegateCmd::PlanRecovery(request) => {
             let plan = delegation.plan_recovery(request).await?;
@@ -109,11 +111,12 @@ async fn step(env: &DelegateEnv, cmd: DelegateCmd) -> anyhow::Result<DelegateMsg
             let summary = plan.summary();
             return Ok(DelegateMsg::Preview { text, summary });
         }
+        // The form shows each value, so its Enter is the yes of the operator.
         DelegateCmd::Start { request, size } => {
-            let plan = delegation.plan_start(&request).await?;
+            let plan = preview(&delegation, request).await?;
             start(&delegation, plan, size).await?
         }
-        DelegateCmd::StartPlan { plan, size } => start(&delegation, *plan, size).await?,
+        DelegateCmd::StartPlan { plan, size } => start(&delegation, plan, size).await?,
         DelegateCmd::Pause => {
             let run = delegation.pause().await?;
             let who = match run.mode {
@@ -166,13 +169,32 @@ async fn step(env: &DelegateEnv, cmd: DelegateCmd) -> anyhow::Result<DelegateMsg
     })
 }
 
-/// Starts the run of `plan` and gives the message.
+/// The preview of `request`. It starts nothing.
+async fn preview(
+    delegation: &Delegation<'_>,
+    request: Box<CoordinatedRequest>,
+) -> anyhow::Result<Box<CoordinatedPreview>> {
+    let starter = delegation.starter().await?;
+    match starter.preview(Request::Coordinated(request)).await? {
+        Preview::Coordinated(plan) => Ok(plan),
+        _ => bail!("the preview is not of a coordinated run"),
+    }
+}
+
+/// Starts the run of `plan`, which the operator accepted, and gives the
+/// message.
 async fn start(
     delegation: &Delegation<'_>,
-    plan: StartPlan,
+    mut plan: Box<CoordinatedPreview>,
     size: (u16, u16),
 ) -> anyhow::Result<String> {
-    let run = delegation.start(plan, size).await?;
+    plan.size = size;
+    let preview = Preview::Coordinated(plan);
+    let yes = preview.accept();
+    let starter = delegation.starter().await?;
+    let Started::Coordinated(run) = starter.start(preview, Some(&yes)).await? else {
+        bail!("the start gave no coordinated run");
+    };
     Ok(format!(
         "Started the delegated run {} with the coordinator session {}.",
         run.id,
@@ -271,6 +293,7 @@ mod tests {
             scope: RunScope {
                 epic: Some("t-e".to_owned()),
                 beads: Vec::new(),
+                excluded: Vec::new(),
             },
             limits: RunLimits {
                 max_workers: 2,
@@ -397,9 +420,9 @@ mod tests {
     async fn a_start_without_tmux_makes_no_run() {
         let fx = fixture();
         let env = &fx.env;
-        let request = crate::delegate::StartRequest {
+        let request = CoordinatedRequest {
             epic: Some("t-e".to_owned()),
-            ..crate::delegate::StartRequest::new(RunMode::Plan)
+            ..CoordinatedRequest::new(RunMode::Plan)
         };
         let start = DelegateCmd::Start {
             request: Box::new(request),
@@ -716,9 +739,9 @@ mod tests {
         ended.unwrap();
 
         // The window shows the plan first. That starts nothing.
-        let request = crate::delegate::StartRequest {
+        let request = CoordinatedRequest {
             source: Some(source.clone()),
-            ..crate::delegate::StartRequest::new(RunMode::Deliver)
+            ..CoordinatedRequest::new(RunMode::Deliver)
         };
         let planned = step(env, DelegateCmd::Plan(Box::new(request))).await;
         let Ok(DelegateMsg::Planned(plan)) = planned else {

@@ -26,7 +26,7 @@ use super::pr_details::checks_text;
 use super::text::{self, DocLine};
 use super::{keymap, textarea, theme};
 use crate::cli::course::Control;
-use crate::cli::runs::{progress_cell, work_cell};
+use crate::cli::runs::{progress_cell, work_cell, work_text};
 
 /// The columns of a label.
 const LABEL: usize = 10;
@@ -901,6 +901,11 @@ pub fn detail(app: &App, run: &Run, voyage: Option<&Voyage>) -> Vec<DocLine> {
         ("CI", status.and_then(|s| s.ci.clone()), None),
         ("PR", run.pull_request.clone(), Some("y copies it")),
         ("Parent", run.parent.clone(), None),
+        (
+            "Combined",
+            run.combined.as_ref().map(ToString::to_string),
+            None,
+        ),
     ];
     for (label, value, key) in links {
         if let Some(value) = value {
@@ -967,6 +972,12 @@ pub fn detail(app: &App, run: &Run, voyage: Option<&Voyage>) -> Vec<DocLine> {
         ]));
     }
 
+    if !run.work.is_empty() {
+        out.extend(heading("Results"));
+    }
+    for work in &run.work {
+        out.push(plain(clean_line(&work_text(work)), Style::new(), 2));
+    }
     if !run.agents.is_empty() {
         out.extend(heading("Agents"));
     }

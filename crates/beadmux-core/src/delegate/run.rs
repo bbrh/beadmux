@@ -34,7 +34,11 @@ use uuid::Uuid;
 /// The state of a run. The engine owns its rules.
 pub use crate::engine::Control as RunState;
 
-use super::route::Route;
+pub use crate::engine::bead::{
+    Attempt, AttemptCheck, AttemptKind, AttemptPhase, BeadEntry, BeadState, BeadStep,
+    BranchRelease, CheckOutcome, Launched,
+};
+
 use super::{DelegateError, Result};
 use crate::engine::{self, Stop, owner};
 use crate::error::{CoreError, io_err};
@@ -51,6 +55,10 @@ pub const RUN_VERSION: u32 = 2;
 /// without this field refuses the record. Else it would start each worker with
 /// the fixed choice.
 pub const ROUTED_RUN_VERSION: u32 = 3;
+/// The version of the record of a run with [`RunScope::excluded`]. A `bdm`
+/// without this field refuses the record. Else it would start the excluded
+/// beads.
+pub const EXCLUDING_RUN_VERSION: u32 = 4;
 /// The file name of the instructions of the coordinator in a run directory.
 pub const BRIEF_FILE: &str = "brief.md";
 /// The file name of the proposal of a plan run in a run directory.
@@ -119,6 +127,10 @@ pub struct RunScope {
     /// them, also without an epic.
     #[serde(default)]
     pub beads: Vec<String>,
+    /// The beads of the epic that the operator excluded. Without one, the file
+    /// does not have the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<String>,
 }
 
 /// The limits of one run. They apply to this run only.
@@ -144,41 +156,6 @@ pub struct RunAgent {
     /// The effort level of the agent.
     #[serde(default)]
     pub effort: Option<String>,
-}
-
-/// The state of one bead in a run. A bead of the scope without an entry is
-/// not started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BeadState {
-    /// The run claimed the bead and started a worker. The bead keeps this
-    /// state until a verify, also when the worker is idle or exited.
-    Running,
-    /// The coordinator checked the result and the tests, and the facts of
-    /// `bdm` agree. Only this state counts as success.
-    Verified,
-    /// A launch or a check failed. A retry is possible below the limit of
-    /// attempts.
-    Failed,
-    /// The bead needs the operator: the attempts are spent, or the
-    /// coordinator is not sure.
-    Escalated,
-    /// The operator took the bead over. The run does not touch it again, but
-    /// the operator can verify it for the proposal of a deliver run.
-    Manual,
-}
-
-impl BeadState {
-    /// The name in the record and in the output.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Verified => "verified",
-            Self::Failed => "failed",
-            Self::Escalated => "escalated",
-            Self::Manual => "manual",
-        }
-    }
 }
 
 /// The identity of one agent session. A session name is free again after a
@@ -237,152 +214,6 @@ impl SessionIdentity {
     }
 }
 
-/// How an attempt gives work to a worker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AttemptKind {
-    /// The start of a new worker session.
-    Start,
-    /// A follow-up prompt to a worker session.
-    Retry,
-}
-
-/// The last step of an attempt that the record knows. The run writes an
-/// intent before each external action, and the completion after it. After a
-/// crash, an intent shows an action that was possibly done. An intent is
-/// never success.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AttemptPhase {
-    /// Intent: the run claims the bead.
-    Claiming,
-    /// The run claimed the bead. No launch started.
-    Claimed,
-    /// Intent: the run launches the worker.
-    Launching,
-    /// The worker started.
-    Launched,
-    /// Intent: the run sends the follow-up prompt.
-    Prompting,
-    /// The worker got the follow-up prompt.
-    Prompted,
-    /// The attempt ended with an error before the worker got its work.
-    Failed,
-}
-
-impl AttemptPhase {
-    /// The name in the record and in the output.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Claiming => "claiming",
-            Self::Claimed => "claimed",
-            Self::Launching => "launching",
-            Self::Launched => "launched",
-            Self::Prompting => "prompting",
-            Self::Prompted => "prompted",
-            Self::Failed => "failed",
-        }
-    }
-
-    /// Returns true for an intent: the external action was possibly done.
-    pub fn is_intent(self) -> bool {
-        matches!(self, Self::Claiming | Self::Launching | Self::Prompting)
-    }
-
-    /// Returns true when the step that made the attempt did not come to its
-    /// end: an intent, or a claim without a launch.
-    pub fn is_open(self) -> bool {
-        self.is_intent() || self == Self::Claimed
-    }
-}
-
-/// The outcome of a check of the coordinator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CheckOutcome {
-    /// The check passed, and the facts of `bdm` agreed.
-    Passed,
-    /// The check failed.
-    Failed,
-}
-
-/// The check of the result of one attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttemptCheck {
-    /// The outcome.
-    pub outcome: CheckOutcome,
-    /// The time of the check.
-    pub at: DateTime<Utc>,
-}
-
-/// One attempt of a run on a bead.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Attempt {
-    /// The number of the attempt, from 1. An attempt that did not count
-    /// ([`BeadEntry::attempts`]) gives its number to the next one.
-    pub number: u8,
-    /// How the attempt gives work to the worker.
-    pub kind: AttemptKind,
-    /// The last step that the record knows.
-    pub phase: AttemptPhase,
-    /// The time of `phase` from the clock of the machine. In the phase
-    /// [`AttemptPhase::Launching`], a worker of this attempt starts after
-    /// this time.
-    pub phase_at: DateTime<Utc>,
-    /// The worker session. `None` until the launch worked.
-    #[serde(default)]
-    pub session: Option<SessionIdentity>,
-    /// The worktree of the worker.
-    #[serde(default)]
-    pub worktree: Option<PathBuf>,
-    /// The branch of the worker.
-    #[serde(default)]
-    pub branch: Option<String>,
-    /// The head of the worktree at the start of the attempt. An attempt that
-    /// starts a worker again in its worktree has the commit where the work on
-    /// the bead started. In the phase [`AttemptPhase::Launching`], it is the
-    /// commit of the start point. `None`: not known, or, in that phase, a
-    /// start at the base.
-    #[serde(default)]
-    pub base_commit: Option<String>,
-    /// The head of the worktree at the check. `None`: no check, or not
-    /// known.
-    #[serde(default)]
-    pub result_commit: Option<String>,
-    /// The check of the result. `None`: no check.
-    #[serde(default)]
-    pub check: Option<AttemptCheck>,
-    /// The choice of the worker in a routed run. In another run, the file does
-    /// not have the field.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub route: Option<Route>,
-}
-
-impl Attempt {
-    /// An attempt without a session in the phase `phase`.
-    pub fn new(number: u8, kind: AttemptKind, phase: AttemptPhase, at: DateTime<Utc>) -> Self {
-        Self {
-            number,
-            kind,
-            phase,
-            phase_at: at,
-            session: None,
-            worktree: None,
-            branch: None,
-            base_commit: None,
-            result_commit: None,
-            check: None,
-            route: None,
-        }
-    }
-
-    /// Goes to the phase `phase` at the time `at`.
-    pub fn enter(&mut self, phase: AttemptPhase, at: DateTime<Utc>) {
-        self.phase = phase;
-        self.phase_at = at;
-    }
-}
-
 /// A question of the run to the operator: a reference to its decision
 /// record (ARCHITECTURE 8.22). Beads keeps the text, the state and the
 /// answer. A record that is answered or closed is not pending.
@@ -408,118 +239,11 @@ pub struct Escalation<'a> {
     pub at: DateTime<Utc>,
 }
 
-/// The decision of the operator that the branch of a manual bead does not hold
-/// the beads that depend on it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BranchRelease {
-    /// The head of the branch at the release. The release is only for this
-    /// head: a later commit holds again.
-    pub commit: String,
-    /// The time of the release.
-    pub at: DateTime<Utc>,
-}
-
-/// What a run knows about one bead that it touched.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BeadEntry {
-    /// The state of the bead in the run.
-    pub state: BeadState,
-    /// The number of starts and retries that count for the limit of
-    /// attempts. An attempt counts from the intent of its launch or of its
-    /// prompt.
-    pub attempts: u8,
-    /// The name of the worker session of the last attempt. `None` when no
-    /// launch worked. [`BeadEntry::identity`] gives its identity.
-    #[serde(default)]
-    pub session: Option<String>,
-    /// The names of the worker sessions of all attempts, the oldest first.
-    #[serde(default)]
-    pub sessions: Vec<String>,
-    /// The attempts, the oldest first. The attempts that a `bdm` with the
-    /// record version 1 made are not in the list.
-    #[serde(default)]
-    pub history: Vec<Attempt>,
-    /// The worktree of the worker.
-    #[serde(default)]
-    pub worktree: Option<PathBuf>,
-    /// The branch of the worker.
-    #[serde(default)]
-    pub branch: Option<String>,
-    /// The commit of the branch at the verify. A dependent worker starts
-    /// from it.
-    #[serde(default)]
-    pub commit: Option<String>,
-    /// The reason of a failure or of an escalation, or the note of a
-    /// verify. The text can come from an agent: it is untrusted.
-    #[serde(default)]
-    pub note: Option<String>,
-    /// The release of the branch of a manual bead. `None`: no release. Then
-    /// the file does not have the field.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub released: Option<BranchRelease>,
-    /// The time of the last change of the entry.
-    pub updated_at: DateTime<Utc>,
-}
-
-impl BeadEntry {
-    /// An entry in `state` without an attempt and without a session.
-    pub fn new(state: BeadState, now: DateTime<Utc>) -> Self {
-        Self {
-            state,
-            attempts: 0,
-            session: None,
-            sessions: Vec::new(),
-            history: Vec::new(),
-            worktree: None,
-            branch: None,
-            commit: None,
-            note: None,
-            released: None,
-            updated_at: now,
-        }
-    }
-
-    /// The identity of the worker session [`BeadEntry::session`]: unknown
-    /// when no attempt recorded it.
-    pub fn identity(&self) -> Option<SessionIdentity> {
-        let name = self.session.as_deref()?;
-        let recorded = self
-            .history
-            .iter()
-            .rev()
-            .filter_map(|attempt| attempt.session.as_ref())
-            .find(|session| session.name == name);
-        Some(
-            recorded
-                .cloned()
-                .unwrap_or_else(|| SessionIdentity::unknown(name)),
-        )
-    }
-
-    /// The choice of the worker session [`BeadEntry::session`]. `None` also in
-    /// a run that is not routed.
-    pub fn route(&self) -> Option<&Route> {
-        let name = self.session.as_deref()?;
-        let of_worker = |attempt: &&Attempt| {
-            let session = attempt.session.as_ref();
-            session.is_some_and(|session| session.name == name)
-        };
-        self.history.iter().rev().find(of_worker)?.route.as_ref()
-    }
-
-    /// The last attempt when its step did not come to its end
-    /// ([`AttemptPhase::is_open`]).
-    pub fn open_attempt(&self) -> Option<&Attempt> {
-        self.history
-            .last()
-            .filter(|attempt| attempt.phase.is_open())
-    }
-}
-
 /// The run record: what the operator approved, and what the run did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunRecord {
-    /// The version of the record ([`RUN_VERSION`] or [`ROUTED_RUN_VERSION`]).
+    /// The version of the record ([`RUN_VERSION`], [`ROUTED_RUN_VERSION`] or
+    /// [`EXCLUDING_RUN_VERSION`]).
     pub version: u32,
     /// The run id, for example `run-1a2b3c4d`.
     pub id: String,
@@ -633,6 +357,41 @@ impl RunRecord {
             .values()
             .filter(|entry| entry.state == BeadState::Running)
             .count()
+    }
+
+    /// True when `more` beads can start now with the workers that run.
+    pub fn has_slot(&self, more: usize) -> bool {
+        !engine::is_full(self.running() + more, self.limits.max_workers)
+    }
+
+    /// The entry of `bead` when its state permits `step`. `name` is the step
+    /// in the error.
+    pub(super) fn entry_for(
+        &self,
+        bead: &str,
+        step: BeadStep,
+        name: &'static str,
+    ) -> Result<&BeadEntry> {
+        let entry = self
+            .beads
+            .get(bead)
+            .ok_or_else(|| DelegateError::NotInRun {
+                bead: bead.to_owned(),
+            })?;
+        entry.check(bead, step, name)?;
+        Ok(entry)
+    }
+
+    /// The test before the first start of a coordinator. A run never gets a
+    /// second one in this way.
+    pub(super) fn check_first_coordinator(&self) -> Result<()> {
+        if self.coordinator_session.is_none() && self.coordinator_intent.is_none() {
+            return Ok(());
+        }
+        Err(DelegateError::CannotReplace {
+            id: self.id.clone(),
+            finding: "it has a coordinator, or another start began".to_owned(),
+        })
     }
 
     /// The bead of the worker session `session`: the bead whose entry has
@@ -753,6 +512,20 @@ impl RunRecord {
     }
 }
 
+impl BeadEntry {
+    /// Refuses `step` when the state of the bead does not permit it.
+    pub(super) fn check(&self, bead: &str, step: BeadStep, name: &'static str) -> Result<()> {
+        if self.state.permits(step) {
+            return Ok(());
+        }
+        Err(DelegateError::WrongState {
+            bead: bead.to_owned(),
+            state: self.state,
+            step: name,
+        })
+    }
+}
+
 /// The version of a record, before the other fields.
 #[derive(Deserialize)]
 struct RecordVersion {
@@ -849,13 +622,16 @@ impl RunStore {
     /// [`DelegateError::NoPolicy`].
     pub fn load(&self, id: &str) -> Result<RunRecord> {
         let path = self.record_file(id)?;
-        let Some(mut record) = read_versioned::<RunRecord>(&path, ROUTED_RUN_VERSION)? else {
+        let Some(mut record) = read_versioned::<RunRecord>(&path, EXCLUDING_RUN_VERSION)? else {
             return Err(DelegateError::UnknownRun(id.to_owned()));
         };
         if record.version == ROUTED_RUN_VERSION && record.routing.is_none() {
             return Err(DelegateError::NoPolicy { id: id.to_owned() });
         }
-        record.version = version_of(record.routing.as_ref());
+        if record.version == EXCLUDING_RUN_VERSION && record.scope.excluded.is_empty() {
+            return Err(DelegateError::NoExclusions { id: id.to_owned() });
+        }
+        record.version = version_of(record.routing.as_ref(), &record.scope);
         Ok(record)
     }
 
@@ -926,7 +702,7 @@ impl RunStore {
             id = new_run_id();
         }
         let record = RunRecord {
-            version: version_of(new.routing.as_ref()),
+            version: version_of(new.routing.as_ref(), &new.scope),
             id,
             mode: new.mode,
             source_run: new.source_run,
@@ -1106,12 +882,15 @@ impl RunStore {
     }
 }
 
-/// Only a routed run has the higher version, so an older `bdm` can still read
-/// the other records.
-fn version_of(routing: Option<&RoutingConfig>) -> u32 {
-    match routing {
-        Some(_) => ROUTED_RUN_VERSION,
-        None => RUN_VERSION,
+/// Only a run with more than the version 2 can hold has a higher version, so an
+/// older `bdm` can still read the other records.
+fn version_of(routing: Option<&RoutingConfig>, scope: &RunScope) -> u32 {
+    if !scope.excluded.is_empty() {
+        EXCLUDING_RUN_VERSION
+    } else if routing.is_some() {
+        ROUTED_RUN_VERSION
+    } else {
+        RUN_VERSION
     }
 }
 
@@ -1207,6 +986,7 @@ mod tests {
             scope: RunScope {
                 epic: Some("x-1".to_owned()),
                 beads: vec!["x-7".to_owned()],
+                excluded: Vec::new(),
             },
             limits: RunLimits {
                 max_workers: 2,
@@ -1590,21 +1370,21 @@ mod tests {
 
         let path = store.record_file(&run.id).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        let newer = text.replace("\"version\": 2", "\"version\": 4");
+        let newer = text.replace("\"version\": 2", "\"version\": 5");
         assert_ne!(newer, text);
         fs::write(&path, newer).unwrap();
         match store.load(&run.id) {
             Err(DelegateError::UnsupportedVersion {
                 found, supported, ..
-            }) => assert_eq!((found, supported), (4, ROUTED_RUN_VERSION)),
+            }) => assert_eq!((found, supported), (5, EXCLUDING_RUN_VERSION)),
             other => panic!("{other:?}"),
         }
         assert!(store.list().is_err());
         // A newer version can change the type of a field.
-        fs::write(&path, r#"{"version": 4, "goal": ["other"]}"#).unwrap();
+        fs::write(&path, r#"{"version": 5, "goal": ["other"]}"#).unwrap();
         assert!(matches!(
             store.load(&run.id),
-            Err(DelegateError::UnsupportedVersion { found: 4, .. })
+            Err(DelegateError::UnsupportedVersion { found: 5, .. })
         ));
         fs::write(&path, "{ not json").unwrap();
         assert!(matches!(
@@ -1641,6 +1421,28 @@ mod tests {
         fs::write(&path, value.to_string()).unwrap();
         let refused = store.load(&run.id);
         assert!(matches!(refused, Err(DelegateError::NoPolicy { .. })));
+    }
+
+    #[test]
+    fn a_run_with_excluded_beads_is_closed_for_an_older_bdm() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RunStore::new(dir.path().join("runs"));
+        let mut new = new_run(RunMode::Implement);
+        new.scope.excluded = vec!["x.9".to_owned()];
+        let run = store.create(new, Utc::now()).unwrap();
+        assert_eq!(run.version, EXCLUDING_RUN_VERSION);
+        let path = store.run_dir(&run.id).unwrap().join(RECORD_FILE);
+        assert!(matches!(
+            read_versioned::<RunRecord>(&path, ROUTED_RUN_VERSION),
+            Err(DelegateError::UnsupportedVersion { found: 4, .. })
+        ));
+        assert_eq!(store.load(&run.id).unwrap(), run);
+        // A record that lost its exclusions starts nothing.
+        let mut lost = run.clone();
+        lost.scope.excluded.clear();
+        write_json(&path, &lost).unwrap();
+        let refused = store.load(&run.id);
+        assert!(matches!(refused, Err(DelegateError::NoExclusions { .. })));
     }
 
     /// A record that a `bdm` with the record version 1 wrote.

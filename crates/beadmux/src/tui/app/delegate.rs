@@ -36,10 +36,11 @@ use super::{App, Cmd, Level, Overlay};
 use crate::delegate::recovery::{
     NextStep, RecoveryPlan, RecoveryRequest, bead_steps, coordinator_steps, recovery_text, shown,
 };
-use crate::delegate::{DeliverOptions, DeliverSource, PublishChoice, StartPlan, StartRequest};
+use crate::delegate::{DeliverOptions, DeliverSource};
 use crate::tui::fields::{choice_key, cycle, field_key, next_field};
 use crate::tui::text::{self, DocLine};
 use crate::tui::textarea;
+use beadmux_core::start::{CoordinatedPreview, CoordinatedRequest, PublishChoice};
 
 /// The issue type of an epic.
 const EPIC_TYPE: &str = "epic";
@@ -82,15 +83,15 @@ pub enum DelegateCmd {
     /// Checks the request and starts the run: the coordinator gets the
     /// pane size `size`.
     Start {
-        request: Box<StartRequest>,
+        request: Box<CoordinatedRequest>,
         size: (u16, u16),
     },
     /// Checks the request of a run that the operator confirms
     /// ([`DelegateForm::confirms`]) and gives its plan. It starts nothing.
-    Plan(Box<StartRequest>),
+    Plan(Box<CoordinatedRequest>),
     /// Starts the plan that the operator read and confirmed.
     StartPlan {
-        plan: Box<StartPlan>,
+        plan: Box<CoordinatedPreview>,
         size: (u16, u16),
     },
     /// Pauses the run.
@@ -140,7 +141,7 @@ pub enum DelegateMsg {
         deliver: Option<DeliverOptions>,
     },
     /// The answer to `Plan`.
-    Planned(Box<StartPlan>),
+    Planned(Box<CoordinatedPreview>),
     /// A command did its work. `text` is the message. `run` is the run
     /// after the command. `deliver` is as in `Opened`.
     Done {
@@ -263,8 +264,8 @@ impl DeliverForm {
         let verified = || self.source().map(|(_, source)| source.beads.clone());
         let beads = self.picked.clone().or_else(verified);
         RunScope {
-            epic: None,
             beads: beads.unwrap_or_default(),
+            ..RunScope::default()
         }
     }
 
@@ -528,7 +529,7 @@ impl DelegateForm {
 
     /// The start request of the form. A value that is the default gives
     /// `None`. A plan run gets no worker value.
-    pub fn request(&self) -> StartRequest {
+    pub fn request(&self) -> CoordinatedRequest {
         let goal = self.goal.value().trim();
         let scope = self.run_scope();
         let deliver = self.delivers();
@@ -537,7 +538,7 @@ impl DelegateForm {
         let works = self.mode != RunMode::Plan;
         let lower = |used: bool, value: u8, max: u8| (used && value != max).then_some(value);
         let base = deliver.map(|deliver| deliver.base.value().trim());
-        StartRequest {
+        CoordinatedRequest {
             goal: (!goal.is_empty()).then(|| goal.to_owned()),
             epic: scope.epic,
             beads: scope.beads,
@@ -553,7 +554,7 @@ impl DelegateForm {
                 RunAgent::default()
             },
             route_workers: self.routes(),
-            ..StartRequest::new(self.mode)
+            ..CoordinatedRequest::new(self.mode)
         }
     }
 }
@@ -603,14 +604,14 @@ fn recovery_key(action: Action) -> Option<(&'static str, &'static str)> {
 /// plan `plan`, and only when the end of the text is visible.
 #[derive(Debug, Clone)]
 pub struct StartQuestion {
-    pub plan: Box<StartPlan>,
+    pub plan: Box<CoordinatedPreview>,
     lines: Vec<String>,
     /// The first visible row of the wrapped text.
     pub scroll: usize,
 }
 
 impl StartQuestion {
-    fn new(plan: Box<StartPlan>) -> Self {
+    fn new(plan: Box<CoordinatedPreview>) -> Self {
         Self {
             lines: clean_lines(&plan.summary),
             plan,
@@ -959,6 +960,7 @@ fn run_scope(beads: &[&Bead]) -> RunScope {
     RunScope {
         epic: epic.map(|index| beads.remove(index)),
         beads,
+        excluded: Vec::new(),
     }
 }
 

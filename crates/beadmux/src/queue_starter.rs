@@ -267,6 +267,7 @@ impl Starter {
         let started = starter.start_queued(preview, consent.as_ref(), entry.run());
         match started.await? {
             Started::Workflow(voyage) => Ok((voyage.start.id, Vec::new())),
+            Started::Coordinated(run) => Ok((run.id, Vec::new())),
             Started::Agent { view, warnings } => {
                 let name = view.session.name;
                 if let Some(status) = exited_at_once(runtime, &name).await {

@@ -22,7 +22,7 @@ use super::Result;
 use super::blockers::check_blockers;
 use super::caller::StepCaller;
 use super::dispatch::{
-    AdoptRequest, Launched, RestartError, RestartRequest, Started, Steps, WorkerHost, WorkerRequest,
+    AdoptRequest, RestartError, RestartRequest, Started, Steps, WorkerHost, WorkerRequest,
 };
 use super::git_facts::{GitFacts, GitQuery, read_git_facts};
 use super::outcome::{ResultState, SessionFacts};
@@ -30,8 +30,8 @@ use super::reconcile::{CoordinatorFinding, Finding, SeenSession};
 use super::recover::Settled;
 use super::route::{Route, RouteFacts};
 use super::run::{
-    Attempt, AttemptKind, AttemptPhase, BeadEntry, BeadState, NewRun, RunAgent, RunLimits, RunMode,
-    RunRecord, RunScope, RunStore, SessionIdentity,
+    Attempt, AttemptKind, AttemptPhase, BeadEntry, BeadState, Launched, NewRun, RunAgent,
+    RunLimits, RunMode, RunRecord, RunScope, RunStore, SessionIdentity,
 };
 use super::select::{BlockerCheck, DependentBead, Prerequisite};
 use super::start_point::{
@@ -718,6 +718,7 @@ impl World {
             scope: RunScope {
                 epic: None,
                 beads: beads.iter().map(|bead| bead.id.0.clone()).collect(),
+                excluded: Vec::new(),
             },
             limits,
             coordinator: RunAgent::default(),

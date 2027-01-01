@@ -18,12 +18,13 @@ use beadmux_core::delegate::{
 use beadmux_core::runtime::{EarlierWork, Runtime, StartOptions};
 use beadmux_core::session::model::AgentStatus;
 use beadmux_core::slots::StartSlot;
+use beadmux_core::start::coordinated::check_worker_actor;
 use beadmux_core::worktree::default_branch;
 use beadmux_core::{BeadBrief, Config, Paths, Worktree};
 
 use crate::delegate::{
-    Delegation, RuntimeHost, StartHead, check_worker_actor, seen_sessions, status_after_start,
-    worker_brief, worker_options,
+    Delegation, RuntimeHost, StartHead, seen_sessions, status_after_start, worker_brief,
+    worker_options,
 };
 use crate::promotion::read_for_session;
 
@@ -340,7 +341,9 @@ pub(crate) mod tests {
             project_root: project,
             monitor_interval: Duration::from_secs(60),
             gh: base.join("no-gh"),
-            lock_program: None,
+            lock_program: Some(beadmux_core::LockProgram::Bubblewrap(
+                beadmux_testutil::fake_bwrap(base),
+            )),
         };
         let paths = Paths::new(base.join("config"), base.join("data"));
         let agents = AgentRegistry::builtin().unwrap();

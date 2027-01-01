@@ -535,6 +535,7 @@ mod tests {
             scope: RunScope {
                 epic: None,
                 beads: vec!["x.1".to_owned(), "x.2".to_owned()],
+                excluded: Vec::new(),
             },
             limits: RunLimits {
                 max_workers: 1,

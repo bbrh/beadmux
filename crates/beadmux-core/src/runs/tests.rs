@@ -431,6 +431,57 @@ fn a_closed_bead_with_waiting_checks_stays_active() {
 }
 
 #[test]
+fn a_coordinated_run_shows_each_bead_and_its_combined_result() {
+    let space = Space::empty();
+    let entry = |state: &str, note: &str| json!({ "state": state, "attempts": 2, "note": note, "updated_at": "2026-12-20T11:10:06Z" });
+    let source = with(
+        delegated(),
+        [
+            (
+                "/scope",
+                json!({ "epic": null, "beads": ["t-1", "t-3", "t-4", "t-5"] }),
+            ),
+            ("/state", json!("handed_off")),
+            ("/beads/t-3", entry("failed", "the tests fail")),
+        ],
+    );
+    let mut source = source;
+    source["beads"]["t-5"] = entry("manual", "");
+    space.delegate(&source);
+    let only = space.runs();
+    assert_eq!(only.find(DELEGATED).unwrap().combined, None);
+
+    let dir = space.delegate(&deliver());
+    let proposal = include_str!("fixtures/proposal.json");
+    fs::write(dir.join("deliver.json"), proposal).unwrap();
+    let runs = space.runs();
+    assert_eq!(runs.problems, []);
+    let run = runs.find(DELEGATED).unwrap();
+    let work = run
+        .work
+        .iter()
+        .map(|w| (w.bead.as_str(), w.label(), w.attempts));
+    assert_eq!(
+        work.collect::<Vec<_>>(),
+        [
+            ("t-1", "not started", 0),
+            ("t-3", "failed", 2),
+            ("t-4", "verified", 1),
+            ("t-5", "manual", 2),
+        ]
+    );
+    assert_eq!(run.work[1].reason.as_deref(), Some("the tests fail"));
+    let combined = run.combined.as_ref().unwrap();
+    assert_eq!(combined.run, DELIVER);
+    assert_eq!(combined.beads, ["t-4"]);
+    assert_eq!(combined.head.as_deref(), Some("3".repeat(40).as_str()));
+    assert_eq!(
+        runs.find(DELIVER).unwrap().combined.as_ref(),
+        Some(combined)
+    );
+}
+
+#[test]
 fn old_evidence_does_not_complete_a_deliver_step() {
     let space = Space::empty();
     let dir = space.delegate(&deliver());

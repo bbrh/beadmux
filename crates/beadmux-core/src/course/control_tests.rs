@@ -165,6 +165,7 @@ impl Trip {
             scope: RunScope {
                 beads: vec!["other".into()],
                 epic: None,
+                excluded: Vec::new(),
             },
             limits: RunLimits {
                 max_workers: 1,

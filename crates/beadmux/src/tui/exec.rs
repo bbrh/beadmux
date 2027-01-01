@@ -1173,7 +1173,7 @@ async fn start_on_bead(
     let started = starter.start(preview, consent.as_ref()).await;
     match started.map_err(|e| e.to_string())? {
         Started::Agent { view, warnings } => Ok(Msg::AgentStarted { view, warnings }),
-        Started::Workflow(voyage) => Err(format!("{} is not an agent", voyage.start.id)),
+        other => Err(format!("{} is not an agent", other.run())),
     }
 }
 
