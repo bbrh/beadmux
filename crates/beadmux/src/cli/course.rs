@@ -785,7 +785,7 @@ fn ask(id: &str, question: &Question) {
     }
     match &question.place {
         Place::Inbox(record) => println!(
-            "Answer with: bdm decisions answer {}\nThen run: bdm course resume {id}",
+            "Answer with: bdm decisions answer {}\nThen run: bdm run resume {id}",
             one_line(record, 100)
         ),
         Place::Pending | Place::Voyage => println!(

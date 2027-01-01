@@ -7,7 +7,8 @@ use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
-use crate::tui::app::delegate::{TEXT_MARGIN, clean_lines, scrolled, wrapped};
+use crate::tui::app::delegate::{PAGE_LINES, TEXT_MARGIN, clean_lines, wrapped};
+use crate::tui::fields::scroll_key;
 use crate::tui::start::{Order, Timing};
 
 /// The rows below the text: an empty row and the question, or the number of
@@ -53,7 +54,9 @@ impl Reader {
 
     /// A scroll key.
     pub fn on_key(&mut self, code: KeyCode, screen: Rect) {
-        self.scroll = scrolled(code, self.scroll, self.last(screen));
+        if let Some(scroll) = scroll_key(code, self.scroll, PAGE_LINES, self.last(screen)) {
+            self.scroll = scroll;
+        }
     }
 }
 

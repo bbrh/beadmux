@@ -16,7 +16,7 @@ expression: "format!(\"{wide}\\n{narrow}\\n{narrower}\")"
 "│ ▾ ○ P2 bdtest-k2m    Epic: billing    12d │                                                                │"
 "│     ○ P2 bdtest-k2m.1  Invoice expor… 45m │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ ⏎ focus  x stop  f attach  tab view  t start more  Ctrl-z full screen  q quit  ? help         bd ✓  tmux ✓ │"
+"│ ⏎ focus  tab view  W runs  x stop  q quit  ? help                                             bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 
 "╭ beads · demo · 7 open · 2 ag…──╮"

@@ -2639,6 +2639,7 @@ mod tests {
         // A high screen shows all rows of the help.
         let mut app = linked(120, 140);
         press(&mut app, '?');
+        update(&mut app, key(KeyCode::Tab));
         let help = draw(&app);
         assert!(
             help.contains("R           Reload the beads, the pull requests and the deployments"),

@@ -59,7 +59,7 @@ Press `?` in `bdm` to see and search these keys.
 | `Q` | Show the queue: the work that `bdm` starts next. These are [the runs](#the-runs) with the filter `Queued`. A second `Q` or `Esc` goes back. See [The queue](#the-queue) |
 | `%` | Show the usage limits of Claude Code and Codex, and the number of agent sessions that work. While the window is open, `bdm` asks Codex for new values one time in 1 minute. `j` `k`, `PgUp` `PgDn`, `Ctrl-u` `Ctrl-d`, `g` and `G` scroll, `Esc`, `Enter`, `q` or `%` closes the window. See [capacity.md](capacity.md) |
 | `B` | Open the browser of the conversation history: the past prompts and the visible replies of the agents in this project. In the list: `j` `k` move, `Enter` opens a conversation, `/` searches, `p` `b` `d` filter by provider, bead and period, `r` reads again, `Esc` closes. In a conversation: `j` `k` select an entry, `]` `[` go to the next or previous exchange, `g` shows the generated text, space and `x` mark entries, `s` opens the share window, `Esc` goes back. The history is off by default (setting `history.enabled`): then the key shows how to turn it on. See [The conversation history](history.md) |
-| `?` | Show all key bindings in groups. Type a key or a word to search: the rows that do not match become gray. A search of one character finds only that key, so `s` and `S` are different. The keys that do nothing on the selected row are gray also without a search. `↑` `↓` `PgUp` `PgDn` scroll, `Ctrl-u` clears the search, `Esc` or `?` closes the help |
+| `?` | Show the next action on the selected work and the keys of each day. `Tab` shows all keys in groups, and `Tab` again shows fewer. Type a key or a word to search in all keys, also an old name such as `voyage` or `inbox`: the rows that do not match become gray. A search of one character finds only that key, so `s` and `S` are different. The keys that do nothing on the selected row are gray also without a search. `↑` `↓` `PgUp` `PgDn` scroll, `Ctrl-u` clears the search, `Esc` or `?` closes the help |
 | `q` | Quit after a confirmation (`y` or `Enter`). The agents continue to run |
 | `Ctrl-c` | Quit at once, without a confirmation |
 
@@ -142,9 +142,13 @@ screen, it shows the active field, and `PgUp` `PgDn` show the other rows.
   start is `Finish at`.
 
 A change by a command or by another `bdm` shows in the panel after about one
-second. While beads wait for your approval, the right side of the status bar
-shows their number, for example `Q 2 to approve`. On a
-screen of less than 70 columns, it shows only `Q 2`.
+second. The Queue row shows the number of beads that wait for your approval.
+
+While something needs you, the right side of the status bar shows the number, for
+example `i 2 need you`. It counts the runs and the questions, so it also has the
+dialogs of the agents and the approvals. `i` shows them. On a screen of less than
+70 columns, it shows only `i 2`. In a window, the number shows only when all keys
+of the window have space.
 
 ## The Deployments panel
 
@@ -545,14 +549,12 @@ The window has no key to publish, verify, integrate, review, check or fix.
 Use the [commands](delegation.md#the-workflow) in a shell. To give a reason
 for a reject, use `bdm delegate reject --reason-file <file>`.
 
-### The notice after the start
+### A run that needs you
 
-When you start `bdm` and the open run needs you, the status bar shows a short
-message, for example
-`Press O: the delegated run run-0123abcd needs you.` The message starts nothing
-and opens no window. `bdm` does not show it for a run that needs nothing from
-you, for an ended run, for a deliver run, without tmux or with
-`delegate.enabled = false`.
+When you start `bdm` and the open run needs you, the status bar counts it in
+`i 1 needs you`. `i` or `O` shows the run. `bdm` opens no window and starts
+nothing by itself. It does not count a run that needs nothing from you or an
+ended run.
 
 ## The number keys
 

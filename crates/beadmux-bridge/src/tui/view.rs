@@ -730,10 +730,7 @@ fn run_text(run: &Run, needs_operator: bool) -> String {
         parts.push(guest_text(reason, MAX_REASON));
     }
     if needs_operator {
-        parts.push(match run.key() {
-            Some(key) => format!("⏎, then {key}"),
-            None => "⏎".to_owned(),
-        });
+        parts.push(format!("⏎, then {}", run.key()));
         parts.push(guest_text(&run.id, MAX_NAME));
     }
     parts.join(" · ")

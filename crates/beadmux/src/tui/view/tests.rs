@@ -349,7 +349,7 @@ fn help_overlay() {
 
 #[test]
 fn help_search_grays_out_the_rows_that_do_not_match() {
-    let mut app = loaded(110, 32);
+    let mut app = loaded(110, 120);
     select(&mut app, "bdtest-hkd.2");
     press(&mut app, '?');
     type_text(&mut app, "agent");
@@ -485,8 +485,6 @@ fn the_picked_marker_shows_together_with_the_selection_highlight() {
 
 #[test]
 fn help_with_picked_beads_marks_the_keys_that_apply_to_them() {
-    // The search scrolls to `+` in the group `Queue`. The screen has the
-    // rows for the group `Beads` below it.
     let mut app = loaded(110, 120);
     press(&mut app, 'g');
     press(&mut app, '?');
@@ -500,7 +498,12 @@ fn help_with_picked_beads_marks_the_keys_that_apply_to_them() {
     // No bead is picked, and the title row of the project is selected.
     assert_eq!(fg("Remove all beads from the"), theme::DIM);
     assert_eq!(fg("Copy the bead id, or"), theme::DIM);
-    assert_eq!(fg("Start an agent on each"), theme::DIM);
+    let usable = ratatui::style::Color::Reset;
+    assert_eq!(
+        fg("Start work on the bead"),
+        usable,
+        "t works in the title row"
+    );
     update(&mut app, key(KeyCode::Esc));
 
     // A closed picked bead: `o` applies, and `c` does not.
@@ -515,10 +518,9 @@ fn help_with_picked_beads_marks_the_keys_that_apply_to_them() {
         let (x, y) = find_text(buf, text).unwrap_or_else(|| panic!("no text {text}"));
         buf[(x, y)].fg
     };
-    let usable = ratatui::style::Color::Reset;
     assert_eq!(fg("Remove all beads from the"), usable);
     assert_eq!(fg("Copy the bead id, or"), usable);
-    assert_eq!(fg("Start an agent on each"), usable, "no agent on the bead");
+    assert_eq!(fg("Start work on the bead"), usable, "no agent on the bead");
     assert_eq!(fg("Reopen a closed bead, or"), usable);
     assert_eq!(fg("Claim the bead, or"), theme::DIM);
     assert_eq!(fg("Pick the bead, or"), theme::DIM, "not on a bead row");

@@ -88,20 +88,20 @@ impl Choice {
         match self {
             Self::Retry => "Run the action again",
             Self::TakeOver => "Take over the remaining work",
-            Self::Stop => "End the voyage",
+            Self::Stop => "End the run",
         }
     }
 
     pub fn consequence(self) -> &'static str {
         match self {
             Self::Retry => {
-                "The voyage does one more attempt. After a change of the issue, it reads the \
+                "The run does one more attempt. After a change of the issue, it reads the \
                  issue again first"
             }
             Self::TakeOver => {
-                "The voyage starts nothing more. The session, the branch and the worktree stay"
+                "The run starts nothing more. The session, the branch and the worktree stay"
             }
-            Self::Stop => "The voyage fails and releases the issue. The work stays",
+            Self::Stop => "The run fails and releases the issue. The work stays",
         }
     }
 
@@ -193,12 +193,12 @@ pub(super) async fn ask<B: Backend>(
         .unwrap_or_default();
     let context = format!(
         "The voyage {id} ({}) on the issue {bead} stopped at the navpoint {}{attempt}.\n{}\n\n\
-         After the answer, run `bdm course resume {id}`.",
+         After the answer, run `bdm run resume {id}`.",
         voyage.course().name,
         question.navpoint,
         clip(&clean_block(&question.text), BLOCK_CHARS / 2),
     );
-    let mut evidence = vec![format!("bdm course status {id}")];
+    let mut evidence = vec![format!("bdm run status {id}")];
     evidence.extend(question.evidence.iter().map(|item| clip(item, LINE_CHARS)));
     evidence.truncate(MAX_EVIDENCE);
     let bead = BeadId::new(bead);

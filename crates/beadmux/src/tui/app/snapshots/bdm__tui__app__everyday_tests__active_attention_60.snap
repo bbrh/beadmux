@@ -1,0 +1,20 @@
+---
+source: crates/beadmux/src/tui/app/everyday_tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ────────────────────────╮"
+"│ ╭ Runs ────────────────────────────────────────────────╮ │"
+"│ │ The project  tab: only bdtest-k2m.1                  │ │"
+"│ │  All 3  ›Needs attention 2   Running 1   Queued 1    │ │"
+"│ │  Finished 0                                          │ │"
+"│ │                                                      │ │"
+"│ │ › bdtest-hkd.1  Implement  dialog in the session     │ │"
+"│ │     bdm-bdtest-hkd_1                                 │ │"
+"│ │     the session bdm-bdtest-hkd_1 shows a dialog      │ │"
+"│ │   bdtest-k2m.1  Implement  needs an approval         │ │"
+"│ │     place 1 in the queue · added by bdm-root-demo ·  │ │"
+"│ │     agent default · stage none                       │ │"
+"│ │     approval of the operator                         │ │"
+"├─╰──────────────────────────────────────────────────────╯─┤"
+"│ ⏎ details  a open the dialog  esc close     bd ✓  tmux ✓ │"
+"╰──────────────────────────────────────────────────────────╯"

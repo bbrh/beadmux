@@ -20,5 +20,5 @@ expression: draw(&app)
 "│                                           │                                                                │"
 "│                                           │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ t start  V workflow  w no worktree  S next ready  c claim  m status  C close  e edit  ? help  bd ✓  tmux ✓ │"
+"│ t start  W runs  e edit  C close  + new  / filter  q quit  ? help                             bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

@@ -697,36 +697,6 @@ pub fn describe(data: &Data) -> String {
     out
 }
 
-/// The counts of the records that wait for the operator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Counts {
-    /// The open records.
-    pub open: usize,
-    /// The deferred records.
-    pub deferred: usize,
-}
-
-impl Counts {
-    /// The open and the deferred records.
-    pub fn pending(self) -> usize {
-        self.open + self.deferred
-    }
-}
-
-/// Counts the open and the deferred records in a list of beads. The count
-/// needs no metadata, so the snapshot of the TUI can give it.
-pub fn counts<'a>(beads: impl IntoIterator<Item = &'a Bead>) -> Counts {
-    let mut counts = Counts::default();
-    for bead in beads.into_iter().filter(|bead| is_record(bead)) {
-        match bead.status {
-            BeadStatus::Closed => {}
-            BeadStatus::Deferred => counts.deferred += 1,
-            _ => counts.open += 1,
-        }
-    }
-    counts
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -961,28 +931,6 @@ mod tests {
              \n## Evidence\n\n- src/api.rs:10\n\
              \n## Answer\n\nAnswer in the decision inbox of bdm, or with `bdm decisions answer`.\n"
         );
-    }
-
-    #[test]
-    fn the_counts_use_only_the_records_that_are_not_closed() {
-        let mut task = meta("open", Value::Null).bead;
-        task.issue_type = "task".to_owned();
-        let beads = [
-            meta("open", Value::Null).bead,
-            meta("in_progress", Value::Null).bead,
-            meta("deferred", Value::Null).bead,
-            meta("closed", Value::Null).bead,
-            task,
-        ];
-        let counts = counts(&beads);
-        assert_eq!(
-            counts,
-            Counts {
-                open: 2,
-                deferred: 1
-            }
-        );
-        assert_eq!(counts.pending(), 3);
     }
 
     #[test]

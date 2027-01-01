@@ -445,10 +445,9 @@ fn a_small_screen_wraps_the_summary_and_keeps_the_close_hint() {
 }
 
 #[test]
-fn the_notice_of_a_run_that_needs_the_operator() {
+fn the_status_bar_counts_a_run_that_needs_the_operator() {
     let mut app = loaded(80, 24);
     with_team_run(&mut app, &implement_status().run);
     let screen = draw(&app);
-    let expected = "! Press O: the delegated run run-0123abcd needs you.";
-    assert!(screen.contains(expected), "{screen}");
+    assert!(screen.contains("i 2 need you  bd ✓"), "{screen}");
 }

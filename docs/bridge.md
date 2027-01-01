@@ -317,9 +317,9 @@ agent waits in a dialog. A waiting agent without a run counts too. A paused run 
 agent do not count.
 
 To continue, press `n` to select the target and `Enter` to open its `bdm`. There, press the
-key of the line: `W` for the voyages (they are in the list of all runs, and `Tab` there
-changes between one bead and the project), `O` for a delegated run, `Q` for the queue, and `i` for
-all that waits for you, for example the questions and the dialogs of the agents. In the shell (`t`), `bdm run status <id>` shows
+key of the line. `i` shows all that waits for you: the questions, the dialogs, the approvals
+and the delegated runs that need you. `W` shows the workflows, in the list of all runs. `Tab`
+there changes between one bead and the project. In the shell (`t`), `bdm run status <id>` shows
 all of a run. The overview only reads: it cannot continue, change or publish anything, and
 the host needs no checkout and no credentials of a service.
 

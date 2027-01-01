@@ -716,7 +716,7 @@ fn the_details_and_the_activity_show_the_run() {
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(
         text,
-        "Runs · 2 need attention · 2 running · 0 queued  W opens the list"
+        "Runs · 2 need attention · 2 running · 0 queued  i shows them"
     );
 }
 
@@ -725,15 +725,16 @@ fn a_finished_implementation_and_a_finished_voyage_differ() {
     let mut tui = Tui::new(all);
     tui.keys("gWG");
     tui.code(KeyCode::Enter);
-    assert!(tui.words().contains(&format!(
-        "The voyage is finished. Its pull request is {PR}."
-    )));
+    assert!(
+        tui.words()
+            .contains(&format!("The run is finished. Its pull request is {PR}."))
+    );
     tui.keys("y");
     assert_eq!(tui.copied, [PR]);
     tui.code(KeyCode::Esc);
     tui.keys("k");
     tui.code(KeyCode::Enter);
-    let text = "The implementation is finished. The voyage is not: 1 step left.";
+    let text = "The implementation is finished. The run is not: 1 step left.";
     assert!(tui.words().contains(text));
 }
 

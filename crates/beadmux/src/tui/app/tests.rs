@@ -3065,7 +3065,8 @@ fn help_query(app: &App) -> &str {
 fn help_scrolls_when_it_does_not_fit() {
     let mut app = loaded(110, 20);
     press(&mut app, '?');
-    let max = help::max_scroll(&app);
+    update(&mut app, key(KeyCode::Tab));
+    let max = help::max_scroll(&app, "", true);
     let page = help::visible_rows(app.screen) - 1;
     assert!(max > page);
     update(&mut app, key(KeyCode::Down));
@@ -3088,7 +3089,7 @@ fn help_scrolls_when_it_does_not_fit() {
 
     let mut tall = loaded(110, 150);
     press(&mut tall, '?');
-    assert_eq!(help::max_scroll(&tall), 0);
+    assert_eq!(help::max_scroll(&tall, "", false), 0);
     update(&mut tall, key(KeyCode::Down));
     assert_eq!(help_scroll(&tall), 0);
 }
@@ -3097,21 +3098,29 @@ fn help_scrolls_when_it_does_not_fit() {
 fn help_search_goes_to_the_first_match() {
     let mut app = loaded(110, 20);
     press(&mut app, '?');
-    type_text(&mut app, "j k");
+    type_text(&mut app, "t s");
     assert_eq!(
         help_query(&app),
-        "j k",
+        "t s",
         "letters and spaces go to the search"
     );
-    assert_eq!(help_scroll(&app), 0, "the first match is on the screen");
+    update(&mut app, ctrl('u'));
+    update(&mut app, key(KeyCode::Home));
+    type_text(&mut app, "coordinated");
+    let first = help::build(&app, "coordinated", false).first_match.unwrap();
+    assert!(
+        help_scroll(&app) <= first,
+        "the first match is on the screen"
+    );
     update(&mut app, ctrl('u'));
     assert_eq!(help_query(&app), "", "ctrl-u clears the search");
     let visible = help::visible_rows(app.screen);
     let shows = |app: &App, query: &str| {
-        let first = help::build(app, query).first_match.unwrap();
+        let first = help::build(app, query, false).first_match.unwrap();
         let scroll = help_scroll(app);
         (scroll..scroll + visible).contains(&first)
     };
+    update(&mut app, key(KeyCode::Home));
     assert!(!shows(&app, "worktree"), "the match is below");
     type_text(&mut app, "worktree");
     assert!(shows(&app, "worktree"));

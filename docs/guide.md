@@ -873,7 +873,7 @@ all attempts: what failed, the evidence, and the step that followed, for example
 
 A finished implementation is not a finished voyage. While checks or a pull request
 are left, the details of the voyage show
-`The implementation is finished. The voyage is not: 2 steps left.`
+`The implementation is finished. The run is not: 2 steps left.`
 
 **Change the remaining steps.** Pause the voyage, then press `e`. You can change,
 add, move and remove the steps that the voyage did not do yet. The completed steps
@@ -1281,8 +1281,8 @@ POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
   goes back to the row that you selected before. `+` adds the picked beads, else
   the bead that you selected last. See
   [keys.md](keys.md#the-queue).
-- The status bar shows how many beads wait for your approval, for example
-  `Q 2 to approve`.
+- The Queue row shows how many beads wait for your approval. The status bar counts them
+  with all that needs you, for example `i 2 need you`.
 - `bdm queue add <bead> --workflow <name>` adds a workflow instead of one agent, and
   `--step <name>` adds one step alone. The options for the publishing are those of
   `bdm course start`.

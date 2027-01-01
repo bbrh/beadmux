@@ -28,5 +28,5 @@ expression: frame
 "│                                                 │                                                                          │"
 "│                                                 │                                                                          │"
 "├─────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────────────┤"
-"│ j k move  h l close or open  ⏎ select in the tree  y copy URL  esc back  Ctrl-z full screen  ? help           bd ✓  tmux ✓ │"
+"│ j k move  h l close or open  ⏎ select in the tree  y copy URL  esc back  ? help                               bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

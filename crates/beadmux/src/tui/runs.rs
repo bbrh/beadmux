@@ -22,6 +22,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::Input;
 
 use super::app::Level;
+use super::fields::scroll_key;
 use super::queue::Change;
 use crate::cli::course::Control;
 use crate::cli::runs::refusal_text;
@@ -116,11 +117,41 @@ impl Found {
             .chain(others.iter().map(Row::Run))
     }
 
-    /// The number of rows that need the operator.
-    fn needs(&self) -> usize {
+    /// The rows that need the operator, the most urgent first.
+    fn urgent(&self) -> impl Iterator<Item = Row<'_>> {
         let rows = self.rows();
         rows.filter(|row| row.group() == Group::NeedsAttention)
-            .count()
+    }
+
+    /// The number of rows that need the operator.
+    pub fn needs(&self) -> usize {
+        self.urgent().count()
+    }
+
+    /// What the work on `bead` needs, for the hint of `W`. An agent that shows
+    /// a dialog has its own hint.
+    pub fn need_text(&self, bead: &str) -> Option<&'static str> {
+        let rows = self.urgent().filter(|row| row.has_bead(bead));
+        let mut needs = rows.filter_map(|row| match row {
+            Row::Run(run) => run.requests.first().map(|request| request.need),
+            Row::Question(item) => Some(item.need),
+        });
+        let need = needs.find(|need| *need != Need::Dialog)?;
+        Some(match need {
+            Need::Decision => "needs an answer",
+            Need::Approval => "needs approval",
+            Need::Dialog | Need::Escalation | Need::Inspect => "needs attention",
+        })
+    }
+
+    /// True when a run with its own steps for the publishing works on `bead`.
+    pub fn owns_work(&self, bead: &str) -> bool {
+        let mut runs = self.runs.runs.iter();
+        runs.any(|run| {
+            matches!(run.source, Source::Voyage | Source::Delegated)
+                && run.outcome.is_none()
+                && has_bead(run, bead)
+        })
     }
 
     fn item(&self, id: &str) -> Option<&Attention> {
@@ -622,17 +653,10 @@ impl Window {
     }
 
     fn on_scroll_key(&mut self, code: KeyCode, max: usize, page: usize) -> bool {
-        let scroll = self.scroll;
-        let to = match code {
-            KeyCode::PageDown => scroll + page,
-            KeyCode::PageUp => scroll.saturating_sub(page),
-            KeyCode::Down | KeyCode::Char('j') => scroll + 1,
-            KeyCode::Up | KeyCode::Char('k') => scroll.saturating_sub(1),
-            KeyCode::Home | KeyCode::Char('g') => 0,
-            KeyCode::End | KeyCode::Char('G') => max,
-            _ => return false,
+        let Some(scroll) = scroll_key(code, self.scroll, page, max) else {
+            return false;
         };
-        self.scroll = to.min(max);
+        self.scroll = scroll;
         true
     }
 

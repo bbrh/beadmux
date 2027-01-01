@@ -265,12 +265,12 @@ async fn a_finished_implementation_is_not_a_finished_voyage() {
     let status = trip.voyage().status();
     assert!(status.implementation_finished);
     let text = status.milestone().unwrap();
-    assert!(text.contains("The voyage is not: 2 steps left"), "{text}");
+    assert!(text.contains("The run is not: 2 steps left"), "{text}");
     trip.resume().await;
     let mut voyage = trip.voyage();
     let status = voyage.status();
     assert_eq!((status.phase, status.need), (Phase::Completed, None));
-    assert_eq!(status.milestone().unwrap(), "The voyage is finished.");
+    assert_eq!(status.milestone().unwrap(), "The run is finished.");
     assert_eq!(status.tests, Some(value(Fact::Tests)));
     // A simulation leaves no work.
     assert_eq!(status.next, "nothing");

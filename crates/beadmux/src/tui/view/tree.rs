@@ -72,7 +72,7 @@ pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     let height = u16::try_from(app.tree_height()).unwrap_or(u16::MAX);
     if rows.is_empty() {
         let message = if tree.is_empty() {
-            "No beads. Run `bd create` to add one."
+            "No beads. Press + to create one."
         } else {
             "No beads match the filter."
         };

@@ -340,10 +340,8 @@ fn chart_repeat_adjust_save_run_a_copy_and_reuse_on_another_issue() {
     assert!(tui.starts.is_empty(), "Enter does not start");
     tui.press('y');
     assert!(tui.app.overlay.is_none());
-    assert!(
-        tui.message()
-            .starts_with("Started the simulation of Two reviews")
-    );
+    assert!(tui.message().starts_with("Started the simulation voyage-"));
+    assert!(tui.message().ends_with(" of Two reviews. W shows it."));
     assert_eq!(tui.starts.len(), 1);
     assert_eq!(tui.starts[0].inputs()[&Fact::Bead], BEAD);
     assert_eq!(tui.starts[0].course().navpoints.len(), 3);

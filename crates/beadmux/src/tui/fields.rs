@@ -1,6 +1,7 @@
-//! The navigation of a form: the next field, the next choice and the keys for
-//! them. Each form has its own fields and values. [`super::view`] draws the
-//! rows of each form with the same functions too.
+//! The keys that the windows share: the next field and the next choice of a
+//! form, the answer to a question, and the scroll of a text. Each window has its
+//! own fields and values. [`super::view`] draws the rows of each form with the
+//! same functions too.
 
 use crossterm::event::KeyCode;
 
@@ -39,9 +40,59 @@ pub fn choice_key(code: KeyCode) -> Option<bool> {
     }
 }
 
+/// `Some(true)` for a yes, `Some(false)` for a no. `Enter` is a yes too. A
+/// question that permits more than one local change does not use it.
+pub fn answer_key(code: KeyCode) -> Option<bool> {
+    match code {
+        KeyCode::Char('y' | 'Y') | KeyCode::Enter => Some(true),
+        KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => Some(false),
+        _ => None,
+    }
+}
+
+/// The first visible line of a text after a scroll key. `page` is the step of
+/// the page keys, and `last` the largest first line. `None`: another key.
+pub fn scroll_key(code: KeyCode, scroll: usize, page: usize, last: usize) -> Option<usize> {
+    // On a larger screen, the last position can be smaller than before.
+    let scroll = scroll.min(last);
+    let next = match code {
+        KeyCode::Down | KeyCode::Char('j') => scroll + 1,
+        KeyCode::Up | KeyCode::Char('k') => scroll.saturating_sub(1),
+        KeyCode::PageDown => scroll + page,
+        KeyCode::PageUp => scroll.saturating_sub(page),
+        KeyCode::Home | KeyCode::Char('g') => 0,
+        KeyCode::End | KeyCode::Char('G') => last,
+        _ => return None,
+    };
+    Some(next.min(last))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scroll_stays_in_the_text_and_another_key_is_none() {
+        let to = |code, scroll| scroll_key(code, scroll, 5, 8);
+        assert_eq!(to(KeyCode::Char('j'), 8), Some(8));
+        assert_eq!(to(KeyCode::Up, 20), Some(7), "the text is shorter now");
+        assert_eq!(
+            [to(KeyCode::PageDown, 1), to(KeyCode::PageUp, 1)],
+            [Some(6), Some(0)]
+        );
+        assert_eq!(
+            [to(KeyCode::End, 0), to(KeyCode::Char('g'), 4)],
+            [Some(8), Some(0)]
+        );
+        assert_eq!(to(KeyCode::Char('x'), 4), None);
+    }
+
+    #[test]
+    fn a_question_has_the_same_answers_in_each_dialog() {
+        assert_eq!(answer_key(KeyCode::Enter), Some(true));
+        assert_eq!(answer_key(KeyCode::Char('q')), Some(false));
+        assert_eq!(answer_key(KeyCode::Char('x')), None);
+    }
 
     #[test]
     fn the_order_of_the_fields_and_the_choices_wraps_around() {

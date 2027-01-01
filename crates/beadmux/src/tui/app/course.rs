@@ -193,10 +193,7 @@ impl App {
                 match result {
                     Ok(id) => (
                         Level::Info,
-                        format!(
-                            "Started the simulation of {}: bdm course status {id}",
-                            clean_line(&name)
-                        ),
+                        format!("Started the simulation {id} of {name}. W shows it."),
                     ),
                     Err(error) => (Level::Error, format!("Nothing started: {error}")),
                 }

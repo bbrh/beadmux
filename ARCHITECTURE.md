@@ -280,7 +280,7 @@ beadmux/
 │               ├── app/        # actions.rs (bead actions and starts), form.rs (bead form: create and edit), paths.rs (folder picker and paths window, 8.26), promote.rs (the promotion at the end of an agent, 8.27), terminals.rs (terminal rows and menu, 8.14), usage.rs (the uses of the features, 8.34), tests.rs, mouse_tests.rs, terminal_tests.rs
 │               ├── exec.rs     # runs Cmd values, owns background tasks
 │               ├── usage.rs    # the task that saves the usage counts (8.34)
-│               ├── fields.rs   # the navigation of the forms: the next field, the next choice and their keys
+│               ├── fields.rs   # the navigation of the forms: the next field, the next choice, the answer to a question and the scroll keys
 │               ├── editor.rs   # the editor of Ctrl-g: the command, the temporary file, the run
 │               ├── screen.rs   # the vt100 screen of a pane mirror to ratatui text
 │               ├── input.rs    # keys to tmux key names for the live focus
@@ -6018,10 +6018,8 @@ opens the Delegate window (`App::open_report`), which has only the report and th
   own text and the notice are not a visit.
 - Each command names the run on the screen. Thus a key never changes a newer run.
 
-**The notice after the start.** With the first runs (9.18), `App::notice_run` looks one time at
-the delegated run that is not ended. When `Run::needs_attention` is true, the status bar shows
-a message with the run id and the key `O`. The notice opens no window, starts nothing and reads
-nothing more. With `delegate.enabled = false`, there is no notice.
+**A run that needs the operator.** The status bar counts it (9.2). Nothing opens and nothing
+starts by itself. Thus the TUI has no separate notice after its start.
 
 **Tests.** The unit tests of the core use a fake `WorkerHost` and the fake
 beads client: independent, overlapping, dependent and claimed beads, the
@@ -6200,10 +6198,8 @@ records), or with `i` on a decision record in the tree. `Inbox::back` has the ru
   the keys together. The lists have the order and the filter of
   `bdm decisions list` (`Record::list_order`, `Record::is_current`).
 - An agent that shows a dialog is a request of its run, and not a row of this window.
-- The Activity panel (9.15) gets one text row at its top when a record
-  waits: the counts of `decisions::counts` on the snapshot, and the
-  number of dialogs. Without a record that waits, the panel has no such
-  row.
+- The status bar counts the questions that wait (9.2), and the line `Runs` of the Activity
+  panel (9.15) counts them too. A deferred question shows only in this window.
 
 **Tests.** `MemoryBackend` gives the service tests, the CLI tests and
 the TUI tests a `bd` with guards and without a process. The contract
@@ -7663,14 +7659,15 @@ that changes the queue.
 - The form of an approval has the fields `Agent` and `Finish at`. It starts at the
   agent of the entry. An agent without a definition
   is one more choice, so the form does not change it.
-- `FormRows` wraps each text of the form. When the form is higher than the
-  screen, `FormRows::top` keeps the active field and its selected choice on the
+- The form uses the keys and the rows of all forms (9.17, `fields::field_key` and
+  `view::fields::Rows`). When the form is higher than the
+  screen, `Rows::top` keeps the active field or its selected choice on the
   screen. `PgUp` and `PgDn` set `QueueForm::scroll`, and the bottom border shows
   the number of hidden rows.
 - The picked beads give one `Change::Add`. A bead that `bdm` cannot add does not stop
   the others. The start window drops a bead that is not picked now (9.6).
-- The right side of the status bar shows the entries that wait for the approval
-  (`QueueState::approvals`) at all times.
+- The Queue row shows the entries that wait for the approval (`QueueState::approvals`). The
+  status bar counts them with all that needs the operator (9.2).
 - A change counts as the feature of its command (8.34). `Outcome::used` names it
   only when the queue changed, also after the end of the window. `Q`,
   `Enter` or a click on the panel counts as `queue.list`.
@@ -9559,6 +9556,15 @@ Tests call `update` directly with messages. They do not need a terminal,
   columns or more.
 - The bottom line shows the key hints on the left, and the health of `bd`
   and `tmux` on the right.
+- The hints lead with the selected work and its next action (`bead_hints`). When a run of the
+  bead needs the operator, `W` comes first with the reason, for example `W needs approval`. Else
+  an agent that ended with new commits has `u pull request` first, but not when a workflow or a
+  coordinated run publishes the work. The hints do not name the secondary views: the workflow
+  editor, the queue, the coordinated runs, the capacity, the history and the diff. The full-screen
+  key shows only in the full-screen mode.
+- Left of the health, `i <n> need you` is the number of runs and questions that need the operator
+  (`Found::needs`). A window shows this number only when its hints fit, because its keys are
+  more important there.
 - The panels share one border. The style follows the aoe rules: rounded
   borders, one column of padding, and text symbols instead of emoji, because
   emoji do not have a stable width.
@@ -10155,8 +10161,10 @@ terminal too.
   the details of the old and the new parent. After a failure, the TUI shows
   the error, and the next `e` on the same bead opens the form with the same
   values.
-- The help overlay shows the keys in groups: Move, View, Agents, Beads,
-  Pull requests and General. It scrolls when the terminal is too small (the arrows, `PgUp`
+- The help overlay starts with the first hint of the status bar (`Next:`) and the keys of each
+  day (`keymap::EVERYDAY`). `Tab` or a search shows all keys, with those of `keymap::MORE`: the
+  secondary views, the other keys for agents and beads, and the keys in each window. A search
+  also takes the old names of `keymap::OLD_NAMES`, for example `voyage` for a run. It scrolls when the terminal is too small (the arrows, `PgUp`
   `PgDn`, `Home` `End`).
 - The other keys go to the search line of the help (`tui_input`). Each word
   of the query must match the key or the action of a row. A word of one
@@ -10772,8 +10780,7 @@ the exit key (9.4).
   pane stream (8.7), as after each change of the layout. While the tree
   panel has the screen, the stream stops, as in the narrow layout.
 - `f` (8.8) is different: it gives the terminal to `tmux attach`. The
-  status bar shows `f attach` and `Ctrl-z full screen`, or
-  `Ctrl-z two panels` in the mode.
+  help shows the two keys. In the mode, the status bar shows `Ctrl-z two panels`.
 
 ### 9.15 The Activity panel
 
@@ -11157,7 +11164,7 @@ next focus starts at the same item.
 layout, it also shows `tab view`. In the focus, the status bar shows
 `j k move`, `h l close or open`, `⏎ select in the tree`, `y copy URL` and
 `esc back`. On a heading, it does not show `⏎` and `y`. The help has the
-group `Deployments` after the group `Activity`.
+group `Deployments` after the group `Queue`.
 
 **Not in this version.** The limits of 8.24 apply. The panel shows no
 build logs and has no action on a deployment. The filter of the tree does
@@ -11203,7 +11210,10 @@ add a step. The list shows the prerequisite that is missing.
 
 **The forms.** `tui/fields.rs` has the order of the fields, the choices and the keys for them, and
 `tui/view/fields.rs` has the rows with the pointer, the label, the values and the cursor. The bead
-form, the start window and the form of a step use them.
+form, the start window, the form of a step and the form of an approval use them. `answer_key`
+is the yes or no of each question about one local change, and `scroll_key` scrolls each text. A
+question that permits more, for example a pull of the root or a workflow that publishes, has its
+own stricter keys.
 
 **Not in this version.** The editor cannot remove a saved workflow or save a
 step in the library. Only simulations start from the editor. `t` gives its steps and values to the

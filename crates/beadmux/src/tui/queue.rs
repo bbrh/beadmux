@@ -8,10 +8,12 @@ use beadmux_core::queue::{ConfirmedStage, QueueEntry, QueueRecord};
 use beadmux_core::slots::{Full, Room};
 use beadmux_core::usage::Feature;
 use chrono::{DateTime, TimeDelta, Utc};
+use crossterm::event::KeyCode;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::app::{App, Level};
+use super::fields::{choice_key, cycle, field_key, next_field};
 use super::text::DocLine;
 use super::theme;
 use crate::cli::slots::used_text;
@@ -380,25 +382,21 @@ pub struct QueueForm {
 }
 
 impl QueueForm {
-    /// The other field.
-    pub fn next_field(&mut self) {
-        self.scroll = None;
-        self.field = match self.field {
-            QueueField::Promote => QueueField::Agent,
-            QueueField::Agent => QueueField::Promote,
-        };
-    }
-
-    /// Selects the next or the previous value of the field.
-    pub fn change(&mut self, forward: bool) {
-        self.scroll = None;
-        match self.field {
-            QueueField::Agent => {
-                let count = self.agents.len() + 1;
-                let step = if forward { 1 } else { count - 1 };
-                self.agent = (self.agent + step) % count;
+    /// The key of the form. The keys of each form change its fields and its
+    /// choices.
+    pub fn on_key(&mut self, key: KeyCode) {
+        if let Some(forward) = field_key(key) {
+            self.scroll = None;
+            let fields = [QueueField::Agent, QueueField::Promote];
+            self.field = next_field(&fields, self.field, forward);
+        } else if let Some(forward) = choice_key(key) {
+            self.scroll = None;
+            match self.field {
+                QueueField::Agent => {
+                    self.agent = cycle(self.agent, self.agents.len() + 1, forward);
+                }
+                QueueField::Promote => self.promote = !self.promote && self.stage().is_some(),
             }
-            QueueField::Promote => self.promote = !self.promote && self.stage().is_some(),
         }
     }
 

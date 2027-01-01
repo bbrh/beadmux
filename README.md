@@ -111,8 +111,8 @@ fake `gh`.
 
 ## Keys
 
-These are the keys that you use most. Press `?` in `bdm` to see and search
-all keys, or read [docs/keys.md](docs/keys.md).
+These are the keys that you use most. Press `?` in `bdm` to see the next action
+and these keys. `Tab` shows all keys, and a search finds each of them. Or read [docs/keys.md](docs/keys.md).
 
 | Key | Action |
 | --- | --- |

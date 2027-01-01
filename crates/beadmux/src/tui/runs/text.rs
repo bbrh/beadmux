@@ -169,9 +169,7 @@ pub fn note(window: &Window, rows: &[Row<'_>]) -> Option<DocLine> {
         (true, Filter::QUEUED, false) => "The queue is empty. + adds a bead.",
         (true, Filter::Group(_), _) => "No run here. ← → change the filter.",
         (true, Filter::All, true) => "No run on this bead. tab shows the project.",
-        (true, Filter::All, false) => {
-            "No run in this project. t starts an agent, V charts a course."
-        }
+        (true, Filter::All, false) => "No run in this project. t starts work.",
     };
     Some(plain(text, theme::dim(), 0))
 }
@@ -361,7 +359,7 @@ pub fn detail(app: &App, run: &Run, found: &Found) -> Vec<DocLine> {
             voyage.and_then(|v| v.progress.branch.clone()),
             None,
         ),
-        ("Decision", decision, Some("i")),
+        ("Question", decision, Some("i")),
         ("Tests", status.and_then(|s| s.tests.clone()), None),
         ("CI", status.and_then(|s| s.ci.clone()), None),
         ("PR", run.pull_request.clone(), Some("y copies it")),
@@ -589,21 +587,28 @@ pub fn bead_section(app: &App, id: &BeadId) -> Vec<DocLine> {
     out
 }
 
-/// The runs that are not finished, in the Activity view. The dialogs and the
-/// decisions have their own line, so this one does not call for the operator.
+/// The runs that are not finished, in the Activity view, with the key for what
+/// needs the operator, else for the list.
 pub fn activity_line(app: &App) -> Option<Line<'static>> {
     let found = app.runs.as_ref()?;
     let counts = found.runs.counts();
     let (running, queued) = (counts.running, counts.queued);
-    let needs_attention = found.needs();
-    (needs_attention + running + queued > 0).then(|| {
-        let text =
-            format!(" · {needs_attention} need attention · {running} running · {queued} queued");
+    let needs = found.needs();
+    (needs + running + queued > 0).then(|| {
+        let (noun, style, (key, label)) = match needs {
+            0 => ("need", theme::dim(), ("W", " opens the list")),
+            1 => ("needs", theme::work(), ("i", " shows it")),
+            _ => ("need", theme::work(), ("i", " shows them")),
+        };
         Line::from(vec![
             Span::styled("Runs", theme::heading()),
-            Span::styled(text, theme::dim()),
-            Span::styled("  W", theme::accent()),
-            Span::styled(" opens the list", theme::dim()),
+            Span::styled(format!(" · {needs} {noun} attention"), style),
+            Span::styled(
+                format!(" · {running} running · {queued} queued"),
+                theme::dim(),
+            ),
+            Span::styled(format!("  {key}"), theme::accent()),
+            Span::styled(label, theme::dim()),
         ])
     })
 }

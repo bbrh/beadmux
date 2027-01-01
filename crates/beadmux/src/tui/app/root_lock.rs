@@ -8,6 +8,7 @@ use beadmux_core::root_pull::RootPullOffer;
 use crossterm::event::KeyCode;
 
 use super::{App, Cmd, Level, Overlay};
+use crate::tui::fields::answer_key;
 
 impl App {
     /// True when `U` can unlock the selected session: an exited project
@@ -46,16 +47,16 @@ impl App {
         key: KeyCode,
         cmds: &mut Vec<Cmd>,
     ) -> Option<Overlay> {
-        match key {
-            KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+        match answer_key(key) {
+            Some(true) => {
                 self.show_agent();
                 self.flash(Level::Info, format!("Unlocking {name}…"));
                 let size = self.pane_size();
                 cmds.push(Cmd::UnlockSession { name, size });
                 None
             }
-            KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
-            _ => Some(Overlay::ConfirmUnlock { name, live }),
+            Some(false) => None,
+            None => Some(Overlay::ConfirmUnlock { name, live }),
         }
     }
 

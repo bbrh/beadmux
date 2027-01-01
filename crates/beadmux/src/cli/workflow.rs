@@ -324,7 +324,7 @@ pub(super) async fn consent(
         ensure!(!json, "give --yes with --json to permit the publishing");
         eprint!("{}", finish_text(&preview.finish()));
         eprint!("{}", publishing_text(publishing));
-        if !confirm("Start this voyage and permit this publishing?").await? {
+        if !confirm("Start this run and permit this publishing?").await? {
             bail!("nothing started");
         }
     }

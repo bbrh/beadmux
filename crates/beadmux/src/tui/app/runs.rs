@@ -265,7 +265,6 @@ impl App {
                 self.runs = Some(found);
                 self.sync_runs();
                 self.sync_report();
-                self.notice_run();
             }
             Event::Planned { seq, result } => self.on_planned(seq, result),
             Event::Done { id, result, used } => {
