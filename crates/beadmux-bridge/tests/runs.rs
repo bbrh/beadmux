@@ -147,7 +147,7 @@ fn an_older_guest_gives_its_voyages_as_runs() {
     let reason = runs.runs[0].reason.as_deref();
     assert_eq!(
         reason,
-        Some("implementation finished, voyage not; Page or API?")
+        Some("implementation finished, run not; Page or API?")
     );
     // The dialog of the agent and its voyage are one thing.
     assert_eq!(runs.attention(), 2);

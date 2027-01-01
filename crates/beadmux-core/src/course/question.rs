@@ -192,7 +192,7 @@ pub(super) async fn ask<B: Backend>(
         .map(|number| format!(", attempt {number}"))
         .unwrap_or_default();
     let context = format!(
-        "The voyage {id} ({}) on the issue {bead} stopped at the navpoint {}{attempt}.\n{}\n\n\
+        "The run {id} ({}) on the issue {bead} stopped at the step {}{attempt}.\n{}\n\n\
          After the answer, run `bdm run resume {id}`.",
         voyage.course().name,
         question.navpoint,

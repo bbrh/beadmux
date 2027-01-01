@@ -9059,8 +9059,9 @@ attempt passed, the checks still judge as a pass, and the bead and the commit ar
 
 ### 8.46 The stories of the operator
 
-`crates/beadmux/tests/course_stories.rs` runs complete voyages with the binary, the real `bd`
-and the real git. [docs/courses.md](docs/courses.md) has the same examples for the operator.
+`crates/beadmux/tests/course_stories.rs` runs complete workflows with the binary, the real `bd`
+and the real git. `course_stories/runs.rs` has the queue, a coordinated epic, and one project that
+the CLI, the TUI on a pty and `bdm-bridge` show at the same time. [docs/courses.md](docs/courses.md) has the same examples for the operator.
 Each test has a scratch project with its own `HOME`, bead database and bare remote, and it
 makes sure that `bd where` names this project before it writes a bead. The scripts in
 `tests/fixtures/course/` replace the other programs:
@@ -9072,7 +9073,7 @@ makes sure that `bd where` names this project before it writes a bead. The scrip
 | `fake_validator` (`beadmux-testutil`) | `bdm run-checks`, which refuses to run outside a sandbox. It does one fixed check and writes its report. The plan of the session stays as it is. The stories prove nothing about the real runner. |
 | `ssh.sh` | The connection to the remote. Its log counts the pushes. |
 | `tool.sh` | It runs the real `bd` or `git`. |
-| `tmux.sh` | tmux. With `BDM_STORY_TMUX=1`, a private tmux server runs the sessions. |
+| `tmux.sh` | tmux. With `BDM_STORY_TMUX=1`, a private tmux server runs the sessions, except in `runs.rs`, which reads the records of the script. |
 
 A test injects a fault with a file. `crash/<word>` stops the driver with `SIGKILL` after the
 effect of a call and before its record. `lose/<word>` drops the reply of GitHub. The fake removes
@@ -9160,8 +9161,8 @@ do not hide other runs. `bdm run status <id>` of such a run fails with its reaso
 record, the agents of this run show as independent runs. Without tmux, a session without an
 end has the status `unknown`. Without `bd`, the beads have no title and no status.
 
-**The selection.** `bdm run status` takes the id of a run, the name of a present session, or a
-bead with exactly one run. A name gives only the run of the session that has the name now. A
+**The selection.** `bdm run` takes the id of a run, the name of a present session, or a
+bead or an epic with exactly one run (`Run::works_on`, also for the runs of a bead in the TUI). A name gives only the run of the session that has the name now. A
 bead with more runs is an error that lists their ids.
 
 **The JSON.** Version 1. `docs/guide.md` has the fields. New fields and new values of an
@@ -9184,8 +9185,57 @@ that the operator must know and the steps in the TUI before the Runs view:
 | Coordinate an epic | `O`, then the form with mode, goal, agents and limits | delegated run, mode, coordinator, worker, claimant | `O`; `bdm delegate status` |
 | Find what needs the operator | `n`, `i`, `W`, `O` and `Q` | agent status, decision, voyage, delegated run, queue | Five places |
 
-`bdm run list` and the list of `W` (9.18) give one place for the last column and for the
-last row.
+**The actions now.** The same work after the five words. The concepts are bead, agent, workflow,
+run and step:
+
+| Work | Steps | Concepts | Where to find it later |
+| --- | --- | --- | --- |
+| Start an agent on a bead | `t` `Enter`, as before | bead, agent | `W`; `bdm run list` |
+| Queue a bead | `t`, `When` at `Queue`, `Enter`. `Q` `+` stays | bead, run | `W`; `bdm run list` |
+| Run one check | `t`, `Work` at `One step`, select it, `Enter`, `y`. `bdm start <bead> --step <step>` | bead, step, run | `W`; `bdm run status` |
+| Reuse a workflow | `t`, `Work` at `Workflow`, select it, `Enter`, `y`. `bdm start <bead> --workflow <name>` or `--reuse <run>` | bead, workflow, run | `W`; `bdm run list --all` |
+| Coordinate an epic | `O`, `Enter`, `y`. The plan shows the goal, the agents and the limits, and `Advanced` changes them | bead, workflow, run | `W` or `O`; `bdm run status <epic>` |
+| Find what needs the operator | `i`; `bdm run attention` | run | One place |
+
+A start of a workflow, of a step or of a coordinated run has one key more than before, because its plan
+comes first and only `y` permits it. For `V`, this replaces a simulation that could not do the work.
+
+| Removed | What does it now |
+| --- | --- |
+| The separate lists of voyages and of the queue, and the separate dialogs to control them (`tui/voyages.rs` with its `app`, `exec` and `view` parts) | `tui/runs.rs`, for each kind of run |
+| The state machine in `course/runner.rs` and the one of the recovery in `delegate/` | `engine` (8.48) |
+| Three parsers of the checks and pull requests of `gh`, and the `gh` host of a deliver run | `github.rs` and `github/pulls.rs` in `beadmux-core` |
+| The start form of the Delegate window | The start window (9.5) |
+| The form of `+` in the Queue panel | The start window with `When` at `Queue`. The form of an approval stays |
+| The questions for a handoff, a reject, a takeover and an accept in the Delegate window | The dialogs of the runs. The Delegate window keeps the report and the repairs |
+| The separate counts of the status bar for decisions, dialogs and approvals | `i 2 need you`, from `Runs::attention` |
+| Own rules for the actions in the CLI and in the TUI | `runs/control.rs`, with the rules of a workflow in `engine/rules.rs` |
+
+| Operation | The one owner |
+| --- | --- |
+| Start from the operator | `start::Starter` (8.49) |
+| Progress, retries and recovery of a workflow | `engine` (8.48) |
+| State, actions and attention of each run | `runs` |
+| How far the work goes | `Finish` (8.50) |
+| Start of a process for an agent | `Runtime` |
+| Checks and pull requests on GitHub | `github.rs` and `github/pulls.rs` |
+
+**What stays separate, and why.**
+
+- The selection of beads in `delegate/select.rs`: the order of a coordinated run depends on its scope, its
+  limits and its blockers. The queue has an order that the operator gives.
+- `delegate/deliver/`: the integration of several branches and the verdict exist only there.
+- The records of the queue, the sessions, the voyages and the delegated runs. Each one has its own
+  lock and its own recovery, and an older `bdm` reads them. `runs` only reads them.
+- The starts of 8.49 that do not go through `Starter`.
+- `bdm course` and the commands of `bdm delegate`, because scripts, coordinators and `Action::command`
+  use them. They call the same code. `replace-coordinator`, `restart`, `adopt`, `settle`, `takeover` and
+  `release` have no form in `bdm run`. They act on the one open run of the project or on a bead of it.
+
+**Compatibility.** The stored names, the ids, the JSON fields, the exit codes and the prompts keep the older
+words. The sentences in `next`, `reason` and `refusal` say run and not voyage: no reader of this project
+compares them, and the bridge only shows them. Two records have a version that an older `bdm` refuses: the
+queue (8.30) and a delegated run with excluded beads (8.20). The guide gives the way back.
 
 **The actions** (`runs/control.rs`). One place decides what the operator can do with each run.
 `bdm run` and the TUI show these values. `Run::action(kind)` gives the action, or `Unavailable`
@@ -9364,7 +9414,9 @@ commands for the output, the attachment, the stop and the resume use the session
 bead, it starts no agent.
 
 **The other starts.** The workers of the delegated runs and a new coordinator for an existing run
-(8.21), the review agents (8.17) and the project sessions (8.12) have their own starts.
+(8.21), the workers of a workflow (8.41), the review agents (8.17), the project sessions (8.12) and a resume
+have their own starts. Each one acts for a run that exists or has no bead to claim, so the preview and the
+consent of `Starter` do not apply. All of them start the process through `Runtime`.
 
 ### 8.50 Finish at
 

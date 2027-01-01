@@ -212,7 +212,7 @@ impl<B: Backend> Runner<'_, B> {
             .await?;
         let mut warning = None;
         if let (Some(inbox), Some(question)) = (&self.inbox, &voyage.progress.question) {
-            let reason = "The operator took the voyage over.";
+            let reason = "The operator took the run over.";
             match question::withdraw(inbox, id, question, reason).await {
                 Ok(()) | Err(DecisionError::AlreadyAnswered { .. }) => {}
                 Err(error) => warning = Some(format!("cannot close the question: {error}")),
@@ -336,7 +336,7 @@ impl<B: Backend> Runner<'_, B> {
         check(&voyage.progress).map_err(|reason| refused(id, "answer", reason))?;
         // A driver that stopped after it asked did not store the record.
         if let (Some(inbox), Some(question)) = (&self.inbox, &voyage.progress.question) {
-            let reason = "The operator answered on the voyage.";
+            let reason = "The operator answered on the run.";
             question::withdraw(inbox, id, question, reason).await?;
         }
         self.wake(&voyage, "answer", false, move |progress, _| {

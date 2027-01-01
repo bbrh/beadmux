@@ -507,7 +507,7 @@ impl CourseStore {
             match voyage {
                 Ok(voyage) => fleet.voyages.push(voyage),
                 Err(error) => {
-                    tracing::debug!(id, %error, "cannot read the voyage");
+                    tracing::debug!(id, %error, "cannot read the run");
                     fleet.unreadable += 1;
                 }
             }

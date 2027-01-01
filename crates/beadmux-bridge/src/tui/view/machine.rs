@@ -174,11 +174,12 @@ pub(super) fn details(row: &Row, machine: &MachineRow) -> Vec<(String, Style)> {
     lines.push((format!("Machine {name}, {old}sample {}", good.at), dim()));
     let shared = sample.system_is_shared;
     lines.extend(
+        // The list also has the other values, so a small screen can cut them.
         [
+            past_text(sample),
             memory_text(sample.memory.as_ref(), shared),
             swap_and_cpu_text(sample),
             disk_text(row, sample),
-            past_text(sample),
         ]
         .map(|text| (text, dim())),
     );

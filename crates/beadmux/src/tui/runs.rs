@@ -72,7 +72,7 @@ impl<'a> Row<'a> {
 
     fn has_bead(self, bead: &str) -> bool {
         match self {
-            Self::Run(run) => has_bead(run, bead),
+            Self::Run(run) => run.works_on(bead),
             Self::Question(item) => [&item.bead, &item.decision]
                 .into_iter()
                 .any(|id| id.as_deref() == Some(bead)),
@@ -150,7 +150,7 @@ impl Found {
         runs.any(|run| {
             matches!(run.source, Source::Voyage | Source::Delegated)
                 && run.outcome.is_none()
-                && has_bead(run, bead)
+                && run.works_on(bead)
         })
     }
 
@@ -419,12 +419,6 @@ fn say(text: impl Into<String>) -> Option<Effect> {
 /// Why the run does not have an action, and what is possible instead.
 fn refuse(other: &Unavailable) -> Option<Effect> {
     say(format!("Cannot {}.", refusal_text(other)))
-}
-
-/// True when `run` works on `bead`. A coordinated run works on its epic and
-/// on each of its beads.
-fn has_bead(run: &Run, bead: &str) -> bool {
-    run.scope.epic.as_deref() == Some(bead) || run.scope.beads.iter().any(|b| b.id == bead)
 }
 
 const BUSY: &str = "The last command still runs. Press the key again.";
@@ -711,7 +705,7 @@ impl Window {
                 return Some(record.unwrap_or(Effect::History));
             }
             KeyCode::Char('b') => {
-                let own = self.bead.as_ref().filter(|bead| has_bead(run, bead));
+                let own = self.bead.as_ref().filter(|bead| run.works_on(bead));
                 let first = || run.scope.beads.first().map(|bead| &bead.id);
                 let bead = own.or(run.scope.epic.as_ref()).or_else(first);
                 return match bead {
@@ -727,7 +721,7 @@ impl Window {
             KeyCode::Char('K') => return Some(Effect::Move { down: false }),
             // The report also tells about a run that needs no repair.
             KeyCode::Char('c') if run.source == Source::Delegated => {
-                let bead = self.bead.clone().filter(|bead| has_bead(run, bead));
+                let bead = self.bead.clone().filter(|bead| run.works_on(bead));
                 return Some(Effect::Report(bead));
             }
             KeyCode::Char('p') => ActionKind::Pause,

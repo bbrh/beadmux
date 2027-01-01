@@ -370,7 +370,7 @@ impl<'a, B: Bench> Verifier<'a, B> {
         let facts = &voyage.progress.facts;
         let rejected = |why: &str| Unverified::Rejected(why.to_owned());
         let bead = facts.get(&Fact::Bead);
-        let bead = bead.ok_or_else(|| rejected("the voyage has no bead"))?;
+        let bead = bead.ok_or_else(|| rejected("the run has no bead"))?;
         let (commit, pushed) = (facts.get(&Fact::Commit), facts.get(&Fact::PushedCommit));
         if let (Some(commit), Some(pushed)) = (commit, pushed)
             && commit != pushed
@@ -378,7 +378,7 @@ impl<'a, B: Bench> Verifier<'a, B> {
             return Err(rejected("the pushed commit is not the commit"));
         }
         let head = commit.or(pushed);
-        let head = head.ok_or_else(|| rejected("the voyage has no commit"))?;
+        let head = head.ok_or_else(|| rejected("the run has no commit"))?;
         let completeness = self.passed(voyage, Fact::Completeness, bead, head).await?;
         let tests = self.passed(voyage, Fact::Tests, bead, head).await?;
         Ok(Verified {
@@ -400,7 +400,7 @@ impl<'a, B: Bench> Verifier<'a, B> {
     ) -> Result<Entry, Unverified> {
         let rejected = |why: &str| Unverified::Rejected(format!("{fact}: {why}"));
         let value = voyage.progress.facts.get(&fact);
-        let value = value.ok_or_else(|| rejected("the voyage has none"))?;
+        let value = value.ok_or_else(|| rejected("the run has none"))?;
         let (id, operation) = reference_of(value)
             .ok_or_else(|| rejected("it is not a reference to evidence of bdm"))?;
         let read = self
@@ -527,13 +527,13 @@ impl<'a, B: Bench> Verifier<'a, B> {
     async fn plan(&self, voyage: &Voyage, action: &Action) -> Result<Entry, String> {
         let progress = &voyage.progress;
         let step = voyage.course().navpoint(&progress.current);
-        let step = step.ok_or("the course does not have the navpoint")?;
+        let step = step.ok_or("the workflow does not have the step")?;
         let bead = progress.facts.get(&Fact::Bead);
-        let bead = bead.ok_or("the voyage has no bead")?;
+        let bead = bead.ok_or("the run has no bead")?;
         let head = progress.facts.get(&Fact::Commit);
-        let head = head.ok_or("the voyage has no commit")?;
+        let head = head.ok_or("the run has no commit")?;
         let branch = progress.branch.as_ref();
-        let branch = branch.ok_or("the voyage has no branch")?;
+        let branch = branch.ok_or("the run has no branch")?;
         let place = self.bench.place(branch).await?;
         let place = place.ok_or_else(|| format!("the branch {branch} does not exist"))?;
         if place.head != *head {
@@ -977,17 +977,15 @@ fn plan_drift(voyage: &Voyage, entry: &Entry) -> Option<String> {
     let step = voyage.course().navpoint(id);
     let step = step.filter(|step| step.def.action().is_some_and(|action| action.kind == kind));
     let Some(step) = step else {
-        return Some(format!(
-            "the course does not have the navpoint {id} any more"
-        ));
+        return Some(format!("the workflow does not have the step {id} any more"));
     };
     if step.def.settings != entry.settings {
-        return Some(format!("the settings of the navpoint {id} changed"));
+        return Some(format!("the settings of the step {id} changed"));
     }
     let mut attempts = voyage.progress.attempts.iter().rev();
     let last = attempts.find(|attempt| attempt.navpoint == *id);
     (last.map(|attempt| attempt.operation) != Some(entry.operation))
-        .then(|| format!("the navpoint {id} has a newer attempt"))
+        .then(|| format!("the step {id} has a newer attempt"))
 }
 
 /// The present checks that a navpoint selects, or why they cannot give
@@ -1236,7 +1234,7 @@ impl<B: Bench> Actions for Verifier<'_, B> {
         }
         let progress = &voyage.progress;
         let bead = progress.facts.get(&Fact::Bead);
-        let bead = bead.ok_or("the voyage has no bead")?;
+        let bead = bead.ok_or("the run has no bead")?;
         let place = match &progress.branch {
             Some(branch) => self.bench.place(branch).await?,
             None => None,

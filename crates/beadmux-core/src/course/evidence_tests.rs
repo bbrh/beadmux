@@ -244,13 +244,13 @@ async fn a_change_after_the_evidence_stops_each_effect() {
         ),
         (
             |w| w.replan(|c| c.navpoints[1].def.settings.instructions = Some("New".into())),
-            "settings of the navpoint verify-completeness",
-            "the steps of the voyage changed",
+            "settings of the step verify-completeness",
+            "the steps of the run changed",
         ),
         (
             |w| w.replan(|c| c.navpoints[2].def.settings.checks = vec!["test".into()]),
-            "settings of the navpoint run-tests",
-            "the steps of the voyage changed",
+            "settings of the step run-tests",
+            "the steps of the run changed",
         ),
         (
             |w| {
@@ -259,7 +259,7 @@ async fn a_change_after_the_evidence_stops_each_effect() {
                 });
             },
             "no step push-branch now",
-            "the steps of the voyage changed",
+            "the steps of the run changed",
         ),
         (
             |w| std::fs::remove_file(w.dir().join("evidence.json")).unwrap(),

@@ -1,23 +1,23 @@
-# Delegated runs
+# Coordinated runs
 
-`bdm` has two workflows. The manual workflow is the default. A delegated
-run is an opt-in workflow for one goal and one set of beads.
+A coordinated run is an opt-in way to reach one goal with one set of beads. Without it, you
+start each agent: this is the default. The commands are `bdm delegate`, and the commands and
+the records have the older name "delegated run".
 [ARCHITECTURE.md](../ARCHITECTURE.md) 8.21 gives the design.
 
-## The two workflows
+## The two ways to work
 
-**The manual workflow.** You start each agent: `t`, `Enter`, `w`, `S` and
-`P` in the TUI, or `bdm start` and `bdm review` in a shell. You read each
-result, and you decide the next step. [guide.md](guide.md) describes this
-workflow.
+**You start each agent.** This is the default: `t` `Enter`, `w`, `S` and `P` in the
+TUI, or `bdm start` and `bdm review` in a shell. You read each result, and you
+decide the next step. [guide.md](guide.md) describes this.
 
-**The delegated run.** You give a goal and a scope to one project agent,
+**The coordinated run.** You give a goal and a scope to one project agent,
 the coordinator. The coordinator plans the beads, or it starts agents on
 the beads and checks their results, or it makes one reviewed proposal from
 the finished beads. `bdm` keeps the run in the limits that you approved at
 the start.
 
-A project without settings keeps the manual workflow. A delegated run
+A project without settings has no such run. A coordinated run
 starts only on one of these actions of the operator:
 
 - `bdm delegate plan`, `bdm delegate implement` or `bdm delegate deliver`
@@ -25,10 +25,10 @@ starts only on one of these actions of the operator:
 - [The start window](keys.md#a-coordinated-run) (`O`, or `t` with `Work` at
   `Coordinate`): `y` at the end of the plan.
 
-No key, command, prompt or default value of the manual workflow changes.
-You can use the manual workflow during a run.
+No key, command, prompt or default value changes for
+the agents that you start. You can also start them during a run.
 
-To keep a project manual at all times, turn the delegated runs off:
+To keep a project manual at all times, turn the coordinated runs off:
 
 ```toml
 # .bdm.toml in the project root, or the global config.toml
@@ -43,7 +43,7 @@ recovery.
 
 ## The terms
 
-- Delegated run: one opt-in run. The short form is "run".
+- Coordinated run: one opt-in run. The short form is "run".
 - Coordinator: the project session of a run. `bdm` starts it in the project
   root.
 - Worker: an agent session that an implement run starts on one bead, in a
@@ -251,7 +251,7 @@ proposal has at most 50 beads and 30 questions.
 - A second accept makes no second bead. The run record keeps the bead id
   of each key that an accept made.
 - An accept starts no worker. To implement the new beads, end the plan run
-  and start an implement run, or use the manual workflow.
+  and start an implement run, or start the agents yourself.
 
 The instructions of the coordinator tell it to use `bd` only to read, and
 to change no file. `bdm` does not enforce these two rules. The coordinator
@@ -295,7 +295,7 @@ session cannot.
   scope, and only when the bead can start.
 - A worker runs only in a git worktree of its own.
 - A worker starts only at a commit that the run knows: a commit of its base
-  branch ([the promotion](guide.md#the-promotion-of-a-bead)), else of `HEAD`
+  branch ([the promotion](guide.md#finish-at)), else of `HEAD`
   of the project root, or the verified commit of a blocker.
 - The run never has more than `max_workers` beads in the state `running`.
   A bead never has more than `max_attempts` attempts.
@@ -486,7 +486,7 @@ Such a bead keeps the state `running`, and it is not a success. See
 - A bead that depends on a bead of the run starts after the verify of its
   blocker. Its worktree starts at the verified commit of the blocker.
 - A worker starts only at a commit that the run knows: a commit of its base
-  branch ([the promotion](guide.md#the-promotion-of-a-bead)), else of `HEAD`
+  branch ([the promotion](guide.md#finish-at)), else of `HEAD`
   of the project root, or the verified commit of a blocker. An agent in a sandbox
   can write the branches `bead/<id>`. Thus `bdm` examines the branch
   `bead/<id>` of the bead before the start.
@@ -1092,7 +1092,7 @@ bdm delegate handoff
   publishes nothing. `bdm delegate resume` continues the run.
 - **Takeover.** The bead gets the state `manual`, and the run does not
   touch it again. Its session, its worktree and its claim stay. You
-  continue with the manual workflow. In a deliver run, the proposal waits
+  continue manually. In a deliver run, the proposal waits
   until you give the bead back. See
   [The manual takeover](#the-manual-takeover).
 - **Handoff.** The run ends, and the command prints the report of the run:
@@ -1100,7 +1100,7 @@ bdm delegate handoff
   you must do. The operator or the coordinator can end a run. An ended run
   does not start again.
 
-To go back to the manual workflow, end the run. No work is lost: the
+To continue manually, end the run. No work is lost: the
 handoff stops no session, removes no worktree and releases no claim. The
 branches and the result files stay. After an implement run, you examine the
 branches and integrate them, for example with `u` or `bdm pr` for one
@@ -1380,7 +1380,7 @@ that is not ended. A paused run also shows `bdm delegate resume`.
 | `unknown_identity` | `the run record has only the name of the coordinator, and a live session has it` | An older `bdm` made the run record. Attach and decide if the session is the coordinator. If not, stop it with `bdm stop`, then replace the coordinator |
 | `in_step` | `another command starts a coordinator now` | Wait, and read the summary again |
 | `unknown` | `bdm cannot read the agent sessions` | Examine tmux with `bdm doctor`, and look at `bdm ls` |
-| `handed_off` | `the run ended with a handoff` | The run is ended. Use the manual workflow |
+| `handed_off` | `the run ended with a handoff` | The run is ended. Continue manually |
 
 ### The findings of a bead
 
@@ -1631,7 +1631,7 @@ without commands that change the run.
 
 ```toml
 [delegate]
-enabled = true     # false: no delegated run starts in this project
+enabled = true     # false: no coordinated run starts in this project
 max_workers = 2    # the limit of workers at the same time, 1 to 8
 max_attempts = 2   # the limit of starts and retries of one bead, 1 to 5
 ```

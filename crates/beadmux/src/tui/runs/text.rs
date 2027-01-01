@@ -549,9 +549,7 @@ pub fn bead_section(app: &App, id: &BeadId) -> Vec<DocLine> {
         return Vec::new();
     };
     let own = found.runs.runs.iter();
-    let own: Vec<&Run> = own
-        .filter(|run| super::has_bead(run, id.as_str()))
-        .collect();
+    let own: Vec<&Run> = own.filter(|run| run.works_on(id.as_str())).collect();
     let open = own.iter().filter(|run| run.group != Group::Finished);
     let count = open.count().max(1);
     let Some(first) = own.first() else {

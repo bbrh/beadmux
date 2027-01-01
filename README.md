@@ -27,10 +27,27 @@ of beads does not tell you what an agent does now.
 In beadmux, each agent works on one bead. You see the work graph and the
 agents on one screen.
 
-## One workflow
+## How you work
 
-beadmux is opinionated. It gives you one workflow, from a bead to a merged
-pull request:
+1. **Select a bead.**
+2. **Start** the work: `t`, then `Enter`, starts one agent. The same window starts a workflow
+   with a review and tests, one check, or a coordinator for an epic, now or in the queue.
+3. **Follow the run.** `W` shows each run with its steps, and `i` shows what needs you.
+4. **Finish.** You look at the work and merge it. `bdm` never merges a pull request.
+
+Five words are enough:
+
+| Word | Meaning |
+| --- | --- |
+| Bead | One piece of work, in `bd` |
+| Agent | One coding agent session, for example on a bead |
+| Workflow | Steps for a bead, for example implement, test, open a pull request |
+| Run | Started or queued work: an agent, a workflow or a coordinated group |
+| Step | One action of a workflow. It can also run alone |
+
+If you know an older version, see [the old names and keys](docs/guide.md#the-old-names).
+
+The rules for each agent on a bead:
 
 - **One bead, one agent, one branch.** `t`, then `Enter`, starts an agent on
   the selected bead. The agent gets its own git worktree and the branch
@@ -50,9 +67,8 @@ pull request:
   In Claude Code, the skill `/bdm:harvest` of `bdm` commits, merges and
   purges the finished work of the other agents.
 
-This manual workflow is the default. For one goal, you can opt in to a
-delegated run: a project agent proposes beads, or it starts the agents on
-the beads and checks their results, or it makes one reviewed proposal from
+For one goal with many beads, you can opt in to a coordinated run: a project
+agent proposes beads, or it starts the agents on the beads and checks their results, or it makes one reviewed proposal from
 the finished beads. `bdm` pushes this proposal and opens a pull request only
 when you authorize it at the start. You merge it. See [docs/delegation.md](docs/delegation.md).
 
@@ -94,16 +110,19 @@ bdm
 
 The demo above shows this flow:
 
-1. Press `P` to start an agent in the project root. Press `Enter` to type to
-   the agent, and `Ctrl-q` to go back to the tree. Ask the agent to create a
-   bead.
-2. Select the new bead, press `t`, then `Enter`. An agent starts on the bead
+1. Make a bead: press `+`. Or press `P` to start an agent in the project root, and ask it to
+   create one. `Enter` types to the agent, and `Ctrl-q` goes back to the tree.
+2. Select the bead, press `t`, then `Enter`. An agent starts on the bead
    in a new worktree. It does the work, commits it and closes the bead.
-3. Press `u` to push the branch of the bead and open a pull request.
-4. Merge the pull request. In the demo, the project agent merges it with
+3. Follow the run: the right panel shows the agent. `W` shows the runs, and `i` what needs you.
+4. Press `u` to push the branch of the bead and open a pull request.
+5. Merge the pull request. In the demo, the project agent merges it with
    `gh`.
-5. Press `D` on the bead agent, then `b`. `bdm` removes the worktree and the
+6. Press `D` on the bead agent, then `b`. `bdm` removes the worktree and the
    merged branch.
+
+For a review and tests before you look at the work, select `Workflow` in the window of `t`. See
+[docs/courses.md](docs/courses.md).
 
 To try `bdm` without a project and without cost, run `scripts/demo.sh` in a
 clone of this repository. It makes a demo workspace, a scripted agent and a
@@ -121,7 +140,7 @@ and these keys. `Tab` shows all keys, and a search finds each of them. Or read [
 | `P` | Start an agent in the project root |
 | `V` | Edit, preview and save the workflows for the selected bead or a Linear issue, or select one step. `r` simulates, `t` starts real work |
 | `W` | Show the runs of the bead or the project: the steps, the agents, the reason of a wait, and the controls. `i` shows only what waits for you, and `Q` only the queue |
-| `O` | Delegate the selected epic, or the picked beads, to a project agent for one run. This start is opt-in |
+| `O` | Start a coordinator for the selected epic or the picked beads, or show the coordinated run |
 | `Enter` | Type to the selected agent. `Ctrl-q` gives the keys back to `bdm` |
 | `f` | Attach full screen to the agent. `Ctrl-b d` comes back |
 | `Ctrl-z` | Show only the active panel on the full screen. `Ctrl-z` shows the two panels again |
@@ -159,7 +178,7 @@ bdm paths <bead|session>     # show the changes outside the expected paths of a 
 bdm promote <bead|session>   # take the finished work of an agent one step to "Finish at"
 bdm prs [--json]             # list the open pull requests with their beads and agents
 bdm decisions                # list the questions of agents that wait for your answer
-bdm run list                 # list all work: agents, queue, workflows, delegated runs
+bdm run list                 # list all work: agents, queue, workflows, coordinated runs
 bdm run attention            # list what waits for you
 bdm run status <run>         # show one run and its possible actions
 bdm run pause <run>          # start nothing new (also: answer, approve, resume, retry, recover, take-over, remove)
@@ -175,7 +194,7 @@ bdm usage                    # show which features you use: local counts, off by
 bdm delegate plan --epic <epic>       # opt-in: a project agent proposes beads, and you accept them
 bdm delegate implement --epic <epic>  # opt-in: a project agent starts agents on the beads and checks their results
 bdm delegate deliver         # opt-in: a project agent makes one reviewed proposal from the finished beads
-bdm delegate status          # show the delegated run of the project
+bdm delegate status          # show the coordinated run of the project
 bdm delegate recover         # show what is left of the run after a crash or a reboot, and what you can do
 bdm doctor                   # check the setup
 ```
@@ -269,12 +288,12 @@ worktree_copy = [".env"]
 - [docs/guide.md](docs/guide.md): all features, by task.
 - [docs/keys.md](docs/keys.md): all keys, the mouse and the clipboard.
 - [docs/courses.md](docs/courses.md): one issue from the start to a pull request with a
-  course: examples, permissions and recovery.
-- [docs/delegation.md](docs/delegation.md): the manual workflow and the delegated run.
+  workflow: examples, permissions and recovery.
+- [docs/delegation.md](docs/delegation.md): a coordinated run for an epic or many beads.
 - [docs/agents.md](docs/agents.md): Claude Code, Codex and OpenCode in `bdm`.
 - [docs/capacity.md](docs/capacity.md): the usage limits of Claude Code and Codex.
 - [docs/routing.md](docs/routing.md): the recommendation of a profile for a task.
-- [docs/decisions.md](docs/decisions.md): the decision inbox, and when an agent must ask.
+- [docs/decisions.md](docs/decisions.md): the questions of the agents, and when an agent must ask.
 - [docs/sandbox.md](docs/sandbox.md): the sandbox and the wrapper command.
 - [docs/bridge.md](docs/bridge.md): `bdm-bridge`, the projects in your VMs on
   one screen.

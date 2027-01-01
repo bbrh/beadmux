@@ -318,7 +318,7 @@ impl From<Voyage> for Run {
         };
         let finished = old
             .implementation_finished
-            .then(|| "implementation finished, voyage not".to_owned());
+            .then(|| "implementation finished, run not".to_owned());
         let reason: Vec<String> = finished.into_iter().chain(old.reason).collect();
         Self {
             id: old.id,

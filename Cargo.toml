@@ -30,6 +30,7 @@ beadmux-beads = { path = "crates/beadmux-beads" }
 beadmux-tmux = { path = "crates/beadmux-tmux" }
 beadmux-core = { path = "crates/beadmux-core" }
 beadmux-testutil = { path = "crates/beadmux-testutil" }
+beadmux-bridge = { path = "crates/beadmux-bridge" }
 
 anyhow = "1"
 ansi-to-tui = "8"

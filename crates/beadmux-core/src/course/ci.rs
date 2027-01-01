@@ -615,7 +615,7 @@ pub(super) async fn recorded(
 ) -> std::result::Result<String, String> {
     let fact = Fact::Ci;
     let value = claim.voyage.progress.facts.get(&fact);
-    let value = value.ok_or_else(|| format!("{fact}: the voyage has none"))?;
+    let value = value.ok_or_else(|| format!("{fact}: the run has none"))?;
     let (id, operation) = reference_of(value)
         .ok_or_else(|| format!("{fact}: it is not a reference to evidence of bdm"))?;
     let read = store.run(move |store| Ok((store.status(&id)?, store.ci(&id)?)));
@@ -807,7 +807,7 @@ impl<'a, R: Runner> Watcher<'a, R> {
                          starts no workflow for a pull request with a conflict"
                     }
                     None => {
-                        "The workflows can need a pull request. The course \"Draft PR before CI\" \
+                        "The CI can need a pull request. The workflow \"Draft PR before CI\" \
                          opens a draft first"
                     }
                 };
@@ -876,7 +876,7 @@ impl<'a, R: Runner> Watcher<'a, R> {
         }
         let fact = |fact: Fact| {
             let value = progress.facts.get(&fact).cloned();
-            value.ok_or_else(|| format!("the voyage does not have {fact}"))
+            value.ok_or_else(|| format!("the run does not have {fact}"))
         };
         Ok(CiEntry {
             operation,

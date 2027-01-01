@@ -624,7 +624,7 @@ fn a_key_of_the_tui_and_a_command_are_in_one_row_of_the_report() {
     wait_until("the use of the key", || {
         fx.file().is_some() && fx.uses().contains_key("decisions.open")
     });
-    let inbox = "Open the decision inbox";
+    let inbox = "Show the questions";
     assert_eq!(cells(&report(&fx, &[]), inbox)[1..3], ["1 of 1 day", "1"]);
     fx.counts(&["decisions"], "", &["decisions.open"]);
     let both = report(&fx, &[]);

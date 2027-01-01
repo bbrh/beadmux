@@ -892,6 +892,15 @@ async fn the_runs_show_what_needs_the_operator_and_count_each_agent_once() {
     let title = shown.lines().next().unwrap();
     assert!(title.contains(" · 4 need you · "), "{title}");
     assert!(shown.contains("runs: 4 need you, 1 running, 1 queued"));
+    // The lines of the machine stay on a small screen with a short list.
+    let small = text(&overview, &select(0), (100, 24));
+    assert_snapshot!("runs_100", small);
+    for line in [
+        "app-6 +1 needs help with a bead",
+        "OOM kills since the start",
+    ] {
+        assert!(small.contains(line), "{line}\n{small}");
+    }
     // The other targets stay usable.
     assert!(row_of(&shown, "plain").contains("■1 □1"));
     let plain = text(&overview, &select(1), size);
@@ -918,7 +927,7 @@ async fn an_older_guest_shows_its_voyages_and_never_no_work() {
     for words in [
         "runs, only voyages (update bdm in the guest to see all): 2 need you, 2 running",
         "app-3 needs a decision · Local implementation · 3/4 Verify completeness · attempt 2",
-        "implementation finished, voyage not; Page or API? · ⏎, then W",
+        "implementation finished, run not; Page or API? · ⏎, then W",
     ] {
         assert!(shown.contains(words), "{words}\n{shown}");
     }

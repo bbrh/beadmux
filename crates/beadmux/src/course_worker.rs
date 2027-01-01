@@ -72,7 +72,8 @@ impl HostRules for ProjectRules<'_> {
 pub fn check_worker(config: &Config, agent: &AgentChoice) -> Result<(), String> {
     if !config.agent.sandbox {
         return Err(
-            "a voyage starts only workers in the sandbox. Set agent.sandbox = true".to_owned(),
+            "a run of a workflow starts only workers in the sandbox. Set agent.sandbox = true"
+                .to_owned(),
         );
     }
     check_worker_actor(config, &run_agent(agent))
@@ -86,7 +87,8 @@ pub fn check_start(config: &Config, start: &CheckedStart) -> Result<(), String> 
         |navpoint: &Navpoint| navpoint.def.action().map(Action::adapter) == Some(Adapter::Verifier);
     if !config.agent.sandbox && navpoints.clone().any(is_check) {
         return Err(
-            "a voyage checks a commit only in the sandbox. Set agent.sandbox = true".to_owned(),
+            "a run of a workflow checks a commit only in the sandbox. Set agent.sandbox = true"
+                .to_owned(),
         );
     }
     let has_worker =

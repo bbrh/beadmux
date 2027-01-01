@@ -31,7 +31,7 @@ Press `?` in `bdm` to see and search these keys.
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
 | `V` | Open the workflow editor: build, preview, save and reuse a workflow for the selected bead or a Linear issue, or select one step. `r` only simulates, and `t` opens the start window for real work. The key itself starts nothing. See [The workflow editor](#the-workflow-editor) |
 | `W` | Show the runs of the selected bead or the project: their progress, their questions and their controls. The key itself starts nothing. See [The runs](#the-runs) |
-| `O` | Show the details of the delegated run that is not ended. Without such a run, open the start window with `Work` at `Coordinate`, for the selected epic or bead, or for the picked beads. This is an opt-in start: `t`, then `Enter`, does not change. See [The Delegate window](#the-delegate-window) |
+| `O` | Show the details of the coordinated run that is not ended. Without such a run, open the start window with `Work` at `Coordinate`, for the selected epic or bead, or for the picked beads. This is an opt-in start: `t`, then `Enter`, does not change. See [The Delegate window](#the-delegate-window) |
 | `T` | Start a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` starts the terminal and gives it the keyboard, `w` opens the directory in a window outside `bdm`, `Esc` closes the menu |
 | `[` `]` | Select the previous or next agent session of the bead |
 | `Enter` | Focus the selected agent or terminal: the keys go to it in the right panel. Only `Ctrl-q`, `Ctrl-z`, `Alt-Tab` and `Alt-0` to `Alt-9` stay in `bdm`. An `Alt` digit without a root bead also goes to the agent or the terminal |
@@ -50,7 +50,7 @@ Press `?` in `bdm` to see and search these keys.
 | `m` | Change the status of the bead, or of the picked beads that are not closed: open, in progress, blocked or deferred |
 | `C` | Close the bead, or the picked beads that are not closed. The reason is optional: an empty reason gives `Closed`. `bd` 1.3 refuses a bead with open children or an open blocker |
 | `o` | Reopen a closed bead, or the picked beads that are closed |
-| `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority, the parent or the promotion, `Space` on the field `Paths` opens a folder tree (`j` `k` move, `←` `→` close and open, `Space` selects, `Enter` goes back), and `Enter` creates the bead. In a text field of the left column, `Ctrl-j` or `Shift-Enter` starts a new line, and `Ctrl-g` opens the text in the editor. Type the labels with a comma between two labels |
+| `+` | Create a bead. In the form, `Tab` and `↑` `↓` select a field, `←` `→` change the type, the priority, the parent or `Finish at`, `Space` on the field `Paths` opens a folder tree (`j` `k` move, `←` `→` close and open, `Space` selects, `Enter` goes back), and `Enter` creates the bead. In a text field of the left column, `Ctrl-j` or `Shift-Enter` starts a new line, and `Ctrl-g` opens the text in the editor. Type the labels with a comma between two labels |
 | `e` | Edit the bead in the same form. `Enter` saves the changes |
 | `y` | Copy the id of the selected bead to the clipboard. With picked beads, copy the ids of all picked beads on one line |
 | `Esc` | Close a dialog. In the tree, one press does the first of these steps that applies: go back to the live end of the agent output, remove all beads from the picked beads, clear the filter |
@@ -111,8 +111,8 @@ permits no publishing. When the selected record goes away, no other record gets 
 
 `Q` on any row, and `Enter` on `≡ Queue` or a click on its panel, open
 [the runs](#the-runs) with the filter `Queued`. The list has the work in the order of the
-queue, with the place, the reason of the wait, the agent, who added it and the promotion
-stage. Above the list are the used [agent slots](guide.md#agent-slots) and the pause of the
+queue, with the place, the reason of the wait, the agent, who added it and the stage of
+`Finish at`. Above the list are the used [agent slots](guide.md#agent-slots) and the pause of the
 queue. [guide.md](guide.md#the-queue) gives the rules. When you select `≡ Queue` in
 `⌂ Project root`, the right panel shows the same list, only to read.
 
@@ -122,7 +122,7 @@ Each key does the same as its command, with the same rules for the caller. The k
 | Key | Action | Command |
 | --- | --- | --- |
 | `+` | Add the picked beads. Without picked beads, add the bead that you selected last in the tree. The key opens [the start window](#the-start-window) with `When` at `Queue`. After it, the queue shows again | `bdm queue add` |
-| `a` | Approve the entry of an agent. First the form selects the agent and the promotion stage, and `Enter` shows the plan. A workflow has no form. Only `y` at the end of the plan permits it | `bdm queue approve` |
+| `a` | Approve the entry of an agent. First the form selects the agent and `Finish at`, and `Enter` shows the plan. A workflow has no form. Only `y` at the end of the plan permits it | `bdm queue approve` |
 | `a` on approved work that publishes | Show its plan now. `y` starts the work and permits this publishing | `bdm queue start` |
 | `J` `K` or `Shift-↓` `Shift-↑` | Move the work one place down or up | `bdm queue move` |
 | `x` | Remove the work from the queue after a confirmation (`y`) | `bdm queue remove` |
@@ -376,8 +376,7 @@ window shows the run.
 ## The workflow editor
 
 A workflow is a list of steps for one issue, with a rule for each failure. The
-commands and the files of `bdm` call a workflow a course, a step a navpoint and a
-run of a workflow a voyage.
+files of `bdm` and the older commands have [the old names](guide.md#the-old-names).
 
 `V` opens the editor on the selected bead. The editor keeps this issue, also
 when another process changes the beads. `i` selects another issue: type a
@@ -386,7 +385,7 @@ To open, edit or save a workflow starts nothing. The editor shows a preview of a
 plan, and it can simulate the plan. For real work, `t` opens
 [the start window](#the-start-window) with the steps and the values of the editor.
 `Esc` in that window goes back to the editor, and no change is lost. See
-[Courses](guide.md#courses) for the limits of this version. The keys `t` and `w`
+[Workflows](guide.md#workflows) for the rules. The keys `t` and `w`
 start an agent directly, as before.
 
 The first list shows the workflows of `bdm`, the saved workflows, the recent
@@ -450,7 +449,7 @@ starts.
 
 `W` opens the runs of the selected bead. Without a run on the bead, or without a
 selected bead, it opens the runs of the project. A run is one execution of work: an
-agent, a queue entry, a voyage or a delegated run. To open the list and to move in it
+agent, a queue entry, a workflow or a coordinated run. To open the list and to move in it
 changes nothing. [The guide](guide.md#runs) tells the groups and the states.
 
 | Key | Action |
@@ -465,27 +464,28 @@ changes nothing. [The guide](guide.md#runs) tells the groups and the states.
 | `a` | Do the next action: open a dialog in its session, answer a question, read the plan of an approval. When the run has several requests or several possible actions, a menu shows them |
 | `p`, `r` | Pause the run, or resume it. An action that runs continues. For an agent that ended, `r` resumes its session |
 | `R` | Run the step that failed last one more time |
-| `T` | Continue manually: you take the remaining work and the run ends. For a delegated run, a menu has the whole run, one bead, and the rejection of a proposal. No session stops |
+| `T` | Continue manually: you take the remaining work and the run ends. For a coordinated run, a menu has the whole run, one bead, and the rejection of a proposal. No session stops |
 | `x` | Stop one agent. The run does not end. In the queue, remove the work |
 | `D` | Remove the record and the worktree of an agent that ended. The branch stays |
-| `c` | Show the report and the repairs of a delegated run. See [The Delegate window](#the-delegate-window) |
-| `e` | Change the remaining steps of a paused voyage |
+| `c` | Show the report and the repairs of a coordinated run. See [The Delegate window](#the-delegate-window) |
+| `e` | Change the remaining steps of a paused workflow |
 | `f` | Give the agent the whole screen (`tmux attach`) |
 | `J` `K`, `P`, `+` | Change the queue. See [The queue](#the-queue) |
-| `Q` | Select the filter `Queued` |
+| `Q` | Select the filter `Queued`. It has the whole queue, also the entries that wait for your approval. `bdm run summary` counts those in `needs_attention`, so its `queued` can be smaller |
 | `t` | Open [the start window](#the-start-window) |
 | `y` | Copy the address of the pull request, else the evidence of the last attempt |
 | `Esc` | Go back to the list, or close it |
 
 The status bar and the details show only the keys that the run has now. Another key tells
 why its action is not possible. An action with a consequence asks first, and only `y`
-confirms it. For a voyage, the pause, the answer and the takeover ask for an optional text, and
+confirms it. For a workflow, the pause, the answer and the takeover ask for an optional text, and
 `Enter` sends them. When the run changes during the question, the question closes and `bdm` sends
 nothing. When a selected run goes away, no other run gets its keys.
 
 A dialog of an agent CLI gets its answer only in the session: `a` opens the
-session of this agent, and `bdm` types nothing. An answer to a question does not resume a run.
-When the run then waits for you, press `r`.
+session of this agent, and `bdm` types nothing. An answer on a decision record does not resume
+a run: press `r` after it. A question that is only on the run, for example about a closed bead, has
+no record: after its answer, the run continues at once.
 
 In the editor of the remaining steps, the keys are those of the
 [workflow editor](#the-workflow-editor), without `i`, `n`, `S`, `p` and `r`. `s` shows the change. `y` saves it. When the change does more outside the
@@ -493,12 +493,12 @@ machine, only `A` saves it.
 
 ## The Delegate window
 
-A project has one delegated run that is not ended. When the project has such a run,
+A project has one coordinated run that is not ended. When the project has such a run,
 `O` opens its details in [the runs](#the-runs). There, `p` pauses it, `T` takes over the run or
 one bead, `a` shows the plan of a proposal, and `c` opens the Delegate window with the report
 and the repairs. Without such a run, `O` opens
 [the start window](#the-start-window) with `Work` at `Coordinate`. See
-[Delegated runs](delegation.md) for the three modes and their limits.
+[Coordinated runs](delegation.md) for the three modes and their limits.
 
 The start needs tmux. With `delegate.enabled = false`, `O` opens no window and
 the status bar tells you why.
