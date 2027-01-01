@@ -407,7 +407,7 @@ fn waiting(position: usize, entry: &QueueEntry, work: &Work) -> Run {
         "remove",
     );
     let take_over = Unavailable {
-        next: Some(format!("bdm queue remove {run}")),
+        next: Some(format!("bdm run remove {run}")),
         ..Unavailable::new(
             ActionKind::TakeOver,
             "the run did not start. Remove it from the queue and do the work yourself",

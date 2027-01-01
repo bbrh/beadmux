@@ -12,7 +12,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Padding, Widget};
 use tui_input::Input;
 
 use crate::tui::app::{App, BeadTarget, Overlay, PROJECT_ID, STATUS_CHOICES, label, status_label};
-use crate::tui::help;
+use crate::tui::help::{self, Help};
 use crate::tui::text::{self, DocLine};
 use crate::tui::theme;
 
@@ -20,7 +20,10 @@ use crate::tui::theme;
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) -> Option<Position> {
     match app.overlay.as_ref()? {
         Overlay::Filter(_) => None,
-        Overlay::Help { scroll, query } => Some(help(app, *scroll, query, area, buf)),
+        Overlay::Help { scroll, query, all } => {
+            let help = help::build(app, query.value(), *all);
+            Some(draw_help(&help, *scroll, query, area, buf))
+        }
         Overlay::CloseReason { beads, input } => {
             let title = format!(" Close {} ", beads.title());
             let hint = "Reason (optional)";
@@ -392,10 +395,9 @@ pub(super) fn dialog(
     inner
 }
 
-/// The help: the search line, a rule, and the visible help lines. Returns
+/// Draws the help: the search line, a rule, and the visible help lines. Returns
 /// the cursor position of the search.
-fn help(app: &App, scroll: usize, query: &Input, area: Rect, buf: &mut Buffer) -> Position {
-    let help = help::build(app, query.value());
+fn draw_help(help: &Help, scroll: usize, query: &Input, area: Rect, buf: &mut Buffer) -> Position {
     let visible = help::visible_rows(area);
     let scroll = scroll.min(help.lines.len().saturating_sub(visible));
     let width = help::width(area);

@@ -634,26 +634,14 @@ fn a_project_without_a_run_keeps_its_startup_commands() {
 }
 
 #[test]
-fn the_notice_names_the_key_and_opens_nothing() {
+fn a_run_that_needs_the_operator_shows_at_each_time_and_opens_nothing() {
     // The fixture of the app has no session of this coordinator.
     let run = implement_status().run;
     let mut app = loaded(110, 30);
+    let needs = |app: &App| app.runs.as_ref().map_or(0, |runs| runs.needs());
+    let before = needs(&app);
     with_team_run(&mut app, &run);
-    let text = "Press O: the delegated run run-0123abcd needs you.";
-    assert_eq!(flash(&app), Some((Level::Warn, text)));
+    assert!(needs(&app) > before);
+    assert_eq!(app.flash, None, "the status bar has the number, no notice");
     assert!(app.overlay.is_none());
-    // It shows one time.
-    app.flash = None;
-    with_team_run(&mut app, &run);
-    assert_eq!(app.flash, None);
-
-    // An ended run, and a project that turns the delegated runs off.
-    let mut app = loaded(110, 30);
-    let ended = in_state(implement_status(), RunState::HandedOff);
-    with_team_run(&mut app, &ended.run);
-    assert_eq!(app.flash, None);
-    let mut app = loaded(110, 30);
-    app.project.delegate.enabled = false;
-    with_team_run(&mut app, &run);
-    assert_eq!(app.flash, None);
 }

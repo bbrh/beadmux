@@ -90,5 +90,5 @@ expression: draw(&app)
 "│                                               │                                                                      │"
 "│                                               │                                                                      │"
 "├───────────────────────────────────────────────┴──────────────────────────────────────────────────────────────────────┤"
-"│ j k scroll  r reload  tab report  c new coordinator  t start again  esc back                            bd ✓  tmux ✓ │"
+"│ j k scroll  r reload  tab report  c new coordinator  t start again  esc back              i 2 need you  bd ✓  tmux ✓ │"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

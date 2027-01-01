@@ -8,7 +8,7 @@ use std::hash::{Hash, Hasher};
 use beadmux_beads::{Bead, BeadId, BeadStatus};
 use beadmux_core::decisions::{
     self, Backend, Choice, Decisions, DeliveryState, Inspection, Record, Reply, State, clean_block,
-    clean_line, one_line, sessions,
+    clean_line, one_line,
 };
 use beadmux_core::runtime::SessionView;
 use beadmux_core::usage::Feature;
@@ -18,7 +18,6 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use tui_input::Input;
 
-use super::app::App;
 use super::text::{self, DocLine};
 use super::theme;
 
@@ -45,9 +44,9 @@ impl DecisionAction {
     /// The message while the action runs.
     pub fn start_text(&self) -> String {
         match self {
-            Self::Answer { id, .. } => format!("Answering the decision {id}…"),
-            Self::Defer { id, .. } => format!("Deferring the decision {id}…"),
-            Self::Resume { id } => format!("Opening the decision {id} again…"),
+            Self::Answer { id, .. } => format!("Answering the question {id}…"),
+            Self::Defer { id, .. } => format!("Deferring the question {id}…"),
+            Self::Resume { id } => format!("Opening the question {id} again…"),
         }
     }
 
@@ -87,13 +86,13 @@ async fn action_result<B: Backend>(
             let answered = decisions
                 .answer(id, reply)
                 .await
-                .map_err(|e| format!("Cannot answer the decision {id}: {e}."))?;
+                .map_err(|e| format!("Cannot answer the question {id}: {e}."))?;
             let record = &answered.record;
             let summary = record
                 .answer()
                 .map(|answer| answer.summary(&record.data.options))
                 .unwrap_or_default();
-            let mut text = format!("Answered the decision {id}: {}.", one_line(&summary));
+            let mut text = format!("Answered the question {id}: {}.", one_line(&summary));
             for warning in &answered.warnings {
                 text.push_str(&format!(" Warning: {warning}."));
             }
@@ -102,13 +101,13 @@ async fn action_result<B: Backend>(
         DecisionAction::Defer { id, reason } => decisions
             .defer(id, reason.as_deref())
             .await
-            .map(|_| format!("Deferred the decision {id}. It still blocks its beads."))
-            .map_err(|e| format!("Cannot defer the decision {id}: {e}.")),
+            .map(|_| format!("Deferred the question {id}. It still blocks its beads."))
+            .map_err(|e| format!("Cannot defer the question {id}: {e}.")),
         DecisionAction::Resume { id } => decisions
             .resume(id)
             .await
-            .map(|_| format!("The decision {id} is open again."))
-            .map_err(|e| format!("Cannot open the decision {id} again: {e}.")),
+            .map(|_| format!("The question {id} is open again."))
+            .map_err(|e| format!("Cannot open the question {id} again: {e}.")),
     }
 }
 
@@ -290,28 +289,6 @@ pub fn mark<'a>(beads: impl Iterator<Item = &'a Bead>) -> u64 {
     mark
 }
 
-/// The first row of Activity: the counts of the decision records that
-/// wait for the operator, and of the agent sessions that show a dialog.
-/// `None` without a record that waits: then Activity has no such row.
-pub fn activity_line(app: &App) -> Option<Line<'static>> {
-    let counts = decisions::counts(app.tree.as_ref()?.beads());
-    if counts.pending() == 0 {
-        return None;
-    }
-    let mut text = format!(" · {} open · {} deferred", counts.open, counts.deferred);
-    match sessions::waiting(&app.sessions).len() {
-        0 => {}
-        1 => text.push_str(" · 1 dialog"),
-        n => text.push_str(&format!(" · {n} dialogs")),
-    }
-    Some(Line::from(vec![
-        Span::styled("Decisions", theme::heading()),
-        Span::styled(text, theme::dim()),
-        Span::styled("  i", theme::accent()),
-        Span::styled(" shows them", theme::dim()),
-    ]))
-}
-
 /// The areas of the inbox on a screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InboxLayout {
@@ -397,13 +374,13 @@ pub fn title(inbox: &Inbox) -> String {
 pub fn empty_text(inbox: &Inbox) -> (String, Style) {
     match (&inbox.error, inbox.loaded, inbox.all) {
         (Some(error), _, _) => (
-            format!("Cannot load the decision records: {error}"),
+            format!("Cannot load the questions: {error}"),
             theme::error(),
         ),
-        (None, false, _) => ("Loading the decision records…".to_owned(), theme::dim()),
-        (None, true, true) => ("No decision records.".to_owned(), theme::dim()),
+        (None, false, _) => ("Loading the questions…".to_owned(), theme::dim()),
+        (None, true, true) => ("No questions.".to_owned(), theme::dim()),
         (None, true, false) => (
-            "No decision waits for the operator. Tab shows all records.".to_owned(),
+            "No question waits for you. Tab shows all questions.".to_owned(),
             theme::dim(),
         ),
     }
@@ -628,7 +605,7 @@ fn record_detail(
         out.push(DocLine::blank());
         // A record that is closed blocks no bead.
         let heading = match record.status {
-            BeadStatus::Closed => "Work that waited for this decision",
+            BeadStatus::Closed => "Work that waited for this question",
             _ => "Blocked work",
         };
         out.push(styled(heading, theme::heading()));

@@ -5,8 +5,7 @@ then asks a question. `bdm` keeps each question as a decision record in
 Beads. The operator answers in the TUI (`i`) or with `bdm decisions`.
 
 The inbox is optional. Without a question, the operator has no additional
-step: the Activity panel shows no row for the inbox, and all keys work as
-before.
+step: the status bar shows no number, and all keys work as before.
 
 - [Terms](#terms)
 - [When to ask and when to decide](#when-to-ask-and-when-to-decide)
@@ -300,8 +299,9 @@ Beads. A row can show one of these problems:
 - The target changed after the question.
 - A newer session has the name of the asker.
 
-When one or more records wait, the Activity panel shows one row at its
-top, for example `Decisions · 2 open · 1 deferred · 1 dialog`.
+When one or more questions wait, the status bar counts them in the number of
+what needs you, for example `i 2 need you`. A deferred question does not count.
+The window of the questions shows it.
 
 ## Questions of a voyage
 

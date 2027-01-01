@@ -26,7 +26,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::capacity::tone_style;
-use super::fields::{Rows, input_cursor, radio};
+use super::fields::{Rows, input_cursor, paged, radio};
 use super::overlay::{dialog, input_span, mark_hidden};
 use crate::promotion::route_of;
 use crate::recommend;
@@ -82,18 +82,12 @@ fn form_height(screen: Rect) -> usize {
     usize::from(screen.height.saturating_sub(4)).max(1)
 }
 
-/// The first row of the form after `PgDn` (`down`) or `PgUp`. One row of the
-/// last page stays.
+/// The first row of the form after `PgDn` (`down`) or `PgUp`.
 pub fn scrolled(form: &StartForm, screen: Rect, down: bool) -> usize {
     let rows = form_rows(form, screen);
     let height = form_height(screen);
     let top = rows.top(form.scroll, height);
-    let step = height.saturating_sub(1).max(1);
-    if down {
-        (top + step).min(rows.lines.len().saturating_sub(height))
-    } else {
-        top.saturating_sub(step)
-    }
+    paged(top, rows.lines.len(), height, down)
 }
 
 fn question(view: &StartQuestion, area: Rect, buf: &mut Buffer) {

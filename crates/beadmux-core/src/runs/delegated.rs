@@ -317,8 +317,8 @@ fn controls(found: &Delegated, coordinator: &CoordinatorFinding, agents: &[Agent
         RunMode::Deliver => {
             controls.unavailable.push(Unavailable {
                 next: Some(format!(
-                    "look at the run with bdm delegate status {id}, then continue manually with \
-                     bdm delegate handoff {id}"
+                    "look at the run with bdm run status {id}, then continue manually with \
+                     bdm run take-over {id}"
                 )),
                 ..Unavailable::new(
                     ActionKind::Recover,

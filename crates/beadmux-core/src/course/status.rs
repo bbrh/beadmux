@@ -116,15 +116,14 @@ impl Status {
     pub fn milestone(&self) -> Option<String> {
         if self.phase == Phase::Completed {
             return Some(match &self.pull_request {
-                Some(pr) => format!("The voyage is finished. Its pull request is {pr}."),
-                None => "The voyage is finished.".to_owned(),
+                Some(pr) => format!("The run is finished. Its pull request is {pr}."),
+                None => "The run is finished.".to_owned(),
             });
         }
         let left = (self.steps + 1).saturating_sub(self.step);
         let noun = if left == 1 { "step" } else { "steps" };
-        self.implementation_finished.then(|| {
-            format!("The implementation is finished. The voyage is not: {left} {noun} left.")
-        })
+        self.implementation_finished
+            .then(|| format!("The implementation is finished. The run is not: {left} {noun} left."))
     }
 }
 
@@ -261,10 +260,10 @@ impl Voyage {
             }
             (_, Some(Need::Decision)) => match question.map(|q| (&q.place, &q.answer)) {
                 Some((Place::Inbox(record), None)) => {
-                    format!("answer {record} in the decision inbox, then resume")
+                    format!("answer {record}, then resume")
                 }
-                Some((_, None)) => "answer the question of the voyage".to_owned(),
-                _ => "resume the voyage".to_owned(),
+                Some((_, None)) => "answer the question of the run".to_owned(),
+                _ => "resume the run".to_owned(),
             },
             (_, Some(Need::Inspect)) => {
                 "inspect the last operation, then resume or take over".to_owned()
@@ -274,14 +273,14 @@ impl Voyage {
             (State::Failed, _) => {
                 let last = p.attempts.last().map(verdict);
                 if last.is_some_and(|(verdict, _)| verdict.is_failure()) {
-                    format!("retry {name}, or start a new voyage")
+                    format!("retry {name}, or start a new run")
                 } else {
-                    "start a new voyage".to_owned()
+                    "start a new run".to_owned()
                 }
             }
             (State::HandedOff, _) => "you have the remaining work".to_owned(),
             _ => match self.hold.as_ref().map(|hold| hold.kind) {
-                Some(HoldKind::Pause) => format!("{name} ends, then the voyage pauses"),
+                Some(HoldKind::Pause) => format!("{name} ends, then the run pauses"),
                 Some(HoldKind::HandOff) => format!("{name} ends, then you have the work"),
                 None => format!("{name} runs"),
             },

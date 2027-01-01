@@ -233,23 +233,26 @@ fn a_small_terminal_keeps_the_selected_entry_and_the_question_on_the_screen() {
 }
 
 #[test]
-fn the_status_bar_shows_the_approvals_at_all_times() {
+fn the_status_bar_shows_the_approvals() {
     let mut app = loaded(100, 20);
-    assert!(!draw(&app).contains("to approve"));
+    assert!(!draw(&app).contains("need you"));
     set_record(&mut app, vec![asked(INVOICE), entry(BLOCKED)], false);
     let screen = draw(&app);
     let last = screen.lines().rev().nth(1).unwrap();
-    assert!(last.contains("Q 1 to approve  bd ✓  tmux ✓"), "{last}");
+    // The approval, and the dialog of the agent on bdtest-hkd.1.
+    assert!(last.contains("i 2 need you  bd ✓  tmux ✓"), "{last}");
+    // The keys of the window need the line.
     press(&mut app, 'Q');
     let screen = draw(&app);
     let last = screen.lines().rev().nth(1).unwrap();
-    assert!(last.contains("Q 1 to approve  bd ✓  tmux ✓"), "{last}");
+    assert!(last.contains("a approve"), "{last}");
+    assert!(last.contains("esc close"), "{last}");
     press(&mut app, 'Q');
     // A narrow screen has only the key and the number.
     update(&mut app, Msg::Resize(44, 12));
-    assert!(draw(&app).contains(" Q 1  bd ✓  tmux ✓"));
+    assert!(draw(&app).contains(" i 2  bd ✓  tmux ✓"));
     set_record(&mut app, vec![entry(INVOICE)], false);
-    assert!(!draw(&app).contains("Q 1"));
+    assert!(draw(&app).contains(" i 1  bd ✓"));
 }
 
 #[test]

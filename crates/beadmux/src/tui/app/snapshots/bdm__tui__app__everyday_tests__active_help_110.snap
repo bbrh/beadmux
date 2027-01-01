@@ -1,0 +1,28 @@
+---
+source: crates/beadmux/src/tui/app/everyday_tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ─────────┬ bdtest-k2m.1 · Invoice export with a long ti…─ Agent │ Details ╮"
+"│ ⌂ Project root                            │ bdtest-k2m.1 · task · ○ open · P2 · unassigned                 │"
+"│   + Start in the ╭ Keys ────────────────────────────────────────────────────────────────╮                  │"
+"│ ◷ Activity       │ › Type a key or a word. Gray keys do nothing now.                    │09:19             │"
+"│ ≡ Queue          │ ──────────────────────────────────────────────────────────────────── │                  │"
+"│ ─────────────────│ Next: W needs approval · bdtest-k2m.1                                │                  │"
+"│ ▾ ◆ P1 bdtest-hkd│                                                                      │e queue  W        │"
+"│     ■ P2 bdtest-h│ The selected work                                                    │                  │"
+"│     ◆ P2 bdtest-h│ t           Start work on the bead, or the picked beads: an agent, a │s entry. It       │"
+"│     ⊘ P3 bdtest-h│             workflow, one step or a coordinated run                  │                  │"
+"│ ▾ ○ P2 bdtest-k2m│ ⏎           Focus the agent or the terminal: keys go to it           │                  │"
+"│     ○ P2 bdtest-k│ Ctrl-q      End the focus: keys go to bdm again                      │                  │"
+"│   ◌ P3 bdtest-q7d│ tab         Change the panel view                                    │                  │"
+"│                  │ x           Stop the agent or the terminal                           │                  │"
+"│                  │ r           Resume the exited agent                                  │                  │"
+"│                  │ u           Push the branch of the agent and open a pull request     │                  │"
+"│                  │ D           Remove the exited agent and its worktree                 │                  │"
+"│                  │ C           Close the bead, or the picked beads, with a reason       │                  │"
+"│                  │                                                                      │                  │"
+"│                  │ Runs                                                                 │                  │"
+"│                  ╰────────────────────────────────────────────────────────── ↓ 24 more ─╯                  │"
+"├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
+"│ ↑↓ scroll  tab all keys  ^u clear  esc close                                    i 2 need you  bd ✓  tmux ✓ │"
+"╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

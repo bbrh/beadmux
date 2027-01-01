@@ -47,6 +47,7 @@ use super::activity::ActivityState;
 use super::decisions::{DecisionAction, Inbox};
 use super::deployments::{DeploymentsError, DeploymentsLink, DeploymentsState};
 use super::editor::{self, EditResult};
+use super::fields::answer_key;
 use super::hit::{self, Target, TreeLine};
 use super::input::{self, AgentInput, HotKey};
 use super::keymap;
@@ -1076,10 +1077,12 @@ pub struct Flash {
 #[derive(Debug, Clone)]
 pub enum Overlay {
     /// The help. `scroll` is the first visible help line. `query` is the
-    /// search: the rows that do not match it are gray.
+    /// search: the rows that do not match it are gray. `all`: all keys show,
+    /// and not only those of each day.
     Help {
         scroll: usize,
         query: Input,
+        all: bool,
     },
     Filter(Input),
     ConfirmStop {
@@ -1414,8 +1417,6 @@ pub struct App {
     start_requests: u64,
     /// The number of the last command of a Delegate window.
     delegate_requests: u64,
-    /// The check for a run that needs the operator started.
-    run_checked: bool,
     pub flash: Option<Flash>,
     notices: VecDeque<(Level, String)>,
     pub detail_scroll: usize,
@@ -1557,7 +1558,6 @@ impl App {
             course_windows: 0,
             start_requests: 0,
             delegate_requests: 0,
-            run_checked: false,
             flash: None,
             notices: VecDeque::new(),
             detail_scroll: 0,
@@ -2902,7 +2902,12 @@ impl App {
         }
         if matches!(self.overlay, Some(Overlay::Help { .. })) {
             let Some(up) = up else { return false };
-            let max = help::max_scroll(self);
+            let max = match &self.overlay {
+                Some(Overlay::Help { query, all, .. }) => {
+                    help::max_scroll(self, query.value(), *all)
+                }
+                _ => 0,
+            };
             if let Some(Overlay::Help { scroll, .. }) = &mut self.overlay {
                 let next =
                     scroll.saturating_add_signed(if up { -WHEEL_LINES } else { WHEEL_LINES });
@@ -3425,7 +3430,7 @@ impl App {
         cmds: &mut Vec<Cmd>,
     ) -> Option<Overlay> {
         match overlay {
-            Overlay::Help { scroll, query } => self.on_help_key(scroll, query, key),
+            Overlay::Help { scroll, query, all } => self.on_help_key(scroll, query, all, key),
             Overlay::Error { .. } => match key.code {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => None,
                 _ => Some(overlay),
@@ -3434,15 +3439,15 @@ impl App {
                 bead,
                 title,
                 choice,
-            } => match key.code {
-                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+            } => match answer_key(key.code) {
+                Some(true) => {
                     self.expect_profile(&choice);
                     let options = self.start_options(choice, true);
                     self.push_start(bead, title, options, cmds);
                     None
                 }
-                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
-                _ => Some(Overlay::ConfirmStart {
+                Some(false) => None,
+                None => Some(Overlay::ConfirmStart {
                     bead,
                     title,
                     choice,
@@ -3491,13 +3496,13 @@ impl App {
                 branch,
                 base,
                 uncommitted,
-            } => match key.code {
-                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+            } => match answer_key(key.code) {
+                Some(true) => {
                     self.push_pull_request(bead, branch, base, cmds);
                     None
                 }
-                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
-                _ => Some(Overlay::ConfirmPr {
+                Some(false) => None,
+                None => Some(Overlay::ConfirmPr {
                     bead,
                     branch,
                     base,
@@ -3552,26 +3557,26 @@ impl App {
                     Some(Overlay::Filter(input))
                 }
             },
-            Overlay::ConfirmStop { bead, name } => match key.code {
-                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+            Overlay::ConfirmStop { bead, name } => match answer_key(key.code) {
+                Some(true) => {
                     let text = format!("Stopping the agent on {}…", label(&bead));
                     self.flash(Level::Info, text);
                     cmds.push(Cmd::StopAgent(name));
                     None
                 }
-                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
-                _ => Some(Overlay::ConfirmStop { bead, name }),
+                Some(false) => None,
+                None => Some(Overlay::ConfirmStop { bead, name }),
             },
             Overlay::ConfirmUnlock { name, live } => self.on_unlock_key(name, live, key.code, cmds),
             Overlay::ConfirmRootPull(offer) => self.on_root_pull_key(offer, key.code, cmds),
-            Overlay::ConfirmStopTerminal { name, label } => match key.code {
-                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+            Overlay::ConfirmStopTerminal { name, label } => match answer_key(key.code) {
+                Some(true) => {
                     self.flash(Level::Info, format!("Stopping the terminal {name}…"));
                     cmds.push(Cmd::StopTerminal(name));
                     None
                 }
-                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
-                _ => Some(Overlay::ConfirmStopTerminal { name, label }),
+                Some(false) => None,
+                None => Some(Overlay::ConfirmStopTerminal { name, label }),
             },
             Overlay::ConfirmRemove {
                 name,
@@ -3596,23 +3601,23 @@ impl App {
                     terminals,
                 }),
             },
-            Overlay::ConfirmForget { bead, name } => match key.code {
-                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+            Overlay::ConfirmForget { bead, name } => match answer_key(key.code) {
+                Some(true) => {
                     let text = format!("Removing the agent on {}…", label(&bead));
                     self.flash(Level::Info, text);
                     cmds.push(Cmd::ForgetSession(name));
                     None
                 }
-                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
-                _ => Some(Overlay::ConfirmForget { bead, name }),
+                Some(false) => None,
+                None => Some(Overlay::ConfirmForget { bead, name }),
             },
-            Overlay::ConfirmQuit => match key.code {
-                KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+            Overlay::ConfirmQuit => match answer_key(key.code) {
+                Some(true) => {
                     self.quit(cmds);
                     None
                 }
-                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc => None,
-                _ => Some(Overlay::ConfirmQuit),
+                Some(false) => None,
+                None => Some(Overlay::ConfirmQuit),
             },
         }
     }
@@ -3749,6 +3754,7 @@ impl App {
                 self.overlay = Some(Overlay::Help {
                     scroll: 0,
                     query: Input::default(),
+                    all: false,
                 });
                 self.used(Feature::ScreenHelp);
             }
@@ -5496,6 +5502,8 @@ mod decision_tests;
 mod deployments_tests;
 #[cfg(test)]
 mod diff_tests;
+#[cfg(test)]
+mod everyday_tests;
 #[cfg(test)]
 mod full_screen_tests;
 #[cfg(test)]

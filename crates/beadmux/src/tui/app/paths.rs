@@ -9,6 +9,10 @@ use beadmux_core::usage::Feature;
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::{App, BeadForm, Cmd, JUMP_ROWS, Level, Overlay};
+use crate::tui::fields::scroll_key;
+
+/// The changes of one step of the page keys.
+const PAGE: usize = 10;
 
 /// The checkbox of a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,9 +293,11 @@ impl App {
                 });
                 return None;
             }
-            KeyCode::Down | KeyCode::Char('j') => window.scroll = (window.scroll + 1).min(last),
-            KeyCode::Up | KeyCode::Char('k') => window.scroll = window.scroll.saturating_sub(1),
-            _ => {}
+            code => {
+                if let Some(scroll) = scroll_key(code, window.scroll, PAGE, last) {
+                    window.scroll = scroll;
+                }
+            }
         }
         Some(Overlay::Paths(window))
     }

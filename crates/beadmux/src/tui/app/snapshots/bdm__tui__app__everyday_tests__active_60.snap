@@ -1,0 +1,20 @@
+---
+source: crates/beadmux/src/tui/app/everyday_tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ────────────────────────╮"
+"│ ⌂ Project root                                           │"
+"│   + Start in the project root                            │"
+"│ ◷ Activity                                               │"
+"│ ≡ Queue                            1 bead · 1 to approve │"
+"│ ──────────────────────────────────────────────────────── │"
+"│ ▾ ◆ P1 bdtest-hkd    Epic: auth                       2d │"
+"│     ■ P2 bdtest-hkd.2  Session store                 <1m │"
+"│     ◆ P2 bdtest-hkd.1  Login form                     4m │"
+"│     ⊘ P3 bdtest-hkd.3  Logout button                  5h │"
+"│ ▾ ○ P2 bdtest-k2m    Epic: billing                   12d │"
+"│     ○ P2 bdtest-k2m.1  Invoice export with a long t… 45m │"
+"│   ◌ P3 bdtest-q7d    Dark mode                       30d │"
+"├──────────────────────────────────────────────────────────┤"
+"│ W needs approval  t start  ? help      i 2  bd ✓  tmux ✓ │"
+"╰──────────────────────────────────────────────────────────╯"

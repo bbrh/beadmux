@@ -138,16 +138,13 @@ async fn the_history_of_the_questions_loads_the_records() {
     );
     // `R` loads them again.
     assert_eq!(loads(&press(&mut app, 'R')), 1);
-    assert_eq!(flash_text(&app), "Reloading the decision records…");
+    assert_eq!(flash_text(&app), "Reloading the questions…");
 
     // A failed load keeps the records and shows the error.
     update(&mut app, Msg::DecisionsLoaded(Err("bd stopped".to_owned())));
     assert_eq!(inbox(&app).items.len(), 3);
     assert_eq!(inbox(&app).error.as_deref(), Some("bd stopped"));
-    assert_eq!(
-        flash_text(&app),
-        "Cannot load the decision records: bd stopped"
-    );
+    assert_eq!(flash_text(&app), "Cannot load the questions: bd stopped");
     assert!(
         draw(&app)
             .backend()
@@ -197,7 +194,7 @@ async fn a_digit_chooses_an_option_and_enter_sends_the_answer() {
         )]
     );
     assert!(inbox(&app).prompt.is_none());
-    assert_eq!(flash_text(&app), "Answering the decision d-1…");
+    assert_eq!(flash_text(&app), "Answering the question d-1…");
 
     // The result shows as a message. The beads and the records load again.
     let done = "Answered the decision d-1: option db: Use the database.".to_owned();
@@ -222,7 +219,7 @@ async fn a_digit_chooses_an_option_and_enter_sends_the_answer() {
     );
     assert_eq!(actions(&press(&mut app, '3')), []);
     assert!(inbox(&app).prompt.is_none());
-    assert_eq!(flash_text(&app), "The decision d-1 has no option 3.");
+    assert_eq!(flash_text(&app), "The question d-1 has no option 3.");
 }
 
 #[tokio::test]
@@ -272,7 +269,7 @@ async fn d_defers_and_u_ends_the_deferral() {
     let (mut app, _backend) = open().await;
     // d-1 is open.
     assert_eq!(actions(&press(&mut app, 'u')), []);
-    assert_eq!(flash_text(&app), "The decision d-1 is not deferred.");
+    assert_eq!(flash_text(&app), "The question d-1 is not deferred.");
     press(&mut app, 'd');
     type_text(&mut app, "After the release.");
     let cmds = update(&mut app, key(KeyCode::Enter));
@@ -283,7 +280,7 @@ async fn d_defers_and_u_ends_the_deferral() {
             reason: Some("After the release.".to_owned()),
         }]
     );
-    assert_eq!(flash_text(&app), "Deferring the decision d-1…");
+    assert_eq!(flash_text(&app), "Deferring the question d-1…");
 
     // d-2 is deferred.
     press(&mut app, 'j');
@@ -292,7 +289,7 @@ async fn d_defers_and_u_ends_the_deferral() {
     assert!(inbox(&app).prompt.is_none());
     assert_eq!(
         flash_text(&app),
-        "The decision d-2 is deferred. u ends the deferral."
+        "The question d-2 is deferred. u ends the deferral."
     );
     let cmds = press(&mut app, 'u');
     assert_eq!(
@@ -320,7 +317,7 @@ async fn a_record_with_an_answer_accepts_no_second_answer() {
         app.flash = None;
         assert_eq!(actions(&press(&mut app, answer_key)), []);
         assert!(inbox(&app).prompt.is_none());
-        assert_eq!(flash_text(&app), "The decision d-3 has an answer.");
+        assert_eq!(flash_text(&app), "The question d-3 has an answer.");
     }
 }
 
@@ -388,7 +385,7 @@ async fn a_record_without_a_session_or_a_bead_in_the_tree_keeps_the_inbox_open()
     press(&mut app, 'j');
     press(&mut app, 's');
     assert!(app.overlay.is_some());
-    assert_eq!(flash_text(&app), "The decision d-2 names no session.");
+    assert_eq!(flash_text(&app), "The question d-2 names no session.");
 
     // The tree has no bead with the id of this target.
     backend.add_task("zz-9", "Not in the tree");
@@ -483,77 +480,14 @@ fn the_status_bar_and_the_help_show_the_keys_of_the_questions() {
     // Without a record, the window tells that it is empty.
     update(&mut app, Msg::DecisionsLoaded(Ok(Vec::new())));
     let screen = draw(&app).backend().to_string();
-    assert!(screen.contains("No decision records."), "{screen}");
+    assert!(screen.contains("No questions."), "{screen}");
     update(&mut app, key(KeyCode::Esc));
     update(&mut app, key(KeyCode::Esc));
     press(&mut app, '?');
-    type_text(&mut app, "waits for you");
+    type_text(&mut app, "questions");
     let screen = draw(&app).backend().to_string();
     assert!(
-        screen.contains("Show what waits for you: questions, dialogs, approvals"),
+        screen.contains("Show what needs attention: questions, dialogs, approvals"),
         "{screen}"
     );
-}
-
-#[test]
-fn activity_shows_the_counts_of_the_records_that_wait() {
-    let record = |id: &str, status: BeadStatus| {
-        let mut record = bead(id, "Which store?");
-        record.issue_type = ISSUE_TYPE.to_owned();
-        record.labels = vec![LABEL.to_owned(), HUMAN_LABEL.to_owned()];
-        record.status = status;
-        record
-    };
-    let activity = |app: &mut App| {
-        // The Activity row is below the project root.
-        press(app, 'g');
-        for _ in 0..4 {
-            if !app.activity_selected() {
-                press(app, 'j');
-            }
-        }
-        assert!(app.activity_selected());
-        draw(app).backend().to_string()
-    };
-    // Without a decision record, Activity has no row for the inbox, also
-    // when an agent waits at a dialog.
-    let mut app = loaded(110, 32);
-    assert!(!activity(&mut app).contains("Decisions"));
-
-    let mut with_records = beads();
-    with_records.extend([
-        record("d-1", BeadStatus::Open),
-        record("d-2", BeadStatus::InProgress),
-        record("d-3", BeadStatus::Deferred),
-        record("d-4", BeadStatus::Closed),
-    ]);
-    // A decision bead without the label is not a decision record.
-    let mut adr = record("d-5", BeadStatus::Open);
-    adr.labels.clear();
-    with_records.push(adr);
-    update(&mut app, Msg::BeadsLoaded(Ok(with_records.clone())));
-    let screen = activity(&mut app);
-    assert!(
-        screen.contains("Decisions · 2 open · 1 deferred · 1 dialog  i shows them"),
-        "{screen}"
-    );
-    // The row is a text row: the selection of Activity skips it.
-    update(&mut app, key(KeyCode::Enter));
-    assert!(app.activity.focus);
-    assert!(app.activity_subject().is_some());
-
-    // The key `i` works also in Activity.
-    update(&mut app, key(KeyCode::Esc));
-    press(&mut app, 'i');
-    assert!(matches!(app.overlay, Some(Overlay::Runs(_))));
-    update(&mut app, key(KeyCode::Esc));
-
-    // The answers remove the row.
-    for bead in &mut with_records {
-        if bead.issue_type == ISSUE_TYPE {
-            bead.status = BeadStatus::Closed;
-        }
-    }
-    update(&mut app, Msg::BeadsLoaded(Ok(with_records)));
-    assert!(!activity(&mut app).contains("Decisions ·"));
 }

@@ -50,5 +50,5 @@ expression: tui.draw()
 "│                                           │                                                                │"
 "│                                           │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ ⏎ details  p pause  x remove  J K order  b bead  ←→ filter  esc close         Q 1 to approve  bd ✓  tmux ✓ │"
+"│ ⏎ details  p pause  x remove  J K order  b bead  ←→ filter  tab bead or project  esc close    bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

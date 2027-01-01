@@ -344,15 +344,16 @@ impl App {
         None
     }
 
-    /// The keys of the help. The arrows and the page keys scroll. The other
-    /// keys go to the search, and the help scrolls to the first match.
+    /// The keys of the help. The arrows and the page keys scroll, and `tab`
+    /// shows all keys or only those of each day. The other keys go to the
+    /// search, and the help scrolls to the first match.
     pub(super) fn on_help_key(
         &mut self,
         scroll: usize,
         mut query: Input,
+        mut all: bool,
         key: KeyEvent,
     ) -> Option<Overlay> {
-        let max = help::max_scroll(self);
         let page = help::visible_rows(self.screen).saturating_sub(1).max(1);
         let scroll = match key.code {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') => return None,
@@ -361,33 +362,39 @@ impl App {
             KeyCode::PageDown => scroll + page,
             KeyCode::PageUp => scroll.saturating_sub(page),
             KeyCode::Home => 0,
-            KeyCode::End => max,
+            KeyCode::End => usize::MAX,
+            KeyCode::Tab => {
+                all = !all;
+                0
+            }
             _ => match textarea::edit(&mut query, key) {
-                Some(change) if change.value => self.scroll_to_match(scroll, query.value()),
+                Some(change) if change.value => self.scroll_to_match(scroll, query.value(), all),
                 _ => scroll,
             },
         };
+        let max = help::max_scroll(self, query.value(), all);
         Some(Overlay::Help {
             scroll: scroll.min(max),
             query,
+            all,
         })
     }
 
     /// Scrolls the open help to the first row that matches its query.
     pub(super) fn follow_help_match(&mut self) {
-        if let Some(Overlay::Help { scroll, query }) = self.overlay.take() {
+        if let Some(Overlay::Help { scroll, query, all }) = self.overlay.take() {
             let scroll = self
-                .scroll_to_match(scroll, query.value())
-                .min(help::max_scroll(self));
-            self.overlay = Some(Overlay::Help { scroll, query });
+                .scroll_to_match(scroll, query.value(), all)
+                .min(help::max_scroll(self, query.value(), all));
+            self.overlay = Some(Overlay::Help { scroll, query, all });
         }
     }
 
     /// The scroll position that shows the first row that matches the query.
     /// A match on the screen keeps the scroll position. The line above the
     /// match stays visible, because it is often the title of the group.
-    fn scroll_to_match(&self, scroll: usize, query: &str) -> usize {
-        let Some(first) = help::build(self, query).first_match else {
+    fn scroll_to_match(&self, scroll: usize, query: &str, all: bool) -> usize {
+        let Some(first) = help::build(self, query, all).first_match else {
             return scroll;
         };
         let visible = help::visible_rows(self.screen);

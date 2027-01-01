@@ -853,12 +853,12 @@ fn the_status_bar_shows_the_keys_of_the_row_and_of_the_focus() {
     press(&mut app, 'k');
     let row = hints(&app);
     assert!(
-        row.contains(" ⏎ focus Deployments  R reload  / filter  Ctrl-z full screen  q quit  "),
+        row.contains(" ⏎ focus Deployments  R reload  / filter  q quit  "),
         "{row}"
     );
     enter(&mut app);
     let heading = hints(&app);
-    let text = " j k move  h l close or open  esc back  Ctrl-z full screen  ? help ";
+    let text = " j k move  h l close or open  esc back  ? help ";
     assert!(heading.contains(text), "{heading}");
     press(&mut app, 'j');
     let deployment = hints(&app);
@@ -872,7 +872,7 @@ fn the_status_bar_shows_the_keys_of_the_row_and_of_the_focus() {
 fn the_help_shows_the_keys_of_the_focus() {
     /// The color of the key on the help row with the action.
     fn key_color(app: &App, action: &str) -> Option<Color> {
-        let help = help::build(app, "");
+        let help = help::build(app, "", true);
         let line = help.lines.iter().find(|l| l.to_string().contains(action))?;
         line.spans.first()?.style.fg
     }
@@ -921,6 +921,7 @@ fn the_help_shows_the_keys_of_the_focus() {
     // A high screen shows all rows of the help.
     let mut app = linked(120, 150, false);
     press(&mut app, '?');
+    update(&mut app, key(KeyCode::Tab));
     let frame = draw(&app);
     for text in [
         "⏎           Give the focus to Deployments",

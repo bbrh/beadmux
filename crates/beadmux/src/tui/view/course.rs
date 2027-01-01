@@ -15,7 +15,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::fields::{Rows, input_cursor, radio};
+use super::fields::{Rows, input_cursor, paged, radio};
 use super::overlay::{dialog, input_dialog, input_span, mark_hidden};
 use crate::tui::course::{
     Ask, Change, Dialog, Editor, Issue, Machine, Proposal, Row, Rule, StepField, StepForm, Window,
@@ -135,12 +135,7 @@ pub fn scrolled(window: &Window, machine: &Machine, screen: Rect, down: bool) ->
     let page = page(window, machine, screen);
     let height = page_height(screen);
     let top = page.top(window.scroll, height);
-    let step = height.saturating_sub(1).max(1);
-    if down {
-        (top + step).min(page.lines.len().saturating_sub(height))
-    } else {
-        top.saturating_sub(step)
-    }
+    paged(top, page.lines.len(), height, down)
 }
 
 /// Draws the window. Returns the cursor position of an input.

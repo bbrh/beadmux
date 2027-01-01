@@ -8,6 +8,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{App, Cmd, Overlay};
+use crate::tui::fields::scroll_key;
 use crate::tui::view::capacity::max_scroll;
 
 /// The time from a read of the stored limits to the next one. A read is
@@ -146,21 +147,16 @@ impl App {
             .map_or(0, |report| max_scroll(report, self.screen));
         let page = usize::from(self.screen.height / 2).max(1);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let scroll = window.scroll;
-        window.scroll = match key.code {
-            KeyCode::Char('d') if ctrl => scroll + page,
-            KeyCode::Char('u') if ctrl => scroll.saturating_sub(page),
-            KeyCode::Char(_) if ctrl => scroll,
+        let code = match key.code {
+            KeyCode::Char('d') if ctrl => KeyCode::PageDown,
+            KeyCode::Char('u') if ctrl => KeyCode::PageUp,
+            KeyCode::Char(_) if ctrl => KeyCode::Null,
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '%') => return None,
-            KeyCode::Down | KeyCode::Char('j') => scroll + 1,
-            KeyCode::Up | KeyCode::Char('k') => scroll.saturating_sub(1),
-            KeyCode::PageDown => scroll + page,
-            KeyCode::PageUp => scroll.saturating_sub(page),
-            KeyCode::Home | KeyCode::Char('g') => 0,
-            KeyCode::End | KeyCode::Char('G') => max,
-            _ => scroll,
+            code => code,
+        };
+        if let Some(scroll) = scroll_key(code, window.scroll, page, max) {
+            window.scroll = scroll;
         }
-        .min(max);
         Some(Overlay::Capacity(window))
     }
 }

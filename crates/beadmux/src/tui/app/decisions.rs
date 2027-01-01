@@ -59,7 +59,7 @@ impl App {
         let max = max_scroll(inbox, &self.sessions, self.clock, self.screen);
         inbox.scroll = inbox.scroll.min(max);
         if let Some(error) = error {
-            let text = format!("Cannot load the decision records: {error}");
+            let text = format!("Cannot load the questions: {error}");
             self.flash(Level::Error, text);
         }
     }
@@ -129,7 +129,7 @@ impl App {
             }
             KeyCode::Char('R') => {
                 inbox.mark = None;
-                self.flash(Level::Info, "Reloading the decision records…");
+                self.flash(Level::Info, "Reloading the questions…");
             }
             KeyCode::Enter | KeyCode::Char('s' | 'a' | 'd' | 'u' | 'x' | 't' | '1'..='9') => {
                 // No other record gets the key of a record that is gone.
@@ -174,10 +174,10 @@ impl App {
         let id = record.id.clone();
         let refusal = match record.state() {
             _ if record.data_error.is_some() => Some(format!(
-                "bdm cannot read the data of the decision {id}. Close it with bd."
+                "bdm cannot read the data of the question {id}. Close it with bd."
             )),
-            State::Answered => Some(format!("The decision {id} has an answer.")),
-            State::Closed => Some(format!("The decision {id} is closed.")),
+            State::Answered => Some(format!("The question {id} has an answer.")),
+            State::Closed => Some(format!("The question {id} is closed.")),
             State::Open | State::Deferred => None,
         };
         if let Some(text) = refusal {
@@ -189,7 +189,7 @@ impl App {
             'x' => PromptKind::Reject,
             't' => PromptKind::TakeOver,
             'd' if record.state() == State::Deferred => {
-                let text = format!("The decision {id} is deferred. u ends the deferral.");
+                let text = format!("The question {id} is deferred. u ends the deferral.");
                 self.flash(Level::Info, text);
                 return;
             }
@@ -201,7 +201,7 @@ impl App {
                 return;
             }
             'u' => {
-                self.flash(Level::Info, format!("The decision {id} is not deferred."));
+                self.flash(Level::Info, format!("The question {id} is not deferred."));
                 return;
             }
             digit => {
@@ -210,7 +210,7 @@ impl App {
                 match option {
                     Some(option) => PromptKind::Option(option.id.clone()),
                     None => {
-                        let text = format!("The decision {id} has no option {digit}.");
+                        let text = format!("The question {id} has no option {digit}.");
                         self.flash(Level::Info, text);
                         return;
                     }
@@ -258,7 +258,7 @@ impl App {
         }
         let text = match &inspection.record.data.session {
             Some(name) => format!("bdm has no session {name} that asked."),
-            None => format!("The decision {} names no session.", inspection.record.id),
+            None => format!("The question {} names no session.", inspection.record.id),
         };
         self.flash(Level::Info, text);
         false

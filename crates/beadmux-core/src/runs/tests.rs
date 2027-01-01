@@ -1217,7 +1217,7 @@ fn a_run_without_a_recovery_tells_why_and_what_is_safe() {
     let refusal = run.action(ActionKind::Recover).unwrap_err();
     assert!(refusal.reason.contains("does not know"), "{refusal:?}");
     let next = refusal.next.as_deref().unwrap();
-    assert!(next.contains(&format!("bdm delegate handoff {DELIVER}")));
+    assert!(next.contains(&format!("bdm run take-over {DELIVER}")));
     let list = runs.attention();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].unavailable[0], refusal);

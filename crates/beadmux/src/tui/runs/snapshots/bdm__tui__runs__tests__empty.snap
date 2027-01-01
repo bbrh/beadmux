@@ -28,7 +28,7 @@ expression: tui.draw()
 "│  │ The project  tab: only bdtest-hkd                                                                    │  │"
 "│  │ ›All 0   Needs attention 0   Running 0   Queued 0   Finished 0                                       │  │"
 "│  │                                                                                                      │  │"
-"│  │ No run in this project. t starts an agent, V charts a course.                                        │  │"
+"│  │ No run in this project. t starts work.                                                               │  │"
 "│  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯  │"
 "│                                           │                                                                │"
 "│                                           │                                                                │"

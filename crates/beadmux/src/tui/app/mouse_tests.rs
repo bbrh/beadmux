@@ -633,6 +633,7 @@ fn the_wheel_goes_to_an_alternate_screen_that_reads_the_mouse() {
 fn the_wheel_scrolls_the_help_and_clicks_do_nothing() {
     let mut app = loaded(120, 30);
     press(&mut app, '?');
+    update(&mut app, key(KeyCode::Tab));
     let help_scroll = |app: &App| match app.overlay {
         Some(Overlay::Help { scroll, .. }) => scroll,
         _ => panic!("the help is not open"),
@@ -645,10 +646,10 @@ fn the_wheel_scrolls_the_help_and_clicks_do_nothing() {
     assert_eq!(help_scroll(&app), 3);
     assert!(click(&mut app, (60, 10)).is_empty());
     assert_eq!(help_scroll(&app), 3);
-    for _ in 0..40 {
+    for _ in 0..50 {
         wheel(&mut app, false, (60, 10));
     }
-    assert_eq!(help_scroll(&app), help::max_scroll(&app));
+    assert_eq!(help_scroll(&app), help::max_scroll(&app, "", true));
 }
 
 #[test]

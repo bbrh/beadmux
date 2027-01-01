@@ -1,9 +1,10 @@
 //! The status bar: key hints or a message on the left, the number of
-//! picked beads, the approvals of the queue and the tool health on the right.
+//! picked beads, of the runs that need the operator and the tool health on the
+//! right. The first hint is the next action on the selected work.
 
 use beadmux_beads::BeadStatus;
-use beadmux_core::WorktreeState;
 use beadmux_core::runtime::SessionView;
+use beadmux_core::{AgentStatus, WorktreeState};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -14,15 +15,24 @@ use crate::tui::app::{
     App, BeadForm, FormField, Level, Overlay, StartField, StartForm, StartView, Work,
 };
 use crate::tui::keymap;
+use crate::tui::runs::Found;
 use crate::tui::text;
 use crate::tui::theme;
 
-/// On a narrower screen, the approvals of the queue show without their words,
-/// so that some hints fit.
+/// On a narrower screen, the number of the runs that need the operator shows
+/// without its words, so that some hints fit.
 const SHORT_WIDTH: u16 = 70;
 
 pub fn render(app: &App, area: Rect, buf: &mut Buffer) {
-    let health = health(app);
+    let mut health = health(app, true);
+    // The keys of a window come before the number of the runs that wait.
+    if app.overlay.is_some() && app.flash.is_none() {
+        let set = hint_set(app);
+        let all = hints(app, &set, usize::MAX).width();
+        if all + health.width() + 2 > usize::from(area.width) {
+            health = self::health(app, false);
+        }
+    }
     let health_width = u16::try_from(health.width()).unwrap_or(0);
     let left_width = usize::from(area.width.saturating_sub(health_width + 2));
     if let Some(focus) = &app.focus {
@@ -179,13 +189,19 @@ fn hint_set(app: &App) -> Hints {
         Some(Overlay::ConfirmForget { .. }) => keymap::CONFIRM_FORGET_HINTS,
         Some(Overlay::ConfirmStart { .. }) => keymap::CONFIRM_START_HINTS,
         Some(Overlay::ConfirmQuit) => keymap::CONFIRM_QUIT_HINTS,
-        Some(Overlay::Help { .. }) => keymap::HELP_HINTS,
+        Some(Overlay::Help { all, .. }) => {
+            let mut set = keymap::HELP_HINTS.to_vec();
+            for hint in set.iter_mut().filter(|(key, _)| all && *key == "tab") {
+                hint.1 = "fewer keys";
+            }
+            return keep_last(set);
+        }
         Some(Overlay::Error { .. }) => keymap::DISMISS_HINTS,
         Some(Overlay::History(ref browser)) => browser.hints(),
         None => {
             let mut hints = bead_hints(app);
-            // Before `q quit`, or at the end.
-            if let Some(hint) = app.full_screen_hint() {
+            // The way back to the two panels, before `q quit` or at the end.
+            if let Some(hint) = app.full_screen_hint().filter(|_| app.full_screen) {
                 let at = hints.set.iter().position(|(key, _)| *key == "q");
                 hints.set.insert(at.unwrap_or(hints.set.len()), hint);
             }
@@ -235,6 +251,11 @@ fn form_hints(form: &BeadForm) -> Hints {
     });
     set.push(keymap::FORM_CANCEL_HINT);
     Hints { set, last: None }
+}
+
+/// The next action on the selected work: the first hint without a dialog.
+pub fn next_hint(app: &App) -> Option<(&'static str, &'static str)> {
+    bead_hints(app).set.first().copied()
 }
 
 fn bead_hints(app: &App) -> Hints {
@@ -317,6 +338,7 @@ fn bead_hints(app: &App) -> Hints {
         None if app.title_selected() => keymap::PROJECT_TITLE_HINTS.to_vec(),
         None if app.project_selected() => keymap::PROJECT_START_HINTS.to_vec(),
         None if closed => keymap::CLOSED_HINTS.to_vec(),
+        None if app.selected_bead().is_none() => keymap::NO_ROW_HINTS.to_vec(),
         None => keymap::BEAD_HINTS.to_vec(),
     };
     match session {
@@ -329,14 +351,26 @@ fn bead_hints(app: &App) -> Hints {
     if app.can_unlock() {
         set.insert(set.len().min(2), keymap::UNLOCK_HINT);
     }
+    let found = app.runs.as_ref().zip(app.selected_bead());
     // The commits of a review worktree are the commits of the pull request.
-    if !pr_row && session.is_some_and(has_unmerged_commits) {
-        // The last hint: it shows only when the others fit.
-        set.push(keymap::PULL_REQUEST_HINT);
+    if !pr_row && let Some(view) = session.filter(|view| has_unmerged_commits(view)) {
+        // A workflow and a coordinated run publish their work themselves.
+        let is_owned = found.is_some_and(|(found, bead)| found.owns_work(bead.id.as_str()));
+        let at = match view.status {
+            _ if is_owned || app.work_sent(view) => set.len(),
+            AgentStatus::Exited { .. } => 0,
+            AgentStatus::Idle => 1,
+            _ => set.len(),
+        };
+        set.insert(at, keymap::PULL_REQUEST_HINT);
     }
     if app.project_selected() || pr_row {
         // The project section and a pull request are not beads.
-        set.retain(|(key, _)| !matches!(*key, "w" | "c" | "m" | "C"));
+        set.retain(|(key, _)| *key != "C");
+    }
+    if let Some(label) = found.and_then(|(found, bead)| found.need_text(bead.id.as_str())) {
+        set.retain(|(key, _)| *key != "W");
+        set.insert(0, ("W", label));
     }
     // Each project session has its own row, so it needs no `[ ]`.
     if !app.project_selected() && app.session_position().is_some_and(|(_, count)| count > 1) {
@@ -399,11 +433,11 @@ fn push_hint(spans: &mut Vec<Span<'static>>, (key, label): (String, &str)) {
 }
 
 /// The right side of the status bar: the number of picked beads, when
-/// some beads are picked, the number of queue entries that wait for an
-/// approval, then the tool health. An action applies to all
+/// some beads are picked, the number of runs and questions that need the
+/// operator, then the tool health. An action applies to all
 /// picked beads, also to those that are not on the screen, so the number
 /// shows at all times.
-fn health(app: &App) -> Line<'static> {
+fn health(app: &App, with_needs: bool) -> Line<'static> {
     let bd = match (&app.beads_error, &app.tools.bd) {
         (Some(_), _) => ('!', theme::error()),
         (None, state) => tool_glyph(state),
@@ -419,13 +453,13 @@ fn health(app: &App) -> Line<'static> {
         spans.push(Span::styled(text, theme::picked()));
         spans.push(Span::raw("  "));
     }
-    let approvals = app.queue.approvals();
-    if approvals > 0 {
-        spans.push(Span::styled("Q", theme::accent()));
-        let text = if app.screen.width < SHORT_WIDTH {
-            format!(" {approvals}  ")
-        } else {
-            format!(" {approvals} to approve  ")
+    let needs = app.runs.as_ref().map_or(0, Found::needs);
+    if with_needs && needs > 0 {
+        spans.push(Span::styled("i", theme::accent()));
+        let text = match (app.screen.width < SHORT_WIDTH, needs) {
+            (true, _) => format!(" {needs}  "),
+            (false, 1) => " 1 needs you  ".to_owned(),
+            (false, _) => format!(" {needs} need you  "),
         };
         spans.push(Span::styled(text, theme::work()));
     }

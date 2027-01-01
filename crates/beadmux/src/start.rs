@@ -395,7 +395,7 @@ pub async fn launch_driver(runtime: &Runtime, voyage: &Voyage) -> anyhow::Result
         .await
         .with_context(|| {
             format!(
-                "could not start the driver of {id}. After 30 seconds, run: bdm course resume {id}"
+                "could not start the driver of {id}. After 30 seconds, run: bdm run resume {id}"
             )
         })
 }

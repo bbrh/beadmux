@@ -12,5 +12,5 @@ expression: draw(&app)
 "│     ○ P2 bdtest-k2m.1  Invoice expor… 45m │                                                                │"
 "│   ◌ P3 bdtest-q7d    Dark mode      ✕  4m │                                                                │"
 "├───────────────────────────────────────────┴────────────────────────────────────────────────────────────────┤"
-"│ r resume  D remove  t start  V workflow  tab view  c claim  C close  ? help                   bd ✓  tmux ✓ │"
+"│ r resume  D remove  W runs  t start  C close  tab view  q quit  ? help                        bd ✓  tmux ✓ │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

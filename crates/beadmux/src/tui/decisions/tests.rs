@@ -117,26 +117,26 @@ async fn an_action_changes_the_record_and_gives_the_message() {
         id: id.clone(),
         reason: None,
     };
-    assert_eq!(defer.start_text(), "Deferring the decision d-1…");
+    assert_eq!(defer.start_text(), "Deferring the question d-1…");
     assert_eq!(
         run_action(&decisions, &defer).await,
-        Ok("Deferred the decision d-1. It still blocks its beads.".to_owned())
+        Ok("Deferred the question d-1. It still blocks its beads.".to_owned())
     );
     assert!(!backend.is_ready(&BeadId::from("bdtest-hkd.2")));
     let resume = DecisionAction::Resume { id: id.clone() };
     assert_eq!(
         run_action(&decisions, &resume).await,
-        Ok("The decision d-1 is open again.".to_owned())
+        Ok("The question d-1 is open again.".to_owned())
     );
 
     let answer = DecisionAction::Answer {
         id: id.clone(),
         reply: choose("redis"),
     };
-    assert_eq!(answer.start_text(), "Answering the decision d-1…");
+    assert_eq!(answer.start_text(), "Answering the question d-1…");
     assert_eq!(
         run_action(&decisions, &answer).await,
-        Ok("Answered the decision d-1: option redis: Use redis.".to_owned())
+        Ok("Answered the question d-1: option redis: Use redis.".to_owned())
     );
     assert!(backend.is_ready(&BeadId::from("bdtest-hkd.2")));
     // A second answer, a deferral and a resume change nothing.
@@ -144,19 +144,19 @@ async fn an_action_changes_the_record_and_gives_the_message() {
     assert_eq!(
         run_action(&decisions, &answer).await,
         Err(
-            "Cannot answer the decision d-1: the decision d-1 has an answer already from \
+            "Cannot answer the question d-1: the decision d-1 has an answer already from \
              Operator."
                 .to_owned()
         )
     );
     let error = run_action(&decisions, &defer).await.unwrap_err();
     assert!(
-        error.starts_with("Cannot defer the decision d-1: "),
+        error.starts_with("Cannot defer the question d-1: "),
         "{error}"
     );
     let error = run_action(&decisions, &resume).await.unwrap_err();
     assert!(
-        error.starts_with("Cannot open the decision d-1 again: "),
+        error.starts_with("Cannot open the question d-1 again: "),
         "{error}"
     );
     assert_eq!(backend.writes(), writes);
@@ -247,18 +247,18 @@ async fn the_rows_are_the_current_records() {
 #[test]
 fn an_inbox_without_rows_tells_why() {
     let mut inbox = Inbox::default();
-    assert_eq!(empty_text(&inbox).0, "Loading the decision records…");
+    assert_eq!(empty_text(&inbox).0, "Loading the questions…");
     inbox.set(Ok(Vec::new()), Utc::now());
     assert_eq!(
         empty_text(&inbox).0,
-        "No decision waits for the operator. Tab shows all records."
+        "No question waits for you. Tab shows all questions."
     );
     inbox.all = true;
-    assert_eq!(empty_text(&inbox).0, "No decision records.");
+    assert_eq!(empty_text(&inbox).0, "No questions.");
     inbox.set(Err("bd stopped".to_owned()), Utc::now());
     assert_eq!(
         empty_text(&inbox).0,
-        "Cannot load the decision records: bd stopped"
+        "Cannot load the questions: bd stopped"
     );
     // The records are from the load before the error.
     assert_eq!(
@@ -356,7 +356,7 @@ Evidence
     );
     assert!(
         answered.ends_with(
-            "\n\nWork that waited for this decision\n  bdtest-hkd.1 [open] Login form\n\
+            "\n\nWork that waited for this question\n  bdtest-hkd.1 [open] Login form\n\
              Work that can continue: The login form.\n\nEvidence\n  - src/session/store.rs:12\n\n\
              Answer: option db: Use the database (12m ago by Operator)\n\
              Reason: The team knows redis.\n\

@@ -25,10 +25,9 @@ mod text;
 pub use backend::Backend;
 pub use error::{DecisionError, ErrorClass};
 pub use record::{
-    Answer, Closure, ClosureKind, Counts, Data, DecisionOption, Deferral, Delivery,
-    DeliveryOutcome, DeliveryState, HUMAN_LABEL, ISSUE_TYPE, Kind, LABEL, METADATA_KEY,
-    RECENT_DAYS, Record, Resolution, StaleReason, State, VERSION, counts, describe, is_record,
-    scope_of,
+    Answer, Closure, ClosureKind, Data, DecisionOption, Deferral, Delivery, DeliveryOutcome,
+    DeliveryState, HUMAN_LABEL, ISSUE_TYPE, Kind, LABEL, METADATA_KEY, RECENT_DAYS, Record,
+    Resolution, StaleReason, State, VERSION, describe, is_record, scope_of,
 };
 pub use service::{
     Answered, Asked, BLOCK_CHARS, BlockedBead, Choice, Decisions, Flag, Inspection, LINE_CHARS,

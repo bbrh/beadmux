@@ -13,7 +13,7 @@ use ratatui::text::{Line, Span};
 
 use super::app::{App, Cmd, PR_INTERVAL, ProjectRow};
 use super::runs;
-use super::{decisions, layout, text, theme, view};
+use super::{layout, text, theme, view};
 
 #[derive(Debug, Default)]
 pub struct ActivityState {
@@ -372,10 +372,6 @@ fn rows<'a>(app: &App, d: &Digest<'a>) -> Vec<Row<'a>> {
     }
     if rows.is_empty() {
         rows.push(Row::Text(Line::styled("No activity.", theme::dim())));
-    }
-    // The decision records that wait for the operator (ARCHITECTURE 8.22).
-    if let Some(line) = decisions::activity_line(app) {
-        rows.insert(0, Row::Text(line));
     }
     if let Some(line) = runs::activity_line(app) {
         rows.insert(0, Row::Text(line));

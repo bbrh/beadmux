@@ -1168,14 +1168,14 @@ you saw, `bdm` does nothing and tells you the two findings.
 The sessions run in tmux, so the coordinator and the workers continue when the
 TUI stops. Nothing starts at the restart, and no worker starts a second time.
 
-1. Start `bdm`. When the run needs you, the status bar shows
-   `Press O: the delegated run run-0123abcd needs you.` No notice shows when the
-   coordinator lives without a dialog and no bead needs you.
+1. Start `bdm`. When the run needs you, the status bar counts it, for example
+   `i 1 needs you`. It does not count the run when the coordinator lives without
+   a dialog and no bead needs you.
 2. Press `O`, then `c`, to see the summary. `Tab` shows the report of
    `bdm delegate status`, and `Tab` again shows the summary.
 3. Do the actions that the summary shows. `[` and `]` go to another bead that has an action.
 
-`O`, then `c`, also shows the summary when there was no notice.
+`O`, then `c`, also shows the summary when the run does not need you.
 
 ### After the loss of the coordinator
 

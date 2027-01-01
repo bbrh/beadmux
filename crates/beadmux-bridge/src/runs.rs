@@ -193,15 +193,13 @@ impl Run {
         }
     }
 
-    /// The key that shows this work in the `bdm` of the guest (docs/keys.md).
-    pub fn key(&self) -> Option<char> {
-        match (self.source, self.needs.first()) {
-            (Source::Voyage, _) => Some('W'),
-            (Source::Queue, _) => Some('Q'),
-            // The key has the questions and the dialogs of all sessions.
-            (Source::Session | Source::Delegated, Some(Need::Dialog | Need::Decision)) => Some('i'),
-            (Source::Delegated, _) => Some('O'),
-            (Source::Session | Source::Unknown, _) => None,
+    /// The key that shows this work in the `bdm` of the guest, when it needs
+    /// the operator (docs/keys.md). An older guest has no list of all that
+    /// waits, and there `W` shows the workflows too.
+    pub fn key(&self) -> char {
+        match self.source {
+            Source::Voyage => 'W',
+            _ => 'i',
         }
     }
 }

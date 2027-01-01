@@ -95,7 +95,6 @@ fn values_of_a_later_guest_are_accepted() {
     reply["runs"][4]["group"] = json!("new-group");
     let runs = parse(&reply, &json!([]));
     assert_eq!(runs.runs[0].label(), "needs you");
-    assert_eq!(runs.runs[0].key(), None);
     assert_eq!(runs.runs[4].group, Group::Unknown);
     assert_eq!(runs.attention(), 4);
 }
@@ -121,7 +120,7 @@ fn another_reply_is_an_error() {
 fn each_run_tells_where_to_continue() {
     let runs = parse(&fixture(RUNS), &json!([]));
     let keys: Vec<_> = runs.runs.iter().take(4).map(Run::key).collect();
-    assert_eq!(keys, [Some('W'), Some('i'), Some('O'), Some('Q')]);
+    assert_eq!(keys, ['W', 'i', 'i', 'i']);
 }
 
 #[test]

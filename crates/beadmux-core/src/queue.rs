@@ -536,7 +536,7 @@ impl std::fmt::Display for WaitReason {
                 let text = |value: &Option<String>| value.clone().unwrap_or_else(|| "?".into());
                 write!(
                     f,
-                    "your permission to publish to {} for {}: bdm queue start {run}",
+                    "your permission to publish to {} for {}: bdm run approve {run}",
                     text(remote),
                     text(target)
                 )

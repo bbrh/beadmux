@@ -20,5 +20,5 @@ expression: draw(&app)
 "│                                       │                                                          │"
 "│                                       │                                                          │"
 "├───────────────────────────────────────┴──────────────────────────────────────────────────────────┤"
-"│ ⏎ open the queue  / filter  Ctrl-z full screen  q quit  ? help      Q 1 to approve  bd ✓  tmux ✓ │"
+"│ ⏎ open the queue  / filter  q quit  ? help                            i 2 need you  bd ✓  tmux ✓ │"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"

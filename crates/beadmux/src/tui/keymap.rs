@@ -8,7 +8,8 @@ pub const EXIT_KEY: &str = "{exit}";
 /// the configured key (`ui.full_screen_key`) in its place.
 pub const FULL_SCREEN_KEY: &str = "{full}";
 
-/// The hint of the full-screen key while the screen shows the two panels.
+/// The hint of the full-screen key during the focus, while the screen shows
+/// the two panels.
 pub const FULL_SCREEN_HINT: (&str, &str) = (FULL_SCREEN_KEY, "full screen");
 
 /// The hint of the full-screen key in the full-screen mode.
@@ -36,10 +37,8 @@ pub enum When {
     Picked,
     /// tmux runs, and a bead or a row of the project section is selected.
     Start,
-    /// As `Start`, and no bead is picked.
+    /// As `Start`. With picked beads: one of them has no live agent.
     StartWindow,
-    /// tmux runs, and one of the picked beads has no live agent.
-    StartPicked,
     /// tmux runs.
     Tmux,
     /// tmux runs, and the selected row is a terminal or has a live agent.
@@ -101,12 +100,225 @@ pub enum When {
 /// One row of the help: the keys, the action and the condition.
 pub type HelpRow = (&'static str, &'static str, When);
 
-/// The groups of the help overlay: a title and the rows.
-pub const HELP: &[(&str, &[HelpRow])] = &[
+/// A group of the help: its title and its rows.
+pub type HelpGroup = (&'static str, &'static [HelpRow]);
+
+/// The keys that start, follow and finish work. The help opens with them.
+pub const EVERYDAY: &[HelpGroup] = &[
     (
-        "Move",
+        "The selected work",
+        &[
+            (
+                "t",
+                "Start work on the bead, or the picked beads: an agent, a workflow, one step or a coordinated run",
+                When::StartWindow,
+            ),
+            (
+                "⏎",
+                "Focus the agent or the terminal: keys go to it",
+                When::Pane,
+            ),
+            (EXIT_KEY, "End the focus: keys go to bdm again", When::Pane),
+            ("tab", "Change the panel view", When::Views),
+            ("x", "Stop the agent or the terminal", When::Pane),
+            ("r", "Resume the exited agent", When::Exited),
+            (
+                "u",
+                "Push the branch of the agent and open a pull request",
+                When::PullRequest,
+            ),
+            (
+                "D",
+                "Remove the exited agent and its worktree",
+                When::Exited,
+            ),
+            (
+                "C",
+                "Close the bead, or the picked beads, with a reason",
+                When::OpenBead,
+            ),
+        ],
+    ),
+    (
+        "Runs",
+        &[
+            (
+                "W",
+                "Show the runs of the bead or the project: progress, controls",
+                When::Always,
+            ),
+            (
+                "i",
+                "Show what needs attention: questions, dialogs, approvals",
+                When::Always,
+            ),
+        ],
+    ),
+    (
+        "Beads",
         &[
             ("j k  ↓ ↑", "Move the selection", When::Always),
+            ("h l  ← →", "Collapse or expand a bead", When::Bead),
+            ("/", "Filter the tree by id and title", When::Always),
+            ("+", "Create a new bead", When::Always),
+            ("e", "Edit the bead in the form", When::Bead),
+        ],
+    ),
+    (
+        "bdm",
+        &[
+            ("?", "Show this help", When::Always),
+            (
+                "q",
+                "Quit after a confirmation. The agents continue to run",
+                When::Always,
+            ),
+        ],
+    ),
+];
+
+/// The other keys. The help shows them after `tab`, and its search always
+/// finds them.
+pub const MORE: &[HelpGroup] = &[
+    (
+        "Secondary views",
+        &[
+            (
+                "Q",
+                "Show the queue: approve, order, pause or remove work",
+                When::Always,
+            ),
+            (
+                "O",
+                "Show the coordinated run that is open, or start one",
+                When::Tmux,
+            ),
+            (
+                "V",
+                "Edit workflow: change, preview or simulate its steps",
+                When::Always,
+            ),
+            (
+                "B",
+                "Browse the conversation history of the project",
+                When::Always,
+            ),
+            (
+                "%",
+                "Show the usage limits of Claude Code and Codex",
+                When::Always,
+            ),
+            (
+                "d",
+                "Show the diff of the pull request or of the agent branch",
+                When::Diff,
+            ),
+        ],
+    ),
+    (
+        "More for agents",
+        &[
+            (
+                "w",
+                "Start an agent on the bead in the project root",
+                When::Start,
+            ),
+            ("S", "Start an agent on the next ready bead", When::Tmux),
+            (
+                "P",
+                "Start an agent in the project root, without a bead",
+                When::Tmux,
+            ),
+            (
+                "T",
+                "Start a terminal in the project root or a worktree",
+                When::Tmux,
+            ),
+            ("n N", "Next or previous agent that waits", When::Waiting),
+            ("[ ]", "Previous or next agent of the bead", When::TwoAgents),
+            ("f", "Attach full screen (detach: ^b d)", When::Pane),
+            ("E", "Rename the agent or the terminal", When::Rename),
+            (
+                "U",
+                "Unlock the project files for the project session",
+                When::Unlock,
+            ),
+            (
+                "F",
+                "Show the request of an agent to pull the project root",
+                When::RootPull,
+            ),
+            (
+                "p",
+                "Show or accept the changes outside the expected paths",
+                When::Paths,
+            ),
+            (
+                "Y",
+                "Copy the directory of the agent or the terminal",
+                When::Always,
+            ),
+        ],
+    ),
+    (
+        "More for beads",
+        &[
+            (
+                "space",
+                "Pick the bead, or remove it from the picked beads",
+                When::BeadRow,
+            ),
+            (
+                "esc",
+                "Remove all beads from the picked beads",
+                When::Picked,
+            ),
+            ("c", "Claim the bead, or the picked beads", When::OpenBead),
+            (
+                "m",
+                "Change the status of the bead, or of the picked beads",
+                When::OpenBead,
+            ),
+            (
+                "o",
+                "Reopen a closed bead, or the closed picked beads",
+                When::ClosedBead,
+            ),
+            (
+                "y",
+                "Copy the bead id, or the ids of the picked beads",
+                When::BeadOrPicked,
+            ),
+            (
+                "R",
+                "Reload the beads, the pull requests and the deployments",
+                When::Always,
+            ),
+        ],
+    ),
+    (
+        "Pull requests",
+        &[
+            (
+                "M",
+                "Show your pull requests or those of all authors",
+                When::PrList,
+            ),
+            (
+                "h l  space",
+                "Hide or show the rows of the pull request section",
+                When::PrSection,
+            ),
+            (
+                "t",
+                "Start a review agent on the pull request",
+                When::Review,
+            ),
+        ],
+    ),
+    (
+        "Move and view",
+        &[
             ("J K  ⇧↓ ⇧↑", "Move the selection 13 rows", When::Always),
             (
                 "g G",
@@ -119,21 +331,12 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "Go to a root bead in progress, then a closed one",
                 When::Always,
             ),
-            ("h l  ← →", "Collapse or expand a bead", When::Bead),
             ("H L  ⇧← ⇧→", "Collapse or expand all beads", When::Always),
-            ("n N", "Next or previous agent that waits", When::Waiting),
-            ("[ ]", "Previous or next agent of the bead", When::TwoAgents),
             (
                 "⌥tab",
                 "Go back to the last agent, terminal, Activity, Queue or Deployments",
                 When::LastPane,
             ),
-        ],
-    ),
-    (
-        "View",
-        &[
-            ("/", "Filter the tree by id and title", When::Always),
             ("a", "Show or hide closed beads", When::Always),
             ("A", "Show only beads with an agent", When::Always),
             (
@@ -141,7 +344,6 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
                 "Sort the beads: default, priority, updated, created",
                 When::Always,
             ),
-            ("tab", "Change the panel view", When::Views),
             ("< >", "Make the tree panel narrower or wider", When::Wide),
             (
                 FULL_SCREEN_KEY,
@@ -155,29 +357,96 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             ("^u ^d", "Scroll the right panel a half page", When::Always),
             (
-                "d",
-                "Show the diff of the pull request or of the agent branch",
-                When::Diff,
-            ),
-            (
-                "i",
-                "Show what waits for you: questions, dialogs, approvals",
+                "esc",
+                "Close a dialog, go to the live end, clear the filter",
                 When::Always,
             ),
             (
-                "Q",
-                "Show the queue: approve, order, pause or remove work",
+                "^g",
+                "Open the text field of the bead form in the editor",
+                When::Always,
+            ),
+            ("^c", "Quit at once", When::Always),
+        ],
+    ),
+    (
+        "In the runs",
+        &[
+            ("⏎", "Show the details of the run", When::Always),
+            (
+                "a",
+                "Do the next action: answer, approve, open the dialog",
+                When::Always,
+            ),
+            ("p r", "Pause or resume the run", When::Always),
+            ("R", "Try the failed step again", When::Always),
+            (
+                "T",
+                "Continue manually: the run, or one of its beads",
                 When::Always,
             ),
             (
-                "%",
-                "Show the usage limits of Claude Code and Codex",
+                "x",
+                "Stop one agent, or remove the work from the queue",
+                When::Always,
+            ),
+            ("D", "Remove the agent that ended", When::Always),
+            (
+                "c",
+                "Show the report and the repairs of a coordinated run",
+                When::Always,
+            ),
+            ("e", "Edit the remaining steps", When::Always),
+            (
+                "s f",
+                "Show the agent, or give it the whole screen",
+                When::Always,
+            ),
+            (
+                "J K  ⇧↓ ⇧↑",
+                "Move the work one place in the queue",
+                When::Always,
+            ),
+            ("P", "Pause or continue the queue, after Q", When::Always),
+            (
+                "+",
+                "Add the picked beads, or the bead selected before",
+                When::Always,
+            ),
+            ("b", "Select the bead in the tree", When::Always),
+            ("i", "Show the question, or all questions", When::Always),
+            ("← →", "Change the filter", When::Always),
+            (
+                "tab",
+                "Show the runs of the bead or the project",
                 When::Always,
             ),
         ],
     ),
     (
-        "Diff view",
+        "In the report of a coordinated run",
+        &[
+            (
+                "tab",
+                "Show the recovery summary or the report of the run",
+                When::Tmux,
+            ),
+            ("c", "Give the run a new coordinator", When::Tmux),
+            ("t", "Start a lost worker of the run again", When::Tmux),
+            (
+                "w",
+                "Record the worker of a start that did not end",
+                When::Tmux,
+            ),
+            (
+                "s",
+                "Settle a step that did not end, or its claim",
+                When::Tmux,
+            ),
+        ],
+    ),
+    (
+        "In the diff",
         &[
             ("j k  ↓ ↑", "Scroll the diff one line", When::DiffOpen),
             (
@@ -214,60 +483,6 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
         &[("⏎", "Open the queue in the runs", When::QueueRow)],
     ),
     (
-        "Runs",
-        &[
-            ("⏎", "Show the details of the run", When::Always),
-            (
-                "a",
-                "Do the next action: answer, approve, open the dialog",
-                When::Always,
-            ),
-            ("p r", "Pause or resume the run", When::Always),
-            ("R", "Try the failed step again", When::Always),
-            (
-                "T",
-                "Continue manually: the run, or one of its beads",
-                When::Always,
-            ),
-            (
-                "x",
-                "Stop one agent, or remove the work from the queue",
-                When::Always,
-            ),
-            ("D", "Remove the agent that ended", When::Always),
-            (
-                "c",
-                "Show the report and the repairs of a delegated run",
-                When::Always,
-            ),
-            ("e", "Edit the remaining steps", When::Always),
-            (
-                "s f",
-                "Show the agent, or give it the whole screen",
-                When::Always,
-            ),
-            (
-                "J K  ⇧↓ ⇧↑",
-                "Move the work one place in the queue",
-                When::Always,
-            ),
-            ("P", "Pause or continue the queue, after Q", When::Always),
-            (
-                "+",
-                "Add the picked beads, or the bead selected before",
-                When::Always,
-            ),
-            ("b", "Select the bead in the tree", When::Always),
-            ("i", "Show the question, or all questions", When::Always),
-            ("← →", "Change the filter", When::Always),
-            (
-                "tab",
-                "Show the runs of the bead or the project",
-                When::Always,
-            ),
-        ],
-    ),
-    (
         "Deployments",
         &[
             ("⏎", "Give the focus to Deployments", When::DeploymentsRow),
@@ -301,200 +516,17 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             (EXIT_KEY, "Go back to the tree", When::DeploymentsFocus),
         ],
     ),
-    (
-        "Agents",
-        &[
-            (
-                "t",
-                "Start an agent in a worktree, a workflow or a terminal",
-                When::StartWindow,
-            ),
-            ("t", "Start an agent on each picked bead", When::StartPicked),
-            (
-                "w",
-                "Start an agent on the bead in the project root",
-                When::Start,
-            ),
-            ("S", "Start an agent on the next ready bead", When::Tmux),
-            (
-                "P",
-                "Start an agent in the project root, without a bead",
-                When::Tmux,
-            ),
-            (
-                "V",
-                "Edit workflow: simulate or start steps for the bead or a Linear issue",
-                When::Always,
-            ),
-            (
-                "W",
-                "Show the runs of the bead or the project: progress, questions, controls",
-                When::Always,
-            ),
-            (
-                "O",
-                "Coordinate the beads with an agent, or show the run",
-                When::Tmux,
-            ),
-            (
-                "⏎",
-                "Focus the agent or the terminal: keys go to it",
-                When::Pane,
-            ),
-            (EXIT_KEY, "End the focus: keys go to bdm again", When::Pane),
-            ("f", "Attach full screen (detach: ^b d)", When::Pane),
-            ("x", "Stop the agent or the terminal", When::Pane),
-            ("r", "Resume the exited agent", When::Exited),
-            (
-                "U",
-                "Unlock the project files for the project session",
-                When::Unlock,
-            ),
-            (
-                "F",
-                "Show the request of an agent to pull the project root",
-                When::RootPull,
-            ),
-            ("E", "Rename the agent or the terminal", When::Rename),
-            (
-                "D",
-                "Remove the exited agent and its worktree",
-                When::Exited,
-            ),
-            (
-                "u",
-                "Push the branch of the agent and open a pull request",
-                When::PullRequest,
-            ),
-            (
-                "p",
-                "Show or accept the changes outside the expected paths",
-                When::Paths,
-            ),
-            (
-                "T",
-                "Start a terminal in the project root or a worktree",
-                When::Tmux,
-            ),
-            (
-                "Y",
-                "Copy the directory of the agent or the terminal",
-                When::Always,
-            ),
-        ],
-    ),
-    (
-        "Beads",
-        &[
-            (
-                "space",
-                "Pick the bead, or remove it from the picked beads",
-                When::BeadRow,
-            ),
-            (
-                "esc",
-                "Remove all beads from the picked beads",
-                When::Picked,
-            ),
-            ("c", "Claim the bead, or the picked beads", When::OpenBead),
-            (
-                "m",
-                "Change the status of the bead, or of the picked beads",
-                When::OpenBead,
-            ),
-            (
-                "C",
-                "Close the bead, or the picked beads, with a reason",
-                When::OpenBead,
-            ),
-            (
-                "o",
-                "Reopen a closed bead, or the closed picked beads",
-                When::ClosedBead,
-            ),
-            ("+", "Create a new bead", When::Always),
-            ("e", "Edit the bead in the form", When::Bead),
-            (
-                "y",
-                "Copy the bead id, or the ids of the picked beads",
-                When::BeadOrPicked,
-            ),
-            (
-                "R",
-                "Reload the beads, the pull requests and the deployments",
-                When::Always,
-            ),
-        ],
-    ),
-    (
-        "Pull requests",
-        &[
-            (
-                "M",
-                "Show your pull requests or those of all authors",
-                When::PrList,
-            ),
-            (
-                "h l  space",
-                "Hide or show the rows of the pull request section",
-                When::PrSection,
-            ),
-            (
-                "t",
-                "Start a review agent on the pull request",
-                When::Review,
-            ),
-        ],
-    ),
-    (
-        "Delegate window",
-        &[
-            (
-                "tab",
-                "Show the recovery summary or the report of the run",
-                When::Tmux,
-            ),
-            ("c", "Give the run a new coordinator", When::Tmux),
-            ("t", "Start a lost worker of the run again", When::Tmux),
-            (
-                "w",
-                "Record the worker of a start that did not end",
-                When::Tmux,
-            ),
-            (
-                "s",
-                "Settle a step that did not end, or its claim",
-                When::Tmux,
-            ),
-        ],
-    ),
-    (
-        "General",
-        &[
-            (
-                "esc",
-                "Close a dialog, go to the live end, clear the filter",
-                When::Always,
-            ),
-            (
-                "^g",
-                "Open the text field of the bead form in the editor",
-                When::Always,
-            ),
-            (
-                "B",
-                "Browse the conversation history of the project",
-                When::Always,
-            ),
-            ("?", "Show this help", When::Always),
-            (
-                "q",
-                "Quit after a confirmation. The agents continue to run",
-                When::Always,
-            ),
-            ("^c", "Quit at once", When::Always),
-        ],
-    ),
+];
+
+/// The names before the five words, with the word that the help has now. The
+/// search finds a key by its old name too.
+pub const OLD_NAMES: &[(&str, &str)] = &[
+    ("course", "workflow"),
+    ("navpoint", "step"),
+    ("voyage", "run"),
+    ("delegate", "coordinate"),
+    ("decision", "question"),
+    ("inbox", "question"),
 ];
 
 /// The help hint. The status bar keeps a place for it at the end.
@@ -503,14 +535,20 @@ pub const HELP_HINT: (&str, &str) = ("?", "help");
 /// The hints for a bead without an agent session.
 pub const BEAD_HINTS: &[(&str, &str)] = &[
     ("t", "start"),
-    ("V", "workflow"),
-    ("w", "no worktree"),
-    ("S", "next ready"),
-    ("c", "claim"),
-    ("m", "status"),
-    ("C", "close"),
+    ("W", "runs"),
     ("e", "edit"),
+    ("C", "close"),
     ("+", "new"),
+    ("/", "filter"),
+    ("q", "quit"),
+];
+
+/// The hints without a selected row: a project without beads, or a filter
+/// that finds none.
+pub const NO_ROW_HINTS: &[(&str, &str)] = &[
+    ("+", "new bead"),
+    ("P", "start without a bead"),
+    ("W", "runs"),
     ("/", "filter"),
     ("q", "quit"),
 ];
@@ -532,8 +570,7 @@ pub const PICKED_HINTS: &[(&str, &str)] = &[
 /// The hints for the project section without a project session.
 pub const PROJECT_START_HINTS: &[(&str, &str)] = &[
     ("⏎", "start"),
-    ("tab", "view"),
-    ("S", "next ready"),
+    ("W", "runs"),
     ("+", "new"),
     ("/", "filter"),
     ("q", "quit"),
@@ -543,8 +580,7 @@ pub const PROJECT_START_HINTS: &[(&str, &str)] = &[
 /// shows the project summary.
 pub const PROJECT_TITLE_HINTS: &[(&str, &str)] = &[
     ("t", "start"),
-    ("T", "terminal"),
-    ("PgDn", "scroll"),
+    ("W", "runs"),
     ("+", "new"),
     ("/", "filter"),
     ("q", "quit"),
@@ -553,20 +589,18 @@ pub const PROJECT_TITLE_HINTS: &[(&str, &str)] = &[
 /// The hints for a bead with a live agent session.
 pub const LIVE_HINTS: &[(&str, &str)] = &[
     ("⏎", "focus"),
-    ("x", "stop"),
-    ("f", "attach"),
     ("tab", "view"),
-    ("t", "start more"),
+    ("W", "runs"),
+    ("x", "stop"),
     ("q", "quit"),
 ];
 
 /// The hints for a terminal row.
 pub const TERMINAL_HINTS: &[(&str, &str)] = &[
     ("⏎", "focus"),
-    ("f", "attach"),
+    ("tab", "view"),
     ("x", "stop"),
     ("T", "new terminal"),
-    ("tab", "view"),
     ("q", "quit"),
 ];
 
@@ -627,11 +661,10 @@ pub const SESSIONS_HINT: (&str, &str) = ("[ ]", "agent");
 /// The hints for a bead with an exited agent session.
 pub const EXITED_HINTS: &[(&str, &str)] = &[
     ("r", "resume"),
+    ("W", "runs"),
     ("t", "start"),
-    ("V", "workflow"),
-    ("tab", "view"),
-    ("c", "claim"),
     ("C", "close"),
+    ("tab", "view"),
     ("q", "quit"),
 ];
 
@@ -648,7 +681,7 @@ pub const PULL_REQUEST_HINT: (&str, &str) = ("u", "pull request");
 /// The hints for a closed bead.
 pub const CLOSED_HINTS: &[(&str, &str)] = &[
     ("o", "reopen"),
-    ("e", "edit"),
+    ("W", "runs"),
     ("+", "new"),
     ("/", "filter"),
     ("q", "quit"),
@@ -663,7 +696,7 @@ pub const REASON_HINTS: &[(&str, &str)] = &[("⏎", "close the bead"), ("esc", "
 /// The hints for the close reason input of the picked beads.
 pub const REASON_PICKED_HINTS: &[(&str, &str)] = &[("⏎", "close the beads"), ("esc", "cancel")];
 
-/// The hints of the decision inbox (`i`).
+/// The hints of the questions.
 pub const DECISIONS_HINTS: &[(&str, &str)] = &[
     ("1-9", "option"),
     ("a", "answer"),
@@ -826,7 +859,7 @@ pub const RUN_PLAN_HINTS: &[(&str, &str)] = &[("j k", "scroll"), ("y", "permit")
 pub const CAPACITY_HINTS: &[(&str, &str)] =
     &[("j k", "scroll"), ("PgUp PgDn", "page"), ("esc", "close")];
 
-/// The hints of the input line of the decision inbox.
+/// The hints of the input line of the questions.
 pub const DECISION_PROMPT_HINTS: &[(&str, &str)] = &[("⏎", "send"), ("esc", "back")];
 
 /// The hints of the rename dialog (`E`).
@@ -1008,7 +1041,7 @@ pub const CONFIRM_QUIT_HINTS: &[(&str, &str)] = &[("y", "quit"), ("n", "cancel")
 /// The hints while the help is open. The letters go to the search.
 pub const HELP_HINTS: &[(&str, &str)] = &[
     ("↑↓", "scroll"),
-    ("PgUp PgDn", "page"),
+    ("tab", "all keys"),
     ("^u", "clear"),
     ("esc", "close"),
 ];

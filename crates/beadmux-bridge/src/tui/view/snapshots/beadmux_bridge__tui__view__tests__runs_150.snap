@@ -33,7 +33,7 @@ expression: shown
 "│ runs: 4 need you, 1 running, 1 queued, 1 not readable · in 24 h: 2 completed, 3 ended, 1 failed                                                    │"
 "│   app-3 needs a decision · Local implementation · 3/4 Verify completeness · attempt 2 · Page or API? · ⏎, then W · voyage-0123456789ab             │"
 "│   app-1 dialog in the session · Implement · the session bdm-app-1 shows a dialog · ⏎, then i · agent-8fb3d09307d62fce                              │"
-"│   app-6 +1 needs help with a bead · Implement beads · 1/2 beads verified · app-7 needs a key · ⏎, then O · run-1a2b3c4d                            │"
+"│   app-6 +1 needs help with a bead · Implement beads · 1/2 beads verified · app-7 needs a key · ⏎, then i · run-1a2b3c4d                            │"
 "│ Machine orb bdd, sample 14:32:05                                                                                                                   │"
 "│ Memory: about 5.9 GiB headroom, 5.8 GiB used with cache, limit 8.0 GiB (machine)                                                                   │"
 "│ Swap: 1.4/4.0 GiB used (machine) · CPU: load 3.2 (kernel, shared with other machines), 6 CPUs allowed                                              │"

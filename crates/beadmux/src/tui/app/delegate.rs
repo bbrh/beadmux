@@ -24,11 +24,12 @@ use crate::delegate::recovery::{
     NextStep, RecoveryPlan, RecoveryRequest, bead_steps, coordinator_steps, recovery_text, shown,
 };
 use crate::tui::app::start::RunsState;
+use crate::tui::fields::{answer_key, scroll_key};
 use crate::tui::runs;
 use crate::tui::text::{self, DocLine};
 
 /// The lines of one `PageUp` or `PageDown` in the report of a run.
-const PAGE_LINES: usize = 10;
+pub(super) const PAGE_LINES: usize = 10;
 /// The largest width of the run view and of the start text, with the border.
 pub const TEXT_WIDTH: u16 = 110;
 /// The rows of the screen that a text of the window does not use: the border
@@ -451,20 +452,6 @@ impl App {
         }
     }
 
-    /// The notice of a delegated run that needs the operator, one time after
-    /// the start. The model decides it.
-    pub(super) fn notice_run(&mut self) {
-        if std::mem::replace(&mut self.run_checked, true) || !self.project.delegate.enabled {
-            return;
-        }
-        let found = self.runs.as_ref();
-        let run = found.and_then(runs::Found::open_team);
-        if let Some(run) = run.filter(|run| run.needs_attention()) {
-            let text = format!("Press O: the delegated run {} needs you.", run.id);
-            self.notice(Level::Warn, text);
-        }
-    }
-
     /// Records the visit of the operator when the window shows a summary
     /// that has no recorded visit.
     pub(super) fn record_run_visit(&mut self, cmds: &mut Vec<Cmd>) {
@@ -568,19 +555,21 @@ impl App {
             DelegateView::Loading => return Some(Overlay::Delegate(window)),
         };
         let cmd = match (view.ask.take(), key.code) {
-            (Some(ask), KeyCode::Char('y' | 'Y') | KeyCode::Enter) => {
-                let plan = ask.plan;
-                Some(DelegateCmd::Recover { plan, size })
-            }
-            (Some(_), KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc) => {
-                view.scroll = 0;
-                None
-            }
-            (Some(ask), code) => {
-                view.ask = Some(ask);
-                scroll_key(view, code, screen);
-                None
-            }
+            (Some(ask), code) => match answer_key(code) {
+                Some(true) => {
+                    let plan = ask.plan;
+                    Some(DelegateCmd::Recover { plan, size })
+                }
+                Some(false) => {
+                    view.scroll = 0;
+                    None
+                }
+                None => {
+                    view.ask = Some(ask);
+                    scroll_report(view, code, screen);
+                    None
+                }
+            },
             (None, _) if is_close => return self.back_to_runs(*window.back),
             (None, KeyCode::Char('r')) if !view.busy => Some(DelegateCmd::Open(Some(run))),
             (None, KeyCode::Tab) if view.found.is_some() => {
@@ -611,7 +600,7 @@ impl App {
                 None
             }
             (None, code) => {
-                scroll_key(view, code, screen);
+                scroll_report(view, code, screen);
                 None
             }
         };
@@ -631,25 +620,11 @@ impl App {
 }
 
 /// The scroll keys of the run view.
-fn scroll_key(view: &mut RunView, code: KeyCode, screen: Rect) {
+fn scroll_report(view: &mut RunView, code: KeyCode, screen: Rect) {
     let last = view.rows(screen).len().saturating_sub(1);
-    view.scroll = scrolled(code, view.scroll, last);
-}
-
-/// The scroll position after the key `code`. `last` is the largest position.
-pub(super) fn scrolled(code: KeyCode, scroll: usize, last: usize) -> usize {
-    // On a larger screen, the last position can be smaller than before.
-    let scroll = scroll.min(last);
-    let next = match code {
-        KeyCode::Char('j') | KeyCode::Down => scroll + 1,
-        KeyCode::Char('k') | KeyCode::Up => scroll.saturating_sub(1),
-        KeyCode::PageDown => scroll + PAGE_LINES,
-        KeyCode::PageUp => scroll.saturating_sub(PAGE_LINES),
-        KeyCode::Char('g') | KeyCode::Home => 0,
-        KeyCode::Char('G') | KeyCode::End => last,
-        _ => scroll,
-    };
-    next.min(last)
+    if let Some(scroll) = scroll_key(code, view.scroll, PAGE_LINES, last) {
+        view.scroll = scroll;
+    }
 }
 
 #[cfg(test)]

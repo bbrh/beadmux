@@ -125,17 +125,14 @@ impl App {
         form
     }
 
-    /// The keys of the form that change its choices, as in the start window.
+    /// The keys of the form, without those that close it.
     pub(super) fn on_approve_form_key(&self, form: &mut QueueForm, key: KeyCode) {
         match key {
-            KeyCode::Tab | KeyCode::BackTab | KeyCode::Down | KeyCode::Up => form.next_field(),
-            KeyCode::Right | KeyCode::Char('l' | 'j' | ' ') => form.change(true),
-            KeyCode::Left | KeyCode::Char('h' | 'k') => form.change(false),
             KeyCode::PageUp | KeyCode::PageDown => {
                 let down = key == KeyCode::PageDown;
                 form.scroll = Some(scrolled(form, self.screen, down));
             }
-            _ => {}
+            _ => form.on_key(key),
         }
     }
 }

@@ -1,0 +1,20 @@
+---
+source: crates/beadmux/src/tui/app/everyday_tests.rs
+expression: draw(&app)
+---
+"╭ beads · demo · 7 open · 2 agents ────────────────────────╮"
+"│ ⌂ Project root                                           │"
+"│ ╭ Keys ────────────────────────────────────────────────╮ │"
+"│ │ › Type a key or a word. Gray keys do nothing now.    │ │"
+"│ │ ──────────────────────────────────────────────────── │ │"
+"│ │ Next: W needs approval · bdtest-k2m.1                │ │"
+"│ │                                                      │ │"
+"│ │ The selected work                                    │ │"
+"│ │ t           Start work on the bead, or the picked    │ │"
+"│ │             beads: an agent, a workflow, one step or │ │"
+"│ │             a coordinated run                        │ │"
+"│ │ ⏎           Focus the agent or the terminal: keys go │ │"
+"│ ╰────────────────────────────────────────── ↓ 44 more ─╯ │"
+"├──────────────────────────────────────────────────────────┤"
+"│ ↑↓ scroll  tab all keys  esc close          bd ✓  tmux ✓ │"
+"╰──────────────────────────────────────────────────────────╯"

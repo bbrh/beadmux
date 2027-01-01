@@ -17,6 +17,8 @@ pub mod start;
 mod status;
 mod tree;
 
+pub use status::next_hint;
+
 use beadmux_beads::TreeSort;
 use beadmux_core::config::PanelView;
 use beadmux_core::runtime::CursorStyle;
