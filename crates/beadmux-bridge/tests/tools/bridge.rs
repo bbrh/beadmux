@@ -18,7 +18,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use vt100::MouseProtocolMode;
 
 use crate::on_terminal;
-use crate::world::{Pty, World, assert_no_child, target};
+use crate::world::{Controlling, Pty, World, assert_no_child, target};
 
 /// The modes that a program such as `bdm` sets.
 const GUEST_MODES: &str = r"\033[?1049h\033[?25l\033[?1002h\033[?1006h\033[?2004h\033[?1h";
@@ -122,20 +122,25 @@ impl Setup {
     }
 
     fn start(&self) -> Bridge<'_> {
+        self.start_with(Controlling::None)
+    }
+
+    fn start_with(&self, controlling: Controlling) -> Bridge<'_> {
         let pty = Pty::open();
-        let [stdin, stdout, stderr] = pty.stdio();
         let mode = pty.mode();
-        let child = Command::new(env!("CARGO_BIN_EXE_bdm-bridge"))
-            .arg("--config")
-            .arg(self.world.path("config.toml"))
+        let config = self.world.path("config.toml");
+        let call = [
+            env!("CARGO_BIN_EXE_bdm-bridge"),
+            "--config",
+            config.to_str().expect("UTF-8"),
+        ];
+        let child = pty
+            .command(controlling, &call)
             .current_dir(self.world.path("unrelated"))
             .env_clear()
             .env("PATH", self.world.path("host"))
             .env("HOME", self.world.path("host"))
             .env("TERM", "xterm-256color")
-            .stdin(stdin)
-            .stdout(stdout)
-            .stderr(stderr)
             .spawn()
             .expect("start bdm-bridge");
         Bridge {
@@ -188,6 +193,23 @@ impl Bridge<'_> {
         self.overview("alpha").await;
         self.pty.send("j");
         self.overview("beta").await;
+    }
+
+    /// Waits for an overview that fills the terminal, or for its text in a
+    /// terminal that is too small.
+    async fn fills(&self, rows: u16, cols: u16) {
+        let corner = usize::from(rows) - 1;
+        self.pty
+            .wait(|screen| {
+                let text = screen.contents();
+                let last = text.lines().nth(corner).unwrap_or_default();
+                if rows < 8 {
+                    text.contains("The terminal is too")
+                } else {
+                    last.starts_with('╰') && last.chars().count() == usize::from(cols)
+                }
+            })
+            .await;
     }
 
     /// The number of checks of a target until now.
@@ -582,23 +604,45 @@ async fn the_overview_follows_the_size_of_the_terminal() {
     for (rows, cols) in [(12, 60), (4, 20), (30, 120)] {
         bridge.pty.resize(rows, cols);
         bridge.signal(Signal::WINCH);
-        let corner = usize::from(rows) - 1;
-        bridge
-            .pty
-            .wait(|screen| {
-                let text = screen.contents();
-                let last = text.lines().nth(corner).unwrap_or_default();
-                if rows < 8 {
-                    text.contains("The terminal is too")
-                } else {
-                    last.starts_with('╰') && last.chars().count() == usize::from(cols)
-                }
-            })
-            .await;
+        bridge.fills(rows, cols).await;
     }
     bridge.overview("beta").await;
     bridge.pty.send("q");
     assert_eq!(bridge.end().await.code(), Some(0));
+}
+
+/// As in a terminal window: the kernel sends the signal for a new size.
+#[tokio::test]
+async fn the_overview_follows_its_controlling_terminal() {
+    let setup = Setup::new();
+    let mut bridge = setup.start_with(Controlling::Pty);
+    bridge.select_beta().await;
+    for (rows, cols) in [(12, 60), (4, 20), (30, 120)] {
+        bridge.pty.resize(rows, cols);
+        bridge.fills(rows, cols).await;
+    }
+    bridge.overview("beta").await;
+    bridge.pty.send("q");
+    assert_eq!(bridge.child.wait().unwrap().code(), Some(0));
+}
+
+/// A developer starts the tests from a terminal of any size. That terminal
+/// must not change the size of an overview in a [`Pty`].
+#[tokio::test]
+async fn the_terminal_of_the_caller_does_not_change_the_overview() {
+    let caller = Pty::open();
+    caller.resize(50, 200);
+    let tests = std::env::current_exe().unwrap();
+    let call = [
+        tests.to_str().unwrap(),
+        "--exact",
+        "bridge::the_overview_follows_the_size_of_the_terminal",
+    ];
+    let mut run = caller.command(Controlling::Pty, &call).spawn().unwrap();
+    let passed = run.wait().unwrap().success();
+    let text = caller.screen().contents();
+    assert!(passed, "{text}");
+    caller.wait_text("1 passed").await;
 }
 
 #[tokio::test]

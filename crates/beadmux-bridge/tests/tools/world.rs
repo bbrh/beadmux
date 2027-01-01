@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -221,6 +221,18 @@ pub async fn wait_for(path: &Path) -> String {
     }
 }
 
+/// The controlling terminal (`/dev/tty`) of a program on a [`Pty`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Controlling {
+    /// The program has no controlling terminal. The terminal of the caller of
+    /// the tests must not be it: crossterm reads the size from `/dev/tty`
+    /// before it uses stdout.
+    None,
+    /// The [`Pty`], as in a terminal window. At the end of the program, macOS
+    /// closes the terminal for each process.
+    Pty,
+}
+
 /// A pseudoterminal with 24 rows and 100 columns, and the screen that its
 /// output gives.
 pub struct Pty {
@@ -262,9 +274,21 @@ impl Pty {
         pty
     }
 
-    /// The terminal as stdin, stdout and stderr of a child.
-    pub fn stdio(&self) -> [Stdio; 3] {
-        [(); 3].map(|()| Stdio::from(self.slave.try_clone().expect("copy the descriptor")))
+    /// A command for the program and the arguments in `call`, in a new session
+    /// with this terminal as stdin, stdout and stderr. The helper replaces
+    /// itself with the program, so the process id stays the same.
+    pub fn command(&self, controlling: Controlling, call: &[&str]) -> Command {
+        let terminal = || Stdio::from(self.slave.try_clone().expect("copy the descriptor"));
+        let mut command = Command::new(std::env::current_exe().expect("the test program"));
+        // The one argument after `--` is also a filter, but no test has its name.
+        command
+            .args(["--exact", "session_helper", "--nocapture", "--"])
+            .arg(format!("{controlling:?}\n{}", call.join("\n")))
+            .stdin(terminal())
+            // The test harness writes to stdout before the program starts.
+            .stdout(Stdio::null())
+            .stderr(terminal());
+        command
     }
 
     pub fn send(&self, text: &str) {

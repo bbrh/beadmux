@@ -6,6 +6,7 @@ mod bridge;
 mod world;
 
 use std::fs;
+use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -16,7 +17,7 @@ use beadmux_bridge::transport::{
     GuestProgram, LimitsFrom, OpenError, RunsFrom, RunsReply, StatusError, StatusLimits, Transport,
 };
 
-use self::world::{Pty, RUNNING, World, assert_no_child, machine, target, wait_for};
+use self::world::{Controlling, Pty, RUNNING, World, assert_no_child, machine, target, wait_for};
 
 const KINDS: [&str; 2] = ["orb", "ssh"];
 fn reason(result: Result<String, StatusError>) -> String {
@@ -809,6 +810,29 @@ async fn a_process_outside_the_group_does_not_delay_the_reply() {
     assert_eq!(reply, Ok("[]\n".to_owned()));
 }
 
+/// Not a test of its own: [`Pty::command`] starts it again. The argument after
+/// `--` has the controlling terminal, the program and its arguments.
+#[test]
+fn session_helper() {
+    use std::os::unix::process::CommandExt;
+
+    let Some(text) = std::env::args().skip_while(|arg| arg != "--").nth(1) else {
+        return;
+    };
+    let mut call = text.split('\n');
+    let controlling = call.next().unwrap();
+    rustix::process::setsid().unwrap();
+    if controlling == format!("{:?}", Controlling::Pty) {
+        rustix::process::ioctl_tiocsctty(std::io::stdin()).unwrap();
+    }
+    let stdout = std::io::stdin().as_fd().try_clone_to_owned().unwrap();
+    let err = Command::new(call.next().unwrap())
+        .args(call)
+        .stdout(stdout)
+        .exec();
+    panic!("cannot start the program: {err}");
+}
+
 /// Not a test of its own: `on_terminal` starts it again with a terminal. The
 /// variable has the directory of the world, the transport and the program.
 #[tokio::test]
@@ -845,16 +869,19 @@ async fn on_terminal(
 ) -> String {
     let _ = fs::remove_file(world.path("result"));
     let terminal = Pty::open();
-    let [stdin, stdout, stderr] = terminal.stdio();
-    let mut child = Command::new(std::env::current_exe().expect("the test program"))
-        .args(["--exact", "interactive_helper", "--nocapture"])
+    let program_path = std::env::current_exe().expect("the test program");
+    let call = [
+        program_path.to_str().expect("UTF-8"),
+        "--exact",
+        "interactive_helper",
+        "--nocapture",
+    ];
+    let mut child = terminal
+        .command(Controlling::None, &call)
         .env(
             "BRIDGE_TEST_OPEN",
             format!("{}\n{kind}\n{program}", world.dir.path().display()),
         )
-        .stdin(stdin)
-        .stdout(stdout)
-        .stderr(stderr)
         .spawn()
         .expect("start the helper");
     operate(&terminal).await;
