@@ -1,0 +1,28 @@
+---
+source: crates/beadmux/src/tui/runs/tests.rs
+expression: tui.draw()
+---
+"╭ beads · demo · 7 open · 2 agents ────────╮"
+"│ ╭ Runs ────────────────────────────────╮ │"
+"│ │ The project                          │ │"
+"│ │ ›All 6   Needs attention 1           │ │"
+"│ │  Running 3   Queued 1   Finished 1   │ │"
+"│ │                                      │ │"
+"│ │   bdtest-q7d  Implement  idle        │ │"
+"│ │     bdm-bdtest-q7d                   │ │"
+"│ │     the agent waits for a prompt     │ │"
+"│ │   bdtest-hkd (epic)  Implement beads │ │"
+"│ │     running                          │ │"
+"│ │     Implement · 1/3 beads verified · │ │"
+"│ │     2 agents                         │ │"
+"│ │   bdtest-k2m.1  Implement  queued    │ │"
+"│ │     place 1 in the queue             │ │"
+"│ │     the queue starts it when an      │ │"
+"│ │     agent slot is free               │ │"
+"│ │ › bdtest-k2m  Local implementation   │ │"
+"│ │     failed  simulation               │ │"
+"│ │     step 4 of 4 · Run tests ·        │ │"
+"│ │     attempt 2 · 2026-12-04 10:04 UTC │ │"
+"├─│     The test login fails.            │─┤"
+"│ ╰────────────────────────── ↑ 10 more ─╯ │"
+"╰──────────────────────────────────────────╯"

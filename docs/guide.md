@@ -844,11 +844,11 @@ required.
 
 ### Watch the voyages
 
-In the TUI, `W` shows the voyages of the project. The details of a bead also show
-its voyage. Each voyage has its bead, its step, its attempt and the reason of a
-wait. `Enter` shows the steps and all attempts: what failed, the evidence, and
-the step that followed, for example `returned to Implement`. To look at a voyage
-never continues it. See [The voyages](keys.md#the-voyages) for the keys.
+In the TUI, `W` shows the voyages in the list of all [runs](#runs). Each voyage has
+its bead, its step, its attempt and the reason of a wait. `Enter` shows the steps and
+all attempts: what failed, the evidence, and the step that followed, for example
+`returned to Implement`. To look at a voyage never continues it. See
+[The runs](keys.md#the-runs) for the keys.
 
 | State | What to do |
 | --- | --- |
@@ -857,10 +857,10 @@ never continues it. See [The voyages](keys.md#the-voyages) for the keys.
 | `needs a decision` | Answer the question: `a`. |
 | `needs an inspection` | Compare the work with the last operation. Then resume or take over. |
 | `paused` | Resume it: `r`. The question names the step. |
-| `finished` | The voyage did all its steps. |
+| `completed` | The voyage did all its steps. `bdm course` shows `finished`. |
 
 A finished implementation is not a finished voyage. While checks or a pull request
-are left, the voyage shows
+are left, the details of the voyage show
 `The implementation is finished. The voyage is not: 2 steps left.`
 
 **Change the remaining steps.** Pause the voyage, then press `e`. You can change,
@@ -1043,9 +1043,19 @@ for the time limit.
 
 ## Runs
 
-`bdm run` shows all work of the project in one list: the agents, the queue, the
-workflows (voyages) and the delegated runs. It only reads. It starts nothing and
-changes no record.
+`W` in the TUI and `bdm run` show all work of the project in one list: the agents, the
+queue, the workflows (voyages) and the delegated runs. To look at the list starts
+nothing and changes no record.
+
+**In the TUI.** `W` opens the runs of the selected bead, or those of the project when
+the bead has no run. `Tab` changes between the two, and `←` `→` select a group. Each run
+has its bead, its state, its present step and the reason of a wait. `Enter` shows its
+steps, its agents, the next action, the checks and the pull request. `s` goes to the live
+agent, `b` goes to the bead, and `o` opens the place that has the controls of the run.
+The details of a bead also show its runs. When a selected run goes away, no other run
+gets its keys: select the next one. See [The runs](keys.md#the-runs) for the keys.
+
+**In a shell.** `bdm run` has the same runs and the same states:
 
 ```sh
 bdm run list                        # the runs that are not finished, and the newest 20 others

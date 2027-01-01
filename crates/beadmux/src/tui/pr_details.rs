@@ -46,6 +46,19 @@ pub fn checks_glyph(checks: Option<Checks>) -> (char, Style) {
     }
 }
 
+/// The checks of a pull request with their glyph, and the style.
+pub fn checks_text(checks: Option<Checks>) -> (String, Style) {
+    let (glyph, style) = checks_glyph(checks);
+    let text = match checks {
+        Some(Checks::Passing) => "passing",
+        Some(Checks::Failing) => "failing",
+        Some(Checks::Pending) => "pending",
+        Some(Checks::NonePassed) => "none passed, all skipped",
+        None => "none",
+    };
+    (format!("{glyph} {text}"), style)
+}
+
 fn field(name: &str, value: Vec<Span<'static>>) -> DocLine {
     let mut spans = vec![Span::styled(text::pad(name, NAME), theme::faint())];
     spans.extend(value);
@@ -86,18 +99,8 @@ pub fn pr_document(app: &App, pr: &OpenPullRequest) -> Vec<DocLine> {
         None => Span::styled("no review rule", theme::dim()),
     };
     out.push(field("review", vec![review]));
-    let (glyph, style) = checks_glyph(pr.checks);
-    let checks = match pr.checks {
-        Some(Checks::Passing) => "passing",
-        Some(Checks::Failing) => "failing",
-        Some(Checks::Pending) => "pending",
-        Some(Checks::NonePassed) => "none passed, all skipped",
-        None => "none",
-    };
-    out.push(field(
-        "checks",
-        vec![Span::styled(format!("{glyph} {checks}"), style)],
-    ));
+    let (checks, style) = checks_text(pr.checks);
+    out.push(field("checks", vec![Span::styled(checks, style)]));
     let author = if pr.author.is_empty() {
         "unknown"
     } else {

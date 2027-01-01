@@ -313,7 +313,7 @@ pub const HELP: &[(&str, &[HelpRow])] = &[
             ),
             (
                 "W",
-                "Watch the voyages: their steps, their questions and their controls",
+                "Show the runs of the bead or the project: progress, questions, controls",
                 When::Always,
             ),
             (
@@ -802,29 +802,58 @@ pub const COURSE_REVISE_HINTS: &[(&str, &str)] = &[("y", "save the steps"), ("n"
 /// The hints of the question before a voyage gets more external scope.
 pub const COURSE_AUTHORIZE_HINTS: &[(&str, &str)] = &[("A", "permit and save"), ("n", "back")];
 
-/// The hints of the list of the voyages (`W`).
-pub const VOYAGE_LIST_HINTS: &[(&str, &str)] = &[
-    ("⏎", "steps"),
+/// The hints of the runs (`W`). The selected run is not a voyage, so its
+/// controls are in another window.
+pub const RUNS_HINTS: &[(&str, &str)] = &[
+    ("⏎", "details"),
+    ("←→", "filter"),
+    ("tab", "bead or project"),
+    ("a", "answer"),
+    ("o", "controls"),
+    ("s", "agent"),
+    ("b", "bead"),
+    ("esc", "close"),
+];
+
+/// The hints of the runs with a voyage selected.
+pub const RUNS_VOYAGE_HINTS: &[(&str, &str)] = &[
+    ("⏎", "details"),
+    ("←→", "filter"),
     ("p", "pause"),
     ("r", "resume"),
     ("R", "retry"),
     ("a", "answer"),
     ("T", "take over"),
     ("e", "edit steps"),
-    ("s", "session"),
+    ("s", "agent"),
+    ("tab", "bead or project"),
+    ("b", "bead"),
     ("y", "copy the result"),
     ("esc", "close"),
 ];
 
-/// The hints of one voyage.
-pub const VOYAGE_HINTS: &[(&str, &str)] = &[
+/// The hints of the details of a run.
+pub const RUN_HINTS: &[(&str, &str)] = &[
+    ("a", "answer"),
+    ("o", "controls"),
+    ("s", "agent"),
+    ("b", "bead"),
+    ("i", "inbox"),
+    ("y", "copy the result"),
+    ("j k", "scroll"),
+    ("esc", "list"),
+];
+
+/// The hints of the details of a voyage.
+pub const RUN_VOYAGE_HINTS: &[(&str, &str)] = &[
     ("p", "pause"),
     ("r", "resume"),
     ("R", "retry"),
     ("a", "answer"),
     ("T", "take over"),
     ("e", "edit steps"),
-    ("s", "session"),
+    ("s", "agent"),
+    ("b", "bead"),
     ("y", "copy the result"),
     ("j k", "scroll"),
     ("esc", "list"),

@@ -1,43 +1,34 @@
-//! The hooks of the voyages ([`crate::tui::voyages`]) in the application: the
-//! key `W`, the keys of the open window and the messages of the executor.
+//! The hooks of the runs ([`crate::tui::runs`]) in the application: the key
+//! `W`, the keys of the open window and the messages of the executor.
 
 use beadmux_core::course::Fact;
 use beadmux_core::decisions::clean_line;
 use beadmux_core::usage::Feature;
 use crossterm::event::KeyEvent;
 
-use super::{App, Cmd, Level, Overlay};
+use super::{App, Cmd, Level, Overlay, Panel};
 use crate::cli::course::Control;
 use crate::tui::course;
 use crate::tui::decisions::{Inbox, RowKey};
-use crate::tui::view::voyages::{max_scroll, visible};
-use crate::tui::voyages::{Effect, Event, Request, Window};
+use crate::tui::runs::{Effect, Event, Request, Window};
+use crate::tui::view::runs::{max_scroll, visible};
 
 impl App {
-    /// `W`: opens the voyages. With `id`, it shows that voyage. It sends no
-    /// command.
-    pub(super) fn open_voyages(&mut self, id: Option<&str>) {
-        let mut window = Window {
-            selected: id.map(str::to_owned),
-            detail: id.is_some(),
-            ..Window::default()
+    /// `W`: opens the runs of the selected bead, else those of the project.
+    /// With `id`, it shows that run. It sends no command.
+    pub(super) fn open_runs(&mut self, id: Option<&str>) {
+        let bead = self.selected_bead().map(|bead| bead.id.to_string());
+        let mut window = match id {
+            Some(id) => Window::of_run(bead, id),
+            None => Window::new(bead),
         };
-        if let Some(Ok(fleet)) = &self.voyages {
-            if id.is_none()
-                && let Some(bead) = self.selected_bead()
-            {
-                let rows = crate::tui::voyages::ordered(fleet);
-                let own = rows
-                    .iter()
-                    .find(|(_, status)| status.issue.as_deref() == Some(bead.id.as_str()));
-                window.selected = own.map(|(_, status)| status.id.clone());
-            }
-            window.sync(fleet);
+        if let Some(found) = &self.runs {
+            window.sync(found);
         }
-        self.overlay = Some(Overlay::Voyages(Box::new(window)));
+        self.overlay = Some(Overlay::Runs(Box::new(window)));
     }
 
-    pub(super) fn on_voyages_key(
+    pub(super) fn on_runs_key(
         &mut self,
         mut window: Box<Window>,
         key: KeyEvent,
@@ -45,8 +36,7 @@ impl App {
     ) -> Option<Overlay> {
         let max = max_scroll(self, &window, self.screen);
         let page = visible(self.screen).saturating_sub(1).max(1);
-        let fleet = self.voyages.as_ref().and_then(|found| found.as_ref().ok());
-        let effect = window.on_key(key, fleet, max, page);
+        let effect = window.on_key(key, self.runs.as_ref(), max, page);
         let id = window.selected.clone();
         match effect {
             None => {}
@@ -76,6 +66,28 @@ impl App {
                 self.used(Feature::DecisionsOpen);
                 return Some(Overlay::Decisions(Box::new(inbox)));
             }
+            Some(Effect::Queue(bead)) => {
+                self.open_queue();
+                let entries = &self.queue.record.entries;
+                if entries.iter().any(|entry| entry.bead == bead) {
+                    self.queue.cursor.selected = Some(bead);
+                }
+                return None;
+            }
+            Some(Effect::Delegate) => {
+                self.open_delegate(cmds);
+                // Without the window, a message tells the reason.
+                if let Some(overlay) = self.overlay.take() {
+                    return Some(overlay);
+                }
+            }
+            Some(Effect::Bead(bead)) => {
+                if self.show_bead(&bead) {
+                    self.select_row_key(&bead);
+                    self.panel = Panel::Tree;
+                    return None;
+                }
+            }
             Some(Effect::Edit) => return self.edit_voyage(window),
             Some(Effect::Copy { text, label }) => cmds.push(Cmd::Copy {
                 text,
@@ -83,22 +95,18 @@ impl App {
                 feature: Feature::ScreenCopyText,
             }),
         }
-        Some(Overlay::Voyages(window))
+        Some(Overlay::Runs(window))
     }
 
     /// `e`: the editor of the remaining steps.
     fn edit_voyage(&mut self, window: Box<Window>) -> Option<Overlay> {
-        let fleet = self.voyages.as_ref().and_then(|found| found.as_ref().ok());
-        let voyages = fleet.map(|fleet| fleet.voyages.as_slice());
-        let selected = window.selected.as_ref();
-        let voyage = voyages
-            .unwrap_or_default()
-            .iter()
-            .find(|voyage| Some(&voyage.start.id) == selected);
+        let found = self.runs.as_ref();
+        let selected = window.selected.as_deref();
+        let voyage = found.and_then(|found| found.voyage(selected?));
         let (Some(voyage), Some(machine)) = (voyage, &self.machine) else {
             let text = "Cannot read the agent definitions. Run bdm doctor.";
             self.flash(Level::Error, text);
-            return Some(Overlay::Voyages(window));
+            return Some(Overlay::Runs(window));
         };
         let facts = &voyage.progress.facts;
         let issue = match (facts.get(&Fact::Bead), facts.get(&Fact::LinearIssue)) {
@@ -115,16 +123,16 @@ impl App {
         Some(Overlay::Course(Box::new(editor)))
     }
 
-    pub(super) fn on_voyages(&mut self, event: Event) {
+    pub(super) fn on_runs(&mut self, event: Event) {
         match event {
-            Event::Fleet(found) => {
-                self.voyages = Some(found);
-                self.sync_voyages();
+            Event::Found(found) => {
+                self.runs = Some(found);
+                self.sync_runs();
             }
             Event::Done { id, result } => {
                 let mut done = false;
                 match &mut self.overlay {
-                    Some(Overlay::Voyages(window)) if window.busy.as_ref() == Some(&id) => {
+                    Some(Overlay::Runs(window)) if window.busy.as_ref() == Some(&id) => {
                         window.busy = None;
                     }
                     Some(Overlay::Course(window)) => {
@@ -137,7 +145,7 @@ impl App {
                     _ => {}
                 }
                 if done {
-                    self.open_voyages(Some(&id));
+                    self.open_runs(Some(&id));
                 }
                 match result {
                     Ok(text) => self.flash(Level::Info, clean_line(&text)),
@@ -147,19 +155,16 @@ impl App {
         }
     }
 
-    /// Gives an open window the present voyages.
-    fn sync_voyages(&mut self) {
-        let Some(Ok(fleet)) = &self.voyages else {
+    /// Gives an open window the present runs.
+    fn sync_runs(&mut self) {
+        let Some(found) = &self.runs else {
             return;
         };
         let message = match &mut self.overlay {
-            Some(Overlay::Voyages(window)) => window.sync(fleet),
+            Some(Overlay::Runs(window)) => window.sync(found),
             Some(Overlay::Course(window)) => {
-                let id = window.revision.as_ref().map(|r| r.voyage.start.id.clone());
-                let voyage = fleet
-                    .voyages
-                    .iter()
-                    .find(|v| Some(&v.start.id) == id.as_ref());
+                let revision = window.revision.as_ref();
+                let voyage = revision.and_then(|r| found.voyage(&r.voyage.start.id));
                 if let (Some(voyage), Some(machine)) = (voyage, &self.machine) {
                     window.follow(voyage, machine);
                 }

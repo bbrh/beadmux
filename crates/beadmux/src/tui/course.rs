@@ -28,7 +28,7 @@ use tui_input::{Input, InputRequest};
 pub use step::{Rule, StepField, StepForm};
 
 use super::app::Level;
-use super::{keymap, textarea, view, voyages};
+use super::{keymap, runs, textarea, view};
 use crate::cli::course::{Control, response};
 
 /// The name of a course from an empty list.
@@ -388,7 +388,7 @@ pub enum Busy {
 pub struct Outcome {
     pub requests: Vec<Request>,
     /// New steps for a paused voyage.
-    pub revise: Option<voyages::Request>,
+    pub revise: Option<runs::Request>,
     pub message: Option<(Level, String)>,
     pub close: bool,
 }
@@ -1081,7 +1081,7 @@ impl Window {
                 self.busy = Some(Busy::Revise);
                 if let Some(revision) = &self.revision {
                     let authorized = plan.scope().to_vec();
-                    out.revise = Some(voyages::Request {
+                    out.revise = Some(runs::Request {
                         id: revision.voyage.start.id.clone(),
                         control: Control::Revise(plan, authorized),
                     });

@@ -60,7 +60,7 @@ impl App {
         if outcome.close {
             // The editor of a voyage goes back to that voyage.
             if let Some(revision) = window.revision {
-                self.open_voyages(Some(&revision.voyage.start.id));
+                self.open_runs(Some(&revision.voyage.start.id));
                 return self.overlay.take();
             }
             return None;

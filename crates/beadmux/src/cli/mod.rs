@@ -45,7 +45,7 @@ mod resources;
 pub(crate) mod result;
 mod review;
 mod run_checks;
-mod runs;
+pub mod runs;
 mod send;
 mod set;
 pub(crate) mod slots;

@@ -12,7 +12,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::app::{App, Cmd, PR_INTERVAL, ProjectRow};
-use super::voyages;
+use super::runs;
 use super::{decisions, layout, text, theme, view};
 
 #[derive(Debug, Default)]
@@ -377,7 +377,7 @@ fn rows<'a>(app: &App, d: &Digest<'a>) -> Vec<Row<'a>> {
     if let Some(line) = decisions::activity_line(app) {
         rows.insert(0, Row::Text(line));
     }
-    if let Some(line) = voyages::activity_line(app) {
+    if let Some(line) = runs::activity_line(app) {
         rows.insert(0, Row::Text(line));
     }
     rows

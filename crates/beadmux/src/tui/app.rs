@@ -14,7 +14,6 @@ use beadmux_core::capacity::Report;
 use beadmux_core::config::{
     AgentSection, DelegateConfig, NumberHints, PanelView, PrScope, TREE_WIDTH_RANGE, UiConfig,
 };
-use beadmux_core::course::status::Fleet;
 use beadmux_core::decisions::Inspection;
 use beadmux_core::delegate::Reconciliation;
 use beadmux_core::deployments::{Deployment, Environment};
@@ -364,8 +363,8 @@ pub enum Msg {
     Queue(Box<crate::tui::queue::Event>),
     /// A message for the window Chart a course (9.17).
     Course(Box<crate::tui::course::Event>),
-    /// The voyages, or the end of a command on one (9.18).
-    Voyage(Box<crate::tui::voyages::Event>),
+    /// The runs, or the end of a command on a voyage (9.18).
+    Runs(Box<crate::tui::runs::Event>),
     /// The usage limits and the agents that work (`%`, 8.35).
     Capacity(Box<Report>),
     /// The end of [`Cmd::RefreshCapacity`].
@@ -384,7 +383,7 @@ pub enum Cmd {
     /// A request of the window Chart a course (9.17).
     Course(crate::tui::course::Request),
     /// A command of the operator on a voyage (9.18).
-    Voyage(crate::tui::voyages::Request),
+    Voyage(crate::tui::runs::Request),
     /// Copies `text` to the system clipboard (ARCHITECTURE 9.9). `label`
     /// names the text in the message, for example `2 lines`. A copy is a use
     /// of `feature`. The main loop runs it, because it can need the terminal.
@@ -1176,8 +1175,8 @@ pub enum Overlay {
     History(Box<crate::tui::history::Browser>),
     /// The window Chart a course (`V`, 9.17).
     Course(Box<crate::tui::course::Window>),
-    /// The voyages (`W`, 9.18).
-    Voyages(Box<crate::tui::voyages::Window>),
+    /// The runs (`W`, 9.18).
+    Runs(Box<crate::tui::runs::Window>),
     /// The form of an add to the queue or of an approval (8.30).
     QueueForm(Box<crate::tui::queue::QueueForm>),
     /// The question before the entry of this bead leaves the queue.
@@ -1489,8 +1488,8 @@ pub struct App {
     /// The queue of the beads to start next (8.30), and the focus on the
     /// Queue panel.
     pub queue: crate::tui::queue::QueueState,
-    /// The voyages of the project (9.18). `None` before the first read.
-    pub voyages: Option<Result<Fleet, String>>,
+    /// The runs of the project (9.18). `None` before the first read.
+    pub runs: Option<crate::tui::runs::Found>,
     stream: Option<StreamTarget>,
     /// The uses of the features (ARCHITECTURE 8.34).
     uses: usage::Uses,
@@ -1595,7 +1594,7 @@ impl App {
             activity: ActivityState::default(),
             deployments: DeploymentsState::new(init.deployments),
             queue: crate::tui::queue::QueueState::default(),
-            voyages: None,
+            runs: None,
             stream: None,
             uses: usage::Uses::default(),
             dirty: true,
@@ -3412,7 +3411,7 @@ impl App {
             }
             Some(Overlay::History(browser)) => return browser.paste(pasted),
             Some(Overlay::Course(window)) => return window.paste(pasted),
-            Some(Overlay::Voyages(window)) => match window.input() {
+            Some(Overlay::Runs(window)) => match window.input() {
                 Some(input) => insert(input),
                 None => return false,
             },
@@ -3512,7 +3511,7 @@ impl App {
             Overlay::Paths(window) => self.on_paths_key(window, key, cmds),
             Overlay::Decisions(inbox) => self.on_inbox_key(inbox, key, cmds),
             Overlay::Course(window) => self.on_course_key(window, key, cmds),
-            Overlay::Voyages(window) => self.on_voyages_key(window, key, cmds),
+            Overlay::Runs(window) => self.on_runs_key(window, key, cmds),
             Overlay::QueueForm(form) => self
                 .on_queue_form_key(*form, key.code, cmds)
                 .map(|form| Overlay::QueueForm(Box::new(form))),
@@ -3697,7 +3696,7 @@ impl App {
             KeyCode::Char('t') => self.open_start(cmds),
             KeyCode::Char('O') => self.open_delegate(cmds),
             KeyCode::Char('V') => self.open_course(cmds),
-            KeyCode::Char('W') => self.open_voyages(None),
+            KeyCode::Char('W') => self.open_runs(None),
             KeyCode::Char('T') => self.load_terminal_dirs(cmds),
             KeyCode::Char('B') => self.open_history(cmds),
             KeyCode::Char('S') => self.start_next_ready(cmds),
@@ -5345,7 +5344,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::History(event) => app.on_history(*event),
         Msg::Queue(event) => app.on_queue(*event),
         Msg::Course(event) => app.on_course(*event, &mut cmds),
-        Msg::Voyage(event) => app.on_voyages(*event),
+        Msg::Runs(event) => app.on_runs(*event),
         Msg::AgentFailed { bead, error } => app.on_start_failed(vec![(bead, error)]),
         Msg::AgentsFailed { failures } => app.on_start_failed(failures),
         Msg::ReadyLoaded(result) => app.on_ready(result, &mut cmds),
@@ -5484,11 +5483,11 @@ mod queue;
 mod recent;
 mod rename;
 mod root_lock;
+mod runs;
 mod start;
 mod task;
 mod terminals;
 mod usage;
-mod voyages;
 
 pub use capacity::CapacityWindow;
 pub use delegate::{
@@ -5502,8 +5501,8 @@ pub use prs::{GonePr, PR_INTERVAL, PrEntry, PrItem, PrListError};
 use prs::{PrSend, not_listed_text};
 pub use recent::RecentEntry;
 pub use rename::{RenameDialog, RenameTarget};
+pub use runs::done_text;
 pub use start::{ModelOption, StartChoice, StartField, StartForm, StartRow, no_model_text};
-pub use voyages::done_text;
 
 #[cfg(test)]
 mod activity_tests;
