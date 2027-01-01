@@ -231,6 +231,7 @@ beadmux/
 │   │       ├── flock.rs        # the guard of an `flock` lock: its drop unlocks the file
 │   │       ├── engine/         # the run engine (8.48): pause, resume and handoff (control.rs), the attempt limit and the recovery (attempt.rs), the lock of the driver (owner.rs), and the record of a run with its transitions (progress.rs)
 │   │       ├── runs/           # the one read-only model of all runs (8.47): the types (mod.rs), the reader of the records (read.rs), the owner of each session (claims.rs), the groups (build.rs), and the mapping of each source (course.rs, delegated.rs, direct.rs)
+│   │       ├── start/          # the one request for new work, its preview and the consent of the operator (8.49)
 │   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
 │   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs), the driver (runner.rs), the commands of the operator (control.rs), the questions (question.rs), the way to the real adapters (dispatch.rs), the import and the read (intake.rs, 8.40), the worker (worker.rs, 8.41), the review and the tests of a commit (verify.rs, 8.43), the permission and the publishing (publish.rs, 8.44), the CI (ci.rs, 8.45), the change of the remaining steps (plan.rs) and the status for the operator (status.rs, 8.42)
 │   │       ├── routing.rs      # the named profiles: the names of a project, the check, the choices of a start (8.36); the recommendation for a task in routing/recommend.rs (8.37)
@@ -268,6 +269,7 @@ beadmux/
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
 │           ├── promoter.rs     # the run of a promotion for the CLI and the TUI: the bead facts, the bead comment and the text of the result (8.27)
 │           ├── recommend.rs    # the checks of the candidates and the text of a recommendation (8.37); the fields of the start window are in tui/app/task.rs
+│           ├── start.rs        # the preview and the start of each request for the CLI and the TUI (8.49)
 │           ├── course_worker.rs # the starts of the workers of a voyage (8.41)
 │           ├── delegate.rs     # the delegated runs for the CLI and the TUI (8.21); the commands are in cli/delegate.rs, the Delegate window in tui/app/delegate.rs, tui/view/delegate.rs and tui/exec/delegate.rs
 │           ├── queue_ops.rs    # the changes of the queue for `bdm queue` and the Queue panel (8.30)
@@ -1393,10 +1395,10 @@ After the CLI check, and also before the claim, `Runtime::check_bead_start`
 checks the model and the effort (8.1) and the sandbox of the agent (8.13).
 
 The start window of the picked beads (9.5) sends one `Cmd::StartAgents`
-for all beads. The executor does the two checks one time, before the first
-claim. A failed check gives one `Msg::AgentsFailed` with all beads, and no
-bead gets a claim. Then the executor does the steps 0 to 7 for each bead.
-The starts run at the same time in one task. The `bd` client runs one
+for all beads. Each bead has its own request (8.49), and all of them share one
+check of the CLI, before the first claim. A failed check gives one
+`Msg::AgentsFailed` with all beads, and no bead gets a claim. Then the executor
+does the steps 0 to 7 for each bead. The starts run at the same time in one task. The `bd` client runs one
 command at a time (7.2), and the locks of 8.9 and 8.10 order the worktrees
 and the session names. Each new session gives its own
 `Msg::AgentStarted`. When all starts are complete, the beads without a new
@@ -7586,7 +7588,7 @@ of each change.
   agent write the record (8.13).
 
 **The stage.** The operator confirms the promotion stage on the terminal at the
-add or at the approval, with the question of `bdm start` (`with_promotion`), or in
+add or at the approval, with the question of `bdm start` (`confirm_stage`), or in
 the form of the Queue panel.
 `QueueStore::add` ignores a stage of an agent. Without a confirmation, the entry
 has the stage `none`, and the command gives a warning. This applies to an agent,
@@ -9236,6 +9238,46 @@ directory, so they are never a default.
 its attempts stay in `delegate/dispatch.rs` and `recover.rs`, because the coordinator and not a
 driver does these steps. The start of the coordinator, the queue and the direct sessions have
 their own records too.
+
+### 8.49 The start of a run
+
+`beadmux-core::start` has the one request for new work. `start::Starter` in `beadmux` does the
+I/O. `bdm start`, `bdm course start` and the executor of the TUI use it.
+
+| Part | Content |
+| --- | --- |
+| `Request::Agent` | One bead, the options of its agent and, when the caller has them, its promotion and its expected paths. |
+| `Request::Workflow` | One issue (`Issue`), the steps (`Steps`), the other values, and the mode. |
+| `Steps` | `Named`: a built-in or a saved workflow. `OfRun`: the definition of an earlier run. `Alone`: one step. `Given`: a definition in hand, for example a recent one. |
+| `Mode` | `Simulation`, or `Real` with the choices of the operator for a publication. An agent has no mode: it is always real. |
+
+One request is one run. Two picked beads are two requests, and the two runs do not depend on each
+other. The request of an agent reads no library and no configured check.
+
+**The three steps.**
+
+1. `Starter::preview` checks the request and gives a `Preview` with all values of the start. It
+   claims nothing, records nothing and starts nothing. The preview of a workflow needs no tmux.
+   It tells in `refusal` why the settings of the machine do not permit the start.
+2. `Preview::asks` gives the question for the operator: a stage of the promotion, or a
+   publication. `Preview::accept` records the yes as a `Consent`, which has a copy of the preview.
+3. `Starter::start` compares the consent with the preview. When they are not equal, nothing
+   starts. Thus a yes to an old plan, to another bead, to another target or to a simulation
+   permits nothing. Without a consent, an agent starts and its work stays on its branch, and a
+   workflow that publishes does not start.
+
+**The limits.** A request holds no permission and no evidence of an older run. Only the operator
+starts a workflow (`StepCaller`). Before the claim of a bead, `start` looks again for a voyage that
+owns it, because the question can take a long time. `Runtime` compares again under its
+selection lock (8.10). A slot that the caller has (`StartOptions::slot`) goes to the agent, else
+the start takes one.
+
+**The run.** `Started::run` gives the id of 8.47: the id of the voyage, or the id of the new agent
+session (`runs::session_run`). `bdm start` prints it. The session is a detail of the run: the
+commands for the output, the attachment, the stop and the resume use the session as before.
+
+**The other starts.** The queue (8.30), the coordinators and the workers of the delegated runs
+(8.21), the review agents (8.17) and the project sessions (8.12) have their own starts.
 
 ## 9. TUI
 
@@ -11420,6 +11462,7 @@ escape applies to the system prompt of a project session.
 | Integration | The caller checks (8.20, `crates/beadmux/tests/caller.rs`): a helper session and a bead agent that remove or change `BDM_SESSION`, an agent of a different project, a tmux that does not work, `BDM_SOCKET` and `BDM_BD`, and the operator in a shell and in a terminal of `bdm`. | The binary with a fake `bd` script and a fake `tmux` script, as for `bdm queue`. No tmux server. |
 | Integration | `bdm set --path` (8.26, `crates/beadmux/tests/set.rs`): the warning for a path that the last commit does not have, a caller and a workspace in a subdirectory, a project without a repository, and the saved value. | The binary with a temporary git repository, a fake `bd` and a fake `tmux`. No tmux server. |
 | Unit | The runs (8.47): a mixed workspace with a voyage, a coordinated run with helpers, two agents on one bead and a queue entry; a reused session name; closed beads with checks that wait; each end and each stop; broken and newer records; the same ids after a second read; the limits of the list and the summary. | Records in the present formats in `runs/fixtures/`, and session views. |
+| Unit | The start of a run (8.49, `start/tests.rs` in `beadmux-core` and in `beadmux`): a default agent, two picked beads, a second agent on a bead, an agent that closes its bead and exits, one step that fails, a review after the bead closed, a Linear issue, a library of an older version, an invalid plan, a simulation, an agent that asks for a workflow, and a consent for a changed plan. | Temporary directories and the fake `tmux` script. No agent and no tmux server. |
 | Integration | `bdm run` (8.47, `crates/beadmux/tests/runs.rs`): the three commands agree, and no byte in the data directory and no bead changes. | The binary with a fake `bd` script and a fake `tmux` script. No tmux server. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 | Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |

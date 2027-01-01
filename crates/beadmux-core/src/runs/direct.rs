@@ -24,9 +24,10 @@ fn id(prefix: &str, name: &str, at: DateTime<Utc>) -> String {
     )
 }
 
-/// A resume keeps the name and the first start, so it continues the run. A
-/// new session with an old name has another start.
-fn session_run(session: &AgentSession) -> String {
+/// The id of the run of a session that no other run owns. A resume keeps the
+/// name and the first start, so it continues the run. A new session with an old
+/// name has another start.
+pub fn session_run(session: &AgentSession) -> String {
     id("agent", &session.name, session.created_at)
 }
 

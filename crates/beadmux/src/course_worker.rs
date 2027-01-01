@@ -284,7 +284,7 @@ impl Machine for VoyageHost<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
     use std::process::Command;
     use std::time::Duration;
@@ -324,7 +324,7 @@ mod tests {
     }
 
     /// The real runtime with a fake tmux: no agent runs.
-    async fn runtime(base: &Path, config: &Config) -> Runtime {
+    pub(crate) async fn runtime(base: &Path, config: &Config) -> Runtime {
         let project = base.join("project");
         std::fs::create_dir_all(project.join(".beads")).unwrap();
         git(&project, &["init", "-q", "-b", "main"]);
@@ -349,7 +349,7 @@ mod tests {
             .unwrap()
     }
 
-    fn config(base: &Path) -> Config {
+    pub(crate) fn config(base: &Path) -> Config {
         let agent = base.join("agent");
         beadmux_testutil::write_executable(&agent, "#!/bin/sh\nexit 0\n");
         let mut config = Config::default();
