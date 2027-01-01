@@ -15,11 +15,17 @@ use tokio::time::{Instant, advance, sleep, timeout};
 use super::*;
 use crate::clock::Clock;
 use crate::config::{Accounts, GuestDirectory, Machine, Target, TransportKind};
-use crate::transport::{GuestProgram, LimitsFrom, OpenError, StatusLimits, StatusReply, Transport};
+use crate::transport::{
+    GuestProgram, LimitsFrom, OpenError, RunsFrom, RunsReply, StatusLimits, StatusReply, Transport,
+};
 
+const RUNS: &str = include_str!("../../../tests/fixtures/runs.json");
 const VOYAGES: &str = include_str!("../../../tests/fixtures/voyages.json");
 const NO_VOYAGES: &str =
     r#"{"version": 1, "voyages": [], "more": 0, "finished": 0, "failed": 0, "unreadable": 0}"#;
+const NO_RUNS: &str = r#"{"version": 1, "runs": [], "more": 0, "problems": 0,
+    "counts": {"needs_attention": 0, "running": 0, "queued": 0, "finished": 0},
+    "recent": {"completed": 0, "ended": 0, "failed": 0, "handed_off": 0}}"#;
 const RESOURCES: &str = include_str!("../../../tests/fixtures/resources.json");
 
 /// The first word of the directory of a target gives its reply, and the name
@@ -52,6 +58,7 @@ impl Transport for Fake {
     async fn status(
         &self,
         target: &Target,
+        _: RunsFrom,
         limits: StatusLimits,
     ) -> Result<StatusReply, StatusError> {
         let agents = self.agents(target, limits).await?;
@@ -69,22 +76,22 @@ impl Transport for Fake {
                 reason: "`bdm beads --json` had exit code 2".to_owned(),
             }),
         };
-        let voyages = match word.unwrap_or_default() {
-            "trips" => Ok(VOYAGES.into()),
-            "fading" if target.name.as_str() == "voyages" => Ok(VOYAGES.into()),
-            "hostile" => Ok(VOYAGES
-                .replace("Page or API?", "\\u001b[31mred\\u202e")
-                .into_bytes()),
-            "workers" => Err(StatusError::CommandFailed {
-                code: Some(2),
-                reason: "`bdm course summary --json` had exit code 2".to_owned(),
-            }),
-            _ => Ok(NO_VOYAGES.into()),
+        let runs = match word.unwrap_or_default() {
+            "trips" => RunsReply::Runs(RUNS.into()),
+            "fading" if target.name.as_str() == "runs" => RunsReply::Runs(RUNS.into()),
+            "hostile" => RunsReply::Runs(
+                RUNS.replace("Page or API?", "\\u001b[31mred\\u202e")
+                    .into_bytes(),
+            ),
+            "workers" => RunsReply::Unsupported,
+            "courses" => RunsReply::Voyages(VOYAGES.into()),
+            "calm" => RunsReply::Voyages(NO_VOYAGES.into()),
+            _ => RunsReply::Runs(NO_RUNS.into()),
         };
         Ok(StatusReply {
             agents,
             beads,
-            voyages,
+            runs: Ok(runs),
         })
     }
 
@@ -290,10 +297,12 @@ impl Fake {
             Some("workers") => {
                 reply(&[(2, "idle", BEAD), (1, "starting", BEAD), (1, "new", REVIEW)])
             }
-            Some("trips" | "hostile") => Ok(br#"[{"status": "waiting", "session": "bdm-app-1",
+            Some("trips" | "hostile" | "courses") => {
+                Ok(br#"[{"status": "waiting", "session": "bdm-app-1",
                 "bead_id": "app-1", "review": null}]"#
-                .to_vec()),
-            Some("empty") => reply(&[(1, "exited", PROJECT)]),
+                    .to_vec())
+            }
+            Some("empty" | "calm") => reply(&[(1, "exited", PROJECT)]),
             Some("fading") => {
                 self.first_only(target.name.to_string(), limits).await?;
                 reply(&[(1, "running", PROJECT), (2, "idle", BEAD)])
@@ -470,7 +479,7 @@ async fn waiting_agents_have_text_and_color() {
     let x = u16::try_from(line(row)[..at].chars().count()).unwrap();
     assert_eq!(buffer[(x, row)].fg, AMBER);
     assert!(buffer[(x, row)].modifier.contains(Modifier::BOLD));
-    assert!(line(0).contains("2 waiting"), "{}", line(0));
+    assert!(line(0).contains("2 need you"), "{}", line(0));
 }
 
 #[tokio::test(start_paused = true)]
@@ -868,7 +877,7 @@ async fn the_limits_fit_each_size_and_scroll_to_the_end() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_voyages_show_what_needs_the_operator_and_count_each_session_once() {
+async fn the_runs_show_what_needs_the_operator_and_count_each_agent_once() {
     let targets = [
         ("app", "bdd", "/trips/app"),
         ("plain", "bdd", "/running/plain"),
@@ -878,19 +887,20 @@ async fn the_voyages_show_what_needs_the_operator_and_count_each_session_once() 
     let overview = overview(&targets).await;
     let size = (150, 40);
     let shown = text(&overview, &select(0), size);
-    assert_snapshot!("voyages_150", shown);
-    // One agent waits in a dialog: its voyage is not a second issue.
+    assert_snapshot!("runs_150", shown);
+    // One agent waits in a dialog: its run is not a second issue.
     let title = shown.lines().next().unwrap();
-    assert!(title.contains("1 waiting · 1 voyage needs you"), "{title}");
+    assert!(title.contains(" · 4 need you · "), "{title}");
+    assert!(shown.contains("runs: 4 need you, 1 running, 1 queued"));
     // The other targets stay usable.
     assert!(row_of(&shown, "plain").contains("■1 □1"));
     let plain = text(&overview, &select(1), size);
-    assert!(!plain.contains("voyages"), "{plain}");
-    let older = text(&overview, &select(2), size);
-    assert!(older.contains("voyages not available: update bdm in the guest"));
+    assert!(!plain.contains("runs"), "{plain}");
+    let older = text(&overview, &select(2), (240, 40));
+    assert!(older.contains("runs not available: update bdm in the guest"));
     assert!(row_of(&older, "older").contains("◧1 □2 ?1"), "{older}");
     let stopped = text(&overview, &select(3), size);
-    assert!(!stopped.contains("voyages not available"), "{stopped}");
+    assert!(!stopped.contains("runs not available"), "{stopped}");
     // The next target that needs the operator, also from itself.
     assert_eq!(overview.next_waiting(0), Some(0));
     assert_eq!(overview.next_waiting(2), Some(0));
@@ -899,28 +909,52 @@ async fn the_voyages_show_what_needs_the_operator_and_count_each_session_once() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_voyages_of_a_guest_that_is_gone_are_old_and_call_for_nobody() {
+async fn an_older_guest_shows_its_voyages_and_never_no_work() {
+    let targets = [("app", "bdd", "/courses/app"), ("calm", "bdd", "/calm/x")];
+    let overview = overview(&targets).await;
+    let size = (240, 40);
+    let shown = text(&overview, &select(0), size);
+    assert!(shown.lines().next().unwrap().contains("2 need you"));
+    for words in [
+        "runs, only voyages (update bdm in the guest to see all): 2 need you, 2 running",
+        "app-3 needs a decision · Local implementation · 3/4 Verify completeness · attempt 2",
+        "implementation finished, voyage not; Page or API? · ⏎, then W",
+    ] {
+        assert!(shown.contains(words), "{words}\n{shown}");
+    }
+    let calm = text(&overview, &select(1), size);
+    let none = "runs, only voyages (update bdm in the guest to see all): none open";
+    assert!(calm.contains(none), "{calm}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_runs_of_a_guest_that_is_gone_are_old_and_call_for_nobody() {
     let targets = [
-        ("voyages", "bdd", "/fading/x"),
+        ("runs", "bdd", "/fading/x"),
+        ("none", "bdd", "/fading/y"),
         ("plain", "bdd", "/running/p"),
     ];
     let mut overview = overview(&targets).await;
     assert!(overview.rows()[0].needs_operator());
     let shown = text(&overview, &select(0), (150, 40));
-    assert!(shown.contains("2 voyages need you"), "{shown}");
+    assert!(shown.lines().next().unwrap().contains("4 need you"));
     run(&mut overview, 60).await;
     let shown = text(&overview, &select(0), (150, 40));
     assert!(
-        shown.contains("voyages at 14:32:05, perhaps old: 2 need you"),
+        shown.contains("runs at 14:32:05, perhaps old: 4 need you"),
         "{shown}"
     );
-    assert!(!shown.contains("voyages need you"), "{shown}");
+    assert!(!shown.lines().next().unwrap().contains("need you"));
+    assert!(!shown.contains("⏎, then"), "{shown}");
     assert!(!overview.rows()[0].needs_operator());
-    assert!(overview.rows()[1].reading().is_current);
+    // No run at that time is not no run now.
+    let none = text(&overview, &select(1), (150, 40));
+    assert!(none.contains("runs at 14:32:05, perhaps old: none open"));
+    assert!(overview.rows()[2].reading().is_current);
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_text_of_a_voyage_cannot_change_the_screen() {
+async fn the_text_of_a_run_cannot_change_the_screen() {
     let overview = overview(&[("app", "bdd", "/hostile/app")]).await;
     let shown = text(&overview, &select(0), (150, 40));
     assert!(shown.contains("?[31mred?"), "{shown}");

@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use beadmux_bridge::config::{GuestDirectory, Machine, Target};
 use beadmux_bridge::transport::{
-    GuestProgram, LimitsFrom, OpenError, StatusError, StatusLimits, StatusReply, Transport,
+    GuestProgram, LimitsFrom, OpenError, RunsFrom, StatusError, StatusLimits, StatusReply,
+    Transport,
 };
 use beadmux_bridge::tui;
 use beadmux_testutil::write_executable;
@@ -33,6 +34,10 @@ const RESOURCES: &str = include_str!("../fixtures/resources.json");
 
 /// A reply of `bdm capacity --json`. Its values are from a fixed time, but only
 /// the differences to its `sampled_at` count.
+/// No runs, so that the small screen has space for the machine.
+const RUNS: &str = r#"{"version": 1, "runs": [], "more": 0, "problems": 0,
+    "counts": {"needs_attention": 0, "running": 0, "queued": 0, "finished": 0},
+    "recent": {"completed": 0, "ended": 0, "failed": 0, "handed_off": 0}}"#;
 const CAPACITY: &str = include_str!("../fixtures/capacity.json");
 
 /// A reply of `bdm beads --json`.
@@ -50,6 +55,7 @@ impl Setup {
         let world = World::new();
         fs::write(world.path("guest/resources.json"), RESOURCES).expect("write the file");
         fs::write(world.path("guest/capacity.json"), CAPACITY).expect("write the file");
+        fs::write(world.path("guest/runs.json"), RUNS).expect("write the file");
         fs::write(world.mkdir("alpha").join("ls.json"), "[]").expect("write the file");
         fs::write(world.mkdir("alpha").join("beads.json"), BEADS).expect("write the file");
         fs::write(
@@ -64,7 +70,7 @@ impl Setup {
             "echo \"$PWD|$*\" >> '{log}'\n\
              if [ \"$1\" = ls ]; then cat ls.json; exit; fi\n\
              if [ \"$1\" = beads ]; then [ -f beads.json ] || exit 2; cat beads.json; exit; fi\n\
-             if [ \"$1\" = course ]; then exit 2; fi\n\
+             if [ \"$1\" = run ]; then cat '{runs}'; exit; fi\n\
              if [ \"$1\" = resources ]; then cat '{resources}'; exit; fi\n\
              if [ \"$1\" = capacity ]; then cat '{capacity}'; exit; fi\n\
              echo \"guest bdm in $PWD\"\n\
@@ -76,6 +82,7 @@ impl Setup {
              *) echo \"got <$line>\" ;;\n\
              esac; done",
             log = world.path("guest/log").display(),
+            runs = world.path("guest/runs.json").display(),
             resources = world.path("guest/resources.json").display(),
             capacity = world.path("guest/capacity.json").display()
         ));
@@ -416,7 +423,7 @@ async fn healthy_targets_work_next_to_unavailable_ones() {
             format!("{path}|"),
             format!("{path}|ls --json"),
             format!("{path}|beads --json"),
-            format!("{path}|course summary --json"),
+            format!("{path}|run summary --json"),
             format!("/|resources --json -C {path}"),
             format!("/|capacity --json --cached -C {path}"),
         ]
@@ -694,7 +701,12 @@ struct Defect;
 
 #[async_trait]
 impl Transport for Defect {
-    async fn status(&self, _: &Target, _: StatusLimits) -> Result<StatusReply, StatusError> {
+    async fn status(
+        &self,
+        _: &Target,
+        _: RunsFrom,
+        _: StatusLimits,
+    ) -> Result<StatusReply, StatusError> {
         panic!("a defect in a check");
     }
 

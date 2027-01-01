@@ -2,7 +2,7 @@
 source: crates/beadmux-bridge/src/tui/view/tests.rs
 expression: gone
 ---
-"╭ bdm-bridge · 4 targets · 2 waiting · 3 unresponsive ─────────────────────────────────────────────╮"
+"╭ bdm-bridge · 4 targets · 2 need you · 3 unresponsive ────────────────────────────────────────────╮"
 "│     PROJECT  ROOT           WORKERS                BEADS              DISK FREE   DIRECTORY      │"
 "│ ✕ orb fading · unresponsive · last: 5.9 GiB headroom · RAM 5.8/8.0 GiB · load 3.2 (shared)       │"
 "│ › ✕ app      unresponsive · last: ■1 □2            last: ○4 ◐1                    /fading/app    │"
@@ -18,11 +18,11 @@ expression: gone
 "│ Check failed: no reply in the time limit                                                         │"
 "│ Last good check 14:32:05 · project sessions: 1 running · bead agents: 2 idle · beads: 4 ready, 1 │"
 "│ in progress, 0 blocked, 4 open, 0 deferred, 0 closed                                             │"
+"│ runs at 14:32:05, perhaps old: none open                                                         │"
 "│ Resources of orb fading not available: no reply in the time limit                                │"
 "│ Machine orb fading, last sample 14:32:05                                                         │"
 "│ Memory: about 5.9 GiB headroom, 5.8 GiB used with cache, limit 8.0 GiB (machine)                 │"
-"│ Swap: 1.4/4.0 GiB used (machine) · CPU: load 3.2 (kernel, shared with other machines), 6 CPUs    │"
-"│ allowed …                                                                                        │"
+"│ Swap: 1.4/4.0 GiB used (machine) · CPU: load 3.2 (kernel, shared with other machines), 6 CPUs …  │"
 "├──────────────────────────────────────────────────────────────────────────────────────────────────┤"
 "│ ⏎ bdm  t shell  q quit  r refresh  % limits  n next waiting  ↑↓/jk select                        │"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"

@@ -1,0 +1,208 @@
+{
+  "version": 1,
+  "counts": {
+    "needs_attention": 4,
+    "running": 1,
+    "queued": 1,
+    "finished": 7
+  },
+  "runs": [
+    {
+      "id": "voyage-0123456789ab",
+      "source": "voyage",
+      "simulation": false,
+      "title": "Local implementation",
+      "beads": [
+        "app-3"
+      ],
+      "more_beads": 0,
+      "group": "needs-attention",
+      "state": "waiting",
+      "outcome": null,
+      "needs": [
+        "decision"
+      ],
+      "waiting_sessions": [],
+      "reason": "Page or API?",
+      "next": "answer app-dec1 in the decision inbox, then resume",
+      "current": {
+        "id": "verify-completeness",
+        "name": "Verify completeness",
+        "number": 3,
+        "attempt": 2
+      },
+      "progress": {
+        "done": 2,
+        "total": 4,
+        "unit": "steps"
+      },
+      "started_at": "2026-12-31T13:00:00Z",
+      "updated_at": "2026-12-31T14:00:00Z"
+    },
+    {
+      "id": "agent-8fb3d09307d62fce",
+      "source": "session",
+      "simulation": false,
+      "title": "Implement",
+      "beads": [
+        "app-1"
+      ],
+      "more_beads": 0,
+      "group": "needs-attention",
+      "state": "waiting",
+      "outcome": null,
+      "needs": [
+        "dialog"
+      ],
+      "waiting_sessions": [
+        "bdm-app-1"
+      ],
+      "reason": "the session bdm-app-1 shows a dialog",
+      "next": null,
+      "current": {
+        "id": "implement",
+        "name": "Implement",
+        "number": 1,
+        "attempt": 1
+      },
+      "progress": {
+        "done": 0,
+        "total": 1,
+        "unit": "steps"
+      },
+      "started_at": "2026-12-31T13:00:00Z",
+      "updated_at": "2026-12-31T14:00:00Z"
+    },
+    {
+      "id": "run-1a2b3c4d",
+      "source": "delegated",
+      "simulation": false,
+      "title": "Implement beads",
+      "beads": [
+        "app-6",
+        "app-7"
+      ],
+      "more_beads": 0,
+      "group": "needs-attention",
+      "state": "running",
+      "outcome": null,
+      "needs": [
+        "escalation"
+      ],
+      "waiting_sessions": [],
+      "reason": "app-7 needs a key",
+      "next": null,
+      "current": {
+        "id": "implement",
+        "name": "Implement",
+        "number": 1,
+        "attempt": 1
+      },
+      "progress": {
+        "done": 1,
+        "total": 2,
+        "unit": "beads"
+      },
+      "started_at": "2026-12-31T13:00:00Z",
+      "updated_at": "2026-12-31T14:00:00Z"
+    },
+    {
+      "id": "queue-1f0c6a2b9d3e4f50",
+      "source": "queue",
+      "simulation": false,
+      "title": "Implement",
+      "beads": [
+        "app-9"
+      ],
+      "more_beads": 0,
+      "group": "needs-attention",
+      "state": "queued",
+      "outcome": null,
+      "needs": [
+        "approval"
+      ],
+      "waiting_sessions": [],
+      "reason": "approval of the operator",
+      "next": null,
+      "current": {
+        "id": "implement",
+        "name": "Implement",
+        "number": 1,
+        "attempt": 0
+      },
+      "progress": {
+        "done": 0,
+        "total": 1,
+        "unit": "steps"
+      },
+      "started_at": "2026-12-31T13:00:00Z",
+      "updated_at": "2026-12-31T14:00:00Z"
+    },
+    {
+      "id": "agent-023e4f997a022493",
+      "source": "session",
+      "simulation": false,
+      "title": "Project session",
+      "beads": [],
+      "more_beads": 0,
+      "group": "running",
+      "state": "idle",
+      "outcome": null,
+      "needs": [],
+      "waiting_sessions": [],
+      "reason": "the agent waits for a prompt",
+      "next": null,
+      "current": {
+        "id": "project",
+        "name": "Project session",
+        "number": 1,
+        "attempt": 1
+      },
+      "progress": {
+        "done": 0,
+        "total": 1,
+        "unit": "steps"
+      },
+      "started_at": "2026-12-31T13:00:00Z",
+      "updated_at": "2026-12-31T14:00:00Z"
+    },
+    {
+      "id": "queue-701baebbaa6b7b03",
+      "source": "queue",
+      "simulation": false,
+      "title": "Implement",
+      "beads": [
+        "app-5"
+      ],
+      "more_beads": 0,
+      "group": "queued",
+      "state": "queued",
+      "outcome": null,
+      "needs": [],
+      "waiting_sessions": [],
+      "reason": "the queue starts it when an agent slot is free",
+      "next": null,
+      "current": {
+        "id": "implement",
+        "name": "Implement",
+        "number": 1,
+        "attempt": 0
+      },
+      "progress": {
+        "done": 0,
+        "total": 1,
+        "unit": "steps"
+      },
+      "started_at": "2026-12-31T13:00:00Z",
+      "updated_at": "2026-12-31T14:00:00Z"
+    }
+  ],
+  "more": 0,
+  "recent": {
+    "completed": 2,
+    "ended": 3,
+    "failed": 1,
+    "handed_off": 0
+  },
+  "problems": 1
+}

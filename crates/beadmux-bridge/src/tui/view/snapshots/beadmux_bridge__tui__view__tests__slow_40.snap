@@ -2,7 +2,7 @@
 source: crates/beadmux-bridge/src/tui/view/tests.rs
 expression: "text(&overview, &select(0), (40, 24))"
 ---
-"╭ bdm-bridge · 4 targets · 2 waiting ──╮"
+"╭ bdm-bridge · 4 targets · 2 need yo…──╮"
 "│     PROJECT  ROOT      WORKERS       │"
 "│   orb fading · slow                  │"
 "│ › ■ app      ■1        □2 slow       │"

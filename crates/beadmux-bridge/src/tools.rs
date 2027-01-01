@@ -18,10 +18,11 @@ use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::config::{GuestDirectory, Machine, Target, TransportKind};
-use crate::guest::{self, BDM_CODE_MAX, End, Failure, Operation, SEPARATOR};
+use crate::guest::{self, BDM_CODE_MAX, End, Failure, Operation, SEPARATOR, UNKNOWN_COMMAND};
 use crate::process::{CaptureError, Captured, capture};
 use crate::transport::{
-    GuestProgram, LimitsFrom, OpenError, StatusError, StatusLimits, StatusReply, Transport,
+    GuestProgram, LimitsFrom, OpenError, RunsFrom, RunsReply, StatusError, StatusLimits,
+    StatusReply, Transport,
 };
 
 /// The variables that a connection tool gets, and each `LC_*`. The tools can
@@ -257,13 +258,20 @@ impl Transport for HostTools {
     async fn status(
         &self,
         target: &Target,
+        runs: RunsFrom,
         limits: StatusLimits,
     ) -> Result<StatusReply, StatusError> {
         let directory = std::slice::from_ref(&target.directory);
         let machine = target.on_machine();
         let mut agents = Vec::new();
         let result = self
-            .request(&machine, Operation::Status, directory, limits, &mut agents)
+            .request(
+                &machine,
+                Operation::Status(runs),
+                directory,
+                limits,
+                &mut agents,
+            )
             .await;
         let Some(end) = agents.iter().position(|byte| *byte == SEPARATOR) else {
             // Without the separator, `bdm ls` did not come to a good end.
@@ -272,37 +280,38 @@ impl Transport for HostTools {
         };
         let rest = agents.split_off(end + 1);
         agents.truncate(end);
-        let mut parts = rest.splitn(3, |byte| *byte == SEPARATOR);
-        let (Some(beads), Some(code), Some(voyages)) = (parts.next(), parts.next(), parts.next())
-        else {
-            // The connection ended before the end of the counts.
-            let incomplete = unavailable("the reply of the guest is not complete");
-            let error = result.err().unwrap_or(incomplete);
-            return Ok(StatusReply {
-                agents,
-                beads: Err(error.clone()),
-                voyages: Err(error),
-            });
+        let parts: Vec<&[u8]> = rest.splitn(5, |byte| *byte == SEPARATOR).collect();
+        // The connection can end before the end of a part.
+        let error = || {
+            let error = result.as_ref().err().cloned();
+            error.unwrap_or_else(|| unavailable("the reply of the guest is not complete"))
         };
-        let beads = match code {
-            b"0" => Ok(beads.to_vec()),
-            code => {
-                let code = std::str::from_utf8(code).ok().and_then(|c| c.parse().ok());
-                // The shell gives a larger code after a signal.
-                let code = code.filter(|code| *code <= BDM_CODE_MAX);
-                Err(command_failed("bdm beads --json", code))
-            }
+        let beads = match parts[..] {
+            [beads, code, _, ..] => match exit_code(code) {
+                Some(0) => Ok(beads.to_vec()),
+                code => Err(command_failed("bdm beads --json", code)),
+            },
+            _ => Err(error()),
+        };
+        let runs = match parts[..] {
+            [_, _, runs, code, voyages] => match (exit_code(code), &result) {
+                (Some(0), _) => Ok(RunsReply::Runs(runs.to_vec())),
+                (Some(UNKNOWN_COMMAND), Ok(())) => Ok(RunsReply::Voyages(voyages.to_vec())),
+                // Here, only the last command can fail.
+                (Some(UNKNOWN_COMMAND), Err(StatusError::CommandFailed { code, .. })) => match code
+                {
+                    Some(UNKNOWN_COMMAND) => Ok(RunsReply::Unsupported),
+                    code => Err(command_failed("bdm course summary --json", *code)),
+                },
+                (Some(UNKNOWN_COMMAND), Err(err)) => Err(err.clone()),
+                (code, _) => Err(command_failed("bdm run summary --json", code)),
+            },
+            _ => Err(error()),
         };
         Ok(StatusReply {
             agents,
             beads,
-            voyages: result.map(|()| voyages.to_vec()).map_err(|err| match err {
-                // Here, only the last command can fail.
-                StatusError::CommandFailed { code, .. } => {
-                    command_failed("bdm course summary --json", code)
-                }
-                err => err,
-            }),
+            runs,
         })
     }
 
@@ -471,6 +480,13 @@ fn guest_failure(
         ),
         Failure::Bdm(code) => (code, bdm_failure(operation.name(), code)),
     }
+}
+
+/// The exit code that the script wrote. The shell gives a larger code after a
+/// signal.
+fn exit_code(text: &[u8]) -> Option<i32> {
+    let code = std::str::from_utf8(text).ok()?.parse().ok();
+    code.filter(|code| *code <= BDM_CODE_MAX)
 }
 
 fn command_failed(command: &str, code: Option<i32>) -> StatusError {

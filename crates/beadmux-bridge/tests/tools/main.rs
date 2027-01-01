@@ -13,7 +13,7 @@ use std::time::Duration;
 use beadmux_bridge::config::GuestDirectory;
 use beadmux_bridge::tools::HostTools;
 use beadmux_bridge::transport::{
-    GuestProgram, LimitsFrom, OpenError, StatusError, StatusLimits, Transport,
+    GuestProgram, LimitsFrom, OpenError, RunsFrom, RunsReply, StatusError, StatusLimits, Transport,
 };
 
 use self::world::{Pty, RUNNING, World, assert_no_child, machine, target, wait_for};
@@ -277,7 +277,7 @@ async fn a_failure_of_bdm_has_its_code_and_no_guest_output() {
 const LIMIT: Duration = Duration::from_secs(60);
 
 #[tokio::test]
-async fn one_connection_gives_the_agents_the_bead_counts_and_the_voyages() {
+async fn one_connection_gives_the_agents_the_bead_counts_and_the_runs() {
     let world = World::new();
     let path = world.mkdir("it's");
     for kind in KINDS {
@@ -286,7 +286,7 @@ async fn one_connection_gives_the_agents_the_bead_counts_and_the_voyages() {
         let output = |command| format!("{}|{command}|--json|", path.display()).into_bytes();
         assert_eq!(reply.agents, output("ls"));
         assert_eq!(reply.beads, Ok(output("beads")));
-        assert_eq!(reply.voyages, Ok(output("course|summary")));
+        assert_eq!(reply.runs, Ok(RunsReply::Runs(output("run|summary"))));
         let calls = world.calls().split_off(before);
         let connections = calls
             .iter()
@@ -310,7 +310,7 @@ async fn a_failure_of_the_bead_counts_keeps_the_agents() {
         ),
     ] {
         world.bdm(&format!(
-            "case $1 in ls) echo '[]'; exit ;; course) echo '{{}}'; exit ;; esac\n\
+            "case $1 in ls) echo '[]'; exit ;; run) echo '{{}}'; exit ;; esac\n\
              echo secret; echo secret >&2; {body}"
         ));
         for kind in KINDS {
@@ -323,41 +323,86 @@ async fn a_failure_of_the_bead_counts_keeps_the_agents() {
                 "{kind}"
             );
             // One failure does not hide the other values.
-            assert_eq!(reply.voyages, Ok(b"{}\n".to_vec()), "{kind}");
+            assert_eq!(reply.runs, Ok(RunsReply::Runs(b"{}\n".to_vec())), "{kind}");
         }
     }
 }
 
 #[tokio::test]
-async fn a_failure_of_the_voyages_keeps_the_agents_and_the_beads() {
+async fn a_failure_of_the_runs_keeps_the_agents_and_the_beads() {
     let world = World::new();
     world.mkdir("p");
-    for (body, code, reason) in [
-        // An older guest.
+    let failed = |code, reason: &str| {
+        Err(StatusError::CommandFailed {
+            code,
+            reason: reason.to_owned(),
+        })
+    };
+    for (run, course, runs) in [
         (
-            "exit 2",
-            Some(2),
-            "`bdm course summary --json` had exit code 2",
+            "exit 1",
+            "exit 0",
+            failed(Some(1), "`bdm run summary --json` had exit code 1"),
         ),
         (
             "kill -9 $$",
-            None,
-            "`bdm course summary --json` stopped with an error",
+            "exit 0",
+            failed(None, "`bdm run summary --json` stopped with an error"),
         ),
+        // Older guests.
+        (
+            "exit 2",
+            "echo old; exit",
+            Ok(RunsReply::Voyages(b"old\n".to_vec())),
+        ),
+        (
+            "exit 2",
+            "exit 1",
+            failed(Some(1), "`bdm course summary --json` had exit code 1"),
+        ),
+        ("exit 2", "exit 2", Ok(RunsReply::Unsupported)),
     ] {
         world.bdm(&format!(
-            "if [ \"$1\" != course ]; then echo \"$1\"; exit; fi\necho secret; {body}"
+            "case $1 in run) echo secret >&2; {run} ;; course) {course} ;; *) echo \"$1\" ;; esac"
         ));
         for kind in KINDS {
             let reply = world.reply_in(kind, "~/p", LIMIT).await.unwrap();
             assert_eq!(reply.agents, b"ls\n");
             assert_eq!(reply.beads, Ok(b"beads\n".to_vec()));
-            let reason = reason.to_owned();
-            assert_eq!(
-                reply.voyages,
-                Err(StatusError::CommandFailed { code, reason }),
-                "{kind}"
-            );
+            assert_eq!(reply.runs, runs, "{kind} {run} {course}");
+        }
+    }
+}
+
+/// The caller tells what an older guest does not know.
+#[tokio::test]
+async fn a_known_older_guest_gets_no_unknown_command() {
+    let world = World::new();
+    world.mkdir("p");
+    let log = world.path("guest/log");
+    world.bdm(&format!(
+        "echo \"$*\" >> '{}'; [ \"$1\" != run ] || exit 2; echo \"$1\"",
+        log.display()
+    ));
+    let voyages = RunsReply::Voyages(b"course\n".to_vec());
+    for (from, runs, commands) in [
+        (
+            RunsFrom::Voyages,
+            voyages,
+            "ls --json\nbeads --json\ncourse summary --json\n",
+        ),
+        (
+            RunsFrom::Nothing,
+            RunsReply::Unsupported,
+            "ls --json\nbeads --json\n",
+        ),
+    ] {
+        for kind in KINDS {
+            let _ = fs::remove_file(&log);
+            let reply = world.reply_from(kind, "~/p", from, LIMIT).await.unwrap();
+            assert_eq!(reply.beads, Ok(b"beads\n".to_vec()));
+            assert_eq!(reply.runs, Ok(runs.clone()), "{kind}");
+            assert_eq!(fs::read_to_string(&log).unwrap(), commands, "{kind}");
         }
     }
 }
@@ -375,7 +420,7 @@ async fn the_commands_have_one_limit_of_time_and_of_output() {
         let reply = world.reply_in(kind, "~/p", limit).await.unwrap();
         assert_eq!(reply.agents, b"[]\n");
         assert_eq!(reply.beads, Err(StatusError::TimedOut));
-        assert_eq!(reply.voyages, Err(StatusError::TimedOut));
+        assert_eq!(reply.runs, Err(StatusError::TimedOut));
         assert_no_child(&world).await;
 
         // Each output is below the limit of 4096 bytes, but not the sum.
@@ -580,7 +625,9 @@ async fn a_missing_tool_is_named() {
     let tools = HostTools::new(dir.path().join("orb"), dir.path().join("ssh"));
     for (kind, package) in [("orb", "OrbStack"), ("ssh", "OpenSSH")] {
         let target = target(kind, "/p");
-        let status = tools.status(&target, StatusLimits::default()).await;
+        let status = tools
+            .status(&target, RunsFrom::Any, StatusLimits::default())
+            .await;
         let open = tools.open(&target, GuestProgram::Shell).await;
         for text in [
             status.unwrap_err().to_string(),

@@ -199,7 +199,7 @@ permission are always new. The recent courses are the last ones that you started
 | `bdm course summary` | The running and the waiting voyages |
 | `bdm course status <voyage>` | The evidence, the CI, the permission and the open question |
 | `i` or `bdm decisions` | The questions of voyages with an open bead |
-| `bdm-bridge` | For the selected project: which voyages need you, and why |
+| `bdm-bridge` | For the selected project: which runs need you, and why |
 
 In `W`: `p` pauses, `r` resumes, `R` retries, `a` answers, `T` takes over, `e` changes the
 remaining steps of a paused voyage, and `s` goes to the session.

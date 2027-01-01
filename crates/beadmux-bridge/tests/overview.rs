@@ -14,12 +14,14 @@ use beadmux_bridge::overview::{
 use beadmux_bridge::resources::Resources;
 use beadmux_bridge::summary::{Agents, InvalidReply};
 use beadmux_bridge::transport::{
-    GuestProgram, LimitsFrom, OpenError, StatusError, StatusLimits, StatusReply, Transport,
+    GuestProgram, LimitsFrom, OpenError, RunsFrom, RunsReply, StatusError, StatusLimits,
+    StatusReply, Transport,
 };
 use tokio::time::{Instant, sleep, timeout};
 
 const LS: &str = include_str!("fixtures/ls.json");
 const BEADS: &str = include_str!("fixtures/beads.json");
+const RUNS: &str = include_str!("fixtures/runs.json");
 const VOYAGES: &str = include_str!("fixtures/voyages.json");
 const CAPACITY: &str = include_str!("fixtures/capacity.json");
 const RESOURCES: &str = include_str!("fixtures/resources.json");
@@ -39,8 +41,10 @@ struct Log {
     replies: HashMap<String, VecDeque<(Duration, Reply)>>,
     /// The replies for the bead counts. Without one, the reply is good.
     beads: HashMap<String, VecDeque<Reply>>,
-    /// The replies for the voyages. Without one, the reply is good.
-    voyages: HashMap<String, VecDeque<Reply>>,
+    /// The replies for the runs. Without one, the reply is good.
+    runs: HashMap<String, VecDeque<Result<RunsReply, StatusError>>>,
+    /// The `from` of each status request.
+    runs_from: Vec<RunsFrom>,
     started: Vec<String>,
     active: usize,
     max_active: usize,
@@ -91,19 +95,21 @@ impl Transport for Fake {
     async fn status(
         &self,
         target: &Target,
+        runs: RunsFrom,
         limits: StatusLimits,
     ) -> Result<StatusReply, StatusError> {
         let name = target.name.as_str();
+        self.log().runs_from.push(runs);
         let agents = self.request(name.to_owned(), limits).await?;
         let beads = self.log().beads.get_mut(name).and_then(VecDeque::pop_front);
         let beads = beads.unwrap_or_else(|| Ok(BEADS.into()));
         let mut log = self.log();
-        let voyages = log.voyages.get_mut(name).and_then(VecDeque::pop_front);
-        let voyages = voyages.unwrap_or_else(|| Ok(VOYAGES.into()));
+        let runs = log.runs.get_mut(name).and_then(VecDeque::pop_front);
+        let runs = runs.unwrap_or_else(|| Ok(RunsReply::Runs(RUNS.into())));
         Ok(StatusReply {
             agents,
             beads,
-            voyages,
+            runs,
         })
     }
 
@@ -519,61 +525,110 @@ async fn a_failure_of_the_bead_counts_does_not_fail_the_agents() {
     assert!(!overview.rows()[0].beads_reading().is_current);
 }
 
+impl Fake {
+    /// Adds a good reply for the agents with this reply for the runs.
+    fn reply_runs(&self, target: &str, runs: Result<RunsReply, StatusError>) {
+        self.reply(target, SECOND, waiting(1));
+        let mut log = self.log();
+        let replies = log.runs.entry(target.to_owned()).or_default();
+        replies.push_back(runs);
+    }
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_failure_of_the_voyages_fails_nothing_else() {
+async fn a_failure_of_the_runs_fails_nothing_else() {
     let (fake, mut overview) = open(&["a"]);
-    let failed = |code| {
-        Err(StatusError::CommandFailed {
-            code: Some(code),
-            reason: format!("`bdm course summary --json` had exit code {code}"),
-        })
-    };
-    let next = |reply: Reply| {
-        fake.reply("a", SECOND, waiting(1));
-        let mut log = fake.log();
-        log.voyages
-            .entry("a".to_owned())
-            .or_default()
-            .push_back(reply);
-    };
-    next(Ok(VOYAGES.into()));
+    let runs = |text: &str| Ok(RunsReply::Runs(text.into()));
+    fake.reply_runs("a", runs(RUNS));
     overview.changed().await;
     let row = &overview.rows()[0];
-    let first = row.voyages().last_good().expect("the voyages").clone();
-    assert_eq!(first.value.voyages.len(), 4);
-    // The agents of this reply have no names, so the dialog counts too.
-    assert_eq!(row.voyage_attention(), 2);
-    for (reply, reason) in [
-        (failed(2), "update bdm in the guest"),
-        (failed(1), "the command in the guest failed"),
-        (Err(StatusError::TimedOut), "no reply in the time limit"),
-        (Ok("secret".into()), "the reply is not the JSON"),
+    let first = row.runs().last_good().expect("the runs").clone();
+    assert_eq!(first.value.runs.len(), 6);
+    // No run has the agent of this reply, because it has no name.
+    assert_eq!(row.attention(), 5);
+    for (reply, reason, attention) in [
         (
-            Ok(VOYAGES
-                .replacen("\"version\": 1", "\"version\": 2", 1)
-                .into()),
-            "the reply is not the JSON",
+            Err(StatusError::CommandFailed {
+                code: Some(1),
+                reason: "`bdm run summary --json` had exit code 1".to_owned(),
+            }),
+            "the command in the guest failed",
+            1,
+        ),
+        // The next check can be good, so the last runs still count.
+        (Err(StatusError::TimedOut), "no reply in the time limit", 5),
+        (runs("secret"), "the reply is not the JSON", 1),
+        (
+            runs(&RUNS.replacen("\"version\": 1", "\"version\": 2", 1)),
+            "the reply is not the JSON of `bdm run summary",
+            1,
         ),
     ] {
-        next(reply);
+        fake.reply_runs("a", reply);
         overview.changed().await;
         let row = &overview.rows()[0];
         assert_eq!(current(&overview, 0), Some(1), "{reason}");
         assert!(matches!(row.beads(), CheckState::Current(_)));
-        assert_eq!(row.voyages().last_good(), Some(&first));
-        let error = row.voyages_error().expect("a reason").to_string();
+        assert_eq!(row.runs().last_good(), Some(&first));
+        let error = row.runs_error().expect("a reason").to_string();
         assert!(error.starts_with(reason), "{error}");
         assert!(!error.contains("secret"));
+        assert_eq!(row.attention(), attention, "{reason}");
     }
-    // A need or a phase of a later bdm is not an error.
-    let later = VOYAGES.replace("\"decision\", \"navpoint", "\"new-need\", \"navpoint");
-    next(Ok(later.replace("\"running\"", "\"new-phase\"").into()));
+    fake.reply_runs("a", runs(RUNS));
     overview.changed().await;
-    assert_eq!(overview.rows()[0].voyages_error(), None);
-    assert_eq!(overview.rows()[0].voyage_attention(), 2);
+    assert!(overview.rows()[0].needs_operator());
     overview.suspend();
-    assert!(matches!(overview.rows()[0].voyages(), CheckState::Stale(_)));
-    assert_eq!(overview.rows()[0].voyage_attention(), 0);
+    assert!(matches!(overview.rows()[0].runs(), CheckState::Stale(_)));
+    assert!(!overview.rows()[0].needs_operator());
+}
+
+/// No check repeats a command that the guest does not know, until the
+/// operator can have updated the guest.
+#[tokio::test(start_paused = true)]
+async fn an_older_guest_gets_each_unknown_command_one_time() {
+    use RunsFrom::{Any, Nothing, Voyages};
+    let (fake, mut overview) = open(&["a"]);
+    let voyages = || Ok(RunsReply::Voyages(VOYAGES.into()));
+    for reply in [
+        voyages(),
+        voyages(),
+        // A failure of a command is no news about the guest.
+        Err(StatusError::TimedOut),
+        voyages(),
+    ] {
+        let is_good = reply.is_ok();
+        fake.reply_runs("a", reply);
+        overview.changed().await;
+        let row = &overview.rows()[0];
+        assert_eq!(row.runs_error().is_none(), is_good);
+        let good = row.runs().last_good().expect("the voyages");
+        assert!(good.value.is_partial);
+        assert_eq!(good.value.runs.len(), 4);
+    }
+    assert_eq!(fake.log().runs_from, [Any, Voyages, Voyages, Voyages]);
+
+    // After a refresh, the guest has no courses either.
+    overview.refresh();
+    for _ in 0..2 {
+        fake.reply_runs("a", Ok(RunsReply::Unsupported));
+        overview.changed().await;
+        let error = overview.rows()[0].runs_error().expect("a reason");
+        assert_eq!(*error, CheckError::NoRuns);
+        assert_eq!(current(&overview, 0), Some(1));
+    }
+    assert_eq!(fake.log().runs_from[4..], [Any, Nothing]);
+
+    // The operator updated the guest and returned from it.
+    overview.suspend();
+    overview.resume();
+    for _ in 0..2 {
+        fake.reply_runs("a", Ok(RunsReply::Runs(RUNS.into())));
+        overview.changed().await;
+    }
+    assert_eq!(fake.log().runs_from[6..], [Any, Any]);
+    let good = overview.rows()[0].runs().last_good().expect("the runs");
+    assert!(!good.value.is_partial);
 }
 
 /// A reply with one sample for each of `disks`, and `kills` OOM kills.

@@ -6,7 +6,7 @@
 use std::process::ExitStatus;
 
 use crate::config::GuestDirectory;
-use crate::transport::LimitsFrom;
+use crate::transport::{LimitsFrom, RunsFrom};
 
 /// Sets the environment of the login shell of the user, then runs the command
 /// `$1` in it. That environment has `bdm` on `PATH` (see
@@ -35,8 +35,12 @@ const REPORT: &str =
 
 /// Between the parts of the output of a status request: `RS`, which no JSON
 /// text contains. The parts are the agents, the bead counts, the exit code of
-/// the counts and the voyages. It tells that the part before it is complete.
+/// the counts, the runs, the exit code of the runs and the voyages. It tells that
+/// the part before it is complete.
 pub(crate) const SEPARATOR: u8 = 0x1e;
+
+/// The exit code of `bdm` for a command that it does not know.
+pub(crate) const UNKNOWN_COMMAND: i32 = 2;
 
 const NO_DIRECTORY: i32 = 97;
 const NO_BDM: i32 = 98;
@@ -49,8 +53,8 @@ const BDM_FAILED_MAX: i32 = BDM_FAILED + BDM_CODE_MAX;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Operation {
     /// The agents of the project in the directory, then its bead counts and its
-    /// voyages.
-    Status,
+    /// runs.
+    Status(RunsFrom),
     /// The resources of the machine, once for each directory.
     Resources,
     /// The usage limits of the logins of the machine.
@@ -63,7 +67,7 @@ impl Operation {
     /// The command in the guest, for a message.
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Status => "bdm ls --json",
+            Self::Status(_) => "bdm ls --json",
             Self::Resources => "bdm resources --json",
             Self::Capacity(_) => "bdm capacity --json",
             Self::Bdm => "bdm",
@@ -84,10 +88,20 @@ pub(crate) fn command(operation: Operation, directories: &[GuestDirectory]) -> [
     // resources and to the limits.
     let enter = format!("d=$1; {EXPAND}{ENTER}");
     let (redirect, script) = match operation {
-        Operation::Status => (
+        // Only a guest that does not know the runs gives its voyages.
+        Operation::Status(from) => (
             " 3>&1 1>&2",
             format!(
-                r#"{enter}{FIND_BDM}bdm ls --json 1>&3 3>&- || {{ {REPORT}; }}; printf '\036' >&3; bdm beads --json 1>&3 3>&-; printf '\036%s\036' $? >&3; bdm course summary --json 1>&3 3>&-; {REPORT}"#
+                r#"{enter}{FIND_BDM}bdm ls --json 1>&3 3>&- || {{ {REPORT}; }}; printf '\036' >&3; bdm beads --json 1>&3 3>&-; printf '\036%s\036' $? >&3; {runs}; printf '\036%s\036' $c >&3; [ $c -eq {UNKNOWN_COMMAND} ] || exit 0; {voyages}; {REPORT}"#,
+                runs = match from {
+                    RunsFrom::Any => "bdm run summary --json 1>&3 3>&-; c=$?".to_owned(),
+                    RunsFrom::Voyages | RunsFrom::Nothing => format!("c={UNKNOWN_COMMAND}"),
+                },
+                voyages = match from {
+                    RunsFrom::Any | RunsFrom::Voyages =>
+                        "bdm course summary --json 1>&3 3>&-".to_owned(),
+                    RunsFrom::Nothing => format!("(exit {UNKNOWN_COMMAND})"),
+                }
             ),
         ),
         Operation::Resources => (
