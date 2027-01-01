@@ -9,6 +9,7 @@ use super::question::Place;
 use super::runner::{Attempt, Outcome, State, Voyage};
 use super::{CourseError, CourseStore, Fact, FailureKind, Navpoint, Result};
 use crate::decisions::one_line;
+use crate::finish::At;
 
 /// The version of the JSON of [`Summary`].
 pub const SUMMARY_VERSION: u32 = 1;
@@ -235,6 +236,18 @@ impl Voyage {
         })
     }
 
+    /// What stays with the operator after the last step. No voyage merges.
+    fn remains(&self) -> Option<String> {
+        let p = &self.progress;
+        let fact = |fact| p.facts.get(&fact).map(String::as_str);
+        let at = match p.simulation {
+            true => At::Simulation,
+            false => At::of_course(self.course(), fact(Fact::Target)),
+        };
+        let pull = fact(Fact::PullRequest).or_else(|| fact(Fact::DraftPullRequest));
+        at.remains(p.branch.as_deref(), pull)
+    }
+
     fn next_action(&self, need: Option<Need>, session: Option<&str>) -> String {
         let p = &self.progress;
         let name = self.name_of(&p.current);
@@ -257,7 +270,7 @@ impl Voyage {
                 "inspect the last operation, then resume or take over".to_owned()
             }
             (_, Some(Need::Paused)) => format!("resume at {name}"),
-            (State::Completed, _) => "nothing".to_owned(),
+            (State::Completed, _) => self.remains().unwrap_or_else(|| "nothing".to_owned()),
             (State::Failed, _) => {
                 let last = p.attempts.last().map(verdict);
                 if last.is_some_and(|(verdict, _)| verdict.is_failure()) {

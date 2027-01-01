@@ -23,6 +23,7 @@ case "$1 $2" in
     echo "{\"data\":{\"repository\":{\"object\":{\"oid\":\"$oid\",\"statusCheckRollup\":$rollup}}}}" ;;
   "pr list") cat "$dir/pulls.json" ;;
   "pr create")
+    [ -f "$dir/lost" ] && { rm "$dir/lost"; cp "$dir/created" "$dir/pulls.json"; exit 1; }
     printf '%s\n' "$@" > "$dir/create"
     for arg in "$@"; do
       case "$arg" in --body-file=*) cp "${arg#--body-file=}" "$dir/body" ;; esac
@@ -254,7 +255,7 @@ fn pull(
     merge: Option<&str>,
 ) -> serde_json::Value {
     serde_json::json!({
-        "url": "https://example.test/pull/7", "state": state,
+        "number": 7, "url": "https://example.test/pull/7", "state": state,
         "headRefName": source, "headRefOid": head, "baseRefName": target,
         "isCrossRepository": false,
         "mergeCommit": merge.map(|oid| serde_json::json!({"oid": oid})),
@@ -292,6 +293,93 @@ async fn work_goes_to_the_merge_stage_after_its_checks_and_not_further_than_perm
     assert_eq!((p.head("develop"), p.origin("develop")), (head, develop));
     let last = p.run(&work).await;
     assert_eq!(last.outcome, Outcome::Finished("develop".to_owned()));
+}
+
+#[tokio::test]
+async fn corrected_work_needs_the_checks_of_its_own_commit() {
+    let p = Project::new();
+    let first = p.commit("bead/a", "develop", "a.txt", "a");
+    let work = p.work("a", to_develop());
+    p.run(&work).await;
+    p.check_state(&first, "FAILURE");
+    assert_eq!(kinds(&p.run(&work).await), ["checks_failed"]);
+
+    let second = p.commit("bead/a", "develop", "a.txt", "b");
+    let work = p.work("a", to_develop());
+    // The old result, also a good one, is not for the new commit.
+    p.check_state(&first, "SUCCESS");
+    let develop = p.head("develop");
+    assert_eq!(p.run(&work).await.outcome, Outcome::Waits(Wait::Checks));
+    assert_eq!(p.origin("bead/a"), second);
+    assert_eq!(kinds(&p.run(&work).await), ["no_checks"]);
+    assert_eq!(p.head("develop"), develop);
+    p.check_state(&second, "SUCCESS");
+    assert_eq!(p.run(&work).await.outcome, Outcome::Merged(second));
+}
+
+#[tokio::test]
+async fn a_lost_answer_gives_no_second_push_and_no_second_pull_request() {
+    let p = Project::new();
+    let head = p.commit("bead/a", "main", "a.txt", "a");
+    let mut work = p.work("a", vec![step("main", Via::Pr)]);
+    work.promotion.as_mut().unwrap().base = "main".to_owned();
+    // The push arrived, and bdm stopped before it knew.
+    git(&p.root, &["push", "-q", "origin", "bead/a"]);
+    p.check_state(&head, "PENDING");
+    assert_eq!(p.run(&work).await.outcome, Outcome::Waits(Wait::Checks));
+    assert_eq!(p.origin("bead/a"), head);
+
+    // GitHub made the pull request, and the answer is lost. It still shows an
+    // older head.
+    p.check_state(&head, "SUCCESS");
+    let old = p.head("main");
+    let made = serde_json::json!([pull("OPEN", "bead/a", "main", &old, None)]);
+    std::fs::write(p.base.join("created"), made.to_string()).unwrap();
+    std::fs::write(p.base.join("lost"), "").unwrap();
+    assert!(run(&p.runner, &p.place, &work, None, None).await.is_err());
+    let url = "https://example.test/pull/7".to_owned();
+    let waits = Outcome::Waits(Wait::PullRequest(url));
+    assert_eq!(p.run(&work).await.outcome, waits);
+    p.pulls(&[pull("OPEN", "bead/a", "main", &head, None)]);
+    assert_eq!(p.run(&work).await.outcome, waits);
+    let log = std::fs::read_to_string(p.base.join("gh.log")).unwrap();
+    let created = log.lines().filter(|line| *line == "pr create").count();
+    assert_eq!(created, 1);
+}
+
+#[tokio::test]
+async fn the_outlook_gives_the_holds_before_the_work_and_changes_nothing() {
+    let p = Project::new();
+    let promotion = |route| SessionPromotion {
+        base: "develop".to_owned(),
+        to: "x".to_owned(),
+        route,
+    };
+    let before = p.refs();
+    let clear = outlook(&p.runner, &p.root, &promotion(to_main())).await;
+    let expected = Outlook {
+        has_remote: true,
+        ..Outlook::default()
+    };
+    assert_eq!(clear, expected);
+
+    git(&p.root, &["switch", "-q", "develop"]);
+    p.hook("pre-push");
+    let route = vec![step("develop", Via::Merge), step("none", Via::Merge)];
+    let held = outlook(&p.runner, &p.root, &promotion(route)).await;
+    let kinds: Vec<&str> = held.holds.iter().map(Hold::kind).collect();
+    assert_eq!(kinds, ["checked_out", "no_branch", "hooks"]);
+
+    git(&p.root, &["remote", "remove", "origin"]);
+    let alone = outlook(&p.runner, &p.root, &promotion(to_main())).await;
+    let kinds: Vec<&str> = alone.holds.iter().map(Hold::kind).collect();
+    assert!(!alone.has_remote);
+    assert_eq!(kinds, ["checked_out", "no_checks", "no_remote"]);
+    assert!(!p.base.join("gh.log").exists(), "no call of GitHub");
+    assert!(before.contains("refs/heads/develop"));
+
+    let none = outlook(&p.runner, &p.base.join("none"), &promotion(to_main())).await;
+    assert!(none.unread.is_some());
 }
 
 #[tokio::test]

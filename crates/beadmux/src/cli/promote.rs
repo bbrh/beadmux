@@ -4,7 +4,9 @@
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
+use beadmux_core::finish;
 use beadmux_core::promoter::{Hold, Outcome, Report, Wait};
+use beadmux_core::runtime::SessionView;
 use beadmux_core::usage::Feature;
 use serde::Serialize;
 
@@ -29,11 +31,16 @@ pub async fn run(ctx: &AppContext, target: &str, json: bool) -> anyhow::Result<E
     let mut report = promote(runtime, beads, &bd, &view, None, caller).await?;
     let name = &view.session.name;
     if json {
-        let row = Row::of(name, &view.session.bead_id, &report);
+        let row = Row::of(
+            name,
+            &view.session.bead_id,
+            &report,
+            next_of(&view, &report),
+        );
         println!("{}", serde_json::to_string_pretty(&row)?);
         return Ok(end(ctx, &report));
     }
-    print(name, &report);
+    print(&view, &report);
     let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let mut next = report.release().filter(|_| caller.is_none() && terminal);
     while let Some(release) = next {
@@ -42,7 +49,7 @@ pub async fn run(ctx: &AppContext, target: &str, json: bool) -> anyhow::Result<E
             break;
         }
         report = promote(runtime, beads, &bd, &view, Some(&release), None).await?;
-        print(name, &report);
+        print(&view, &report);
         next = report.release_after(&release);
     }
     Ok(end(ctx, &report))
@@ -60,12 +67,19 @@ fn moved(outcome: &Outcome) -> bool {
     matches!(outcome, Outcome::Merged(_) | Outcome::PullRequest(_))
 }
 
-fn print(name: &str, report: &Report) {
-    println!("{}", summary(name, report));
+fn next_of(view: &SessionView, report: &Report) -> Option<String> {
+    finish::next(&view.session.name, view.session.promotion.as_ref(), report)
+}
+
+fn print(view: &SessionView, report: &Report) {
+    println!("{}", summary(&view.session.name, report));
     if let Outcome::Held(holds) = &report.outcome {
         for hold in holds {
             println!("{}", hold_line(hold));
         }
+    }
+    if let Some(next) = next_of(view, report) {
+        println!("Next, you: {next}");
     }
 }
 
@@ -104,6 +118,8 @@ struct Row<'a> {
     /// Why the work waits: `checks` or `pull_request`.
     waits_for: Option<&'static str>,
     holds: Vec<HoldRow>,
+    /// What the operator does now. `null`: nothing.
+    next: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -114,7 +130,7 @@ struct HoldRow {
 }
 
 impl<'a> Row<'a> {
-    fn of(session: &'a str, bead_id: &'a str, report: &'a Report) -> Self {
+    fn of(session: &'a str, bead_id: &'a str, report: &'a Report, next: Option<String>) -> Self {
         let step = report.step.as_ref();
         let mut row = Self {
             session,
@@ -127,6 +143,7 @@ impl<'a> Row<'a> {
             pull_request: None,
             waits_for: None,
             holds: Vec::new(),
+            next,
         };
         match &report.outcome {
             Outcome::Merged(commit) => row.merged = Some(commit),
@@ -165,7 +182,7 @@ mod tests {
             step: None,
             outcome: Outcome::Held(vec![Hold::BeadOpen, Hold::NoChecks]),
         };
-        let row = serde_json::to_value(Row::of("bdm-x", "x", &report)).unwrap();
+        let row = serde_json::to_value(Row::of("bdm-x", "x", &report, None)).unwrap();
         assert_eq!(row["outcome"], "held");
         assert_eq!(row["target"], serde_json::Value::Null);
         assert_eq!(row["holds"][0]["kind"], "bead_open");
@@ -180,7 +197,9 @@ mod tests {
             step: None,
             outcome: Outcome::Waits(Wait::PullRequest(url.clone())),
         };
-        let row = serde_json::to_value(Row::of("bdm-x", "x", &report)).unwrap();
+        let row = serde_json::to_value(Row::of("bdm-x", "x", &report, Some("go on".to_owned())));
+        let row = row.unwrap();
+        assert_eq!(row["next"], "go on");
         assert_eq!(
             (&row["outcome"], &row["waits_for"]),
             (&"waits".into(), &"pull_request".into())

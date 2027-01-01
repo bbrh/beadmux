@@ -8,6 +8,9 @@ use crate::course::publish::Files;
 use crate::course::{Exhausted, FailureRules, Response};
 use crate::delegate::StepCaller;
 use crate::delegate::deliver::PublishAuthority;
+use crate::finish::{AgentWork, At, Needs};
+use crate::promote::{PromoteConfig, RouteStep, Via};
+use crate::promoter::Outlook;
 use crate::{AgentRegistry, Config, Paths};
 
 struct Project {
@@ -338,12 +341,25 @@ fn a_stage_needs_the_consent_and_a_start_does_not() {
                 promotion: Some(SessionPromotion {
                     base: "main".to_owned(),
                     to: "main".to_owned(),
-                    route: Vec::new(),
+                    route: vec![RouteStep {
+                        branch: "main".to_owned(),
+                        via: Via::Pr,
+                    }],
                 }),
                 // A request cannot confirm by itself.
                 stage_confirmed: true,
                 ..StartOptions::default()
             },
+            finish: Finish::of_agent(
+                &PromoteConfig::default(),
+                &AgentWork {
+                    bead,
+                    branch: None,
+                    promotion: None,
+                    paths: None,
+                    outlook: &Outlook::default(),
+                },
+            ),
         }))
     };
     let confirmed = |work| match work {
@@ -357,4 +373,47 @@ fn a_stage_needs_the_consent_and_a_start_does_not() {
     assert!(confirmed(shown.authorize(Some(&consent)).unwrap()));
     let refused = preview("x-2").authorize(Some(&consent)).unwrap_err();
     assert!(matches!(refused, StartError::Changed));
+
+    // An agent that starts the work cannot raise the stopping point.
+    let Preview::Agent(mut plan) = preview("x-1") else {
+        unreachable!()
+    };
+    plan.options.caller = Some("bdm-x-9".to_owned());
+    let by_agent = Preview::Agent(plan);
+    let consent = by_agent.accept();
+    assert!(!confirmed(by_agent.authorize(Some(&consent)).unwrap()));
+}
+
+#[test]
+fn another_stopping_point_is_another_plan() {
+    let project = Project::new();
+    let preview = project.preview(&on_bead("x-1", local()));
+    assert_eq!(preview.finish().at, At::Local);
+    let simulated = project.preview(&WorkflowRequest {
+        mode: Mode::Simulation,
+        ..on_bead("x-1", local())
+    });
+    assert_eq!(simulated.finish().at, At::Simulation);
+
+    // The steps publish, and the request does not ask for it.
+    let publishes = project.preview(&WorkflowRequest {
+        inputs: [(Fact::Target, "main".to_owned())].into(),
+        ..on_bead("x-1", Steps::Named(examples::ci_before_pr().name))
+    });
+    let finish = publishes.finish();
+    assert_eq!(finish.permission, Needs::Missing);
+    assert!(publishes.check().is_err());
+    let Preview::Workflow(mut plan) = publishes else {
+        unreachable!()
+    };
+    plan.publishing = Some(Publishing {
+        hooks: vec!["pre-push".to_owned()],
+        evaluator: true,
+        ..publishing("main")
+    });
+    let finish = Preview::Workflow(plan).finish();
+    assert_eq!(finish.permission, Needs::Consent);
+    assert_eq!(finish.at, At::PullRequest("main".to_owned()));
+    assert_eq!(finish.stops.len(), 2);
+    assert!(finish.stops.iter().all(|stop| !stop.can_release));
 }

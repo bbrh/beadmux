@@ -5,6 +5,7 @@ use beadmux_beads::{BeadId, Comment};
 use beadmux_core::config::PrScope;
 use beadmux_core::expected::SessionPaths;
 use beadmux_core::promote::{Stage, Via};
+use beadmux_core::promoter::{Hold, Outlook};
 use beadmux_core::runtime::{CursorStyle, PaneCursor};
 use beadmux_core::{AgentStatus, LockState};
 use crossterm::event::KeyCode;
@@ -15,7 +16,7 @@ use ratatui::layout::Position;
 use ratatui::style::Modifier;
 
 use super::render;
-use crate::tui::app::{App, Msg, update};
+use crate::tui::app::{App, Cmd, Msg, Overlay, StartField, update};
 use crate::tui::exec::to_text;
 use crate::tui::layout;
 use crate::tui::testutil::{
@@ -748,11 +749,11 @@ fn the_details_show_the_promotion_and_its_origin() {
         let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
         lines.join("\n")
     };
-    let row = "promote main: trunk (pull request)";
+    let row = "finish at main: trunk (pull request)";
     assert!(text("bdtest-hkd").contains(row));
     assert!(!text("bdtest-hkd").contains("from bdtest-hkd"));
     assert!(text("bdtest-hkd.2").contains(&format!("{row}  from bdtest-hkd")));
-    assert!(!text("bdtest-q7d").contains("promote"));
+    assert!(!text("bdtest-q7d").contains("finish at"));
 }
 
 #[test]
@@ -878,7 +879,9 @@ fn start_window_with_a_promotion() {
     };
     let screen = window(&mut app, "main");
     for part in [
-        "Promote",
+        "Finish at",
+        "Finish at: local work",
+        "then you: review bead/bdtest-k2m.1",
         "● none",
         "○ main",
         "trunk (pull request)",
@@ -887,6 +890,52 @@ fn start_window_with_a_promotion() {
     ] {
         assert!(screen.contains(part), "{part:?} is not in {screen}");
     }
+    // The chosen stage shows its plan with the holds.
+    let mut app = loaded(110, 40);
+    app.project.promote.stages = vec![Stage {
+        name: "main".to_owned(),
+        branch: "trunk".to_owned(),
+        via: Via::Pr,
+    }];
+    let mut list = beads();
+    let bead = list.iter_mut().find(|b| b.id.as_str() == "bdtest-k2m.1");
+    let metadata = &mut bead.unwrap().metadata;
+    metadata.insert("bdm_promote".to_owned(), "main".to_owned());
+    update(&mut app, Msg::BeadsLoaded(Ok(list)));
+    select(&mut app, "bdtest-k2m.1");
+    let cmds = press(&mut app, 't');
+    let load = cmds.into_iter().find_map(|cmd| match cmd {
+        Cmd::LoadOutlook(bead, stage) => Some((bead, stage)),
+        _ => None,
+    });
+    let (bead, stage) = load.unwrap();
+    while !matches!(&app.overlay, Some(Overlay::StartForm(f)) if f.field == StartField::Promote) {
+        update(&mut app, key(KeyCode::Tab));
+    }
+    press(&mut app, 'l');
+    assert!(draw(&app).contains("reading the branches for the plan"));
+    let found = Outlook {
+        has_remote: true,
+        holds: vec![Hold::CheckedOut {
+            branch: "trunk".to_owned(),
+            path: "/app".into(),
+            update: false,
+        }],
+        unread: None,
+    };
+    update(&mut app, Msg::Outlook { bead, stage, found });
+    let screen = draw(&app);
+    for part in [
+        "Finish at: a pull request to trunk",
+        "push bead/bdtest-k2m.1 to origin",
+        "held: ",
+        "asks you",
+        "then you: merge the pull request",
+    ] {
+        assert!(screen.contains(part), "{part:?} is not in {screen}");
+    }
+
+    update(&mut app, key(KeyCode::Esc));
     let screen = window(&mut app, "none");
     assert!(
         screen.contains("the feature branch is not valid"),

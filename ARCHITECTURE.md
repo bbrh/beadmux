@@ -4131,9 +4131,9 @@ Each consumer selects its fields and decides what is sufficient:
 | Consumer | `Unclear` | Only `Skipped` | A part of the checks | A pull request |
 | --- | --- | --- | --- | --- |
 | The list, `pr_list::summary` | `failing` | `none_passed` | It cannot know it. | Each open one, also of a fork. It shows the commit and compares nothing. |
-| The promotion, `promoter/host.rs` | Hold `checks_failed` | Hold `no_checks` | Hold `checks_unreadable` | Only of the repository, with valid commits. The step compares the commit. |
+| The promotion, `promoter/host.rs` | Hold `checks_failed` | Hold `no_checks` | Hold `checks_unreadable` | Only of the repository, with valid commits. The step compares the commit, and an open pull request with an older head never gets a second one. |
 | Check CI, `course/ci.rs` | Hold | Wait, then hold | Trouble | The facts of the publishing. It must be open and have the commit. |
-| The publishing, `deliver/publish/host.rs` | It reads no checks. | | | Only of the proposal branch. The publisher compares the target and the text, and a course also the commit and the draft. |
+| The publishing, `course/publish.rs` and `deliver/publish.rs` | It reads no checks. | | | Only of the proposal branch. The publisher compares the target and the text, and a course also the commit and the draft. |
 
 The summary of the list is only for the display. It can be for an old
 commit or for a part of the checks, and it does not know the required
@@ -5050,7 +5050,7 @@ the description for the operator.
 | `deliver/checks.rs` | The validation sessions and their results. |
 | `deliver/status.rs` | The state of a proposal as text, with the next steps. |
 | `deliver/summary.rs`, `deliver/public.rs` | The summary, and the rules for text that can become public. |
-| `deliver/publish.rs`, `deliver/publish/host.rs` | The authorization and the publishing, and the calls of `gh`. |
+| `deliver/publish.rs` | The authorization and the publishing. The calls of `gh` are in `github/pulls.rs` (8.50). |
 | `deliver/mod.rs` | The errors of a deliver run, and `reject`. |
 
 The binary has these parts:
@@ -6932,7 +6932,7 @@ to a session in the project root, a review, a project session or a terminal.
 **The confirmation.** An agent can write the stage of a bead, so only a
 confirmation of the operator puts a stage into the record
 (`StartOptions::stage_confirmed`). `bdm start` asks on the terminal. The
-start window has the field `Promote` with the default `none` (9.5). A start
+start window has the field `Finish at` with the default `none` (9.5). A start
 from an agent session (8.20), a worker of a delegated run (8.21), `S`, the
 start of picked beads, `bdm start --json` and a start without a terminal ask
 nothing. Then the record gets the base and the stage `none`, and the start
@@ -7107,7 +7107,7 @@ request.
 
 An error gives the exit status 1. `--json` writes one object with `session`,
 `bead_id`, `outcome`, `source`, `target`, `commit`, `merged`,
-`pull_request`, `waits_for` and `holds`. Each hold has `kind`, `text` and
+`pull_request`, `waits_for`, `holds` and `next`, the action of the operator (8.50). Each hold has `kind`, `text` and
 `releasable`.
 
 **The order of the checks.** `bdm` first runs `Runtime::refresh_worktrees`.
@@ -9310,6 +9310,65 @@ bead, it starts no agent.
 **The other starts.** The coordinators and the workers of the delegated runs
 (8.21), the review agents (8.17) and the project sessions (8.12) have their own starts.
 
+### 8.50 Finish at
+
+`beadmux-core::finish::Finish` tells where the work of a run stops. The operator sees it before the
+start, and a promotion (8.27) and a workflow (8.44) have the same form.
+
+| Field | Content |
+| --- | --- |
+| `at` | The last point that `bdm` can reach: local work, a local branch, the pushed branch, a draft pull request or a pull request. |
+| `scope`, `source`, `base` | The bead or the issue, the branch of the work, and the branch where it starts. |
+| `steps` | Each step in its order, and if it stays local, reads a remote service, writes to one, or is a step of the operator. |
+| `remote`, `files`, `updates`, `accepted` | What the yes of the operator permits. |
+| `permission` | Nothing is necessary, the consent is necessary, or the request does not ask for it. |
+| `stops` | Each hold that `bdm` can see now, and if the operator can release it. |
+
+`Finish::lines` gives the text for the CLI and the TUI, and `Finish::remains` the action of the
+operator at the end. `finish::next` gives this action after a run of `bdm promote`, and
+`Status::next` after a voyage. The run of a direct agent has it in `next` (8.47) when the agent
+stopped and its bead is closed. The list of the runs reads only the records for it, so for a stage it
+gives the command `bdm promote`.
+
+**No permission.** The plan is only a text. `Preview::finish` gives it, and the `Consent` of 8.49
+covers it: with another plan, nothing starts. These places check the permission:
+
+- `Preview::authorize` ignores the consent for a start that has an agent as its caller, and
+  `Starter` refuses a consent from a caller that is not the operator.
+- `StartOptions::recorded_promotion` puts the stage into the session only after the consent.
+- `promoter::run` reads only this record, and makes all its checks again.
+- The publisher of a voyage reads its `Permission` before each effect, and the publisher of a
+  deliver run its `PublishAuthority`.
+
+The default is local work. A stage in the metadata of a bead or a step in a saved workflow is only
+a proposal.
+
+**The holds before the work.** `promoter::outlook` finds the holds of a route that exist already: no
+remote, a target that is absent or checked out, and a git hook. It calls no remote
+service and changes nothing.
+
+**The shared operations.** One implementation does each effect for the promotion, a voyage and a
+deliver run:
+
+| Operation | Function |
+| --- | --- |
+| Compare the remote branch before a push, so a lost answer gives no second push | `Repo::pushed` |
+| Find the hooks of a push | `Repo::push_hooks` |
+| Read the pull requests, and mark a draft as ready | `github::pulls` |
+| Open a pull request | `pull_request::create` |
+| Read a commit with its checks | `github::read_commit` |
+| Write the comment `PR: <url>` on a bead one time | `pull_request::link` for a voyage and a deliver run |
+
+These decisions stay separate, because their effects are not the same:
+
+- The meaning of the checks (8.27, 8.45). A cancelled check holds a promotion, and asks the operator
+  in a voyage.
+- The pull request that belongs to the work. A promotion finds it by its branch and target, a voyage
+  by its own text, and a deliver run by its number.
+- The comment of `bdm promote` and `bdm pr`. They read through the beads client of the process.
+
+No step merges a pull request. Only the promotion can merge into a local branch.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -9712,7 +9771,7 @@ terminal too.
   | `Effort` | `Default`, then each level of the selected model, else of `launch.efforts` (8.1). `Default` gives no effort arguments, also when the setting has a level. Only for an agent and a model with effort levels. | The setting `agents.<id>.effort`, else `Default`. |
   | `Directory` | An agent on a bead: `New worktree` or `Project root`. A terminal: the project root and the worktrees of the agent sessions of the row. A project session: only the project root. A review: only a new worktree. | An agent: the setting `agent.worktree`. A terminal: the worktree of the selected session, else the project root. |
   | `Branch` | The branch of the new worktree, for example `bug/abc-123` (8.9). Only for an agent on a bead with a new worktree: the worktree of a review has no branch. The field takes ASCII letters, digits, `-`, `_`, `.` and `/`, up to 100 characters. A space becomes `-`. The hint shows the default branch `bead/<id>`. A dim line below gives the session name and the worktree directory, for example `bdm-bug-abc-123` (8.2). The branch has the form `<prefix>/<name>`, with one `/`. A branch without a prefix, for example `main`, or with two `/`, for example `team/bug/x`, is not valid, because the sandbox opens the directory of the branch (8.13). | Empty: the default branch. |
-  | `Promote` | `none` or the stage of the bead (8.25). Lines below give the route, the base branch and the expected paths (8.26), or why the bead cannot start. Only for an agent on a bead with a new worktree, when a stage, a feature branch or expected paths apply. | `none`: an agent can write the stage of the bead. |
+  | `Finish at` | `none` or the stage of the bead (8.25). Lines below give the route, the base branch, the expected paths (8.26) and the plan of the choice (8.50), or why the bead cannot start. Only for an agent on a bead with a new worktree, when a stage, a feature branch or expected paths apply. | `none`: an agent can write the stage of the bead. |
   | `Prompt` | `Bead prompt` (`Review prompt` for a review) or `Empty` (8.4). Not for a project session. | The prompt. |
   | `Files` | `Locked` or `Unlocked` (8.29). Only for a project session. | `Locked`, each time the window opens. |
 
@@ -9778,7 +9837,7 @@ terminal too.
   confirmation follows and keeps all choices. A branch that is not valid
   keeps the window open on the field `Branch`, with an error message. The
   default branch, typed, gives `None`. A feature branch or a list of expected
-  paths that is not valid keeps the window open on the field `Promote`. The executor checks the CLI of the
+  paths that is not valid keeps the window open on the field `Finish at`. So does a stage that the operator chose before `Cmd::LoadOutlook` gave its holds. The executor checks the CLI of the
   selected agent before the start (8.3). A missing CLI gives an error dialog
   with the install hint.
 - While some beads are picked (9.6), `t` opens the start window for the
@@ -9987,7 +10046,7 @@ terminal too.
   current parent, and the parents of the current parent up to the root. A
   bead below the bead cannot be the parent, because `bd` refuses a cycle.
   `e` does nothing on the project section.
-- The field `Promote to` has the choices `inherit`, `none`, `review` and the
+- The field `Finish at` has the choices `inherit`, `none`, `review` and the
   names of the stages (8.25). `inherit` removes the value of the bead. A
   value that the settings do not have is one more choice. The field
   `Feature` has the feature branch. `Enter` with a new feature branch that

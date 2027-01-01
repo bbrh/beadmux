@@ -14,10 +14,11 @@ use beadmux_core::agent::hook::SESSION_ENV;
 use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, check_prompt};
 use beadmux_core::decisions::clean_line;
 use beadmux_core::delegate::one_line;
+use beadmux_core::finish::At;
 use beadmux_core::promote::SessionPromotion;
 use beadmux_core::routing::{AgentTraits, NotChecked};
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
-use beadmux_core::start::{AgentRequest, Preview, Request};
+use beadmux_core::start::{AgentPreview, AgentRequest, Preview, Request};
 use beadmux_core::usage::{Feature, Recorder};
 use beadmux_core::worktree::{BranchRule, branch_from_text, is_valid_branch_name};
 use beadmux_core::{CoreError, EffortChoice, LockState, ModelChoice, session_name_for_bead};
@@ -233,11 +234,10 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     }));
     let preview = starter.preview(request).await?;
     let consent = match &preview {
-        Preview::Agent(plan) if confirm_stage(&plan.bead, &plan.options, !args.json).await? => {
-            Some(preview.accept())
-        }
+        Preview::Agent(plan) if confirm_finish(plan, !args.json).await? => Some(preview.accept()),
         _ => None,
     };
+    let finish = preview.finish();
     let started = starter.start(preview, consent.as_ref()).await?;
     let run = started.run();
     let Started::Agent { view, warnings } = started else {
@@ -263,7 +263,15 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     }
     if let Some(found) = &view.session.promotion {
         println!("Base branch: {}", found.base);
-        println!("Promote to: {} ({})", found.to, promotion::route_of(found));
+        // The record has the stage only after the yes of the operator.
+        let (at, remains) = match found.is_none() {
+            true => (At::Local, At::Local.remains(finish.source.as_deref(), None)),
+            false => (finish.at.clone(), finish.remains()),
+        };
+        println!("Finish at: {at} ({})", promotion::route_of(found));
+        if let Some(remains) = remains {
+            println!("Then you: {remains}");
+        }
     }
     if let Some(paths) = &view.session.paths {
         println!("Expected paths: {}", paths.expected.join(", "));
@@ -369,6 +377,28 @@ pub(super) async fn confirm_stage(
         promotion::route_of(found)
     );
     ask(&question, std::io::stderr()).await
+}
+
+/// Shows the plan of a start and asks the operator for it, before the claim
+/// ([`confirm_stage`] has the cases without a question).
+async fn confirm_finish(plan: &AgentPreview, may_ask: bool) -> anyhow::Result<bool> {
+    let terminal = may_ask && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let caller = plan.options.caller.as_deref();
+    let asks = plan.options.promotion.as_ref();
+    if !asks.is_some_and(|found| asks_for_stage(found, caller, terminal)) {
+        return Ok(false);
+    }
+    ask(&finish_question(plan), std::io::stderr()).await
+}
+
+fn finish_question(plan: &AgentPreview) -> String {
+    let lines = plan.finish.lines();
+    let lines = lines.iter().map(|line| one_line(line, 600));
+    format!(
+        "{}\nPermit this plan for {}? No keeps the work on its own branch.",
+        lines.collect::<Vec<_>>().join("\n"),
+        plan.bead
+    )
 }
 
 /// True when `bdm start` asks the operator to confirm the stage.

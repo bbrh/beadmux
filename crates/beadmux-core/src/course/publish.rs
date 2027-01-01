@@ -33,14 +33,16 @@ use crate::agent::sandbox::home_dir;
 use crate::agent::status::strip_ansi;
 use crate::decisions::{Backend, clean_block, scope_of};
 use crate::delegate::deliver::public::Cleaner;
-use crate::delegate::deliver::publish::{check_remote, host};
+use crate::delegate::deliver::publish::check_remote;
 use crate::delegate::deliver::{PublishAuthority, PullRequestRef, Summary, authorize};
 use crate::delegate::run::{read_versioned, write_record};
 use crate::delegate::{DelegateError, GitQuery, TreeFact, read_git_facts};
 use crate::expected::{self, Permitted, shown};
+use crate::github::PullState;
+use crate::github::pulls::{self, Select};
 use crate::promote::{PromoteConfig, StartValues};
-use crate::promoter::repo::{PUSH_HOOKS, Repo};
-use crate::pull_request::{PullRequestError, Runner};
+use crate::promoter::repo::{Pushed, Repo};
+use crate::pull_request::{self, PullRequestError, Runner};
 use crate::slots::StartSlot;
 use crate::worktree::{BRANCH_PREFIX, default_branch};
 
@@ -290,14 +292,14 @@ impl Publication {
 
     /// The commit that the text of `pull` is for. `None`: this voyage did not
     /// write exactly this text.
-    fn described(&self, pull: &host::Pull) -> Option<&str> {
+    fn described(&self, pull: &pulls::Pull) -> Option<&str> {
         let found = pull.text.as_ref()?;
         let mut intents = self.intents.iter().rev();
         let ours = |intent: &&Intent| intent.text.as_ref().is_some_and(|t| is_same(t, found));
         intents.find(ours).map(|intent| intent.commit.as_str())
     }
 
-    fn has_key(&self, pull: &host::Pull) -> bool {
+    fn has_key(&self, pull: &pulls::Pull) -> bool {
         let body = pull.text.as_ref().map(|text| text.body.as_str());
         let key = self.key.map(|key| key.to_string());
         key.is_some_and(|key| body.is_some_and(|body| body.contains(&key)))
@@ -464,7 +466,7 @@ fn hold<T>(why: impl Into<String>) -> Step<T> {
 #[derive(Debug)]
 struct Ready {
     permission: Permission,
-    repository: host::Repository,
+    repository: pulls::Repository,
     bead: Bead,
     branch: String,
     commit: String,
@@ -476,7 +478,7 @@ struct Ready {
 /// An open pull request that this voyage opened.
 #[derive(Debug, PartialEq, Eq)]
 struct Ours {
-    pull: host::Pull,
+    pull: pulls::Pull,
     /// The commit that its text is for.
     described: String,
 }
@@ -816,7 +818,13 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         let Ready {
             repository, branch, ..
         } = ready;
-        let pulls = host::pulls(self.runner, &self.root, repository, branch).await?;
+        let pulls = pulls::pulls(
+            self.runner,
+            &self.root,
+            Some(repository),
+            Select::Branch(branch),
+        )
+        .await?;
         let target = &ready.permission.authority.target;
         let known = record.pull_request.as_ref();
         if pulls.iter().filter(|pull| record.has_key(pull)).count() > 1 {
@@ -825,7 +833,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
                  tell which one is its own"
             ));
         }
-        let mut open = pulls.iter().filter(|p| p.state == host::PullState::Open);
+        let mut open = pulls.iter().filter(|p| p.state == PullState::Open);
         let (first, second) = (open.next(), open.next());
         let Some(pull) = first else {
             return match (pulls.first(), known) {
@@ -941,7 +949,8 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         let pull = self.pull(&ready, record).await?;
         let repo = self.repo();
         let remote = repo.remote_head(url, branch).await?;
-        if remote.as_ref() != Some(commit) {
+        let state = repo.pushed(remote.as_deref(), commit).await?;
+        if state != Pushed::Current {
             let known = remote.as_deref().is_some_and(|oid| record.is_pushed(oid));
             if record.pushed.is_some() && !known {
                 return hold(format!(
@@ -949,21 +958,19 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
                     remote.as_deref().unwrap_or("no commit")
                 ));
             }
-            if let Some(old) = &remote {
-                if !(repo.has_commit(old).await? && repo.is_ancestor(old, commit).await?) {
-                    return hold(format!(
-                        "the remote branch {branch} is at {old}, which is not in the work. bdm \
-                         does not overwrite it"
-                    ));
-                }
-                if !ready.permission.update {
-                    return hold(format!(
-                        "the remote branch {branch} exists at {old}, and the operator did not \
-                         permit an update"
-                    ));
-                }
+            if let Pushed::Foreign(old) = &state {
+                return hold(format!(
+                    "the remote branch {branch} is at {old}, which is not in the work. bdm does \
+                     not overwrite it"
+                ));
             }
-            let hooks = repo.hooks(&PUSH_HOOKS, &repo.programs().await?).await?;
+            if let Some(old) = remote.filter(|_| !ready.permission.update) {
+                return hold(format!(
+                    "the remote branch {branch} exists at {old}, and the operator did not permit \
+                     an update"
+                ));
+            }
+            let hooks = repo.push_hooks().await?;
             if !hooks.is_empty() {
                 return hold(format!(
                     "git would run hooks on this computer: {}. bdm runs no code of the repository \
@@ -1028,7 +1035,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
                         .await?;
                     let number = pull.pull.number;
                     let (runner, root) = (self.runner, &self.root);
-                    host::edit(runner, root, &ready.repository, number, &summary).await?;
+                    pulls::edit(runner, root, &ready.repository, number, &summary).await?;
                 }
                 ours.pull.pull
             }
@@ -1037,7 +1044,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
                 let text = Some(&summary);
                 self.intend(voyage, action, &ready, None, text, record)
                     .await?;
-                host::open(
+                pulls::open(
                     self.runner,
                     &self.root,
                     &ready.repository,
@@ -1095,7 +1102,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         if ours.pull.is_draft != Some(false) {
             self.intend(voyage, action, &ready, Some(&ours), None, record)
                 .await?;
-            host::mark_ready(self.runner, &self.root, &ready.repository, pull.number).await?;
+            pulls::mark_ready(self.runner, &self.root, &ready.repository, pull.number).await?;
             // The head can move until the write.
             if find(record).await?.pull.is_draft != Some(false) {
                 return Err(Stop::Wait(format!("GitHub to show {} as ready", pull.url)));
@@ -1169,13 +1176,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
     /// Links the pull request on the bead one time. The pull request is the
     /// result, so a failure is only a warning.
     async fn comment(&self, bead: &BeadId, url: &str) {
-        let text = format!("PR: {url}");
-        let written = match self.beads.comments(bead).await {
-            Ok(comments) if comments.iter().any(|c| c.text.trim() == text) => Ok(()),
-            Ok(_) => self.beads.comment(bead, &text).await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = written {
+        if let Err(error) = pull_request::link(self.beads, bead, url).await {
             tracing::warn!(%bead, %error, "the bead has no link to its pull request");
         }
     }

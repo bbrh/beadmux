@@ -10,6 +10,7 @@
 //! beads, the title gives their number, and the window has no terminal and
 //! no branch field.
 
+use beadmux_core::decisions::clean_line;
 use beadmux_core::promote::{NONE, StartValues};
 use beadmux_core::routing::{Complexity, ProfileCheck};
 use ratatui::buffer::Buffer;
@@ -35,6 +36,8 @@ const WIDTH: u16 = 76;
 const MODEL_ROWS: usize = 4;
 /// The note of the task until the limits are there.
 const READING: &str = "reading the usage limits…";
+/// The note of the field "Finish at" until the holds are there.
+const PLANNING: &str = "reading the branches for the plan…";
 /// The last line of a recommendation while Codex has a question.
 const ASKING: &str = "asking Codex for new limits…";
 /// The note of the model field until the list is there.
@@ -95,7 +98,11 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
                     vec![note],
                 ]
             }
-            StartField::Promote => promotion(&form.values, form.promote, field, field),
+            StartField::Promote => {
+                let mut rows = promotion(&form.values, form.promote, field, field);
+                rows.extend(plan(form, field));
+                rows
+            }
             StartField::Prompt => {
                 let first = match form.row() {
                     StartRow::Review => "Review prompt",
@@ -124,8 +131,8 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
         (None, _) => format!(" Start on {} ", label(&form.bead)),
     };
     let inner = dialog(area, buf, &title, theme::ACCENT_BRIGHT, WIDTH, &rows.lines);
-    if form.task.is_some() {
-        // The reasons can be longer than the screen.
+    if form.task.is_some() || form.promote {
+        // The reasons and the plan can be longer than the screen.
         let below = rows.lines.len().saturating_sub(usize::from(inner.height));
         mark_hidden(inner, buf, 0, below);
     }
@@ -334,6 +341,26 @@ fn efforts(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
         )]);
     }
     rows
+}
+
+/// The plan of the chosen stopping point: the steps, the holds and what stays
+/// with the operator.
+fn plan(form: &StartForm, field: usize) -> Vec<Vec<Span<'static>>> {
+    let Some(finish) = form.finish() else {
+        let waits = form.promote && form.outlook.is_none();
+        let waits = waits.then(|| note(PLANNING, theme::dim(), field));
+        return waits.into_iter().collect();
+    };
+    let lines = finish.lines().into_iter().map(|line| {
+        let style = match line.trim_start().starts_with("held:") {
+            true => theme::work(),
+            false => theme::dim(),
+        };
+        let line = clean_line(line.trim_start());
+        DocLine::new(vec![Span::styled(line, style)]).indented(2)
+    });
+    let lines = text::wrap(&lines.collect::<Vec<_>>(), field);
+    lines.into_iter().map(|line| line.spans).collect()
 }
 
 /// The choices of the promote field: `none` and the stage of the bead. Below,

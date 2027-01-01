@@ -325,7 +325,7 @@ timeout_secs = 300
 - Two checks for the same project cannot have the same name. At most 32
   checks are possible.
 
-The `[[promote.stages]]` settings give the stages for the field `Promote to`
+The `[[promote.stages]]` settings give the stages for the field `Finish at`
 of a bead. Put the first stage first. This example has two stages:
 
 ```toml

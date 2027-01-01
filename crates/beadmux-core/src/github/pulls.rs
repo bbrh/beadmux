@@ -1,7 +1,9 @@
-//! The pull requests of a proposal on GitHub. Each `gh` call names the
-//! repository of the authorized URL, so no default of `gh`, no remote of
-//! the project and no variable selects another one. The output is
-//! untrusted.
+//! The pull request operations of the promotion, of a voyage and of a deliver
+//! run. The output of `gh` is untrusted.
+//!
+//! This module reads and writes, and each caller decides. A voyage and a
+//! deliver run name the repository of the authorized URL, so no default of
+//! `gh`, no remote of the project and no variable selects another one.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -11,8 +13,7 @@ use serde::Deserialize;
 use crate::delegate::deliver::record::PullRequestRef;
 use crate::delegate::deliver::summary::Summary;
 use crate::delegate::text::clean_line;
-pub(crate) use crate::github::PullState;
-use crate::github::{self, Invalid, PullFacts};
+use crate::github::{self, Invalid, PullFacts, PullState};
 use crate::pull_request::{
     self, Call, Program, PullRequest, PullRequestError, Runner, remove_temp, temp_file,
 };
@@ -21,8 +22,8 @@ type Result<T> = std::result::Result<T, PullRequestError>;
 
 /// The most pull requests that one call reads, the newest first.
 const PULL_LIMIT: &str = "100";
-const PULL_FIELDS: &str =
-    "number,url,state,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,title,body";
+const PULL_FIELDS: &str = "number,url,state,headRefName,headRefOid,baseRefName,\
+    isCrossRepository,isDraft,mergeCommit,title,body";
 
 /// A repository on GitHub or on a GitHub Enterprise server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,15 +94,18 @@ impl Repository {
     }
 }
 
-/// A pull request of the proposal branch, not of a fork.
+/// A pull request of the repository, not of a fork.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pull {
     pub pull: PullRequestRef,
     pub state: PullState,
+    pub source: String,
     /// The target branch.
     pub base: String,
     /// The head commit on GitHub, when `gh` gives it.
     pub head: Option<String>,
+    /// The commit on the target branch that the merge made.
+    pub merge: Option<String>,
     /// `None`: `gh` does not tell.
     pub is_draft: Option<bool>,
     /// The untrusted title and text as GitHub has them, when `gh` gives them.
@@ -120,28 +124,40 @@ struct RawPull {
     facts: PullFacts,
 }
 
-/// All pull requests of the branch `branch`, the newest first.
+/// Which pull requests [`pulls`] reads.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Select<'a> {
+    /// Those of this branch, in each state.
+    Branch(&'a str),
+    /// The merged ones to this target, from each branch.
+    MergedTo(&'a str),
+}
+
+/// The pull requests, the newest first. `repository` is `None` for the
+/// repository that `gh` finds in `dir`.
 pub(crate) async fn pulls<R: Runner>(
     runner: &R,
     dir: &Path,
-    repository: &Repository,
-    branch: &str,
+    repository: Option<&Repository>,
+    select: Select<'_>,
 ) -> Result<Vec<Pull>> {
-    let call = Call::new(
-        Program::Gh,
-        dir,
-        &[
-            "pr",
-            "list",
-            &format!("--repo={}", repository.full()),
-            &format!("--head={branch}"),
-            "--state=all",
-            "--limit",
-            PULL_LIMIT,
-            "--json",
-            PULL_FIELDS,
-        ],
-    );
+    let (filter, state) = match select {
+        Select::Branch(branch) => (format!("--head={branch}"), "--state=all"),
+        Select::MergedTo(target) => (format!("--base={target}"), "--state=merged"),
+    };
+    let args = [
+        "pr",
+        "list",
+        &filter,
+        state,
+        "--limit",
+        PULL_LIMIT,
+        "--json",
+        PULL_FIELDS,
+    ];
+    let mut call = Call::new(Program::Gh, dir, &args);
+    let repository = repository.map(|name| OsString::from(format!("--repo={}", name.full())));
+    call.args.extend(repository);
     let finished = runner.run(&call).await?;
     if !finished.success {
         return Err(call.failed(&finished));
@@ -151,7 +167,11 @@ pub(crate) async fn pulls<R: Runner>(
     let mut out = Vec::new();
     for pull in raw {
         let base = clean_line(pull.facts.base().map_err(unexpected)?);
-        if !pull.facts.is_from(branch) {
+        let is_selected = match select {
+            Select::Branch(branch) => pull.facts.is_from(branch),
+            Select::MergedTo(target) => !pull.facts.is_cross_repository && base == target,
+        };
+        if !is_selected {
             continue;
         }
         out.push(Pull {
@@ -164,11 +184,13 @@ pub(crate) async fn pulls<R: Runner>(
             base,
             // A caller that needs the commit refuses a pull request without one.
             head: pull.facts.head().ok().map(str::to_owned),
+            merge: pull.facts.merge().map_err(unexpected)?.map(str::to_owned),
             is_draft: pull.facts.is_draft,
             text: pull
                 .title
                 .zip(pull.body)
                 .map(|(title, body)| Summary { title, body }),
+            source: pull.facts.head_ref_name,
         });
     }
     Ok(out)
@@ -312,13 +334,14 @@ mod tests {
             assert!(Repository::of(url).is_err(), "{url}");
         }
     }
+
     #[tokio::test]
     async fn a_publish_gets_the_facts_of_its_own_branch_only() {
         let (dir, repository) = (Path::new("/repo"), "https://github.test/acme/app");
         let repository = Repository::of(repository).unwrap();
         let read = async |json: &serde_json::Value| {
             let gh = Answer::new(&serde_json::json!([json]));
-            pulls(&gh, dir, &repository, BRANCH).await
+            pulls(&gh, dir, Some(&repository), Select::Branch(BRANCH)).await
         };
         for fixture in fixtures::pulls() {
             let name = fixture.name;

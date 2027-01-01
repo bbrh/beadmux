@@ -4,6 +4,8 @@
 
 use anyhow::Context as _;
 use beadmux_beads::{BdCli, BeadId, BeadStatus, BeadsClient};
+use beadmux_core::finish;
+use beadmux_core::promote::SessionPromotion;
 use beadmux_core::promoter::{BeadFacts, Outcome, Release, Report};
 use beadmux_core::runtime::{Runtime, SessionView};
 
@@ -98,16 +100,23 @@ pub fn summary(name: &str, report: &Report) -> String {
     }
 }
 
-/// The report as one message for the status bar. `Err`: the work is held, and
-/// the message has the first reason and the next command.
-pub fn message(name: &str, report: &Report) -> Result<String, String> {
+/// The report as one message for the status bar, with the next action of the
+/// operator. `Err`: the work is held, and the message has the first reason.
+pub fn message(
+    name: &str,
+    promotion: Option<&SessionPromotion>,
+    report: &Report,
+) -> Result<String, String> {
     let text = summary(name, report);
     match &report.outcome {
         Outcome::Held(holds) => {
             let first = holds.first().map(ToString::to_string).unwrap_or_default();
             Err(format!("{text} {first}. Run bdm promote {name}"))
         }
-        _ => Ok(text),
+        _ => Ok(match finish::next(name, promotion, report) {
+            Some(next) => format!("{text} Next, you: {next}"),
+            None => text,
+        }),
     }
 }
 
@@ -159,7 +168,14 @@ mod tests {
             step: None,
             outcome: Outcome::Held(vec![Hold::BeadOpen, Hold::NoChecks]),
         };
-        let text = message("bdm-x", &report).unwrap_err();
+        let text = message("bdm-x", None, &report).unwrap_err();
         assert!(text.ends_with("the bead is not closed. Run bdm promote bdm-x"));
+        let url = "https://example.test/pull/1".to_owned();
+        let report = Report {
+            step: None,
+            outcome: Outcome::PullRequest(url),
+        };
+        let text = message("bdm-x", None, &report).unwrap();
+        assert!(text.ends_with("Next, you: merge https://example.test/pull/1"));
     }
 }

@@ -8,6 +8,7 @@ use beadmux_beads::fake::{FakeBeadsClient, FakeOp, bead};
 use beadmux_core::course::question::Revision;
 use beadmux_core::course::runner::{Actions, Found, Observed, Outcome, Report};
 use beadmux_core::course::{Action, ActionKind, FailureKind, StartInputs, examples};
+use beadmux_core::finish::{At, Needs};
 use beadmux_core::promote::{SessionPromotion, Via};
 use beadmux_core::runs::{self, Group, Run};
 use beadmux_core::slots::StartSlot;
@@ -264,6 +265,70 @@ async fn an_agent_starts_no_workflow() {
         assert!(refused.to_string().contains("only the operator"));
     }
     assert_eq!(world.runs().await, []);
+}
+
+#[tokio::test]
+async fn the_preview_has_the_stopping_point_and_only_the_operator_permits_it() {
+    let world = World::new().await;
+    let stage = SessionPromotion {
+        base: "main".to_owned(),
+        to: "main".to_owned(),
+        route: vec![beadmux_core::promote::RouteStep {
+            branch: "main".to_owned(),
+            via: Via::Pr,
+        }],
+    };
+    let request = || {
+        Request::Agent(Box::new(AgentRequest {
+            bead: BeadId::from("x-1"),
+            title: Some("One".to_owned()),
+            options: StartOptions::default(),
+            values: Some(StartValues {
+                promotion: Some(stage.clone()),
+                paths: None,
+            }),
+        }))
+    };
+    let starter = world.starter();
+    let local = starter.preview(agent("x-1", StartOptions::default()));
+    assert_eq!(local.await.unwrap().finish().at, At::Local);
+
+    let caller = StepCaller::Unknown("bdm-x-2".to_owned());
+    let by_agent = Starter::new(&world.runtime, &world.config, &world.beads, caller);
+    let preview = by_agent.preview(request()).await.unwrap();
+    let finish = preview.finish();
+    assert_eq!(finish.at, At::PullRequest("main".to_owned()));
+    assert_eq!(finish.source.as_deref(), Some("bead/x-1"));
+    assert_eq!(finish.permission, Needs::Consent);
+    // The project has no remote, and the operator has `main` checked out.
+    let stops: Vec<&str> = finish.stops.iter().map(|stop| stop.text.as_str()).collect();
+    assert!(
+        stops.iter().any(|stop| stop.contains("remote")),
+        "{stops:?}"
+    );
+    assert!(
+        stops.iter().any(|stop| stop.contains("checked out")),
+        "{stops:?}"
+    );
+
+    let consent = preview.accept();
+    let refused = by_agent.start(preview, Some(&consent)).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("only the operator"),
+        "{refused}"
+    );
+    assert_eq!(world.beads.calls(FakeOp::Claim), 0);
+
+    // A second agent on the bead works on another branch.
+    world.start(request()).await.unwrap();
+    let more = StartOptions {
+        allow_more: true,
+        ..StartOptions::default()
+    };
+    let second = world.starter().preview(agent("x-1", more)).await.unwrap();
+    let started = world.starter().start(second.clone(), None).await.unwrap();
+    let tree = view(&started).session.worktree.clone().unwrap();
+    assert_eq!(second.finish().source, Some(tree.branch));
 }
 
 /// Each step passes, except the one that fails. The review waits for `reviewed`.

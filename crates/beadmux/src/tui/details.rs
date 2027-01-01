@@ -192,6 +192,8 @@ fn promotion(out: &mut Vec<DocLine>, app: &App, bead: &Bead, tree: &BeadTree<Age
         if let Some(from) = row.from {
             value.push(Span::styled(format!("  from {from}"), theme::dim()));
         }
+        // `finish at` is longer than the other labels.
+        value.insert(0, Span::raw(if row.label.len() > 7 { " " } else { "" }));
         out.push(field(row.label, value));
     }
 }

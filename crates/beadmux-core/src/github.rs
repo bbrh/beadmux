@@ -6,10 +6,16 @@
 //! sufficient: each consumer selects its fields and makes its own decision.
 //! All text here is untrusted.
 
+pub(crate) mod pulls;
+
+use std::path::Path;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::pull_request::{Call, Program, PullRequestError, Runner};
 use crate::worktree::is_commit_id;
+use pulls::Repository;
 
 /// The most entries that one call reads. `bdm` must not judge a part of a
 /// longer list.
@@ -145,6 +151,43 @@ pub(crate) fn commit<T: DeserializeOwned>(text: &str, oid: &str) -> Result<T, In
     let object = answer.data.repository.and_then(|found| found.object);
     let object = object.filter(|object| object.oid == oid);
     object.map(|object| object.fields).ok_or(Invalid::NoCommit)
+}
+
+/// Asks GitHub with the GraphQL text `query` for the commit `oid`, never for a
+/// branch. `read` makes the result from the fields of the commit. `repository`
+/// is `None` for the repository that `gh` finds in `dir`.
+pub(crate) async fn read_commit<R: Runner, T: DeserializeOwned, U>(
+    runner: &R,
+    dir: &Path,
+    repository: Option<&Repository>,
+    oid: &str,
+    query: &str,
+    read: impl FnOnce(T) -> Result<U, Invalid>,
+) -> Result<U, PullRequestError> {
+    let place = match repository {
+        Some(repository) => vec![
+            format!("--hostname={}", repository.host),
+            "-f".to_owned(),
+            format!("owner={}", repository.owner),
+            "-f".to_owned(),
+            format!("name={}", repository.name),
+        ],
+        // `gh` puts the repository of the directory into {owner} and {repo}.
+        None => ["-F", "owner={owner}", "-F", "name={repo}"]
+            .map(str::to_owned)
+            .to_vec(),
+    };
+    let (oid_arg, query) = (format!("oid={oid}"), format!("query={query}"));
+    let mut args = vec!["api", "graphql"];
+    args.extend(place.iter().map(String::as_str));
+    args.extend(["-f", &oid_arg, "-f", &query]);
+    let call = Call::new(Program::Gh, dir, &args);
+    let finished = runner.run(&call).await?;
+    if !finished.success {
+        return Err(call.failed(&finished));
+    }
+    let found = commit(&finished.stdout, oid).and_then(read);
+    found.map_err(|err| call.unexpected(err.to_string()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

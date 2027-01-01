@@ -6,14 +6,11 @@ use std::path::Path;
 use serde::Deserialize;
 
 pub(super) use crate::github::PullState;
-use crate::github::{self, CheckState, Invalid, PullFacts, RawCheck, Rollup};
+use crate::github::pulls::{self, Select};
+use crate::github::{self, CheckState, Invalid, RawCheck, Rollup};
 use crate::pr_list::clean;
-use crate::pull_request::{Call, Program, PullRequestError, Runner};
+use crate::pull_request::{PullRequestError, Runner};
 
-/// The most pull requests that one call reads, the newest first.
-const PULL_LIMIT: &str = "100";
-const PULL_FIELDS: &str =
-    "url,state,headRefName,headRefOid,baseRefName,isCrossRepository,mergeCommit";
 const CHECKS_QUERY: &str = "query($owner:String!,$name:String!,$oid:GitObjectID!){\
     repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{oid \
     statusCheckRollup{contexts(first:100){totalCount nodes{__typename \
@@ -33,41 +30,25 @@ pub(super) enum CommitChecks {
 
 /// Reads the checks of the commit `oid`, never of a branch.
 pub(super) async fn checks<R: Runner>(runner: &R, root: &Path, oid: &str) -> CommitChecks {
-    let query = format!("query={CHECKS_QUERY}");
-    let oid_arg = format!("oid={oid}");
-    let args = [
-        "api",
-        "graphql",
-        // `gh` puts the repository of the directory into {owner} and {repo}.
-        "-F",
-        "owner={owner}",
-        "-F",
-        "name={repo}",
-        "-f",
-        &oid_arg,
-        "-f",
-        &query,
-    ];
-    let call = Call::new(Program::Gh, root, &args);
-    let finished = match runner.run(&call).await {
-        Ok(finished) => finished,
-        Err(err) => return CommitChecks::Unreadable(clean(&err.to_string())),
-    };
-    if !finished.success {
-        let text = finished.stderr.trim();
-        return CommitChecks::Unreadable(clean(if text.is_empty() { "gh failed" } else { text }));
-    }
-    read_checks(&finished.stdout, oid)
-        .unwrap_or_else(|err| CommitChecks::Unreadable(clean(&err.to_string())))
+    let found = github::read_commit(runner, root, None, oid, CHECKS_QUERY, state_of).await;
+    found.unwrap_or_else(|err| {
+        // The command line has the complete query.
+        let text = match err {
+            PullRequestError::Failed { message, .. } => message,
+            PullRequestError::Output { reason, .. } => reason,
+            err => err.to_string(),
+        };
+        CommitChecks::Unreadable(clean(&text))
+    })
 }
 
-fn read_checks(text: &str, oid: &str) -> Result<CommitChecks, Invalid> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Fields {
-        status_check_rollup: Option<Rollup<RawCheck>>,
-    }
-    let fields: Fields = github::commit(text, oid)?;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Fields {
+    status_check_rollup: Option<Rollup<RawCheck>>,
+}
+
+fn state_of(fields: Fields) -> Result<CommitChecks, Invalid> {
     let checks = match fields.status_check_rollup {
         Some(rollup) => rollup.contexts.whole()?,
         None => Vec::new(),
@@ -97,52 +78,32 @@ pub(super) struct Pull {
     pub merge: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct RawPull {
-    url: String,
-    #[serde(flatten)]
-    facts: PullFacts,
-}
-
 /// The pull requests to `target`, the newest first. With `source`, only from
-/// this branch and in each state, else only the merged ones.
+/// this branch and in each state, else only the merged ones. Each one can prove
+/// a merge, so each one needs a valid commit.
 pub(super) async fn pulls<R: Runner>(
     runner: &R,
     root: &Path,
     source: Option<&str>,
     target: &str,
 ) -> Result<Vec<Pull>, PullRequestError> {
-    let base = format!("--base={target}");
-    let head = source.map(|source| format!("--head={source}"));
-    let state = if source.is_some() { "all" } else { "merged" };
-    let mut args = vec!["pr", "list", "--state", state, &base];
-    args.extend(head.as_deref());
-    args.extend(["--limit", PULL_LIMIT, "--json", PULL_FIELDS]);
-    let call = Call::new(Program::Gh, root, &args);
-    let finished = runner.run(&call).await?;
-    if !finished.success {
-        return Err(call.failed(&finished));
-    }
-    read_pulls(&finished.stdout, source, target).map_err(|err| call.unexpected(err.to_string()))
-}
-
-/// Each pull request here can prove a merge, so each one needs valid commits.
-fn read_pulls(text: &str, source: Option<&str>, target: &str) -> Result<Vec<Pull>, Invalid> {
-    let raw: Vec<RawPull> = github::json(text)?;
-    let mut out = Vec::new();
-    for RawPull { url, facts } in raw {
-        if facts.base()? != target || !facts.is_from(source.unwrap_or(&facts.head_ref_name)) {
-            continue;
-        }
-        out.push(Pull {
-            url: clean(&url),
-            state: facts.state()?,
-            head: facts.head()?.to_owned(),
-            merge: facts.merge()?.map(str::to_owned),
-            source: facts.head_ref_name,
-        });
-    }
-    Ok(out)
+    let select = source.map_or(Select::MergedTo(target), Select::Branch);
+    let found = pulls::pulls(runner, root, None, select).await?;
+    let found = found.into_iter().filter(|pull| pull.base == target);
+    found
+        .map(|pull| {
+            Ok(Pull {
+                url: pull.pull.url,
+                state: pull.state,
+                source: pull.source,
+                head: pull.head.ok_or_else(|| PullRequestError::Output {
+                    command: "gh pr list".to_owned(),
+                    reason: Invalid::CommitId.to_string(),
+                })?,
+                merge: pull.merge,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -150,11 +111,15 @@ mod tests {
     use super::*;
     use crate::github::fixtures::{self, Answer, BRANCH, COMMIT, MERGE, OTHER_COMMIT, TARGET};
 
+    fn read_checks(text: &str) -> Result<CommitChecks, Invalid> {
+        github::commit(text, "a1").and_then(state_of)
+    }
+
     fn read(total: usize, nodes: &str) -> CommitChecks {
         let text = format!(
             r#"{{"data":{{"repository":{{"object":{{"oid":"a1","statusCheckRollup":{{"contexts":{{"totalCount":{total},"nodes":[{nodes}]}}}}}}}}}}}}"#
         );
-        read_checks(&text, "a1").unwrap()
+        read_checks(&text).unwrap()
     }
 
     #[test]
@@ -186,9 +151,9 @@ mod tests {
         let other = r#"{"data":{"repository":{"object":{"oid":"b2","statusCheckRollup":null}}}}"#;
         let same = r#"{"data":{"repository":{"object":{"oid":"a1","statusCheckRollup":null}}}}"#;
         for text in [none, other, "{}", "", "[]"] {
-            assert!(read_checks(text, "a1").is_err(), "{text}");
+            assert!(read_checks(text).is_err(), "{text}");
         }
-        assert_eq!(read_checks(same, "a1").unwrap(), CommitChecks::Missing);
+        assert_eq!(read_checks(same).unwrap(), CommitChecks::Missing);
     }
 
     #[tokio::test]

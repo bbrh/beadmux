@@ -23,10 +23,12 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use beadmux_beads::{BeadId, BeadsError};
 use serde::Deserialize;
 use tempfile::TempPath;
 use tokio::process::Command;
 
+use crate::decisions::Backend;
 use crate::error::{CoreError, io_err};
 use crate::fsutil::blocking;
 use crate::worktree::{GIT_REPO_ENV, REMOTE};
@@ -396,6 +398,22 @@ pub(crate) async fn create<R: Runner>(
     let url = run_create(runner, pr, repository, &file, draft).await;
     remove_temp(file).await?;
     url
+}
+
+/// The text of the bead comment for the pull request `url`.
+pub fn comment_text(url: &str) -> String {
+    format!("PR: {url}")
+}
+
+/// Adds the comment of the pull request `url` to the bead one time. After a
+/// read error, a second comment is better than none.
+pub(crate) async fn link(beads: &impl Backend, bead: &BeadId, url: &str) -> Result<(), BeadsError> {
+    let text = comment_text(url);
+    let comments = beads.comments(bead).await.unwrap_or_default();
+    if comments.iter().any(|comment| comment.text.trim() == text) {
+        return Ok(());
+    }
+    beads.comment(bead, &text).await
 }
 
 /// Writes `text` to a new temporary file with the mode 0600.

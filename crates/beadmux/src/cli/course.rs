@@ -25,6 +25,7 @@ use beadmux_core::course::{
 };
 use beadmux_core::decisions::{Backend, Decisions};
 use beadmux_core::delegate::{StepCaller, one_line};
+use beadmux_core::finish::Finish;
 use beadmux_core::pull_request::SystemRunner;
 use beadmux_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, RuntimeOptions};
 use beadmux_core::slots::StartSlot;
@@ -181,6 +182,13 @@ impl Publish {
     }
 }
 
+/// Where the run stops, and each step before it.
+fn finish_text(finish: &Finish) -> String {
+    let lines = finish.lines();
+    let lines = lines.iter().map(|line| one_line(line, 600) + "\n");
+    lines.collect()
+}
+
 /// The permission that the operator can give, as text.
 fn publishing_text(publishing: &Publishing) -> String {
     let line = |text: &str| one_line(text, 600);
@@ -193,7 +201,7 @@ fn publishing_text(publishing: &Publishing) -> String {
         Files::Any => "each file outside .github".to_owned(),
     };
     let source = permission.source.as_deref();
-    let mut text = format!(
+    let text = format!(
         "Publishing  YOU PERMIT IT FOR THIS VOYAGE ONLY\n  \
          actions        {}\n  \
          source branch  {}\n  \
@@ -219,18 +227,6 @@ fn publishing_text(publishing: &Publishing) -> String {
                 .unwrap_or("only commits of the worker")
         ),
     );
-    if !publishing.hooks.is_empty() {
-        text.push_str(&format!(
-            "  WARNING: these git hooks hold each push: {}. bdm does not run them.\n",
-            line(&publishing.hooks.join(", "))
-        ));
-    }
-    if publishing.evaluator {
-        text.push_str(
-            "  WARNING: promote.evaluator is on. A voyage cannot ask it, so bdm holds each \
-             of these actions.\n",
-        );
-    }
     text
 }
 
@@ -307,6 +303,7 @@ pub(super) async fn consent(
     };
     if !yes {
         ensure!(!json, "give --yes with --json to permit the publishing");
+        eprint!("{}", finish_text(&preview.finish()));
         eprint!("{}", publishing_text(publishing));
         if !confirm("Start this voyage and permit this publishing?").await? {
             bail!("nothing started");
@@ -688,6 +685,7 @@ fn preview(preview: &Preview, json: bool) -> anyhow::Result<()> {
             "publishes": course.publishes(),
             "ci_order": course.ci_order().map(|order| order.steps),
             "permission": publishing.map(|publishing| &publishing.permission),
+            "finish": preview.finish(),
             "refusal": plan.refusal})
         );
     } else {
@@ -743,6 +741,7 @@ fn preview(preview: &Preview, json: bool) -> anyhow::Result<()> {
                 println!("It reads the CI of the commit. The wait uses no agent slot.");
             }
         }
+        print!("{}", finish_text(&preview.finish()));
         if let Some(publishing) = publishing {
             print!("{}", publishing_text(publishing));
         }

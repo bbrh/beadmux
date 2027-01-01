@@ -4,6 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+use beadmux_beads::BeadStatus;
 use chrono::{DateTime, Utc};
 
 use super::claims::{Claims, agent, own_role};
@@ -13,10 +14,12 @@ use super::{
     Source, State, Step, StepState, Unit, scope_beads,
 };
 use crate::course::Fact;
+use crate::finish::At;
 use crate::paths::fnv1a_64;
 use crate::queue::{QueueEntry, WaitReason, all_reasons};
 use crate::runtime::SessionView;
 use crate::session::model::{AgentSession, AgentStatus};
+use crate::worktree::WorktreeState;
 
 /// The id from values that no change of the record replaces. The separator
 /// cannot be in a name or in a bead id.
@@ -147,7 +150,7 @@ fn direct(id: String, views: &[&SessionView], claims: &Claims<'_>, work: &Work) 
         state,
         outcome,
         reason,
-        next: None,
+        next: next(view, role, work),
         requests: Vec::new(),
         queue: None,
         steps,
@@ -161,6 +164,32 @@ fn direct(id: String, views: &[&SessionView], claims: &Claims<'_>, work: &Work) 
         updated_at: view.last_activity,
         ended_at: outcome.and(session.ended_at),
     })
+}
+
+/// What stays with the operator when the agent stopped and its bead is closed
+/// (ARCHITECTURE 8.50). It uses only what the caller read already.
+fn next(view: &SessionView, role: Role, work: &Work) -> Option<String> {
+    let session = &view.session;
+    let tree = session.worktree.as_ref()?;
+    let is_stopped = matches!(view.status, AgentStatus::Idle | AgentStatus::Exited { .. });
+    let beads = work.beads.as_deref()?;
+    let bead = beads
+        .iter()
+        .find(|bead| bead.id.as_str() == session.bead_id)?;
+    if role != Role::Worker || !is_stopped || bead.status != BeadStatus::Closed {
+        return None;
+    }
+    let is_in_base =
+        matches!(&view.worktree_state, Some(WorktreeState::Known(counts)) if !counts.has_work());
+    let route = session
+        .promotion
+        .as_ref()
+        .map_or(0, |stage| stage.route.len());
+    match route {
+        0 | 1 if is_in_base => None,
+        0 => At::Local.remains(Some(&tree.branch), None),
+        _ => Some(format!("run bdm promote {}", session.name)),
+    }
 }
 
 /// The run of the project session that started `session`.

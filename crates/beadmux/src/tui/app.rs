@@ -20,7 +20,8 @@ use beadmux_core::deployments::{Deployment, Environment};
 use beadmux_core::diff::{DiffSource, FileDiff};
 use beadmux_core::merged::host_branch;
 use beadmux_core::pr_list::{self, MergedPullRequest, OpenPullRequest};
-use beadmux_core::promote::{PromoteConfig, StartValues};
+use beadmux_core::promote::{PromoteConfig, SessionPromotion, StartValues};
+use beadmux_core::promoter::Outlook;
 use beadmux_core::root_pull::RootPullOffer;
 use beadmux_core::routing::{AgentTraits, KnownModels, NotChecked, RoutingConfig};
 use beadmux_core::runtime::{
@@ -217,6 +218,12 @@ pub enum Msg {
         agent: String,
         result: Result<Vec<ModelEntry>, String>,
     },
+    /// What can hold the stage of the bead ([`Cmd::LoadOutlook`]).
+    Outlook {
+        bead: BeadId,
+        stage: SessionPromotion,
+        found: Outlook,
+    },
     AgentFailed {
         bead: BeadId,
         error: String,
@@ -399,6 +406,9 @@ pub enum Cmd {
     /// Asks the CLI of the agent with this id for its models, for the start
     /// window.
     LoadModels(String),
+    /// Reads what can hold this stage of the bead, for the plan in the start
+    /// window ([`beadmux_core::promoter::outlook`]).
+    LoadOutlook(BeadId, SessionPromotion),
     /// A command of the Delegate window (ARCHITECTURE 8.21), with the number
     /// of its answer.
     Delegate(u64, DelegateCmd),
@@ -5342,6 +5352,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Cmd> {
         Msg::SummaryLoaded(result) => app.on_summary(result),
         Msg::AgentStarted { view, warnings } => app.on_started(*view, warnings),
         Msg::ModelsLoaded { agent, result } => app.on_models(&agent, result),
+        Msg::Outlook { bead, stage, found } => app.on_outlook(&bead, &stage, found),
         Msg::History(event) => app.on_history(*event),
         Msg::Queue(event) => app.on_queue(*event),
         Msg::Course(event) => app.on_course(*event, &mut cmds),

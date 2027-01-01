@@ -1057,6 +1057,42 @@ impl Runtime {
         }
     }
 
+    /// The branch of the worktree that a start with `options` on the bead
+    /// makes, as far as `bdm` knows it before the start. `None`: the agent works
+    /// in the project root.
+    pub async fn planned_branch(
+        &self,
+        bead_id: &str,
+        options: &StartOptions,
+    ) -> Result<Option<String>> {
+        let chosen = options.chosen_branch(bead_id)?;
+        let mode = self.worktree_mode(options.worktree, chosen.is_some());
+        if mode == WorktreeMode::Off || chosen.is_some() {
+            return Ok(chosen);
+        }
+        let inner = &self.inner;
+        let name = {
+            let state = inner.state.lock().await;
+            let base = session_name_for_bead(bead_id);
+            let more = (2u32..).map(|n| format!("{base}-{n}"));
+            let mut names = std::iter::once(base.clone()).chain(more);
+            names
+                .find(|name| self.name_is_free(&state, name, bead_id))
+                .unwrap_or(base)
+        };
+        let (root, dir) = (
+            &inner.options.project_root,
+            &inner.config.agent.worktree_dir,
+        );
+        match worktree::start_branch(root, dir, &name, bead_id).await {
+            Ok(Some(found)) => Ok(Some(found.branch)),
+            // The start gives the error.
+            Ok(None) => Ok(Some(worktree::default_branch(bead_id))),
+            Err(CoreError::NotGitRepository { .. }) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Checks that a bead agent session of the agent `agent` (`None`: the
     /// setting `agent.default`) can start with the model `model`
     /// ([`StartOptions::model`]), the effort `effort`

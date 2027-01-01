@@ -33,7 +33,6 @@
 
 #[cfg(test)]
 pub(crate) mod fake;
-pub(crate) mod host;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -60,11 +59,12 @@ use crate::delegate::text::clean_block;
 use crate::delegate::{DelegateError, Result};
 use crate::error::CoreError;
 use crate::fsutil::{atomic_write, blocking};
-use crate::promoter::repo::{PUSH_HOOKS, Repo};
-use crate::pull_request::Runner;
+use crate::github::PullState;
+use crate::github::pulls::{self, Pull, Repository, Select};
+use crate::promoter::repo::{Pushed, Repo};
+use crate::pull_request::{self, Runner};
 use crate::session::model::AgentSession;
 use crate::worktree::{BranchRule, is_valid_review_branch_name};
-use host::{Pull, PullState, Repository};
 
 /// The longest error in the record, in characters.
 const ERROR_LIMIT: usize = 2000;
@@ -205,9 +205,7 @@ pub async fn publish_remotes<R: Runner>(runner: &R, root: &Path) -> Result<Vec<P
 /// [`Publisher::publish`] stops when the list is not empty, so the operator
 /// must know them before the start of the run. It makes no remote call.
 pub async fn publish_hooks<R: Runner>(runner: &R, root: &Path) -> Result<Vec<String>> {
-    let repo = Repo { runner, root };
-    let programs = repo.programs().await?;
-    Ok(repo.hooks(&PUSH_HOOKS, &programs).await?)
+    Ok(Repo { runner, root }.push_hooks().await?)
 }
 
 const REWRITTEN: &str = "a remote with the name of its push URL, or a setting insteadOf or \
@@ -265,7 +263,7 @@ impl<R: Runner, B: Backend> Publisher<'_, R, B> {
         let head = head_of(&facts.proposal)?;
         let repository = check_remote(&repo, authority, branch).await?;
 
-        let pulls = host::pulls(runner, root, &repository, branch).await?;
+        let pulls = pulls::pulls(runner, root, Some(&repository), Select::Branch(branch)).await?;
         let known = facts.proposal.publication.pull_request.as_ref();
         let open = match select(&pulls, known, target)? {
             Found::Open(pull) => Some(pull),
@@ -297,18 +295,18 @@ impl<R: Runner, B: Backend> Publisher<'_, R, B> {
         .await?;
 
         let remote = repo.remote_head(&authority.url, branch).await?;
-        if let Some(found) = &remote
-            && !(repo.has_commit(found).await? && repo.is_ancestor(found, head).await?)
-        {
-            return Err(DelegateError::RemoteBranchMoved {
-                branch: branch.to_owned(),
-                found: found.clone(),
-            });
-        }
-        let push = remote.as_deref() != Some(head);
+        let push = match repo.pushed(remote.as_deref(), head).await? {
+            Pushed::Current => false,
+            Pushed::Behind => true,
+            Pushed::Foreign(found) => {
+                return Err(DelegateError::RemoteBranchMoved {
+                    branch: branch.to_owned(),
+                    found,
+                });
+            }
+        };
         if push {
-            let programs = repo.programs().await?;
-            let hooks = repo.hooks(&PUSH_HOOKS, &programs).await?;
+            let hooks = repo.push_hooks().await?;
             if !hooks.is_empty() {
                 return Err(DelegateError::PublishHooks {
                     hooks,
@@ -345,10 +343,10 @@ impl<R: Runner, B: Backend> Publisher<'_, R, B> {
         let created = open.is_none();
         let pull = match open {
             Some(pull) => {
-                host::edit(runner, root, &repository, pull.number, &summary).await?;
+                pulls::edit(runner, root, &repository, pull.number, &summary).await?;
                 pull
             }
-            None => host::open(runner, root, &repository, branch, target, &summary, false).await?,
+            None => pulls::open(runner, root, &repository, branch, target, &summary, false).await?,
         };
         let (described, found) = (head.to_owned(), pull.clone());
         let proposal = self
@@ -474,18 +472,13 @@ impl<R: Runner, B: Backend> Publisher<'_, R, B> {
         pull: &PullRequestRef,
         now: DateTime<Utc>,
     ) -> Result<Vec<(String, String)>> {
-        let text = format!("PR: {}", pull.url);
         let mut failed = Vec::new();
         for bead in proposal.beads.iter().map(|bead| &bead.bead) {
             if proposal.publication.commented.contains(bead) {
                 continue;
             }
             let bead_id = BeadId::new(bead);
-            // After a read error, a second comment is better than none.
-            let comments = self.beads.comments(&bead_id).await.unwrap_or_default();
-            if !comments.iter().any(|comment| comment.text.trim() == text)
-                && let Err(err) = self.beads.comment(&bead_id, &text).await
-            {
+            if let Err(err) = pull_request::link(self.beads, &bead_id, &pull.url).await {
                 failed.push((bead.clone(), err.to_string()));
                 continue;
             }

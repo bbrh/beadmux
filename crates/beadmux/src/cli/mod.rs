@@ -381,9 +381,9 @@ enum Command {
     Set {
         /// The bead id.
         bead: String,
-        /// The last stage: none, review or the name of a stage of
-        /// promote.stages. inherit removes the value of the bead.
-        #[arg(long, value_name = "STAGE")]
+        /// Where the work can finish: none (local work), review or the name
+        /// of a stage of promote.stages. inherit removes the value of the bead.
+        #[arg(long, visible_alias = "finish-at", value_name = "STAGE")]
         promote: Option<String>,
         /// The branch that gets the work first, before the stages.
         #[arg(long, value_name = "BRANCH")]
@@ -416,15 +416,16 @@ enum Command {
         #[arg(long)]
         accept: bool,
     },
-    /// Check the finished work of an agent session and move it one stage.
+    /// Take the finished work of an agent session one step to "Finish at".
     ///
     /// The work goes only to a stage that you confirmed at the start of the
     /// agent. A stage with `via = "merge"` gets a merge into the local
     /// branch, and a stage with `via = "pr"` gets a pull request. bdm never
     /// merges a pull request. It pushes only the source branch. On a terminal,
     /// bdm asks you before it releases a hold. An agent session cannot release
-    /// a hold. The exit status is 0 when the work moved or is at its last
-    /// stage, 2 when it waits, 3 when it is held and 1 for an error.
+    /// a hold. The output tells what you do next. The exit status is 0 when
+    /// the work moved or is at its last stage, 2 when it waits, 3 when it is
+    /// held and 1 for an error.
     Promote {
         /// A session name, or a bead id with one agent session with a
         /// worktree.

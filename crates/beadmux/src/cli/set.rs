@@ -66,7 +66,7 @@ pub async fn run(ctx: &AppContext, bead: &str, changes: &Changes) -> anyhow::Res
     }
     for row in rows {
         let from = row.from.map(|id| format!("  (from {id})"));
-        println!("{:<8} {}{}", row.label, row.text, from.unwrap_or_default());
+        println!("{:<9} {}{}", row.label, row.text, from.unwrap_or_default());
     }
     Ok(ExitCode::SUCCESS)
 }

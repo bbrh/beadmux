@@ -27,11 +27,11 @@ use super::verify::reference_of;
 use super::{Action, CourseStore, Fact, FailureKind, Result};
 use crate::agent::status::strip_ansi;
 use crate::decisions::{clean_block, clean_line};
-use crate::delegate::deliver::publish::host::{self, PullState, Repository};
 use crate::delegate::deliver::publish::{check_remote, publish_url};
 use crate::delegate::run::{read_versioned, write_record};
 pub use crate::github::CheckState;
-use crate::github::{self, Invalid, LIST_LIMIT, List, Rollup};
+use crate::github::pulls::{self, Repository, Select};
+use crate::github::{self, Invalid, LIST_LIMIT, List, PullState, Rollup};
 use crate::promoter::repo::Repo;
 use crate::pull_request::{Call, Program, PullRequestError, Runner};
 use crate::slots::StartSlot;
@@ -374,7 +374,7 @@ fn checks_of(commit: RawCommit) -> std::result::Result<Vec<CiCheck>, Invalid> {
                     status,
                     required: false,
                     is_run: false,
-                    link: details_url.as_deref().and_then(host::web_address),
+                    link: details_url.as_deref().and_then(pulls::web_address),
                     detail: some(title),
                     job: database_id.filter(|_| run.is_some()),
                     workflow: run.map(|run| short(&run.workflow.name)),
@@ -393,7 +393,7 @@ fn checks_of(commit: RawCommit) -> std::result::Result<Vec<CiCheck>, Invalid> {
                 status: short(&state.to_ascii_lowercase()),
                 required: false,
                 is_run: false,
-                link: target_url.as_deref().and_then(host::web_address),
+                link: target_url.as_deref().and_then(pulls::web_address),
                 detail: some(description),
                 job: None,
             },
@@ -421,7 +421,7 @@ fn checks_of(commit: RawCommit) -> std::result::Result<Vec<CiCheck>, Invalid> {
             status,
             required: false,
             is_run: true,
-            link: run.url.as_deref().and_then(host::web_address),
+            link: run.url.as_deref().and_then(pulls::web_address),
             detail: Some(format!("event {}", short(&run.event))),
             job: None,
         });
@@ -547,26 +547,8 @@ pub(super) async fn read<R: Runner>(
         Some(target) => required(runner, dir, repository, target).await?,
         None => BTreeSet::new(),
     };
-    let args = [
-        "api",
-        "graphql",
-        &format!("--hostname={}", repository.host),
-        "-f",
-        &format!("owner={}", repository.owner),
-        "-f",
-        &format!("name={}", repository.name),
-        "-f",
-        &format!("oid={commit}"),
-        "-f",
-        &format!("query={QUERY}"),
-    ];
-    let call = Call::new(Program::Gh, dir, &args);
-    let finished = runner.run(&call).await?;
-    if !finished.success {
-        return Err(call.failed(&finished));
-    }
-    let found = github::commit(&finished.stdout, commit).and_then(checks_of);
-    let mut checks = found.map_err(|err| call.unexpected(err.to_string()))?;
+    let found = github::read_commit(runner, dir, Some(repository), commit, QUERY, checks_of);
+    let mut checks = found.await?;
     for check in &mut checks {
         check.required = required.iter().any(|own| own.accepts(check));
     }
@@ -741,7 +723,13 @@ impl<'a, R: Runner> Watcher<'a, R> {
         let facts = &voyage.progress.facts;
         let own = [Fact::PullRequest, Fact::DraftPullRequest];
         let own = own.iter().find_map(|fact| facts.get(fact));
-        let pulls = host::pulls(self.runner, &self.root, &repository, &branch).await?;
+        let pulls = pulls::pulls(
+            self.runner,
+            &self.root,
+            Some(&repository),
+            Select::Branch(&branch),
+        )
+        .await?;
         let mut open = pulls.iter().filter(|pull| pull.state == PullState::Open);
         let pull = match own {
             Some(own) => match open.find(|pull| pull.pull.url == *own) {

@@ -6,7 +6,9 @@
 //! each picked bead that has no live agent, all with the same values.
 
 use beadmux_beads::BeadId;
-use beadmux_core::promote::StartValues;
+use beadmux_core::finish::{AgentWork, Finish};
+use beadmux_core::promote::{PromoteConfig, SessionPromotion, StartValues};
+use beadmux_core::promoter::Outlook;
 use beadmux_core::routing::{
     AgentTraits, Complexity, KnownModels, NotChecked, Profile, ProfileCheck, ProfileError,
     ProfileStart,
@@ -102,7 +104,7 @@ impl StartField {
             Self::Effort => "Effort",
             Self::Directory => "Directory",
             Self::Branch => "Branch",
-            Self::Promote => "Promote",
+            Self::Promote => "Finish at",
             Self::Prompt => "Prompt",
             Self::Files => "Files",
         }
@@ -226,6 +228,11 @@ pub struct StartForm {
     /// Else the session gets the stage `none`. An agent can write the stage
     /// of the bead, so the window does not choose it.
     pub promote: bool,
+    /// The holds of the stage that `bdm` can see now. `None`: it reads them, or
+    /// the bead has no stage.
+    pub outlook: Option<Outlook>,
+    /// The rules for the plan ([`StartForm::finish`]).
+    promote_config: PromoteConfig,
     /// The agent gets its first prompt.
     pub prompt: bool,
     /// A project session starts without the lock of the project root. Each
@@ -549,6 +556,40 @@ impl StartForm {
         !self.terminal() && self.row() == StartRow::Bead && self.worktree
     }
 
+    /// The stage of the bead that the operator can confirm in this window.
+    fn stage(&self) -> Option<&SessionPromotion> {
+        self.stage_of_bead().filter(|_| self.has_branch())
+    }
+
+    fn stage_of_bead(&self) -> Option<&SessionPromotion> {
+        let found = self.values.as_ref().ok()?.promotion.as_ref();
+        found.filter(|found| !found.is_none())
+    }
+
+    /// Where the work stops with the choices of the window. `None`: the bead
+    /// has no stage, or the holds of the chosen stage are not known yet.
+    pub fn finish(&self) -> Option<Finish> {
+        let stage = self.stage()?;
+        let local = stage.clone().without_stage();
+        let (stage, outlook) = match self.promote {
+            true => (stage, self.outlook.as_ref()?),
+            false => (&local, &Outlook::default()),
+        };
+        let branch = match self.typed_branch() {
+            "" => &self.default_branch,
+            branch => branch,
+        };
+        let paths = self.values.as_ref().ok()?.paths.as_ref();
+        let work = AgentWork {
+            bead: self.bead.as_str(),
+            branch: Some(branch),
+            promotion: Some(stage),
+            paths,
+            outlook,
+        };
+        Some(Finish::of_agent(&self.promote_config, &work))
+    }
+
     /// The branch that the operator typed, without spaces at the ends.
     /// Empty: the default branch.
     fn typed_branch(&self) -> &str {
@@ -675,6 +716,9 @@ impl StartForm {
 /// The message for a start with a profile before the model list is there.
 const PROFILE_WAITS: &str =
     "bdm loads the model list to check the profile. Press Enter again in a moment.";
+
+/// The message for a chosen stage before its plan is there.
+const PLAN_WAITS: &str = "bdm reads the branches for the plan. Press Enter again in a moment.";
 
 /// True for a character of a branch name that the operator can choose.
 fn is_branch_char(c: char) -> bool {
@@ -815,10 +859,15 @@ impl App {
             default_branch,
             values,
             promote: false,
+            outlook: None,
+            promote_config: self.project.promote.clone(),
             prompt: true,
             unlock: false,
         });
         form.select_start(start);
+        if let Some(stage) = form.stage_of_bead() {
+            cmds.push(Cmd::LoadOutlook(form.bead.clone(), stage.clone()));
+        }
         self.load_models(&mut form, cmds);
         self.overlay = Some(Overlay::StartForm(form));
     }
@@ -859,6 +908,16 @@ impl App {
         }
         if let Some(agent) = self.agents.iter_mut().find(|a| a.id == id) {
             agent.models = models;
+        }
+    }
+
+    /// The holds of the stage `stage` of the bead, for the open start window.
+    pub(super) fn on_outlook(&mut self, bead: &BeadId, stage: &SessionPromotion, found: Outlook) {
+        if let Some(Overlay::StartForm(form)) = &mut self.overlay
+            && form.bead == *bead
+            && form.stage_of_bead() == Some(stage)
+        {
+            form.outlook = Some(found);
         }
     }
 
@@ -935,6 +994,12 @@ impl App {
         {
             let text = format!("Cannot start: {error}");
             self.flash(Level::Error, text);
+            form.field = StartField::Promote;
+            return Some(Overlay::StartForm(Box::new(form)));
+        }
+        // The operator accepts only a plan that the window shows.
+        if form.promote && form.stage().is_some() && form.outlook.is_none() {
+            self.flash(Level::Info, PLAN_WAITS);
             form.field = StartField::Promote;
             return Some(Overlay::StartForm(Box::new(form)));
         }
