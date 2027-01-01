@@ -1783,7 +1783,8 @@ See ARCHITECTURE 8.24 and 9.16.
 - The section `Pull requests` below `⌂ Project root` lists the open pull
   requests of the repository: by default your pull requests (`gh pr list
   --author @me`), and with `M` the pull requests of all authors. Each row
-  shows the checks (`✓` passing, `✕` failing, `◌` pending), the number, the
+  shows the checks (`✓` passing, `✕` failing, `◌` pending, `–` when all
+  checks were skipped and none passed, `·` without checks), the number, the
   title, `draft` or the review decision, and the age of the last change.
   A pull request of a session branch (`bead/<id>` or `bead/<id>-<n>`) also
   has a row below its bead. A closed bead with an open pull request stays
@@ -1807,7 +1808,8 @@ See ARCHITECTURE 8.24 and 9.16.
   TITLE. Each JSON object has the keys `number`, `title`, `url`, `head`,
   `head_oid`, `base`, `author`, `draft`, `cross_repository`,
   `review_decision` (`approved`, `changes_requested`, `review_required` or
-  `null`), `checks` (`passing`, `failing`, `pending` or `null`),
+  `null`), `checks` (`passing`, `failing`, `pending`, `none_passed` when
+  all checks were skipped, or `null` without checks),
   `created_at`, `updated_at`, `bead_id` (or `null`), `session` (the agent
   session whose worktree has the head branch, or `null`) and
   `review_sessions` (`session`, `agent` and `status` of each review

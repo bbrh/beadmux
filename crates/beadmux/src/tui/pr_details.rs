@@ -41,6 +41,7 @@ pub fn checks_glyph(checks: Option<Checks>) -> (char, Style) {
         Some(Checks::Passing) => ('✓', Style::new().fg(theme::GREEN)),
         Some(Checks::Failing) => ('✕', Style::new().fg(theme::RED)),
         Some(Checks::Pending) => ('◌', Style::new().fg(theme::AMBER)),
+        Some(Checks::NonePassed) => ('–', theme::dim()),
         None => ('·', theme::faint()),
     }
 }
@@ -90,6 +91,7 @@ pub fn pr_document(app: &App, pr: &OpenPullRequest) -> Vec<DocLine> {
         Some(Checks::Passing) => "passing",
         Some(Checks::Failing) => "failing",
         Some(Checks::Pending) => "pending",
+        Some(Checks::NonePassed) => "none passed, all skipped",
         None => "none",
     };
     out.push(field(
@@ -292,4 +294,24 @@ pub fn list_document(app: &App) -> Vec<DocLine> {
         out.push(line(text, theme::dim()));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testutil;
+    use super::*;
+
+    #[test]
+    fn the_details_tell_that_no_check_passed() {
+        let app = testutil::with_prs(110, 24);
+        let mut pr = testutil::open_prs().remove(0);
+        let mut text = |checks| {
+            pr.checks = checks;
+            let lines = pr_document(&app, &pr);
+            let spans = lines.iter().flat_map(|line| &line.spans);
+            spans.map(|span| span.content.as_ref()).collect::<String>()
+        };
+        assert!(text(Some(Checks::NonePassed)).contains("– none passed, all skipped"));
+        assert!(text(Some(Checks::Passing)).contains("✓ passing"));
+    }
 }

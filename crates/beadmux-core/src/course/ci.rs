@@ -30,6 +30,8 @@ use crate::decisions::{clean_block, clean_line};
 use crate::delegate::deliver::publish::host::{self, PullState, Repository};
 use crate::delegate::deliver::publish::{check_remote, publish_url};
 use crate::delegate::run::{read_versioned, write_record};
+pub use crate::github::CheckState;
+use crate::github::{self, Invalid, LIST_LIMIT, List, Rollup};
 use crate::promoter::repo::Repo;
 use crate::pull_request::{Call, Program, PullRequestError, Runner};
 use crate::slots::StartSlot;
@@ -43,9 +45,6 @@ const LOOK_WAIT: Duration = Duration::from_secs(30);
 const UNREAD_MAX: u32 = 5;
 /// The time that GitHub gets to start a workflow or a required check.
 const QUIET_LIMIT: Duration = Duration::from_secs(180);
-/// The most checks, workflow runs or rules that one call reads. A longer list
-/// is unreadable: `bdm` must not judge a part of it.
-const LIST_LIMIT: usize = 100;
 /// The most logs in one report, and the part of each one, in characters.
 const LOGS_MAX: usize = 3;
 const LOG_CHARS: usize = 2000;
@@ -61,18 +60,6 @@ const QUERY: &str = "query($owner:String!,$name:String!,$oid:GitObjectID!){\
     ... on StatusContext{context state targetUrl description}}}} \
     checkSuites(first:100){totalCount nodes{id status conclusion createdAt \
     workflowRun{url event workflow{id name}} checkRuns(first:1){totalCount}}}}}}}";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CheckState {
-    Passed,
-    /// It did not apply, which tells nothing about the commit.
-    Skipped,
-    Pending,
-    Failed,
-    /// It ended without a judgment of the work, for example `cancelled`.
-    Unclear,
-}
 
 /// One check of the commit, or a workflow run without a job of its own.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -233,40 +220,12 @@ impl Checks {
     }
 }
 
-#[derive(Deserialize)]
-struct Answer {
-    data: Data,
-}
-
-#[derive(Deserialize)]
-struct Data {
-    repository: Option<RawRepository>,
-}
-
-#[derive(Deserialize)]
-struct RawRepository {
-    object: Option<RawCommit>,
-}
-
+/// The fields of the commit in [`QUERY`].
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawCommit {
-    #[serde(default)]
-    oid: String,
-    status_check_rollup: Option<Rollup>,
+    status_check_rollup: Option<Rollup<RawContext>>,
     check_suites: Option<List<RawSuite>>,
-}
-
-#[derive(Deserialize)]
-struct Rollup {
-    contexts: List<RawContext>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct List<T> {
-    total_count: usize,
-    nodes: Vec<T>,
 }
 
 #[derive(Deserialize)]
@@ -349,17 +308,11 @@ fn some(text: Option<String>) -> Option<String> {
 
 /// The state and the word for a run or a suite.
 fn state_of(status: &str, conclusion: Option<&str>) -> (CheckState, String) {
-    let state = match (status, conclusion) {
-        ("COMPLETED", Some("SUCCESS")) => CheckState::Passed,
-        ("COMPLETED", Some("NEUTRAL" | "SKIPPED")) => CheckState::Skipped,
-        ("COMPLETED", Some("FAILURE")) => CheckState::Failed,
-        ("COMPLETED", _) => CheckState::Unclear,
-        _ => CheckState::Pending,
-    };
     let word = match status {
         "COMPLETED" => conclusion.unwrap_or("no conclusion"),
         _ => status,
     };
+    let state = CheckState::of_run(status, conclusion);
     (state, short(&word.to_ascii_lowercase()))
 }
 
@@ -385,24 +338,14 @@ fn replaced(suites: &[RawSuite]) -> BTreeSet<&str> {
     old.map(|suite| suite.id.as_str()).collect()
 }
 
-fn checks_of(commit: RawCommit) -> std::result::Result<Vec<CiCheck>, &'static str> {
+fn checks_of(commit: RawCommit) -> std::result::Result<Vec<CiCheck>, Invalid> {
     let contexts = commit.status_check_rollup.map(|rollup| rollup.contexts);
-    let is_whole = |total: usize, read: usize| total == read && read <= LIST_LIMIT;
-    if contexts
-        .as_ref()
-        .is_some_and(|list| !is_whole(list.total_count, list.nodes.len()))
-        || commit
-            .check_suites
-            .as_ref()
-            .is_some_and(|list| !is_whole(list.total_count, list.nodes.len()))
-    {
-        return Err("the commit has more checks than bdm reads");
-    }
-    let suites = commit.check_suites.map(|list| list.nodes);
+    let contexts = contexts.map(List::whole).transpose()?.unwrap_or_default();
+    let suites = commit.check_suites.map(List::whole).transpose()?;
     let suites = suites.unwrap_or_default();
     let old = replaced(&suites);
     let mut checks = Vec::new();
-    for context in contexts.map(|list| list.nodes).unwrap_or_default() {
+    for context in contexts {
         checks.push(match context {
             RawContext::CheckRun {
                 database_id,
@@ -446,12 +389,7 @@ fn checks_of(commit: RawCommit) -> std::result::Result<Vec<CiCheck>, &'static st
                 name: context,
                 app: None,
                 workflow: None,
-                state: match state.as_str() {
-                    "SUCCESS" => CheckState::Passed,
-                    "PENDING" | "EXPECTED" => CheckState::Pending,
-                    "FAILURE" => CheckState::Failed,
-                    _ => CheckState::Unclear,
-                },
+                state: CheckState::of_status(&state),
                 status: short(&state.to_ascii_lowercase()),
                 required: false,
                 is_run: false,
@@ -627,13 +565,8 @@ pub(super) async fn read<R: Runner>(
     if !finished.success {
         return Err(call.failed(&finished));
     }
-    let answer: Answer = serde_json::from_str(finished.stdout.trim())
-        .map_err(|err| call.unexpected(format!("invalid JSON: {err}")))?;
-    let found = answer.data.repository.and_then(|r| r.object);
-    let found = found
-        .filter(|found| found.oid == commit)
-        .ok_or_else(|| call.unexpected("GitHub does not have the commit"))?;
-    let mut checks = checks_of(found).map_err(|why| call.unexpected(why))?;
+    let found = github::commit(&finished.stdout, commit).and_then(checks_of);
+    let mut checks = found.map_err(|err| call.unexpected(err.to_string()))?;
     for check in &mut checks {
         check.required = required.iter().any(|own| own.accepts(check));
     }
@@ -1112,6 +1045,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::github::fixtures::{self, Answer, COMMIT, OTHER_COMMIT};
 
     fn suite(id: &str, minute: u32, status: &str, conclusion: Option<&str>, runs: usize) -> Value {
         json!({
@@ -1137,7 +1071,7 @@ mod tests {
             "targetUrl": null, "description": "Lint"})
     }
 
-    fn read_all(contexts: &[Value], suites: &[Value]) -> std::result::Result<Checks, &'static str> {
+    fn read_all(contexts: &[Value], suites: &[Value]) -> std::result::Result<Checks, Invalid> {
         let commit = json!({
             "oid": "a1",
             "statusCheckRollup": {"contexts": {"totalCount": contexts.len(), "nodes": contexts}},
@@ -1151,6 +1085,34 @@ mod tests {
 
     fn judge(contexts: &[Value], suites: &[Value]) -> Judgment {
         read_all(contexts, suites).unwrap().judge()
+    }
+
+    /// The shared fixtures, without a required check.
+    #[tokio::test]
+    async fn only_a_check_of_the_commit_that_passed_gives_a_pass() {
+        let repository = Repository::of("https://github.test/acme/app").unwrap();
+        let look = async |answer: &Value| {
+            let gh = Answer::new(answer);
+            let found = read(&gh, Path::new("/repo"), &repository, COMMIT, None).await;
+            found.map(|checks| checks.judge())
+        };
+        for fixture in fixtures::checks() {
+            let name = fixture.name;
+            let found = look(&fixture.answer(COMMIT)).await;
+            let is_expected = match name {
+                "success" | "success and skipped" => matches!(found, Ok(Judgment::Passed)),
+                "queued" | "expected" | "failure and queued" => {
+                    matches!(found, Ok(Judgment::Pending(_)))
+                }
+                "failure" => matches!(found, Ok(Judgment::Defect)),
+                "stale" | "cancelled" | "error" => matches!(found, Ok(Judgment::Unclear(_))),
+                "skipped only" | "absent" => matches!(found, Ok(Judgment::Quiet(_))),
+                "malformed" | "partial" => found.is_err(),
+                _ => panic!("no decision for {name}"),
+            };
+            assert!(is_expected, "{name}: {found:?}");
+            assert!(look(&fixture.answer(OTHER_COMMIT)).await.is_err(), "{name}");
+        }
     }
 
     #[test]

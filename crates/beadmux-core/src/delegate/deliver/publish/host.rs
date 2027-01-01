@@ -11,10 +11,11 @@ use serde::Deserialize;
 use crate::delegate::deliver::record::PullRequestRef;
 use crate::delegate::deliver::summary::Summary;
 use crate::delegate::text::clean_line;
+pub(crate) use crate::github::PullState;
+use crate::github::{self, Invalid, PullFacts};
 use crate::pull_request::{
     self, Call, Program, PullRequest, PullRequestError, Runner, remove_temp, temp_file,
 };
-use crate::worktree::is_commit_id;
 
 type Result<T> = std::result::Result<T, PullRequestError>;
 
@@ -92,13 +93,6 @@ impl Repository {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PullState {
-    Open,
-    Closed,
-    Merged,
-}
-
 /// A pull request of the proposal branch, not of a fork.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pull {
@@ -115,22 +109,15 @@ pub(crate) struct Pull {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct RawPull {
     number: u64,
     url: String,
-    state: String,
-    head_ref_name: String,
-    base_ref_name: String,
-    is_cross_repository: bool,
-    #[serde(default)]
-    head_ref_oid: Option<String>,
-    #[serde(default)]
-    is_draft: Option<bool>,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
     body: Option<String>,
+    #[serde(flatten)]
+    facts: PullFacts,
 }
 
 /// All pull requests of the branch `branch`, the newest first.
@@ -159,29 +146,25 @@ pub(crate) async fn pulls<R: Runner>(
     if !finished.success {
         return Err(call.failed(&finished));
     }
-    let raw: Vec<RawPull> = serde_json::from_str(finished.stdout.trim())
-        .map_err(|err| call.unexpected(format!("invalid JSON: {err}")))?;
+    let unexpected = |err: Invalid| call.unexpected(err.to_string());
+    let raw: Vec<RawPull> = github::json(&finished.stdout).map_err(unexpected)?;
     let mut out = Vec::new();
     for pull in raw {
-        if pull.is_cross_repository || pull.head_ref_name != branch {
+        let base = clean_line(pull.facts.base().map_err(unexpected)?);
+        if !pull.facts.is_from(branch) {
             continue;
         }
-        let state = match pull.state.as_str() {
-            "OPEN" => PullState::Open,
-            "CLOSED" => PullState::Closed,
-            "MERGED" => PullState::Merged,
-            _ => return Err(call.unexpected("an unknown state of a pull request")),
-        };
         out.push(Pull {
             pull: PullRequestRef {
                 number: pull.number,
                 url: web_address(&pull.url)
                     .ok_or_else(|| call.unexpected("a pull request without a web address"))?,
             },
-            state,
-            base: clean_line(&pull.base_ref_name),
-            head: pull.head_ref_oid.filter(|oid| is_commit_id(oid)),
-            is_draft: pull.is_draft,
+            state: pull.facts.state().map_err(unexpected)?,
+            base,
+            // A caller that needs the commit refuses a pull request without one.
+            head: pull.facts.head().ok().map(str::to_owned),
+            is_draft: pull.facts.is_draft,
             text: pull
                 .title
                 .zip(pull.body)
@@ -292,6 +275,7 @@ pub(crate) fn web_address(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::github::fixtures::{self, Answer, BRANCH, COMMIT, TARGET};
 
     #[test]
     fn a_push_url_gives_the_repository_for_gh() {
@@ -327,5 +311,38 @@ mod tests {
         ] {
             assert!(Repository::of(url).is_err(), "{url}");
         }
+    }
+    #[tokio::test]
+    async fn a_publish_gets_the_facts_of_its_own_branch_only() {
+        let (dir, repository) = (Path::new("/repo"), "https://github.test/acme/app");
+        let repository = Repository::of(repository).unwrap();
+        let read = async |json: &serde_json::Value| {
+            let gh = Answer::new(&serde_json::json!([json]));
+            pulls(&gh, dir, &repository, BRANCH).await
+        };
+        for fixture in fixtures::pulls() {
+            let name = fixture.name;
+            let found = read(&fixture.json).await.unwrap();
+            let state = match name {
+                "open" | "draft" | "wrong commit" => PullState::Open,
+                "closed" => PullState::Closed,
+                "merged" => PullState::Merged,
+                "fork" => {
+                    assert_eq!(found, [], "{name}");
+                    continue;
+                }
+                _ => panic!("no decision for {name}"),
+            };
+            let pull = &found[0];
+            assert_eq!((pull.state, pull.base.as_str()), (state, TARGET), "{name}");
+            assert_eq!(pull.is_draft, Some(name == "draft"), "{name}");
+            let is_commit = pull.head.as_deref() == Some(COMMIT);
+            assert_eq!(is_commit, name != "wrong commit", "{name}");
+        }
+        let mut pull = fixtures::pull("open");
+        pull["headRefOid"] = "--exec=x".into();
+        assert_eq!(read(&pull).await.unwrap()[0].head, None);
+        pull["state"] = "NEW_WORD".into();
+        assert!(read(&pull).await.is_err());
     }
 }

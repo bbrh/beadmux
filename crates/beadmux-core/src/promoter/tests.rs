@@ -639,6 +639,38 @@ async fn an_open_pull_request_waits_and_a_closed_one_holds() {
     assert_eq!(kinds(&p.run(&work).await), ["pull_requests_unreadable"]);
 }
 
+/// The list of the pull requests is for the display. Here it is green and
+/// approved, but its head is another commit.
+#[tokio::test]
+async fn a_green_display_moves_nothing_without_checks_of_the_commit() {
+    for via in [Via::Merge, Via::Pr] {
+        let p = Project::new();
+        let old = p.head("main");
+        let head = p.commit("bead/a", "develop", "a.txt", "a");
+        git(&p.root, &["push", "-q", "origin", "bead/a"]);
+        let mut shown = crate::github::fixtures::pull("open");
+        shown["baseRefName"] = "develop".into();
+        shown["headRefOid"] = old.into();
+        shown["statusCheckRollup"] =
+            serde_json::json!([{"status": "COMPLETED", "conclusion": "SUCCESS"}]);
+        p.pulls(&[shown]);
+        let scope = crate::config::PrScope::All;
+        let list = crate::pr_list::list(&p.runner, &p.root, scope).await;
+        let list = list.unwrap();
+        assert_eq!(list[0].checks, Some(crate::pr_list::Checks::Passing));
+
+        let work = p.work("a", vec![step("develop", via)]);
+        let refs = p.refs();
+        assert_eq!(kinds(&p.run(&work).await), ["no_checks"]);
+        p.check_state(&head, "ERROR");
+        assert_eq!(kinds(&p.run(&work).await), ["checks_failed"]);
+        p.check_state(&head, "PENDING");
+        assert_eq!(p.run(&work).await.outcome, Outcome::Waits(Wait::Checks));
+        assert_eq!(p.refs(), refs);
+        assert!(!p.base.join("create").exists());
+    }
+}
+
 #[tokio::test]
 async fn a_pull_request_to_a_checked_out_branch_needs_the_operator() {
     let p = Project::new();

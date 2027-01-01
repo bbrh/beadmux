@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::agent::prompt::ReviewBrief;
 use crate::config::PrScope;
+use crate::github::{self, CheckState, PullFacts, PullState, RawCheck};
 use crate::hidden::{plain_line, plain_name};
 use crate::pull_request::{Call, Program, PullRequestError, Runner};
 use crate::runtime::SessionView;
@@ -66,17 +67,22 @@ pub enum ReviewDecision {
     ReviewRequired,
 }
 
-/// The summary of the checks of the head commit. JSON: `passing`,
-/// `failing` or `pending`.
+/// The summary of the checks of the head commit, only for the display. It is
+/// no evidence: `gh pr list` does not tell if it gives all checks, and the
+/// summary does not know the required ones. A promotion and a publish read the
+/// checks of the exact commit themselves. JSON: `passing`, `failing`,
+/// `pending` or `none_passed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Checks {
-    /// All checks passed or were skipped.
+    /// A check passed, and each other one passed or was skipped.
     Passing,
-    /// A check failed, was cancelled or timed out.
+    /// A check failed, or ended without a result: cancelled, timed out, stale.
     Failing,
     /// A check did not finish, and no check failed.
     Pending,
+    /// All checks were skipped or neutral.
+    NonePassed,
 }
 
 /// One open pull request.
@@ -192,13 +198,16 @@ pub async fn view<R: Runner>(
         }
         return Err(call.failed(&finished));
     }
-    let raw: RawView = serde_json::from_str(finished.stdout.trim())
-        .map_err(|err| call.unexpected(format!("invalid JSON: {err}")))?;
-    if raw.state != "OPEN" {
-        let state = clean(&raw.state).to_lowercase();
-        return Err(PullRequestError::NotOpen { number, state });
+    let raw: RawPullRequest =
+        github::json(&finished.stdout).map_err(|err| call.unexpected(err.to_string()))?;
+    match raw.facts.state() {
+        Ok(PullState::Open) => Ok(raw.into_open()),
+        Ok(state) => Err(PullRequestError::NotOpen {
+            number,
+            state: state.word().to_owned(),
+        }),
+        Err(err) => Err(call.unexpected(err.to_string())),
     }
-    Ok(raw.pr.into_open())
 }
 
 /// Pull requests merged on or after `since` (UTC), at most [`MERGED_LIMIT`].
@@ -232,8 +241,8 @@ pub async fn list_merged<R: Runner>(
             url: clean(&pr.url),
             merged_at: pr.merged_at,
             author: pr.author.map(|a| clean(&a.login)).unwrap_or_default(),
-            head: plain_name(&pr.head_ref_name),
-            cross_repository: pr.is_cross_repository,
+            head: plain_name(&pr.facts.head_ref_name),
+            cross_repository: pr.facts.is_cross_repository,
         })
         .collect())
 }
@@ -254,8 +263,7 @@ async fn query<T: DeserializeOwned>(
     if !finished.success {
         return Err(call.failed(&finished));
     }
-    serde_json::from_str(finished.stdout.trim())
-        .map_err(|err| call.unexpected(format!("invalid JSON: {err}")))
+    github::json(&finished.stdout).map_err(|err| call.unexpected(err.to_string()))
 }
 
 /// True when `stderr` of `gh` tells that the token cannot read the checks.
@@ -361,7 +369,7 @@ pub fn branch_bead_ids(branch: &str) -> Vec<&str> {
     ids
 }
 
-/// One element of the output of `gh pr list --json`.
+/// The output of `gh pr view --json`, and one element of `gh pr list --json`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawPullRequest {
@@ -370,16 +378,8 @@ struct RawPullRequest {
     title: String,
     #[serde(default)]
     url: String,
-    #[serde(default)]
-    head_ref_name: String,
-    #[serde(default)]
-    head_ref_oid: String,
-    #[serde(default)]
-    base_ref_name: String,
-    #[serde(default)]
-    is_draft: bool,
-    #[serde(default)]
-    is_cross_repository: bool,
+    #[serde(flatten)]
+    facts: PullFacts,
     #[serde(default)]
     author: Option<RawAuthor>,
     #[serde(default)]
@@ -390,15 +390,6 @@ struct RawPullRequest {
     created_at: DateTime<Utc>,
 }
 
-/// The output of `gh pr view --json`: the fields of the list and `state`.
-#[derive(Deserialize)]
-struct RawView {
-    #[serde(flatten)]
-    pr: RawPullRequest,
-    /// `OPEN`, `CLOSED` or `MERGED`.
-    state: String,
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawMerged {
@@ -407,8 +398,8 @@ struct RawMerged {
     url: String,
     merged_at: DateTime<Utc>,
     author: Option<RawAuthor>,
-    head_ref_name: String,
-    is_cross_repository: bool,
+    #[serde(flatten)]
+    facts: PullFacts,
 }
 
 #[derive(Deserialize)]
@@ -417,29 +408,20 @@ struct RawAuthor {
     login: String,
 }
 
-/// A check run (`status` and `conclusion`) or a commit status (`state`).
-#[derive(Deserialize)]
-struct RawCheck {
-    #[serde(default)]
-    status: Option<String>,
-    #[serde(default)]
-    conclusion: Option<String>,
-    #[serde(default)]
-    state: Option<String>,
-}
-
 impl RawPullRequest {
     fn into_open(self) -> OpenPullRequest {
+        let facts = self.facts;
+        let name = |name: Option<String>| plain_name(&name.unwrap_or_default());
         OpenPullRequest {
             number: self.number,
             title: clean(&self.title),
             url: clean(&self.url),
-            head: plain_name(&self.head_ref_name),
-            head_oid: plain_name(&self.head_ref_oid),
-            base: plain_name(&self.base_ref_name),
+            head: plain_name(&facts.head_ref_name),
+            head_oid: name(facts.head_ref_oid),
+            base: name(facts.base_ref_name),
             author: self.author.map(|a| clean(&a.login)).unwrap_or_default(),
-            draft: self.is_draft,
-            cross_repository: self.is_cross_repository,
+            draft: facts.is_draft.unwrap_or_default(),
+            cross_repository: facts.is_cross_repository,
             review: match self.review_decision.as_deref() {
                 Some("APPROVED") => Some(ReviewDecision::Approved),
                 Some("CHANGES_REQUESTED") => Some(ReviewDecision::ChangesRequested),
@@ -456,27 +438,19 @@ impl RawPullRequest {
 /// The summary of the checks: a failure wins, then a check that did not
 /// finish.
 fn summary(checks: &[RawCheck]) -> Option<Checks> {
-    let mut result = None;
-    for check in checks {
-        let one = match (check.state.as_deref(), check.status.as_deref()) {
-            (Some(state), _) => match state {
-                "SUCCESS" => Checks::Passing,
-                "PENDING" | "EXPECTED" => Checks::Pending,
-                _ => Checks::Failing,
-            },
-            (None, Some(status)) if status != "COMPLETED" => Checks::Pending,
-            (None, _) => match check.conclusion.as_deref() {
-                Some("SUCCESS" | "NEUTRAL" | "SKIPPED" | "STALE") => Checks::Passing,
-                _ => Checks::Failing,
-            },
-        };
-        result = Some(match (result, one) {
-            (_, Checks::Failing) | (Some(Checks::Failing), _) => Checks::Failing,
-            (_, Checks::Pending) | (Some(Checks::Pending), _) => Checks::Pending,
-            _ => Checks::Passing,
-        });
+    let states: Vec<CheckState> = checks.iter().map(RawCheck::state).collect();
+    let has = |state| states.contains(&state);
+    if states.is_empty() {
+        None
+    } else if has(CheckState::Failed) || has(CheckState::Unclear) {
+        Some(Checks::Failing)
+    } else if has(CheckState::Pending) {
+        Some(Checks::Pending)
+    } else if has(CheckState::Passed) {
+        Some(Checks::Passing)
+    } else {
+        Some(Checks::NonePassed)
     }
-    result
 }
 
 /// Untrusted text without control characters and without hidden characters
@@ -488,6 +462,7 @@ pub(crate) fn clean(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::github::fixtures::{self, Answer};
     use crate::pull_request::Finished;
     use std::sync::Mutex;
 
@@ -605,7 +580,7 @@ mod tests {
     async fn a_token_without_the_checks_gives_the_pull_requests_without_checks() {
         let fields = FIELDS.replace(CHECKS_FIELD, "");
         assert!(!fields.contains("statusCheckRollup"));
-        let without = r#"[{"number": 7, "headRefName": "bead/x.1",
+        let without = r#"[{"number": 7, "headRefName": "bead/x.1", "isCrossRepository": false,
             "updatedAt": "2026-12-05T10:00:00Z", "createdAt": "2026-12-04T08:15:00Z"}]"#;
 
         let fake = Fake::new(false, "", DENIED).then(true, without, "");
@@ -620,7 +595,8 @@ mod tests {
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[0].checks, None);
 
-        let one = r#"{"number": 7, "state": "OPEN",
+        let one = r#"{"number": 7, "state": "OPEN", "headRefName": "bead/x.1",
+            "isCrossRepository": false,
             "updatedAt": "2026-12-05T10:00:00Z", "createdAt": "2026-12-04T08:15:00Z"}"#;
         let fake = Fake::new(false, "", DENIED).then(true, one, "");
         let pr = view(&fake, Path::new("/repo"), 7).await.unwrap();
@@ -752,32 +728,48 @@ mod tests {
         assert!(matches!(err, PullRequestError::Output { .. }), "{err:?}");
     }
 
-    #[test]
-    fn a_failure_wins_over_a_pending_check() {
-        let check =
-            |status: Option<&str>, conclusion: Option<&str>, state: Option<&str>| RawCheck {
-                status: status.map(str::to_owned),
-                conclusion: conclusion.map(str::to_owned),
-                state: state.map(str::to_owned),
+    #[tokio::test]
+    async fn the_summary_tells_when_no_check_passed() {
+        for fixture in fixtures::checks() {
+            let expected = match fixture.name {
+                // gh does not tell that the list is not complete.
+                "success" | "success and skipped" | "partial" => Some(Checks::Passing),
+                "queued" | "expected" => Some(Checks::Pending),
+                "failure" | "failure and queued" | "stale" | "cancelled" | "error"
+                | "malformed" => Some(Checks::Failing),
+                "skipped only" => Some(Checks::NonePassed),
+                "absent" => None,
+                name => panic!("no decision for {name}"),
             };
-        let passed = check(Some("COMPLETED"), Some("SKIPPED"), None);
-        let running = check(Some("IN_PROGRESS"), None, None);
-        let failed = check(Some("COMPLETED"), Some("TIMED_OUT"), None);
-        let error = check(None, None, Some("ERROR"));
-        assert_eq!(summary(&[]), None);
-        assert_eq!(
-            summary(std::slice::from_ref(&passed)),
-            Some(Checks::Passing)
-        );
-        assert_eq!(
-            summary(&[check(Some("COMPLETED"), Some("SUCCESS"), None), running]),
-            Some(Checks::Pending)
-        );
-        assert_eq!(
-            summary(&[check(Some("QUEUED"), None, None), failed, passed]),
-            Some(Checks::Failing)
-        );
-        assert_eq!(summary(&[error]), Some(Checks::Failing));
+            let shown = fixtures::shown(&fixture.nodes).await;
+            assert_eq!(shown, expected, "{}", fixture.name);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_display_has_the_facts_of_an_open_pull_request() {
+        let dir = Path::new("/repo");
+        for fixture in fixtures::pulls() {
+            let name = fixture.name;
+            let found = view(&Answer::new(&fixture.json), dir, 7).await;
+            if matches!(name, "closed" | "merged") {
+                let is_known = matches!(&found, Err(PullRequestError::NotOpen { number: 7, state })
+                    if state == name);
+                assert!(is_known, "{name}: {found:?}");
+                continue;
+            }
+            let pr = found.unwrap();
+            assert_eq!(pr.draft, name == "draft", "{name}");
+            let own = (name != "fork").then_some(fixtures::BRANCH);
+            assert_eq!(pr.session_branch(), own, "{name}");
+            // The display shows the commit of GitHub, and compares nothing.
+            let is_commit = pr.head_oid == fixtures::COMMIT;
+            assert_eq!(is_commit, name != "wrong commit", "{name}");
+        }
+        let mut pull = fixtures::pull("open");
+        pull["state"] = "NEW_WORD".into();
+        let found = view(&Answer::new(&pull), dir, 7).await;
+        assert!(matches!(found, Err(PullRequestError::Output { .. })));
     }
 
     #[test]

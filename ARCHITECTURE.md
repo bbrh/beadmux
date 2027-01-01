@@ -217,6 +217,7 @@ beadmux/
 │   │       ├── expected.rs     # the expected paths of a bead and the state of the changes (8.26)
 │   │       ├── promoter/       # the move of finished work to the next stage (8.27): the checks and the step (mod.rs), the git calls (repo.rs), the checks and the pull requests on GitHub (host.rs), the owners of the commits (ledger.rs), the beads of the commits on a session branch (origin.rs), the LLM evaluator (evaluator.rs, 8.28)
 │   │       ├── pull_request.rs # the push and the pull request of a session branch (8.15)
+│   │       ├── github.rs       # the facts of GitHub about checks and pull requests, for each consumer (8.16)
 │   │       ├── merged.rs       # the heads of the merged pull requests for the commit count (8.9)
 │   │       ├── diff.rs         # the diff of a pull request or a session branch, and the diff filter (8.19)
 │   │       ├── activity.rs     # the periods, groups and day counts of the Activity panel (9.15)
@@ -4097,9 +4098,37 @@ The title, the author and the URL also lose their hidden characters
 could become the name of the branch of a different bead.
 The review prompt also has no hidden character of them (`clean_line` in
 `agent/prompt.rs`).
-The checks of the head commit give one summary: a failed, cancelled or
-timed out check gives `failing`, else a check that did not finish gives
-`pending`, else `passing`. A head commit without checks has no summary.
+The checks of the head commit give one summary: a failed, cancelled,
+timed out or stale check gives `failing`, else a check that did not finish
+gives `pending`, else a check that passed gives `passing`. When all checks
+were skipped or neutral, the summary is `none_passed`. A head commit
+without checks has no summary.
+
+**The facts of GitHub.** `github.rs` reads the checks and the pull requests
+for the list, the promotion (8.27), Check CI (8.45) and the publishing. It
+tells only what GitHub reported:
+
+- `CheckState` is the state of one check: `Passed`, `Skipped`, `Pending`,
+  `Failed` or `Unclear`. `Unclear` is a check that ended without a judgment,
+  for example `cancelled` or `stale`, and a check without a known result.
+- `commit` gives the fields of a commit only when the answer is for exactly
+  this commit. `List::whole` refuses a list that is not complete.
+- `PullFacts` gives the state, the branches and the commits of a pull
+  request. An unknown state and an id that is no commit id are errors. An
+  answer that does not tell if the head is in a fork is not valid.
+
+Each consumer selects its fields and decides what is sufficient:
+
+| Consumer | `Unclear` | Only `Skipped` | A part of the checks | A pull request |
+| --- | --- | --- | --- | --- |
+| The list, `pr_list::summary` | `failing` | `none_passed` | It cannot know it. | Each open one, also of a fork. It shows the commit and compares nothing. |
+| The promotion, `promoter/host.rs` | Hold `checks_failed` | Hold `no_checks` | Hold `checks_unreadable` | Only of the repository, with valid commits. The step compares the commit. |
+| Check CI, `course/ci.rs` | Hold | Wait, then hold | Trouble | The facts of the publishing. It must be open and have the commit. |
+| The publishing, `deliver/publish/host.rs` | It reads no checks. | | | Only of the proposal branch. The publisher compares the target and the text, and a course also the commit and the draft. |
+
+The summary of the list is only for the display. It can be for an old
+commit or for a part of the checks, and it does not know the required
+checks. No promotion and no publish reads it.
 
 **The link to a bead.** A pull request whose head branch is in the
 repository (not a fork) can belong to a bead. The session record with that
@@ -4135,10 +4164,10 @@ the project section shows it, else `≡ Queue` (8.30).
   the count, or `loading…` before the first result, or `not available`.
   `h`, `l`, space and a click on the arrow hide or show the rows. The rows
   below the beads stay.
-- A row shows the checks (`✓` green, `✕` red, `◌` amber, `·` without
-  checks), the number, the title, then on the right `draft` or the review
-  decision (`approved`, `changes`, `review`) and the age of the last
-  change. The right part follows the rule of the age column of 9.7.
+- A row shows the checks (`✓` green, `✕` red, `◌` amber, `–` when no
+  check passed, `·` without checks), the number, the title, then on the
+  right `draft` or the review decision (`approved`, `changes`, `review`)
+  and the age of the last change. The right part follows the rule of the age column of 9.7.
 - The section and the project section share at most half of the tree
   panel. The pull request rows get the room that the project rows do not
   need, and at least half of the room. Each section shows a window of rows
@@ -4197,7 +4226,7 @@ keys:
 | `author` | The login of the author. |
 | `draft`, `cross_repository` | `true` for a draft, and for a head branch in a fork. |
 | `review_decision` | `approved`, `changes_requested`, `review_required`, or `null` when the repository needs no review. |
-| `checks` | `passing`, `failing`, `pending`, or `null` for a head commit without checks. |
+| `checks` | `passing`, `failing`, `pending`, `none_passed` when all checks were skipped or neutral, or `null` for a head commit without checks. |
 | `created_at`, `updated_at` | The times in UTC, for example `2026-12-05T09:00:00Z`. |
 | `bead_id` | The bead of the pull request, or `null`. |
 | `session` | The name of the agent session whose worktree has the head branch, or `null`. |
@@ -11166,6 +11195,7 @@ escape applies to the system prompt of a project session.
 | Unit | The copy into a new worktree (8.9): the modes, a file that exists, a tracked file, a file that git does not ignore, the links in the source and in the checkout, a FIFO, a nested `.git`, a failed copy and a bare repository. | Temporary git repositories. |
 | Integration | The copy at a start (8.9): a warning, and no copy at a resume, a second start and a review. | Real tmux and git, with the fake agent. |
 | Integration | The start state at a start and a resume, and the changes in a second process (8.12). | Real tmux and git, with the fake agent. |
+| Unit | The facts of GitHub (8.16): the same answers for the list, the promotion, Check CI and the publishing, with the different decision of each one. A green display moves and publishes nothing. | The fixtures in `github/fixtures.rs` and a fake `gh`. |
 | Unit | `bdm prs` (8.16): the scope, the JSON keys, the order, the links to the beads and the sessions, the table, and the errors of `gh` and `bd`. | A fake runner, the fake beads client and session records. CLI tests run the binary with a fake `gh`, a fake `bd` and session records in the store, and with a `PATH` without `gh`. |
 | Unit | The diff of a pull request or a session branch (8.19): the calls, the split of a patch, the cache for each head commit, the keys of the diff view, the filter output, a failed and a missing filter. | A fake runner, fixed patches, `update` with messages, and `cat`, `printf` and `false` as filters. |
 | Unit | The editor of `Ctrl-g`: the editor order, the file mode and name, the exit status, the hint, and the form after the editor. | A fake editor script in `VISUAL`, through an injected environment lookup, and a temporary directory. |
