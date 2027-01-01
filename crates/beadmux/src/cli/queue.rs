@@ -18,11 +18,12 @@ use chrono::{DateTime, Utc};
 use clap::Subcommand;
 use serde::Serialize;
 
-use super::agent::{caller, with_promotion};
+use super::agent::{self, caller};
 use super::ls::aligned;
 use crate::context::AppContext;
 use crate::delegate::Delegation;
 use crate::queue_ops::{QueueOps, live_session, no_stage_text};
+use crate::start::read_values;
 
 /// The commands of `bdm queue`.
 #[derive(Debug, Subcommand)]
@@ -210,7 +211,7 @@ async fn confirm_stage(
     id: &BeadId,
     caller: &StepCaller,
 ) -> Option<ConfirmedStage> {
-    let options = StartOptions {
+    let mut options = StartOptions {
         caller: match caller {
             StepCaller::Operator => None,
             StepCaller::Session(session) => Some(session.name.clone()),
@@ -218,15 +219,19 @@ async fn confirm_stage(
         },
         ..StartOptions::default()
     };
-    let options = match with_promotion(ctx, runtime, id, options, true).await {
-        Ok(options) => options,
+    let confirmed = async {
+        read_values(runtime, &ctx.config, ctx.beads.as_ref(), id, &mut options).await?;
+        agent::confirm_stage(id, &options, true).await
+    };
+    let is_confirmed = match confirmed.await {
+        Ok(is_confirmed) => is_confirmed,
         Err(error) => {
             report!("warning: {}", no_stage_text(id.as_str(), &error));
             return None;
         }
     };
     let promotion = options.promotion.filter(|found| !found.is_none())?;
-    if !options.stage_confirmed {
+    if !is_confirmed {
         report!(
             "warning: nobody confirmed the stage {} for the entry of {id}, so its work stays on \
              the session branch",

@@ -17,16 +17,18 @@ use beadmux_core::delegate::one_line;
 use beadmux_core::promote::SessionPromotion;
 use beadmux_core::routing::{AgentTraits, NotChecked};
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
+use beadmux_core::start::{AgentRequest, Preview, Request};
 use beadmux_core::usage::{Feature, Recorder};
 use beadmux_core::worktree::{BranchRule, branch_from_text, is_valid_branch_name};
 use beadmux_core::{CoreError, EffortChoice, LockState, ModelChoice, session_name_for_bead};
 use chrono::Utc;
 
+use super::course::step_caller;
 use super::ls;
-use crate::brief;
 use crate::context::{AgentCli, AppContext};
 use crate::delegate::{StartKind, guard_start};
 use crate::promotion;
+use crate::start::{Started, Starter};
 use crate::usage;
 
 /// The pane size when the terminal size is not known.
@@ -179,15 +181,6 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         }
         None => args,
     };
-    let beads = ctx.beads.as_ref();
-    if args.target != StartTarget::Project {
-        // Before the claim, as the CLI check.
-        runtime.check_bead_start(
-            args.agent.as_deref(),
-            args.model.as_ref(),
-            args.effort.as_ref(),
-        )?;
-    }
     let size = args.size.unwrap_or_else(PaneSize::of_terminal);
     let options = StartOptions {
         size: (size.cols, size.rows),
@@ -209,19 +202,10 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         slot: None,
         voyage: None,
     };
-    let (id, prepared, options) = match &args.target {
+    let beads = ctx.beads.as_ref();
+    let (bead, title) = match &args.target {
         StartTarget::Project => return start_project(runtime, args, caller, &ctx.usage).await,
-        StartTarget::Bead(bead) => {
-            let detail = beads
-                .show(&BeadId::new(bead))
-                .await
-                .with_context(|| format!("cannot read bead {bead}"))?;
-            runtime.check_voyage(detail.id.as_str(), None).await?;
-            let options = with_promotion(ctx, runtime, &detail.id, options, !args.json).await?;
-            let options = with_slot(runtime, options).await;
-            let id = detail.id.as_str().to_owned();
-            (id, brief::prepare_detail(beads, &detail).await, options)
-        }
+        StartTarget::Bead(bead) => (BeadId::new(bead), None),
         StartTarget::Next => {
             let ready = beads.ready().await.context("cannot read the ready beads")?;
             let owners = runtime.voyage_owners().await?;
@@ -235,21 +219,30 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
             if !args.json {
                 println!("Next ready bead: {} {}", bead.id, clean_line(&bead.title));
             }
-            let options = with_promotion(ctx, runtime, &bead.id, options, !args.json).await?;
-            let options = with_slot(runtime, options).await;
-            let id = bead.id.as_str().to_owned();
-            let prepared = brief::prepare(beads, &bead.id, &bead.title).await;
-            (id, prepared, options)
+            (bead.id.clone(), Some(bead.title.clone()))
         }
     };
-    for warning in &prepared.warnings {
-        report!("warning: {warning}");
-    }
-    let started = runtime
-        .start_agent_with(&id, &prepared.brief, options)
-        .await?;
-    let view = started.view;
-    for warning in started.warnings {
+    let starter =
+        Starter::new(runtime, &ctx.config, beads, step_caller(caller)).with_checked_cli(&cli.id);
+    let request = Request::Agent(Box::new(AgentRequest {
+        bead,
+        title,
+        options,
+        values: None,
+    }));
+    let preview = starter.preview(request).await?;
+    let consent = match &preview {
+        Preview::Agent(plan) if confirm_stage(&plan.bead, &plan.options, !args.json).await? => {
+            Some(preview.accept())
+        }
+        _ => None,
+    };
+    let started = starter.start(preview, consent.as_ref()).await?;
+    let run = started.run();
+    let Started::Agent { view, warnings } = started else {
+        bail!("{run} is not an agent");
+    };
+    for warning in warnings {
         report!("warning: {warning}");
     }
     if let Some(code) = check_started(runtime, &view.session.name).await? {
@@ -258,7 +251,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     let worktree = view.session.worktree.is_some();
     record_start(&ctx.usage, args, worktree);
     if args.json {
-        return print_json(runtime, view);
+        return print_json(runtime, *view);
     }
     println!(
         "Started agent session {} on bead {} with {} ({size}).",
@@ -274,6 +267,7 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     if let Some(paths) = &view.session.paths {
         println!("Expected paths: {}", paths.expected.join(", "));
     }
+    println!("Run: {run}");
     println!("Attach with: bdm attach {}", view.session.name);
     Ok(ExitCode::SUCCESS)
 }
@@ -346,47 +340,35 @@ pub(super) async fn with_slot(runtime: &Runtime, mut options: StartOptions) -> S
     options
 }
 
-/// Adds the promotion and the expected paths of the bead `id` to the options
-/// of a start (ARCHITECTURE 8.25, 8.26), before the claim. The operator confirms a stage on the terminal. A
-/// start of an agent session, a start without a terminal, and a start with
-/// `may_ask` false (`--json`) ask nothing, so the session gets the stage
-/// `none`.
-pub(super) async fn with_promotion(
-    ctx: &AppContext,
-    runtime: &Runtime,
+/// Asks the operator on the terminal for the stage in `options`, before the
+/// claim (ARCHITECTURE 8.25). A start of an agent session, a start without a
+/// terminal, and a start with `may_ask` false (`--json`) ask nothing, so the
+/// session gets the stage `none`.
+pub(super) async fn confirm_stage(
     id: &BeadId,
-    mut options: StartOptions,
+    options: &StartOptions,
     may_ask: bool,
-) -> anyhow::Result<StartOptions> {
-    if !runtime.uses_worktree(&options) {
-        return Ok(options);
-    }
-    let config = &ctx.config.promote;
-    let values = promotion::read_for_session(config, ctx.beads.as_ref(), id)
-        .await
-        .map_err(anyhow::Error::msg)?;
-    options.promotion = values.promotion;
-    options.paths = values.paths;
-    runtime.check_promotion(id.as_str(), &options).await?;
+) -> anyhow::Result<bool> {
     let terminal = may_ask && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    if let Some(found) = &options.promotion
-        && asks_for_stage(found, options.caller.as_deref(), terminal)
-    {
-        // The expected paths are a limit of the promotion, and an agent can
-        // write them, so the operator sees them with the question.
-        let paths = match &options.paths {
-            Some(paths) => paths.expected.join(", "),
-            None => "not set".to_owned(),
-        };
-        let question = format!(
-            "Expected paths: {paths}.\nPromote the finished work of {id} to {}: {}? \
-             No keeps it on the session branch.",
-            found.to,
-            promotion::route_of(found)
-        );
-        options.stage_confirmed = ask(&question, std::io::stderr()).await?;
+    let Some(found) = &options.promotion else {
+        return Ok(false);
+    };
+    if !asks_for_stage(found, options.caller.as_deref(), terminal) {
+        return Ok(false);
     }
-    Ok(options)
+    // The expected paths are a limit of the promotion, and an agent can
+    // write them, so the operator sees them with the question.
+    let paths = match &options.paths {
+        Some(paths) => paths.expected.join(", "),
+        None => "not set".to_owned(),
+    };
+    let question = format!(
+        "Expected paths: {paths}.\nPromote the finished work of {id} to {}: {}? \
+         No keeps it on the session branch.",
+        found.to,
+        promotion::route_of(found)
+    );
+    ask(&question, std::io::stderr()).await
 }
 
 /// True when `bdm start` asks the operator to confirm the stage.

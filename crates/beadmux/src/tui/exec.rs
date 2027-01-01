@@ -12,6 +12,7 @@ use beadmux_beads::{
     NewBead, ReloadReason, WatchConfig, WorkspaceWatcher, bd_actor,
 };
 use beadmux_core::decisions::Decisions;
+use beadmux_core::delegate::StepCaller;
 use beadmux_core::deployments::Environment;
 use beadmux_core::diff::{self, DiffSource, FileDiff, FilterError};
 use beadmux_core::merged::Merged;
@@ -25,6 +26,7 @@ use beadmux_core::runtime::{
     CaptureRequest, CursorStyle, PaneCursor, PaneMirror, Runtime, SessionView, StartOptions,
 };
 use beadmux_core::slots::StartSlot;
+use beadmux_core::start::{AgentRequest, Request};
 use beadmux_core::terminal::{self, TerminalDir, TerminalView};
 use beadmux_core::usage::Feature;
 use beadmux_core::vercel::{self, ListEnvironment};
@@ -46,7 +48,6 @@ use super::deployments::DeploymentsError;
 use super::input::{AgentInput, Batch, batches};
 use super::queue;
 use super::screen;
-use crate::brief;
 use crate::capacity;
 use crate::cli::agent::PaneSize;
 use crate::cli::{find_caller, session_caller};
@@ -55,7 +56,8 @@ use crate::delegate::DelegateEnv;
 use crate::promoter;
 use crate::pull_request::{self, Target};
 use crate::queue_ops::QueueOps;
-use crate::queue_starter::{self, Starter};
+use crate::queue_starter::{self, Starter as QueueStarter};
+use crate::start::{Started, Starter};
 
 /// The wait after the last selection change before the details load.
 const DETAIL_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -266,7 +268,7 @@ impl Executor {
         };
         tasks.push(tokio::spawn(runs::records(run_source.clone(), tx.clone())));
         let size = PaneSize::of_terminal();
-        if let Some(starter) = Starter::new(delegate.clone(), (size.cols, size.rows)) {
+        if let Some(starter) = QueueStarter::new(delegate.clone(), (size.cols, size.rows)) {
             tasks.push(tokio::spawn(start_queue(starter, tx.clone())));
         }
         let agent_clis = runtime
@@ -351,17 +353,15 @@ impl Executor {
                     });
                     return;
                 }
-                let beads = Arc::clone(&self.beads);
-                let cli = self.agent_cli(options.agent.as_deref());
+                let env = self.delegate.clone();
                 self.spawn_agent_job(move |rt, tx| async move {
-                    // The checks come before the claim, so a missing CLI or
-                    // an agent that cannot start in its sandbox does not
-                    // claim the bead.
-                    if let Err(error) = check_agent_start(&rt, cli, &options).await {
-                        let _ = tx.send(Msg::AgentFailed { bead, error });
-                        return;
-                    }
-                    let started = start_on_bead(&rt, beads.as_ref(), &bead, &title, options);
+                    let mut options = options;
+                    let values = StartValues {
+                        promotion: options.promotion.take(),
+                        paths: options.paths.take(),
+                    };
+                    let starter = operator_starter(&rt, &env);
+                    let started = start_on_bead(&starter, &bead, title, options, values);
                     let msg = match started.await {
                         Ok(msg) => msg,
                         Err(error) => Msg::AgentFailed { bead, error },
@@ -378,29 +378,21 @@ impl Executor {
                     let _ = self.tx.send(all_failed(starts, "tmux is not available."));
                     return;
                 }
-                let beads = Arc::clone(&self.beads);
-                let cli = self.agent_cli(options.agent.as_deref());
+                let env = self.delegate.clone();
                 self.spawn_agent_job(move |rt, tx| async move {
-                    // One check for all beads, before the first claim.
-                    if let Err(error) = check_agent_start(&rt, cli, &options).await {
-                        let _ = tx.send(all_failed(starts, &error));
-                        return;
-                    }
+                    // Each bead gets its own run. They share the check of the
+                    // agent CLI, which comes before the first claim.
+                    let starter = operator_starter(&rt, &env);
                     let start = |bead: BeadId, title: String| {
-                        let (rt, beads, mut options) = (&rt, beads.as_ref(), options.clone());
-                        let values = values
-                            .get(&bead)
-                            .cloned()
-                            .unwrap_or(Ok(StartValues::default()));
+                        let (starter, options) = (&starter, options.clone());
+                        let values = values.get(&bead).cloned();
                         async move {
-                            match values {
+                            let started = match values.unwrap_or(Ok(StartValues::default())) {
                                 Ok(values) => {
-                                    options.promotion = values.promotion;
-                                    options.paths = values.paths;
+                                    start_on_bead(starter, &bead, title, options, values).await
                                 }
-                                Err(error) => return (bead, Err(error)),
-                            }
-                            let started = start_on_bead(rt, beads, &bead, &title, options).await;
+                                Err(error) => Err(error),
+                            };
                             (bead, started)
                         }
                     };
@@ -1098,7 +1090,7 @@ pub(super) async fn queue_records(store: QueueStore, tx: MsgSender) {
 
 /// Starts the entries of the queue while the TUI is open. An error of a step
 /// shows one time, until it changes.
-async fn start_queue(mut starter: Starter, tx: MsgSender) {
+async fn start_queue(mut starter: QueueStarter, tx: MsgSender) {
     let mut last = None;
     loop {
         match starter.step().await {
@@ -1142,42 +1134,36 @@ fn queue_message(event: queue_starter::Event) -> Msg {
     }
 }
 
-/// Checks the promotion, reads and claims the bead, then starts its agent.
-/// `Ok` is the message of the new session. `Err` is the error of the start.
+/// The TUI is the operator, so its agents have no owner (8.20).
+fn operator_starter<'a>(runtime: &'a Runtime, env: &'a DelegateEnv) -> Starter<'a> {
+    let beads = env.beads.as_ref();
+    Starter::new(runtime, &env.config, beads, StepCaller::Operator)
+}
+
+/// Starts an agent on a bead with the values that the operator saw. `Ok` is the
+/// message of the new session. `Err` is the error of the start.
 async fn start_on_bead(
-    runtime: &Runtime,
-    beads: &dyn BeadsClient,
+    starter: &Starter<'_>,
     bead: &BeadId,
-    title: &str,
+    title: String,
     options: StartOptions,
+    values: StartValues,
 ) -> Result<Msg, String> {
-    runtime
-        .check_voyage(bead.as_str(), None)
-        .await
-        .map_err(|e| e.to_string())?;
-    // Before the claim, as the other checks.
-    runtime
-        .check_promotion(bead.as_str(), &options)
-        .await
-        .map_err(|e| e.to_string())?;
-    let slot = runtime.take_slot().await;
-    let over = slot.warning();
-    let options = StartOptions {
-        slot: Some(slot),
-        ..options
-    };
-    let prepared = brief::prepare(beads, bead, title).await;
-    let started = runtime
-        .start_agent_with(bead.as_str(), &prepared.brief, options)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut warnings: Vec<String> = started.warnings.iter().map(ToString::to_string).collect();
-    warnings.extend(prepared.warnings);
-    warnings.extend(over);
-    Ok(Msg::AgentStarted {
-        view: Box::new(started.view),
-        warnings,
-    })
+    let is_confirmed = options.stage_confirmed;
+    let request = Request::Agent(Box::new(AgentRequest {
+        bead: bead.clone(),
+        title: Some(title),
+        options,
+        values: Some(values),
+    }));
+    let preview = starter.preview(request).await;
+    let preview = preview.map_err(|e| e.to_string())?;
+    let consent = is_confirmed.then(|| preview.accept());
+    let started = starter.start(preview, consent.as_ref()).await;
+    match started.map_err(|e| e.to_string())? {
+        Started::Agent { view, warnings } => Ok(Msg::AgentStarted { view, warnings }),
+        Started::Workflow(voyage) => Err(format!("{} is not an agent", voyage.start.id)),
+    }
 }
 
 /// Runs the start of each bead of [`Cmd::StartAgents`] with `start`, all at
@@ -2294,6 +2280,58 @@ mod tests {
         // The checks fail before a start, so the server normally does not
         // exist.
         let _ = tmux.kill_server().await;
+    }
+
+    #[tokio::test]
+    async fn the_picked_beads_get_their_own_agents_with_the_confirmed_stage() {
+        use crate::course_worker::tests::{config, runtime};
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let config = config(&base);
+        let runtime = runtime(&base, &config).await;
+        let (paths, workspace) = (runtime.paths().clone(), runtime.options().workspace.clone());
+        let beads = ["x-1", "x-2", "x-3"].map(|id| bead(id, "One"));
+        let beads: Arc<dyn BeadsClient> = Arc::new(FakeBeadsClient::with_beads(beads.into()));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let files = StateFiles::for_workspace(&paths, &workspace);
+        let mut exec = Executor::start(beads, workspace, Some(runtime), &config, files, tx);
+        let mut staged = bead("x-1", "One");
+        staged.metadata = [("bdm_promote".to_owned(), "main".to_owned())].into();
+        let values = config.promote.for_start([&staged]);
+        exec.run(Cmd::StartAgents {
+            beads: ["x-1", "x-2", "x-3"]
+                .map(|id| (BeadId::from(id), "One".to_owned()))
+                .into(),
+            options: StartOptions {
+                size: (80, 24),
+                stage_confirmed: true,
+                ..StartOptions::default()
+            },
+            values: HashMap::from([
+                (BeadId::from("x-1"), values),
+                (BeadId::from("x-3"), Err("no stage".to_owned())),
+            ]),
+        });
+        let mut stages = HashMap::new();
+        loop {
+            match next(&mut rx).await {
+                Msg::AgentStarted { view, .. } => {
+                    let to = view.session.promotion.map(|found| found.to);
+                    stages.insert(view.session.name, to);
+                }
+                Msg::AgentsFailed { failures } => {
+                    assert_eq!(failures, [(BeadId::from("x-3"), "no stage".to_owned())]);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let expected = [
+            ("bdm-x-1".to_owned(), Some("main".to_owned())),
+            ("bdm-x-2".to_owned(), None),
+        ];
+        assert_eq!(stages, HashMap::from(expected));
     }
 
     #[tokio::test]

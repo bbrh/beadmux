@@ -10,6 +10,7 @@ mod pull_request;
 mod queue_ops;
 mod queue_starter;
 mod recommend;
+mod start;
 mod tui;
 mod usage;
 

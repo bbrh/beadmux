@@ -1,11 +1,14 @@
-//! The requests of the window Chart a course (ARCHITECTURE 9.17), with the
-//! functions of `bdm course`.
+//! The requests of the workflow editor (ARCHITECTURE 9.17). A start uses
+//! [`Starter`].
 
-use beadmux_core::course::CourseStore;
+use anyhow::Context as _;
+use beadmux_core::course::{CheckedStart, CourseStore};
 use beadmux_core::delegate::StepCaller;
+use beadmux_core::start::{Mode, Request as StartRequest, WorkflowRequest};
 
-use crate::cli::course::{caller, start_simulation};
+use crate::cli::course::caller;
 use crate::delegate::DelegateEnv;
+use crate::start::Starter;
 use crate::tui::course::{Event, Found, Request};
 
 pub(super) async fn run(env: &DelegateEnv, request: Request) -> Event {
@@ -35,13 +38,7 @@ pub(super) async fn run(env: &DelegateEnv, request: Request) -> Event {
         }
         Request::Start { window, start } => {
             let name = start.course().name.clone();
-            let result = match &env.runtime {
-                Some(runtime) => start_simulation(runtime, *start)
-                    .await
-                    .map(|voyage| voyage.start.id)
-                    .map_err(|e| format!("{e:#}")),
-                None => Err("tmux is not available.".to_owned()),
-            };
+            let result = simulate(env, &start).await.map_err(|e| format!("{e:#}"));
             Event::Started {
                 window,
                 name,
@@ -49,6 +46,16 @@ pub(super) async fn run(env: &DelegateEnv, request: Request) -> Event {
             }
         }
     }
+}
+
+/// Starts a simulation of the plan of the window. Returns the id of its run.
+async fn simulate(env: &DelegateEnv, start: &CheckedStart) -> anyhow::Result<String> {
+    let runtime = env.runtime.as_ref().context("tmux is not available.")?;
+    let caller = caller(runtime).await?;
+    let starter = Starter::new(runtime, &env.config, env.beads.as_ref(), caller);
+    let request = WorkflowRequest::of(start, Mode::Simulation)?;
+    let preview = starter.preview(StartRequest::Workflow(request)).await?;
+    Ok(starter.start(preview, None).await?.run())
 }
 
 async fn save(

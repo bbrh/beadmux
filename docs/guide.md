@@ -690,7 +690,8 @@ library. Press `W` for the progress of a voyage, or use `bdm course status`.
 See [Watch the voyages](#watch-the-voyages).
 
 - Each command accepts `--json`. A preview checks the definition and the
-  inputs. It does not reserve the issue or change the library. A status
+  inputs, and tells when your settings refuse the start (`refusal` in the
+  JSON). It does not reserve the issue or change the library. A status
   read does not run or resume an action.
 - Use `--course 'Local implementation'` in place of `--navpoint read-bead`
   for a course. This is the default course. It requires a configured
@@ -1068,7 +1069,8 @@ bdm run summary                     # the number of runs in each group
 
 Each execution shows one time. The workers and the reviewers of a run show in that run.
 Two agents that you start on one bead are two runs. A bead with two runs needs the id of
-the run: `bdm run status <bead>` lists the ids.
+the run: `bdm run status <bead>` lists the ids. `bdm start` prints the id of the
+new run.
 
 | Group | Meaning |
 | --- | --- |

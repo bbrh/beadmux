@@ -6,7 +6,7 @@
 //! project root and the worktrees, the pull requests of the session
 //! branches, the list of the open pull requests, the heads of the merged
 //! pull requests, the delegated runs, the course model, the one read-only
-//! model of all runs, the queue of the beads to start next,
+//! model of all runs, the one request for new work, the queue of the beads to start next,
 //! the agent slots of the machine, the named profiles, the slot for heavy commands, the free
 //! memory, the resources of the machine, the usage limits of the agent
 //! providers, the deployment model, the Vercel source of the deployments and
@@ -52,6 +52,7 @@ pub mod runs;
 pub mod runtime;
 pub mod session;
 pub mod slots;
+pub mod start;
 pub mod terminal;
 pub mod tmux_conf;
 pub mod ui_state;
