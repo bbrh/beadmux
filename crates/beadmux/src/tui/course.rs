@@ -1,10 +1,12 @@
-//! The window Chart a course (`V`, ARCHITECTURE 9.17): the start list, the
-//! editor of one course and the start of one voyage.
+//! The workflow editor (`V`, ARCHITECTURE 9.17): the list of the workflows and
+//! the steps, the editor of one workflow and the preview of its plan. The
+//! types and the files call a workflow a course and a step a navpoint.
 //!
 //! This module holds the state and the keys. [`super::view::course`] draws the
 //! window. The catalog, the checks and the library are those of `bdm course`.
-//! No edit and no selection starts work: only `y` in the start question does,
-//! and it sends the [`CheckedStart`] that the question shows.
+//! The editor can only change the library. It gives a plan to its opener as a
+//! [`Proposal`], and the opener decides what follows. An opener that asks
+//! first uses [`Window::ask`].
 
 mod step;
 
@@ -28,16 +30,15 @@ use tui_input::{Input, InputRequest};
 pub use step::{Rule, StepField, StepForm};
 
 use super::app::Level;
-use super::{keymap, runs, textarea, view};
-use crate::cli::course::{Control, response};
+use super::{keymap, textarea, view};
+use crate::cli::course::response;
 
-/// The name of a course from an empty list.
-const NEW_NAME: &str = "New course";
-/// The name of a course from the runs of actions.
-const PROPOSED_NAME: &str = "Course from my actions";
-/// Why a course with a push or a pull request cannot start.
-const NO_PUBLICATION: &str =
-    "It writes to a remote service. This window cannot start such a course. Use bdm course start.";
+/// The name of a workflow from an empty list.
+const NEW_NAME: &str = "New workflow";
+/// The name of a workflow from the runs of single steps.
+const PROPOSED_NAME: &str = "Workflow from my steps";
+/// Why a simulated run does not get a step with a push or a pull request.
+const NO_PUBLICATION: &str = "This run is a simulation, so no step can write to a remote service.";
 
 /// The agents and the configuration that a start needs.
 #[derive(Debug, Clone)]
@@ -50,15 +51,15 @@ pub struct Machine {
 /// A request to the executor. `window` is the number of the window that asks.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
-    /// Reads the library and the voyages.
+    /// Reads the library and the runs.
     Load,
-    /// Saves `course`. `seen` is the saved course that the operator edited.
+    /// Saves `course`. `seen` is the saved workflow that the operator edited.
     Save {
         window: u64,
         course: Box<Course>,
         seen: Option<Box<Course>>,
     },
-    /// Starts the voyage that the operator confirmed.
+    /// Starts the simulation that the operator confirmed.
     Start {
         window: u64,
         start: Box<CheckedStart>,
@@ -74,7 +75,7 @@ pub enum Event {
         course: Box<Course>,
         result: Result<(), String>,
     },
-    /// The id of the voyage, or why it did not start.
+    /// The id of the run, or why it did not start.
     Started {
         window: u64,
         name: String,
@@ -86,7 +87,7 @@ pub enum Event {
 #[derive(Debug, Clone)]
 pub struct Found {
     pub library: Library,
-    /// The voyages, or why `bdm` cannot read them.
+    /// The runs, or why `bdm` cannot read them.
     pub voyages: Result<Vec<Voyage>, String>,
 }
 
@@ -101,7 +102,7 @@ pub enum BeadState {
     Live(String),
 }
 
-/// The issue of the voyage. It is not the selection of the tree, so a change
+/// The issue of the run. It is not the selection of the tree, so a change
 /// of the tree cannot give the window another issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Issue {
@@ -152,7 +153,7 @@ impl Issue {
         }
     }
 
-    /// Why no voyage can start on the issue.
+    /// Why no run can start on the issue.
     pub fn problem(&self) -> Option<String> {
         match self {
             Self::None => Some("No issue. Press i to give a bead or a Linear issue.".into()),
@@ -170,7 +171,7 @@ impl Issue {
         }
     }
 
-    /// True for a voyage on this issue.
+    /// True for a run on this issue.
     fn owns(&self, voyage: &Voyage) -> bool {
         let has = |fact, id: &str| {
             let values = [&voyage.start.inputs, &voyage.progress.facts];
@@ -198,10 +199,10 @@ impl Section {
     pub fn title(self) -> &'static str {
         match self {
             Self::Start => "Start with",
-            Self::Saved => "Saved courses",
-            Self::Recent => "Recent courses",
-            Self::Navpoints => "One action (navpoint library)",
-            Self::Runs => "Actions that ran alone on this issue",
+            Self::Saved => "Saved workflows",
+            Self::Recent => "Recent workflows",
+            Self::Navpoints => "One step (step library)",
+            Self::Runs => "Steps that ran alone on this issue",
         }
     }
 }
@@ -209,14 +210,14 @@ impl Section {
 /// A row of the start list.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
-    /// An empty course.
+    /// An empty workflow.
     New,
-    /// A course of `bdm`.
+    /// A workflow of `bdm`.
     Example(Course),
     Saved(Course),
     Recent(Course, DateTime<Utc>),
     Navpoint(NavpointDef),
-    /// A voyage of one action alone.
+    /// A run of one step alone.
     Run {
         voyage: String,
         def: NavpointDef,
@@ -238,7 +239,7 @@ impl Row {
 
     pub fn name(&self) -> String {
         match self {
-            Self::New => "Empty course".to_owned(),
+            Self::New => "Empty workflow".to_owned(),
             Self::Example(course) | Self::Saved(course) | Self::Recent(course, _) => {
                 clean_line(&course.name)
             }
@@ -246,7 +247,7 @@ impl Row {
         }
     }
 
-    /// The course that `Enter` opens. `None`: an empty course.
+    /// The workflow that `Enter` opens. `None`: an empty workflow.
     pub fn course(&self) -> Option<Course> {
         match self {
             Self::New => None,
@@ -258,24 +259,24 @@ impl Row {
     }
 }
 
-/// The course in the editor. It is a copy: the library changes only with a
+/// The workflow in the editor. It is a copy: the library changes only with a
 /// save.
 #[derive(Debug, Clone)]
 pub struct Editor {
     pub course: Course,
-    /// The course at the open or at the last save.
+    /// The workflow at the open or at the last save.
     base: Course,
     /// The entry of the library that `s` replaces.
     seen: Option<Course>,
-    /// A save of this course runs.
+    /// A save of this workflow runs.
     saving: bool,
-    /// Where the course comes from.
+    /// Where the workflow comes from.
     pub origin: &'static str,
-    /// One action alone: it has no other navpoint and no failure rule.
+    /// One action alone: it has no other step and no failure rule.
     pub single: bool,
-    /// The selected navpoint, or after the last one the selected start value.
+    /// The selected step, or after the last one the selected start value.
     pub cursor: usize,
-    /// The start values of this voyage. A save does not keep them.
+    /// The start values of this run. A save does not keep them.
     pub values: BTreeMap<Fact, String>,
     /// The start on the issue, or why it is not possible.
     pub check: Result<Box<CheckedStart>, Vec<String>>,
@@ -310,7 +311,7 @@ impl Editor {
         self.course.navpoints.len() + self.asks().len()
     }
 
-    /// The selected navpoint.
+    /// The selected step.
     fn step(&self) -> Option<usize> {
         (self.cursor < self.course.navpoints.len()).then_some(self.cursor)
     }
@@ -326,18 +327,29 @@ fn is_issue(fact: Fact) -> bool {
     matches!(fact, Fact::Bead | Fact::LinearIssue)
 }
 
+impl Proposal {
+    /// True for the key that confirms the plan. More external scope needs its
+    /// own key, so a fast `y` does not permit it.
+    fn accepts(&self, code: KeyCode) -> bool {
+        match self {
+            Self::Steps { plan, .. } if !plan.scope().is_empty() => code == KeyCode::Char('A'),
+            _ => matches!(code, KeyCode::Char('y' | 'Y')),
+        }
+    }
+}
+
 /// What an input is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ask {
     Issue,
-    /// The name of the course.
+    /// The name of the workflow.
     Rename,
     /// The name of a new library entry.
     SaveAs,
     Value(Fact),
 }
 
-/// A question about a change of the navpoints.
+/// A question about a change of the steps.
 #[derive(Debug, Clone)]
 pub struct Change {
     pub course: Course,
@@ -350,7 +362,7 @@ pub struct Change {
 #[derive(Debug, Clone)]
 pub enum Dialog {
     Input(Ask, Input),
-    /// Selects the navpoint to add after the selected one.
+    /// Selects the step to add after the selected one.
     Add(usize),
     Step(Box<StepForm>),
     /// Asks before a change of the order, or a remove, that gives a return
@@ -358,16 +370,24 @@ pub enum Dialog {
     Change(Box<Change>),
     /// Asks before `Esc` drops the changes.
     Discard,
-    /// The start question. `Enter` does not answer it.
-    Confirm {
-        start: Box<CheckedStart>,
-        issue: Issue,
-    },
-    /// The question before a paused voyage gets new steps.
-    Revise(Box<CheckedPlan>),
+    /// The plan of a start, only to read. No key of it starts work.
+    Preview(Box<CheckedStart>),
+    /// The question of the opener about a plan ([`Window::ask`]). `Enter` does
+    /// not answer it.
+    Confirm(Proposal),
 }
 
-/// The change of the remaining steps of a paused voyage.
+/// A plan that the operator selected in the editor, with all checks passed. It
+/// starts nothing and permits nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Proposal {
+    /// A new run. The inputs have its issue.
+    Start(Box<CheckedStart>),
+    /// New remaining steps for the paused run with this id.
+    Steps { run: String, plan: Box<CheckedPlan> },
+}
+
+/// The change of the remaining steps of a paused run.
 #[derive(Debug, Clone)]
 pub struct Revision {
     pub voyage: Voyage,
@@ -386,9 +406,12 @@ pub enum Busy {
 /// What a key asks from the application.
 #[derive(Debug, Default)]
 pub struct Outcome {
+    /// The requests for the library.
     pub requests: Vec<Request>,
-    /// New steps for a paused voyage.
-    pub revise: Option<runs::Request>,
+    /// The plan that the operator selected. Its opener decides what follows.
+    pub proposal: Option<Proposal>,
+    /// The plan of [`Window::ask`] that the operator confirmed.
+    pub confirmed: Option<Proposal>,
     pub message: Option<(Level, String)>,
     pub close: bool,
 }
@@ -405,8 +428,6 @@ pub struct Ctx<'a> {
     pub machine: &'a Machine,
     /// Finds the issue of a bead id in the tree.
     pub find: &'a dyn Fn(&str) -> Option<Issue>,
-    /// Why nothing can start, when tmux does not work.
-    pub tmux: Option<&'a str>,
 }
 
 /// The window.
@@ -417,7 +438,7 @@ pub struct Window {
     /// `None`: the executor reads the library.
     pub found: Option<Result<Found, String>>,
     pub cursor: usize,
-    /// The voyages that `space` marked.
+    /// The runs that `space` marked.
     pub marked: BTreeSet<String>,
     pub editor: Option<Editor>,
     pub dialog: Option<Dialog>,
@@ -425,7 +446,7 @@ pub struct Window {
     /// The first line on the screen after `PgUp` or `PgDn`. `None`: the
     /// selected row decides.
     pub scroll: Option<usize>,
-    /// With it, the window has only the editor of this voyage.
+    /// With it, the window has only the editor of this run.
     pub revision: Option<Box<Revision>>,
 }
 
@@ -433,7 +454,7 @@ impl Window {
     /// The editor of the remaining steps of `voyage`.
     pub fn revise(id: u64, voyage: Voyage, issue: Issue, machine: &Machine) -> Self {
         let course = voyage.course().clone();
-        let mut editor = Editor::new(course, None, "the steps of a paused voyage");
+        let mut editor = Editor::new(course, None, "the steps of a paused run");
         editor.values = voyage.start.inputs.clone();
         editor.cursor = voyage.fixed_steps();
         let mut window = Self::new(id, issue);
@@ -480,7 +501,7 @@ impl Window {
         Some(&self.found.as_ref()?.as_ref().ok()?.library)
     }
 
-    /// The navpoint library: the actions of `bdm`, then the saved variants.
+    /// The step library: the actions of `bdm`, then the saved variants.
     pub fn navpoints(&self) -> Vec<NavpointDef> {
         let saved = self.library().map(|l| l.navpoints.clone());
         let mut all = NavpointDef::built_in();
@@ -494,7 +515,7 @@ impl Window {
         rows.extend(examples::all().into_iter().map(Row::Example));
         if let Some(library) = self.library() {
             rows.extend(library.courses.iter().cloned().map(Row::Saved));
-            // One action alone is not a course: it is in the library.
+            // One action alone is not a workflow: it is in the library.
             let recent = library.recent.iter().filter(|r| !r.course.is_standalone());
             rows.extend(recent.map(|r| Row::Recent(r.course.clone(), r.started_at)));
         }
@@ -563,20 +584,17 @@ impl Window {
             project_root: &machine.project_root,
         };
         let start = course.start(inputs, &env).map_err(problem_texts)?;
-        if start.course().publishes() {
-            return Err(vec![NO_PUBLICATION.to_owned()]);
-        }
         Ok(Box::new(start))
     }
 
-    /// Why the course of a row cannot start on the issue now.
+    /// Why the workflow of a row cannot start on the issue now.
     pub fn reason(&self, row: &Row, machine: &Machine) -> Option<String> {
         let course = row.course()?;
         let problems = self.check(&course, &BTreeMap::new(), machine).err()?;
         problems.into_iter().next()
     }
 
-    /// Checks the course of the editor again.
+    /// Checks the workflow of the editor again.
     fn recheck(&mut self, machine: &Machine) {
         if let (Some(revision), Some(editor)) = (&mut self.revision, &mut self.editor) {
             let env = Environment {
@@ -606,8 +624,8 @@ impl Window {
         }
     }
 
-    /// Reads the issue from the tree again. A start question for an issue
-    /// that changed closes. Returns the message for the operator.
+    /// Reads the issue from the tree again. A preview or a question for an
+    /// issue that changed closes. Returns the message for the operator.
     pub fn sync(
         &mut self,
         find: &dyn Fn(&str) -> Option<Issue>,
@@ -628,13 +646,13 @@ impl Window {
         self.recheck(machine);
         let asked = self
             .dialog
-            .take_if(|dialog| matches!(dialog, Dialog::Confirm { .. }));
+            .take_if(|dialog| matches!(dialog, Dialog::Preview(_) | Dialog::Confirm(_)));
         asked.map(|_| {
             let id = self.issue.id().unwrap_or_default();
             let text = format!("{id} changed, so nothing started.");
             match self.issue.problem() {
                 Some(problem) => format!("{text} {problem}"),
-                None => format!("{text} Press r to check the start again."),
+                None => format!("{text} Press p to see the plan again."),
             }
         })
     }
@@ -658,11 +676,15 @@ impl Window {
             (Some(Dialog::Step(form)), _) => form.hints(),
             (Some(Dialog::Change(_)), _) => keymap::COURSE_CHANGE_HINTS,
             (Some(Dialog::Discard), _) => keymap::COURSE_DISCARD_HINTS,
-            (Some(Dialog::Confirm { .. }), _) => keymap::COURSE_CONFIRM_HINTS,
-            (Some(Dialog::Revise(plan)), _) if plan.scope().is_empty() => {
-                keymap::COURSE_REVISE_HINTS
+            (Some(Dialog::Preview(_)), _) => keymap::COURSE_PREVIEW_HINTS,
+            (Some(Dialog::Confirm(Proposal::Start(_))), _) => keymap::COURSE_CONFIRM_HINTS,
+            (Some(Dialog::Confirm(Proposal::Steps { plan, .. })), _) => {
+                if plan.scope().is_empty() {
+                    keymap::COURSE_REVISE_HINTS
+                } else {
+                    keymap::COURSE_AUTHORIZE_HINTS
+                }
             }
-            (Some(Dialog::Revise(_)), _) => keymap::COURSE_AUTHORIZE_HINTS,
             (None, Some(_)) if self.revision.is_some() => keymap::COURSE_REVISION_HINTS,
             (None, Some(editor)) if editor.single => keymap::COURSE_ACTION_HINTS,
             (None, Some(_)) => keymap::COURSE_EDIT_HINTS,
@@ -674,8 +696,8 @@ impl Window {
         let mut out = Outcome::default();
         // The request has its plan already, so no key can change it.
         let runs = match self.busy {
-            Some(Busy::Start) => Some("The voyage starts. Esc closes the window."),
-            Some(Busy::Revise) => Some("The voyage gets its steps. Esc closes the window."),
+            Some(Busy::Start) => Some("The simulation starts. Esc closes the window."),
+            Some(Busy::Revise) => Some("The run gets its steps. Esc closes the window."),
             Some(Busy::Save) | None => None,
         };
         if let Some(text) = runs {
@@ -713,8 +735,8 @@ impl Window {
         out
     }
 
-    /// The keys of the editor that a paused voyage does not permit. Returns
-    /// false for a key that does the same as in each other course.
+    /// The keys of the editor that a paused run does not permit. Returns
+    /// false for a key that does the same as in each other workflow.
     fn on_revision_key(&mut self, editor: &Editor, key: KeyEvent, out: &mut Outcome) -> bool {
         let Some(revision) = &self.revision else {
             return false;
@@ -726,7 +748,12 @@ impl Window {
             KeyCode::Char('s') => {
                 match (&revision.plan, &editor.check) {
                     _ if !editor.changed() => out.say(Level::Info, "The steps did not change."),
-                    (Some(plan), _) => self.dialog = Some(Dialog::Revise(plan.clone())),
+                    (Some(plan), _) => {
+                        out.proposal = Some(Proposal::Steps {
+                            run: revision.voyage.start.id.clone(),
+                            plan: plan.clone(),
+                        });
+                    }
                     (None, Err(problems)) => {
                         let first = problems.first().cloned().unwrap_or_default();
                         out.say(Level::Warn, format!("Not saved: {first}"));
@@ -735,13 +762,13 @@ impl Window {
                 }
                 return true;
             }
-            KeyCode::Char('i' | 'r' | 'n' | 'S') => {
+            KeyCode::Char('i' | 'p' | 'r' | 'n' | 'S') => {
                 let text = "Only the remaining steps can change. s saves them.";
                 out.say(Level::Info, text);
                 return true;
             }
             KeyCode::Enter | KeyCode::Char('e') if editor.ask().is_some() => {
-                out.say(Level::Info, "The start values of a voyage cannot change.");
+                out.say(Level::Info, "The start values of a run cannot change.");
                 return true;
             }
             KeyCode::Enter | KeyCode::Char('e' | 'x' | 'J') => at < fixed,
@@ -753,7 +780,7 @@ impl Window {
             _ => false,
         };
         if blocked {
-            let text = "The voyage did this step already, so it cannot change.";
+            let text = "The run did this step already, so it cannot change.";
             out.say(Level::Info, text);
         }
         blocked
@@ -764,21 +791,21 @@ impl Window {
         let row = rows.get(self.cursor);
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => out.close = true,
-            KeyCode::Char('i') => self.ask(Ask::Issue),
+            KeyCode::Char('i') => self.input(Ask::Issue),
             KeyCode::Tab | KeyCode::BackTab => {
                 self.cursor = next_section(&rows, self.cursor, key.code == KeyCode::Tab);
             }
             KeyCode::Enter => {
                 self.editor = row.map(open);
             }
-            KeyCode::Char('r') => {
+            KeyCode::Char('p' | 'r') => {
                 let Some(row) = row.filter(|row| **row != Row::New) else {
-                    out.say(Level::Info, "Press Enter to chart the course first.");
+                    out.say(Level::Info, "Press Enter to add the steps first.");
                     return;
                 };
                 self.editor = Some(open(row));
                 self.recheck(ctx.machine);
-                self.ask_start(ctx, out);
+                self.show_plan(key.code == KeyCode::Char('r'), out);
             }
             KeyCode::Char(' ') => match row {
                 Some(Row::Run { voyage, .. }) => {
@@ -788,17 +815,17 @@ impl Window {
                 }
                 _ => out.say(
                     Level::Info,
-                    "Space marks the actions that ran alone on this issue.",
+                    "Space marks the steps that ran alone on this issue.",
                 ),
             },
-            KeyCode::Char('s') => self.propose(&rows, out),
+            KeyCode::Char('s') => self.combine_marked(&rows, out),
             code => self.cursor = moved(self.cursor, rows.len(), code),
         }
     }
 
-    /// `s` in the start list: a course from the marked runs, for an edit. It
-    /// saves nothing.
-    fn propose(&mut self, rows: &[Row], out: &mut Outcome) {
+    /// `s` in the list: a workflow from the marked runs, for an edit. It saves
+    /// nothing.
+    fn combine_marked(&mut self, rows: &[Row], out: &mut Outcome) {
         let mut runs: Vec<_> = rows
             .iter()
             .filter_map(|row| match row {
@@ -812,21 +839,21 @@ impl Window {
             })
             .collect();
         if runs.len() < 2 {
-            let text = "Mark two or more actions of this issue with space, then press s.";
+            let text = "Mark two or more steps of this issue with space, then press s.";
             out.say(Level::Info, text);
             return;
         }
         runs.sort_by_key(|(at, ..)| *at);
         let runs: Vec<_> = runs.into_iter().map(|(_, def, ok)| (def, ok)).collect();
         let course = Course::from_runs(PROPOSED_NAME, &runs);
-        let mut editor = Editor::new(course, None, "from the actions of this issue, not saved");
+        let mut editor = Editor::new(course, None, "from the steps of this issue, not saved");
         editor.single = false;
         // `Esc` asks before it drops the proposal.
         editor.base = Course::new("", []);
         self.editor = Some(editor);
     }
 
-    fn ask(&mut self, ask: Ask) {
+    fn input(&mut self, ask: Ask) {
         self.dialog = Some(Dialog::Input(ask, Input::default()));
     }
 
@@ -849,11 +876,11 @@ impl Window {
                 }
                 self.dialog = Some(Dialog::Discard);
             }
-            KeyCode::Char('i') => self.ask(Ask::Issue),
-            KeyCode::Char('r') => {
+            KeyCode::Char('i') => self.input(Ask::Issue),
+            KeyCode::Char('p' | 'r') => {
                 self.editor = Some(editor);
                 self.recheck(ctx.machine);
-                self.ask_start(ctx, out);
+                self.show_plan(key.code == KeyCode::Char('r'), out);
                 return self.editor.take();
             }
             KeyCode::Enter | KeyCode::Char('e') => {
@@ -866,7 +893,7 @@ impl Window {
                 }
             }
             KeyCode::Char('a' | 'c' | 'x' | 'J' | 'K' | 'n' | 's' | 'S') if single => {
-                let text = "One action runs alone. To chart a course, press Esc and open one.";
+                let text = "One step runs alone. For more steps, press Esc and open a workflow.";
                 out.say(Level::Info, text);
             }
             KeyCode::Char('a') => self.dialog = Some(Dialog::Add(0)),
@@ -965,32 +992,37 @@ impl Window {
         true
     }
 
-    /// Opens the start question, or tells why the course cannot start.
-    fn ask_start(&mut self, ctx: &Ctx<'_>, out: &mut Outcome) {
+    /// `p` shows the plan of the editor, and `r` (`proposes`) gives it to the
+    /// opener. Without a plan, the message tells what is missing.
+    fn show_plan(&mut self, proposes: bool, out: &mut Outcome) {
         let Some(editor) = &self.editor else {
             return;
         };
+        match &editor.check {
+            Ok(start) if proposes => self.propose(start.clone(), out),
+            Ok(start) => self.dialog = Some(Dialog::Preview(start.clone())),
+            Err(problems) => {
+                let first = problems.first().cloned().unwrap_or_default();
+                out.say(Level::Warn, format!("Not ready: {first}"));
+            }
+        }
+    }
+
+    fn propose(&self, start: Box<CheckedStart>, out: &mut Outcome) {
         if self.busy.is_some() {
             out.say(
                 Level::Info,
                 "The last save still runs. Press the key again.",
             );
-        } else if let Some(reason) = ctx.tmux {
-            out.say(Level::Error, format!("Cannot start: {reason}"));
         } else {
-            match &editor.check {
-                Ok(start) => {
-                    self.dialog = Some(Dialog::Confirm {
-                        start: start.clone(),
-                        issue: self.issue.clone(),
-                    });
-                }
-                Err(problems) => {
-                    let first = problems.first().cloned().unwrap_or_default();
-                    out.say(Level::Warn, format!("Cannot start: {first}"));
-                }
-            }
+            out.proposal = Some(Proposal::Start(start));
         }
+    }
+
+    /// Asks the operator about a plan. The answer comes as
+    /// [`Outcome::confirmed`].
+    pub fn ask(&mut self, proposal: Proposal) {
+        self.dialog = Some(Dialog::Confirm(proposal));
     }
 
     fn on_dialog_key(
@@ -1023,7 +1055,7 @@ impl Window {
                     KeyCode::Esc | KeyCode::Char('q') => None,
                     KeyCode::Enter => {
                         if let (Some(def), Some(editor)) = (library.get(at), &mut self.editor) {
-                            // The new navpoint follows the selected one.
+                            // The new step follows the selected one.
                             let steps = editor.course.navpoints.len();
                             let place = (editor.cursor + 1).min(steps);
                             let rules = FailureRules::default();
@@ -1064,28 +1096,20 @@ impl Window {
                 self.editor = None;
                 None
             }
-            Dialog::Confirm { start, .. } if yes => {
-                self.busy = Some(Busy::Start);
-                out.say(Level::Info, "Starting the voyage…");
-                out.requests.push(Request::Start {
-                    window: self.id,
-                    start,
-                });
+            // The opener gets the plan that the operator reads.
+            Dialog::Preview(start) if key.code == KeyCode::Char('r') => {
+                self.propose(start, out);
                 None
             }
-            // More scope needs its own key, so a fast `y` does not permit it.
-            Dialog::Revise(plan)
-                if (yes && plan.scope().is_empty())
-                    || (key.code == KeyCode::Char('A') && !plan.scope().is_empty()) =>
-            {
-                self.busy = Some(Busy::Revise);
-                if let Some(revision) = &self.revision {
-                    let authorized = plan.scope().to_vec();
-                    out.revise = Some(runs::Request {
-                        id: revision.voyage.start.id.clone(),
-                        control: Control::Revise(plan, authorized),
-                    });
-                }
+            Dialog::Confirm(Proposal::Start(start)) if key.code == KeyCode::Char('p') => {
+                Some(Dialog::Preview(start))
+            }
+            Dialog::Confirm(proposal) if proposal.accepts(key.code) => {
+                self.busy = Some(match proposal {
+                    Proposal::Start(_) => Busy::Start,
+                    Proposal::Steps { .. } => Busy::Revise,
+                });
+                out.confirmed = Some(proposal);
                 None
             }
             _ if no => None,
@@ -1169,7 +1193,7 @@ impl Window {
     }
 
     /// The end of the save of `course`. An error keeps the edit. The operator
-    /// can have another course in the editor now: it does not get the entry.
+    /// can have another workflow in the editor now: it does not get the entry.
     pub fn on_saved(&mut self, course: Course, saved: bool) {
         self.busy = None;
         let Some(editor) = self.editor.as_mut().filter(|editor| editor.saving) else {
@@ -1184,7 +1208,7 @@ impl Window {
         }
     }
 
-    /// The voyage did not start, or it did not get the steps. The course stays
+    /// The run did not start, or it did not get the steps. The workflow stays
     /// for another try.
     pub fn on_start_failed(&mut self) {
         self.busy = None;
@@ -1195,10 +1219,10 @@ impl Window {
 fn open(row: &Row) -> Editor {
     let origin = match row {
         Row::New => "new, not saved",
-        Row::Example(_) => "a copy of a course of bdm",
+        Row::Example(_) => "a copy of a workflow of bdm",
         Row::Saved(_) => "saved",
-        Row::Recent(..) => "a copy of a recent course",
-        Row::Navpoint(_) | Row::Run { .. } => "one action alone",
+        Row::Recent(..) => "a copy of a recent workflow",
+        Row::Navpoint(_) | Row::Run { .. } => "one step alone",
     };
     let seen = match row {
         Row::Saved(course) => Some(course.clone()),
@@ -1251,7 +1275,7 @@ fn problem_texts(error: CourseError) -> Vec<String> {
 fn problem_text(problem: &Problem) -> String {
     match problem {
         Problem::MissingValue(fact) => {
-            format!("It needs {fact}. Type the value below the navpoints.")
+            format!("It needs {fact}. Type the value below the steps.")
         }
         problem => format!("{}.", capital(problem)),
     }
@@ -1260,7 +1284,7 @@ fn problem_text(problem: &Problem) -> String {
 fn capital(text: &impl ToString) -> String {
     let text = text.to_string();
     let mut chars = text.chars();
-    // An id of a navpoint keeps its form.
+    // An id of a step keeps its form.
     match chars.next() {
         Some(first) if text.starts_with("the ") => {
             first.to_uppercase().collect::<String>() + chars.as_str()
@@ -1269,7 +1293,7 @@ fn capital(text: &impl ToString) -> String {
     }
 }
 
-/// The recovery text of a navpoint: each kind of failure and its response.
+/// The recovery text of a step: each kind of failure and its response.
 pub fn recovery(rules: &FailureRules) -> String {
     let mut text = format!(
         "defect → {} · trouble → {}",

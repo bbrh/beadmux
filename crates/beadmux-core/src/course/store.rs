@@ -175,7 +175,7 @@ impl CourseStore {
     ) -> Result<()> {
         check_operator(caller)?;
         accept(
-            || format!("the course {:?}", course.name),
+            || format!("the workflow {:?}", course.name),
             course.problems(),
         )?;
         self.update(|library| put(&mut library.courses, course, seen))
@@ -197,7 +197,7 @@ impl CourseStore {
         seen: Option<&NavpointDef>,
     ) -> Result<()> {
         check_operator(caller)?;
-        accept(|| format!("the navpoint {:?}", def.name), def.problems())?;
+        accept(|| format!("the step {:?}", def.name), def.problems())?;
         self.update(|library| put(&mut library.navpoints, def, seen))
     }
 
@@ -323,7 +323,7 @@ impl CourseStore {
 }
 
 fn check_operator(caller: &StepCaller) -> Result<()> {
-    Ok(caller.check_operator("change or start a course")?)
+    Ok(caller.check_operator("change or start a workflow")?)
 }
 
 fn put<T: Named>(entries: &mut Vec<T>, new: &T, seen: Option<&T>) -> Result<()> {

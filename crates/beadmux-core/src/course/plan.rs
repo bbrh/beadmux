@@ -121,7 +121,7 @@ impl Voyage {
             .is_some_and(|h| h.kind == HoldKind::Pause);
         (self.progress.state != State::Paused || !is_paused).then(|| {
             format!(
-                "pause the voyage first, because its state is {}",
+                "pause the run first, because its state is {}",
                 self.progress.state
             )
         })
@@ -172,7 +172,7 @@ impl Voyage {
         if course.navpoints.len() < fixed.max(1)
             || (self.progress.outstanding.is_none() && course.navpoints.len() == fixed)
         {
-            let reason = "no step remains. Take the voyage over to end it";
+            let reason = "no step remains. Take the run over to end it";
             return Err(refused(id, STEP, reason));
         }
         // The attempts and the budgets belong to the id.
@@ -229,7 +229,7 @@ impl<B: Backend> Runner<'_, B> {
         authorized: Vec<ScopeChange>,
         operator: String,
     ) -> Result<Voyage> {
-        caller.check_operator("change the steps of a voyage")?;
+        caller.check_operator("change the steps of a run")?;
         let missing: Vec<ScopeChange> = plan
             .scope
             .iter()

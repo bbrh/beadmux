@@ -361,7 +361,7 @@ pub enum Msg {
     History(Box<crate::tui::history::Event>),
     /// The queue changed, or the answer to a [`Cmd::Queue`] (8.30).
     Queue(Box<crate::tui::queue::Event>),
-    /// A message for the window Chart a course (9.17).
+    /// A message for the workflow editor (9.17).
     Course(Box<crate::tui::course::Event>),
     /// The runs, or the end of a command on a voyage (9.18).
     Runs(Box<crate::tui::runs::Event>),
@@ -380,7 +380,7 @@ pub enum Cmd {
     History(crate::tui::history::Request),
     /// A request of the Queue panel (8.30).
     Queue(crate::tui::queue::Request),
-    /// A request of the window Chart a course (9.17).
+    /// A request of the workflow editor (9.17).
     Course(crate::tui::course::Request),
     /// A command of the operator on a voyage (9.18).
     Voyage(crate::tui::runs::Request),
@@ -1173,7 +1173,7 @@ pub enum Overlay {
     Decisions(Box<Inbox>),
     /// The browser of the conversation history (`B`, 8.23).
     History(Box<crate::tui::history::Browser>),
-    /// The window Chart a course (`V`, 9.17).
+    /// The workflow editor (`V`, 9.17).
     Course(Box<crate::tui::course::Window>),
     /// The runs (`W`, 9.18).
     Runs(Box<crate::tui::runs::Window>),
@@ -1407,7 +1407,7 @@ pub struct App {
     /// The agents and the configuration for the courses
     /// ([`App::set_machine`]).
     pub machine: Option<crate::tui::course::Machine>,
-    /// The number of the last window Chart a course.
+    /// The number of the last window of the workflow editor.
     course_windows: u64,
     /// The number of the last command of a Delegate window.
     delegate_requests: u64,

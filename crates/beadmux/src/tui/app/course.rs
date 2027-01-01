@@ -1,4 +1,4 @@
-//! The hooks of the window Chart a course ([`crate::tui::course`]) in the
+//! The hooks of the workflow editor ([`crate::tui::course`]) in the
 //! application: the key `V`, the keys of the open window, the beads of the
 //! tree and the answers of the executor.
 
@@ -7,11 +7,17 @@ use beadmux_core::decisions::clean_line;
 use crossterm::event::KeyEvent;
 
 use super::{App, Cmd, Level, Overlay};
-use crate::tui::course::{Ctx, Event, Issue, Machine, Request, Window};
+use crate::cli::course::Control;
+use crate::tui::course::{Ctx, Event, Issue, Machine, Proposal, Request, Window};
 use crate::tui::queue::live_session;
+use crate::tui::runs;
+
+/// Why `r` does not simulate a workflow with a push or a pull request.
+const NO_SIMULATION: &str = "Cannot simulate: it writes to a remote service. p shows the plan. For \
+    real work, use bdm course start.";
 
 impl App {
-    /// Sets the agents and the configuration for the courses.
+    /// Sets the agents and the configuration for the workflows.
     pub fn set_machine(&mut self, machine: Machine) {
         self.machine = Some(machine);
     }
@@ -49,16 +55,22 @@ impl App {
                 screen: self.screen,
                 machine: self.machine.as_ref()?,
                 find: &|id| self.find_issue(id),
-                tmux: self.tmux.as_ref().err().map(String::as_str),
             },
         );
         if let Some((level, text)) = outcome.message {
             self.flash(level, text);
         }
         cmds.extend(outcome.requests.into_iter().map(Cmd::Course));
-        cmds.extend(outcome.revise.map(Cmd::Voyage));
+        if let Some(proposal) = outcome.proposal {
+            self.on_proposal(&mut window, proposal);
+        }
+        cmds.extend(
+            outcome
+                .confirmed
+                .map(|plan| self.confirmed(window.id, plan)),
+        );
         if outcome.close {
-            // The editor of a voyage goes back to that voyage.
+            // The editor of a paused run goes back to that run.
             if let Some(revision) = window.revision {
                 self.open_runs(Some(&revision.voyage.start.id));
                 return self.overlay.take();
@@ -66,6 +78,40 @@ impl App {
             return None;
         }
         Some(Overlay::Course(window))
+    }
+
+    /// The editor gave a plan. This opener only simulates a new run, and it
+    /// asks before each plan.
+    fn on_proposal(&mut self, window: &mut Window, proposal: Proposal) {
+        if let Proposal::Start(start) = &proposal {
+            if let Err(reason) = &self.tmux {
+                let text = format!("Cannot simulate: {reason}");
+                self.flash(Level::Error, text);
+                return;
+            }
+            if start.course().publishes() {
+                self.flash(Level::Warn, NO_SIMULATION);
+                return;
+            }
+        }
+        window.ask(proposal);
+    }
+
+    /// The command for a plan that the operator confirmed.
+    fn confirmed(&mut self, window: u64, proposal: Proposal) -> Cmd {
+        match proposal {
+            Proposal::Start(start) => {
+                self.flash(Level::Info, "Starting the simulation…");
+                Cmd::Course(Request::Start { window, start })
+            }
+            Proposal::Steps { run, plan } => {
+                let authorized = plan.scope().to_vec();
+                Cmd::Voyage(runs::Request {
+                    id: run,
+                    control: Control::Revise(plan, authorized),
+                })
+            }
+        }
     }
 
     /// Gives the window the present state of its bead.
@@ -116,7 +162,7 @@ impl App {
                 match result {
                     Ok(()) => {
                         cmds.push(Cmd::Course(Request::Load));
-                        (Level::Info, format!("Saved the course {name}."))
+                        (Level::Info, format!("Saved the workflow {name}."))
                     }
                     Err(error) => (Level::Error, format!("Not saved: {error}")),
                 }

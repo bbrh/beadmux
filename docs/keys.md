@@ -29,7 +29,7 @@ Press `?` in `bdm` to see and search these keys.
 | `w` | Start an agent on the selected bead in the project root, without a worktree |
 | `S` | Start an agent on the first ready bead that is not an epic, has no assignee and has no live agent |
 | `P` | Start a project session: an agent in the project root, without a bead. The section `⌂ Project root` above the beads shows it. On a row of this section, the agent keys work as on a bead |
-| `V` | Chart a course: build, save and reuse a course for the selected bead or a Linear issue, or run one action. The TUI only simulates. The key itself starts nothing. See [The window Chart a course](#the-window-chart-a-course) |
+| `V` | Open the workflow editor: build, preview, save and reuse a workflow for the selected bead or a Linear issue, or select one step. The TUI only simulates. The key itself starts nothing. See [The workflow editor](#the-workflow-editor) |
 | `W` | Show the runs of the selected bead or the project: their progress, their questions and their controls. The key itself starts nothing. See [The runs](#the-runs) |
 | `O` | Open the Delegate window: start a delegated run on the selected epic or bead, or on the picked beads, or show the run of the project. This is an opt-in start: the other start keys do not change. See [The Delegate window](#the-delegate-window) |
 | `T` | Start a terminal in the project root or in a worktree. `j` `k` select the directory, `Enter` starts the terminal and gives it the keyboard, `w` opens the directory in a window outside `bdm`, `Esc` closes the menu |
@@ -303,60 +303,74 @@ sort mode that is not `default`, for example `· by priority`.
 kept sort mode, the setting `beads.sort` gives the sort mode at the start.
 A change of the setting replaces the kept sort mode.
 
-## The window Chart a course
+## The workflow editor
 
-`V` opens the window on the selected bead. The window keeps this issue, also
+A workflow is a list of steps for one issue, with a rule for each failure. The
+commands and the files of `bdm` call a workflow a course, a step a navpoint and a
+run of a workflow a voyage.
+
+`V` opens the editor on the selected bead. The editor keeps this issue, also
 when another process changes the beads. `i` selects another issue: type a
 bead id, a Linear key such as `ENG-123`, or the address of a Linear issue.
-The window starts only simulations. See [Courses](guide.md#courses) for the limits
-of this version. The keys `t` and `w` start an agent directly, as before.
+To open, edit or save a workflow starts nothing. The editor shows a preview of a
+plan, and it can simulate the plan. It does no real work. See
+[Courses](guide.md#courses) for the limits of this version. The keys `t` and `w`
+start an agent directly, as before.
 
-The first list shows the courses of `bdm`, the saved courses, the recent
-courses, the navpoint library and the actions that ran alone on this issue.
-The selected row shows why it cannot start.
+The first list shows the workflows of `bdm`, the saved workflows, the recent
+workflows, the step library and the steps that ran alone on this issue.
+The selected row shows why it is not ready.
 
 | Key | Action |
 | --- | --- |
 | `j` `k`, `g` `G` | Move the selection |
 | `Tab` | Go to the next section |
-| `Enter` | Open the course or the action in the editor |
-| `r` | Show the start question of the row. If a value is missing, the editor opens and the status bar shows the reason |
+| `Enter` | Open the workflow or the step in the editor |
+| `p` | Show the preview of the row. If a value is missing, the editor opens and the status bar shows the reason |
+| `r` | Show the question before a simulation of the row. A missing value does the same as for `p` |
 | `i` | Select another issue |
-| Space | Mark an action that ran alone |
-| `s` | Propose a new course from two or more marked actions, in the order of their runs. You can edit it before you save it. It gets no retry, value, permission or result |
+| Space | Mark a step that ran alone |
+| `s` | Propose a new workflow from two or more marked steps, in the order of their runs. You can edit it before you save it. It gets no retry, value, permission or result |
 | `Esc` | Close the window |
 
-The editor shows the sequence, the recovery of each navpoint, the start
-values, what may leave the machine, and each problem:
+The editor always has a copy. A change of a recent workflow or of a workflow of
+`bdm` does not change the original, and no run that exists changes. The editor shows the
+steps, the recovery of each step, the start values, what may leave the machine in
+a real run, and each problem:
 
 | Key | Action |
 | --- | --- |
-| `Enter` or `e` | Edit the selected navpoint or start value |
-| `a` | Add a navpoint from the library after the selected one |
-| `c` | Repeat the selected navpoint. The copy has its own id and settings |
-| `x` | Remove the selected navpoint |
-| `J` `K` or `Shift-↓` `Shift-↑` | Move the navpoint down or up |
+| `Enter` or `e` | Edit the selected step or start value |
+| `a` | Add a step from the library after the selected one |
+| `c` | Repeat the selected step. The copy has its own id and settings |
+| `x` | Remove the selected step |
+| `J` `K` or `Shift-↓` `Shift-↑` | Move the step down or up |
 | `n` | Change the name |
-| `s` | Save the course |
+| `s` | Save the workflow. For a saved workflow, this replaces its entry |
 | `S` | Save a copy with another name |
 | `i` | Select another issue |
-| `r` | Show the start question |
+| `p` | Show the preview |
+| `r` | Show the question before a simulation |
 | `PgUp` `PgDn` | Scroll |
 | `Esc` | Go back. The window asks before it drops a change |
 
-One action alone has only `Enter`, `r`, `i` and the scroll keys.
+One step alone has only `Enter`, `p`, `r`, `i` and the scroll keys.
 
-A return goes to a navpoint, not to a position. When a move or a remove
+A return goes to a step, not to a position. When a move or a remove
 changes what a return runs again, the window shows the route before and
 after the change. Only `y` makes the change.
 
-In the form of a navpoint, `Tab` and `↑` `↓` select a field, and `←` `→`
+In the form of a step, `Tab` and `↑` `↓` select a field, and `←` `→`
 change a choice. Space marks a check. `Ctrl-j` or `Shift-Enter` adds a line
 to the instructions. `Enter` keeps the values, and `Esc` drops them.
 
-The start question shows the issue, the branch and the complete plan. Only
-`y` starts it. `Enter` does not. When the bead changes, closes or goes away,
-or when an agent starts on it, the question closes and nothing starts.
+**Preview and simulation.** The two windows show the issue, the branch and the
+complete plan. The preview is only to read: no key of it starts work, and `r` goes
+to the question before the simulation. In the question, only `y` starts the
+simulation, `Enter` does not, and `p` goes back to the preview. A workflow that
+writes to a remote service has a preview and no simulation. When the bead changes,
+closes or goes away, or when an agent starts on it, both windows close and nothing
+starts.
 
 ## The runs
 
@@ -390,8 +404,8 @@ controls:
 | `T` | Take over the remaining work. This ends the voyage |
 | `e` | Change the remaining steps of a paused voyage |
 
-In the editor of the remaining steps, the keys are those of the window Chart a
-course. `s` shows the change. `y` saves it. When the change does more outside the
+In the editor of the remaining steps, the keys are those of the
+[workflow editor](#the-workflow-editor), without `i`, `n`, `S`, `p` and `r`. `s` shows the change. `y` saves it. When the change does more outside the
 machine, only `A` saves it.
 
 ## The Delegate window

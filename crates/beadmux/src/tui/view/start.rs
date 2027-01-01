@@ -15,10 +15,10 @@ use beadmux_core::routing::{Complexity, ProfileCheck};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
-use ratatui::text::{Line, Span};
+use ratatui::text::Span;
 
 use super::capacity::tone_style;
-use super::form::radio;
+use super::fields::{Rows, input_cursor, radio};
 use super::overlay::{dialog, input_span, mark_hidden};
 use crate::promotion::route_of;
 use crate::recommend;
@@ -31,8 +31,6 @@ use crate::tui::{text, theme};
 /// The width of the start window, with its border: the effort levels of
 /// Codex fit in one row.
 const WIDTH: u16 = 76;
-/// The width of the pointer `› ` in front of a label.
-const POINTER: usize = 2;
 /// The most rows with model choices while the model field is active.
 const MODEL_ROWS: usize = 4;
 /// The note of the task until the limits are there.
@@ -47,7 +45,7 @@ const LOADING: &str = "loading the model list…";
 pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position> {
     // The border and the padding of the dialog.
     let inner_width = usize::from(WIDTH.min(area.width.saturating_sub(4))).saturating_sub(4);
-    let label_width = [
+    let labels = [
         StartField::Start,
         StartField::Profile,
         StartField::Model,
@@ -57,17 +55,10 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
         StartField::Promote,
         StartField::Prompt,
         StartField::Files,
-    ]
-    .into_iter()
-    .chain(form.fields())
-    .map(|f| text::width(f.label()))
-    .max()
-    .unwrap_or(0)
-        + 2;
-    let value_x = POINTER + label_width;
-    let field = inner_width.saturating_sub(value_x).max(1);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut cursor = None;
+    ];
+    let labels = labels.into_iter().chain(form.fields());
+    let mut rows = Rows::new(labels.map(StartField::label), inner_width);
+    let field = rows.field;
     for kind in form.fields() {
         let active = kind == form.field;
         let input = match kind {
@@ -75,12 +66,7 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
             StartField::Branch => Some(&form.branch),
             _ => None,
         };
-        if let Some(input) = input.filter(|_| active) {
-            let column = input
-                .visual_cursor()
-                .saturating_sub(input.visual_scroll(field));
-            cursor = Some((lines.len(), value_x + column));
-        }
+        let cursor = input.map(|input| input_cursor(input, field));
         let values = match kind {
             StartField::Start => {
                 let terminal = form.has_terminal().then(|| "Terminal".to_owned());
@@ -130,39 +116,20 @@ pub fn render(form: &StartForm, area: Rect, buf: &mut Buffer) -> Option<Position
                 rows
             }
         };
-        for (i, value) in values.into_iter().enumerate() {
-            let mut spans = if i == 0 {
-                let (pointer, style) = if active {
-                    ("› ", theme::accent_bold())
-                } else {
-                    ("  ", theme::dim())
-                };
-                vec![
-                    Span::styled(pointer, theme::accent_bold()),
-                    Span::styled(text::pad(kind.label(), label_width), style),
-                ]
-            } else {
-                vec![Span::raw(" ".repeat(value_x))]
-            };
-            spans.extend(value);
-            lines.push(Line::from(spans));
-        }
+        rows.push(kind.label(), active, cursor, values);
     }
     let title = match (&form.picked, form.row()) {
         (Some(beads), _) => format!(" Start on {} ", beads.title()),
         (None, StartRow::Project) => " Start in the project root ".to_owned(),
         (None, _) => format!(" Start on {} ", label(&form.bead)),
     };
-    let inner = dialog(area, buf, &title, theme::ACCENT_BRIGHT, WIDTH, &lines);
+    let inner = dialog(area, buf, &title, theme::ACCENT_BRIGHT, WIDTH, &rows.lines);
     if form.task.is_some() {
         // The reasons can be longer than the screen.
-        let below = lines.len().saturating_sub(usize::from(inner.height));
+        let below = rows.lines.len().saturating_sub(usize::from(inner.height));
         mark_hidden(inner, buf, 0, below);
     }
-    let (row, column) = cursor?;
-    let row = u16::try_from(row).ok().filter(|r| *r < inner.height)?;
-    let column = u16::try_from(column).ok().filter(|c| *c < inner.width)?;
-    Some(Position::new(inner.x + column, inner.y + row))
+    rows.position(inner)
 }
 
 /// The rows of the task field: `None` and the types.

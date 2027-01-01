@@ -37,6 +37,7 @@ use crate::delegate::recovery::{
     NextStep, RecoveryPlan, RecoveryRequest, bead_steps, coordinator_steps, recovery_text, shown,
 };
 use crate::delegate::{DeliverOptions, DeliverSource, PublishChoice, StartPlan, StartRequest};
+use crate::tui::fields::{choice_key, cycle, field_key, next_field};
 use crate::tui::text::{self, DocLine};
 use crate::tui::textarea;
 
@@ -460,28 +461,13 @@ impl DelegateForm {
     /// Selects the next or the previous field. The order wraps around.
     fn step(&mut self, forward: bool) {
         let fields = self.fields();
-        let count = fields.len();
-        let index = fields.iter().position(|f| *f == self.field).unwrap_or(0);
-        let next = if forward {
-            (index + 1) % count
-        } else {
-            (index + count - 1) % count
-        };
-        self.field = fields[next];
+        self.field = next_field(&fields, self.field, forward);
     }
 
     /// Selects the next or the previous value of the active field. The
     /// order wraps around.
     fn change(&mut self, forward: bool) {
-        let cycle = |index: usize, count: usize| {
-            if count == 0 {
-                0
-            } else if forward {
-                (index + 1) % count
-            } else {
-                (index + count - 1) % count
-            }
-        };
+        let cycle = |index, count| cycle(index, count, forward);
         // A limit has the values 1 to the limit of the settings.
         let limit = |value: u8, max: u8| {
             let index = cycle(usize::from(value.saturating_sub(1)), usize::from(max));
@@ -1274,18 +1260,17 @@ impl App {
                         });
                         window.view = DelegateView::Starting;
                     }
-                    KeyCode::Tab | KeyCode::Down => form.step(true),
-                    KeyCode::BackTab | KeyCode::Up => form.step(false),
-                    code => match (form.input(), code) {
-                        (Some(input), _) => {
+                    code => match (field_key(code), form.input()) {
+                        (Some(forward), _) => form.step(forward),
+                        (None, Some(input)) => {
                             textarea::edit(input, key);
                         }
-                        (None, KeyCode::Char('q')) => return None,
-                        (None, KeyCode::Right | KeyCode::Char('l' | 'j' | ' ')) => {
-                            form.change(true);
+                        (None, None) if code == KeyCode::Char('q') => return None,
+                        (None, None) => {
+                            if let Some(forward) = choice_key(code) {
+                                form.change(forward);
+                            }
                         }
-                        (None, KeyCode::Left | KeyCode::Char('h' | 'k')) => form.change(false),
-                        (None, _) => {}
                     },
                 }
                 // The mode decides the fields.

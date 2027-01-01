@@ -182,7 +182,7 @@ async fn an_invalid_or_old_change_writes_nothing() {
     assert!(trip.revise(plan, vec![]).await.is_err());
     assert_eq!(trip.voyage().course(), changed.course());
     assert_eq!(trip.drive().await.state, State::Completed);
-    assert!(refusal(trip.check(&course)).contains("pause the voyage"));
+    assert!(refusal(trip.check(&course)).contains("pause the run"));
 }
 
 #[tokio::test]

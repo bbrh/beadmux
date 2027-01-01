@@ -213,7 +213,7 @@ fn a_missing_input_names_the_navpoint_and_the_input() {
     course.starts_with.clear();
     assert_eq!(
         problems(&course)[0],
-        "read-bead needs a bead: no earlier navpoint and no start value gives it"
+        "read-bead needs a bead: no earlier step and no start value gives it"
     );
 
     let mut course = examples::ci_before_pr();
@@ -221,7 +221,7 @@ fn a_missing_input_names_the_navpoint_and_the_input() {
     course.navpoints.swap(push, tests);
     assert_eq!(
         problems(&course),
-        ["push-branch needs a test result: only the later navpoint run-tests gives it"]
+        ["push-branch needs a test result: only the later step run-tests gives it"]
     );
 }
 
@@ -235,8 +235,8 @@ fn a_new_commit_makes_the_old_evidence_stale() {
     assert_eq!(
         found[..2],
         [
-            "push-branch needs a completeness result: no earlier navpoint and no start value gives it",
-            "push-branch needs a test result: no earlier navpoint and no start value gives it",
+            "push-branch needs a completeness result: no earlier step and no start value gives it",
+            "push-branch needs a test result: no earlier step and no start value gives it",
         ]
     );
 }
@@ -266,7 +266,7 @@ fn a_return_goes_only_to_an_earlier_navpoint() {
     let mut course = examples::local();
     let verify = index(&course, "verify-completeness");
     for (target, end) in [
-        ("gone", "which is not in the course"),
+        ("gone", "which is not in the workflow"),
         ("run-tests", "which is not earlier"),
         ("verify-completeness", "which is not earlier"),
     ] {
@@ -383,7 +383,7 @@ fn a_start_needs_exactly_the_values_of_the_course() {
         [
             "the start does not give a bead",
             "the value for a target branch is not valid: use the name of a branch",
-            "the start gives a commit, but the course does not ask for it",
+            "the start gives a commit, but the workflow does not ask for it",
         ]
     );
     let mut linear = Course::standalone(NavpointDef::plain("import-linear"));
@@ -427,7 +427,7 @@ fn an_id_stays_and_an_old_return_gets_no_new_target() {
     let mut course = examples::local();
     course.navpoints.remove(1);
     let found = problems(&course);
-    assert!(found[0].contains("\"implement\", which is not in the course"));
+    assert!(found[0].contains("\"implement\", which is not in the workflow"));
     let id = course.insert(1, NavpointDef::plain("implement"), FailureRules::default());
     assert_eq!(id, "implement-2");
     assert_eq!(problems(&course), found);
@@ -437,13 +437,13 @@ fn an_id_stays_and_an_old_return_gets_no_new_target() {
 fn the_ids_and_the_size_of_a_course_are_checked() {
     let mut course = examples::local();
     course.navpoints[2].id = "implement".to_owned();
-    assert!(problems(&course).contains(&"two navpoints have the id \"implement\"".to_owned()));
+    assert!(problems(&course).contains(&"two steps have the id \"implement\"".to_owned()));
     course.navpoints[2].id = "../x".to_owned();
-    assert!(problems(&course)[0].starts_with("the navpoint id \"../x\""));
+    assert!(problems(&course)[0].starts_with("the step id \"../x\""));
 
     assert_eq!(
         problems(&Course::new("Empty", [])),
-        ["the course has no navpoint"]
+        ["the workflow has no step"]
     );
     let mut course = examples::local();
     for _ in 0..NAVPOINTS_MAX {
@@ -451,7 +451,7 @@ fn the_ids_and_the_size_of_a_course_are_checked() {
     }
     assert_eq!(
         problems(&course),
-        ["the course has 36 navpoints, and the limit is 32"]
+        ["the workflow has 36 steps, and the limit is 32"]
     );
 }
 
@@ -607,7 +607,7 @@ fn an_invalid_course_and_another_caller_write_nothing() {
         .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "the course \"Empty\" is not valid: the course has no navpoint"
+        "the workflow \"Empty\" is not valid: the workflow has no step"
     );
     let agent = StepCaller::Session(SessionIdentity {
         name: "bdm-x".to_owned(),
@@ -739,7 +739,7 @@ fn the_start_facts_follow_the_navpoints() {
     assert_eq!(starts(&first), [Fact::Bead]);
     assert_eq!(
         problems(&first),
-        ["verify-completeness needs a commit: only the later navpoint implement-2 gives it"]
+        ["verify-completeness needs a commit: only the later step implement-2 gives it"]
     );
     let linear = add(0, "import-linear");
     assert_eq!(starts(&linear), [Fact::LinearIssue]);

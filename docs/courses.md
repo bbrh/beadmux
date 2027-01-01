@@ -8,6 +8,8 @@ all keys.
 - A **course** is a list of navpoints for one issue, with a rule for each failure.
 - A **voyage** is one run of a course, or of one navpoint alone.
 
+The TUI calls a course a workflow, a navpoint a step and a voyage a run.
+
 ## Select how to work
 
 | You want | Use |
@@ -175,10 +177,10 @@ question of the voyage. Read it in the session and answer it there.
 
 ## Save and use a course again
 
-1. Press `V` on a bead. Select a course, and change its steps with `a`, `x`, `J`, `K` and
-   `Enter`.
+1. Press `V` on a bead. Select a workflow, and change its steps with `a`, `x`, `J`, `K` and
+   `Enter`. `p` shows the plan and starts nothing.
 2. Press `s` to save it, or `S` to save a copy with a new name.
-3. Start the real voyage in a shell. The window `V` starts only simulations.
+3. Start the real voyage in a shell. The editor of `V` starts only simulations.
 
 ```sh
 bdm course list                                        # the saved and the recent courses

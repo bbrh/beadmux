@@ -25,6 +25,7 @@ use super::{
     AgentChoice, App, BeadTarget, Cmd, Level, ModelList, Overlay, PROJECT_ID, PrItem,
     review_number, skipped_start_text,
 };
+use crate::tui::fields::{choice_key, cycle, field_key, next_field};
 use crate::tui::textarea;
 
 /// The choices of an agent start. The default value starts with the settings
@@ -479,28 +480,13 @@ impl StartForm {
     fn step(&mut self, forward: bool) {
         self.filter.reset();
         let fields = self.fields();
-        let count = fields.len();
-        let index = fields.iter().position(|f| *f == self.field).unwrap_or(0);
-        let next = if forward {
-            (index + 1) % count
-        } else {
-            (index + count - 1) % count
-        };
-        self.field = fields[next];
+        self.field = next_field(&fields, self.field, forward);
     }
 
     /// Selects the next or the previous value of the active field. The
     /// order wraps around.
     fn change(&mut self, forward: bool) {
-        let cycle = |index: usize, count: usize| {
-            if count == 0 {
-                0
-            } else if forward {
-                (index + 1) % count
-            } else {
-                (index + count - 1) % count
-            }
-        };
+        let cycle = |index, count| cycle(index, count, forward);
         match self.field {
             StartField::Start => {
                 let count = self.agents.len() + usize::from(self.has_terminal());
@@ -908,11 +894,11 @@ impl App {
         key: KeyEvent,
         cmds: &mut Vec<Cmd>,
     ) -> Option<Overlay> {
+        let (field, choice) = (field_key(key.code), choice_key(key.code));
         match key.code {
             KeyCode::Esc => return None,
             KeyCode::Enter => return self.submit_start(*form, cmds),
-            KeyCode::Tab | KeyCode::Down => form.step(true),
-            KeyCode::BackTab | KeyCode::Up => form.step(false),
+            _ if field.is_some() => form.step(field == Some(true)),
             _ if form.field == StartField::Branch => form.type_branch(key),
             KeyCode::Right if form.field == StartField::Model => form.change(true),
             KeyCode::Left if form.field == StartField::Model => form.change(false),
@@ -923,8 +909,7 @@ impl App {
             {
                 self.use_recommended(&mut form);
             }
-            KeyCode::Right | KeyCode::Char('l' | 'j' | ' ') => form.change(true),
-            KeyCode::Left | KeyCode::Char('h' | 'k') => form.change(false),
+            _ if choice.is_some() => form.change(choice == Some(true)),
             _ => {}
         }
         self.load_models(&mut form, cmds);

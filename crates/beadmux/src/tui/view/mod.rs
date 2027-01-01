@@ -6,6 +6,7 @@ pub(super) mod course;
 mod decisions;
 mod delegate;
 mod diff;
+mod fields;
 mod form;
 mod overlay;
 mod paths;

@@ -12,6 +12,7 @@ use tui_input::{Input, InputRequest};
 use super::{
     App, BeadAction, Cmd, EditorTarget, FolderPicker, Level, Overlay, STATUS_CHOICES, is_editor_key,
 };
+use crate::tui::fields::{cycle, next_field};
 use crate::tui::textarea::{self, TextArea};
 
 /// The types that the form offers, with their keys.
@@ -281,14 +282,7 @@ impl BeadForm {
             .into_iter()
             .filter(|f| self.has_field(*f))
             .collect();
-        let count = fields.len();
-        let index = fields.iter().position(|f| *f == self.field).unwrap_or(0);
-        let next = if forward {
-            (index + 1) % count
-        } else {
-            (index + count - 1) % count
-        };
-        self.field = fields.get(next).copied().unwrap_or(FormField::Title);
+        self.field = next_field(&fields, self.field, forward);
     }
 
     /// The values of the form, without the spaces at the start and at the
@@ -467,11 +461,8 @@ impl BeadForm {
         let right = matches!(key.code, KeyCode::Right | KeyCode::Char('l' | ' '));
         match field {
             FormField::Type => {
-                let count = self.types.len();
-                if left {
-                    self.kind = (self.kind + count - 1) % count;
-                } else if right {
-                    self.kind = (self.kind + 1) % count;
+                if left || right {
+                    self.kind = cycle(self.kind, self.types.len(), right);
                 } else if let KeyCode::Char(c) = key.code
                     && let Some(index) = BEAD_TYPES.iter().position(|(_, k)| *k == c)
                 {
@@ -479,11 +470,8 @@ impl BeadForm {
                 }
             }
             FormField::Status => {
-                let count = self.statuses.len();
-                if left {
-                    self.status = (self.status + count - 1) % count;
-                } else if right {
-                    self.status = (self.status + 1) % count;
+                if left || right {
+                    self.status = cycle(self.status, self.statuses.len(), right);
                 } else if let KeyCode::Char(c) = key.code
                     && let Some((status, _)) = STATUS_CHOICES.iter().find(|(_, k)| *k == c)
                 {
@@ -504,9 +492,7 @@ impl BeadForm {
                 }
             }
             FormField::Promote if left || right => {
-                let count = self.promotes.len();
-                let step = if right { 1 } else { count - 1 };
-                self.promote = (self.promote + step) % count;
+                self.promote = cycle(self.promote, self.promotes.len(), right);
             }
             FormField::Parent if left || right => self.step_parent(right),
             _ => {}

@@ -59,16 +59,16 @@ pub enum Problem {
          the ends"
     )]
     Name(String),
-    #[error("the course has no navpoint")]
+    #[error("the workflow has no step")]
     NoNavpoints,
-    #[error("the course has {0} navpoints, and the limit is {NAVPOINTS_MAX}")]
+    #[error("the workflow has {0} steps, and the limit is {NAVPOINTS_MAX}")]
     TooManyNavpoints(usize),
     #[error(
-        "the navpoint id {0:?} is not 1 to {NAVPOINT_ID_MAX} lowercase letters, digits and `-`, \
+        "the step id {0:?} is not 1 to {NAVPOINT_ID_MAX} lowercase letters, digits and `-`, \
          or it does not start with a letter"
     )]
     NavpointId(String),
-    #[error("two navpoints have the id {0:?}")]
+    #[error("two steps have the id {0:?}")]
     DuplicateId(String),
     #[error("{navpoint}: unknown action {action:?}")]
     UnknownAction { navpoint: String, action: String },
@@ -97,7 +97,9 @@ pub enum Problem {
         on: FailureKind,
         times: u32,
     },
-    #[error("{navpoint}: the response to a {on} returns to {target:?}, which is not in the course")]
+    #[error(
+        "{navpoint}: the response to a {on} returns to {target:?}, which is not in the workflow"
+    )]
     ReturnToUnknown {
         navpoint: String,
         on: FailureKind,
@@ -133,7 +135,7 @@ pub enum Problem {
     UnknownCheck { navpoint: String, check: String },
     #[error("the start does not give {0}")]
     MissingValue(Fact),
-    #[error("the start gives {0}, but the course does not ask for it")]
+    #[error("the start gives {0}, but the workflow does not ask for it")]
     ExtraValue(Fact),
     #[error("the value for {fact} is not valid: {}", value_rule(*fact))]
     Value { fact: Fact },
@@ -141,8 +143,8 @@ pub enum Problem {
 
 fn missing_text(later: Option<&str>) -> String {
     match later {
-        Some(later) => format!("only the later navpoint {later} gives it"),
-        None => "no earlier navpoint and no start value gives it".to_owned(),
+        Some(later) => format!("only the later step {later} gives it"),
+        None => "no earlier step and no start value gives it".to_owned(),
     }
 }
 
@@ -352,7 +354,7 @@ impl Course {
             }
         }
         accept(
-            || format!("the start of the course {:?}", self.name),
+            || format!("the start of the workflow {:?}", self.name),
             problems,
         )?;
         Ok(CheckedStart {
