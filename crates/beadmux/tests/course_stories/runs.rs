@@ -1,13 +1,20 @@
 //! The stories of the queue, of a coordinated epic, and of one project in the
 //! CLI, the TUI and the bridge.
 
+#[cfg(target_os = "linux")]
 use std::io::{Read as _, Write as _};
+#[cfg(target_os = "linux")]
 use std::process::{Child, ChildStdin};
+#[cfg(target_os = "linux")]
 use std::sync::{Arc, Mutex};
 
+#[cfg(target_os = "linux")]
 use beadmux_bridge::config::load;
+#[cfg(target_os = "linux")]
 use beadmux_bridge::runs::Runs;
+#[cfg(target_os = "linux")]
 use beadmux_bridge::tools::HostTools;
+#[cfg(target_os = "linux")]
 use beadmux_bridge::transport::{RunsFrom, RunsReply, StatusLimits, Transport as _};
 use serde_json::json;
 
@@ -17,12 +24,14 @@ use super::*;
 const PROJECT_AGENT: &str = "bdm-root-project";
 
 /// `bdm` on a terminal.
+#[cfg(target_os = "linux")]
 struct Screen {
     child: Child,
     keys: ChildStdin,
     parser: Arc<Mutex<vt100::Parser>>,
 }
 
+#[cfg(target_os = "linux")]
 impl Screen {
     fn text(&self) -> String {
         self.parser.lock().expect("screen").screen().contents()
@@ -50,6 +59,7 @@ impl Screen {
 
 impl Story {
     /// Opens the TUI on a terminal with 40 rows and 150 columns.
+    #[cfg(target_os = "linux")]
     fn screen(&self) -> Screen {
         let line = format!("stty rows 40 cols 150; exec '{BDM}'");
         let mut child = self
@@ -335,6 +345,7 @@ async fn the_cli_the_tui_and_the_bridge_show_the_same_runs() {
     );
 }
 
+#[cfg(target_os = "linux")]
 impl Story {
     /// The runs that `bdm-bridge` reads from this project with a fake `ssh`, which
     /// runs the command of the bridge on this machine.
