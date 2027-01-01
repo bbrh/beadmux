@@ -2,7 +2,7 @@
 source: crates/beadmux-bridge/src/tui/view/tests.rs
 expression: "text(&overview, &select(0), (40, 24))"
 ---
-"╭ bdm-bridge · 8 targets · 2 need yo…──╮"
+"╭ bdm-bridge · 2 need you · 1 low me…──╮"
 "│     PROJECT  ROOT      WORKERS       │"
 "│ ! ssh vm · LOW 400 MiB headroom      │"
 "│ › ◆ api      ■2 □1     ◆2 ■8 □3      │"

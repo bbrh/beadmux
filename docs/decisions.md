@@ -1,10 +1,10 @@
-# The decision inbox
+# Questions
 
 Some work needs the judgment of the operator. An agent or a coordinator
 then asks a question. `bdm` keeps each question as a decision record in
 Beads. The operator answers in the TUI (`i`) or with `bdm decisions`.
 
-The inbox is optional. Without a question, the operator has no additional
+The questions are optional. Without a question, the operator has no additional
 step: the status bar shows no number, and all keys work as before.
 
 - [Terms](#terms)
@@ -14,8 +14,8 @@ step: the status bar shows no number, and all keys work as before.
 - [Commands of the operator](#commands-of-the-operator)
 - [Exit codes and JSON](#exit-codes-and-json)
 - [The delivery of an answer](#the-delivery-of-an-answer)
-- [The inbox in the TUI](#the-inbox-in-the-tui)
-- [Questions of a voyage](#questions-of-a-voyage)
+- [The questions in the TUI](#the-questions-in-the-tui)
+- [Questions of a workflow run](#questions-of-a-workflow-run)
 - [Dialogs of a provider](#dialogs-of-a-provider)
 - [Records that bdm did not write](#records-that-bdm-did-not-write)
 - [Limits](#limits)
@@ -166,7 +166,7 @@ bdm decisions withdraw <id> --reason "The bead changed."
 - `--context-file <file>` reads the context from a file of 64 KiB or less.
 - `--session` is the session reference. The default is the agent session
   that runs the command (`BDM_SESSION`). `--run` is the run reference.
-  When a [delegated run](delegation.md) asks, its run record also gets a
+  When a [coordinated run](delegation.md) asks, its run record also gets a
   reference to the decision record.
 - `--scope <token>` stores a token of your scope. `deliver --scope`
   compares it.
@@ -265,15 +265,15 @@ later call gets the code 3.
 All state is in the bead. After a restart of `bdm`, of the asker or of the
 computer, `show` gives the same question, answer and delivery.
 
-## The inbox in the TUI
+## The questions in the TUI
 
 Press `i` to see what waits for you in all [runs](guide.md#runs): the open questions, the
 agent sessions that show a dialog, the approvals and the stops. `a` on a question opens the
-inbox on its record. `i` again opens the inbox with all records, also those with an answer and
-those about a closed bead. The inbox shows the same records as `bdm decisions list`. The lower
+window on its record. `i` again opens the window with all records, also those with an answer and
+those about a closed bead. The window shows the same records as `bdm decisions list`. The lower
 part shows the selected record: the context, the options, the
 recommendation, the blocked work and the evidence. When a decision record
-is selected in the tree, `i` opens the inbox on that record.
+is selected in the tree, `i` opens the window on that record.
 
 | Key | Action |
 | --- | --- |
@@ -289,9 +289,9 @@ is selected in the tree, `i` opens the inbox on that record.
 | `PgUp` `PgDn` or `Ctrl-u` `Ctrl-d` | Scroll the lower part |
 | `Tab` | Show all records, or only the current records |
 | `R` | Load the records again |
-| `Esc`, `q` or `i` | Go back to the runs, or close the inbox. In the input line, `Esc` goes back to the list |
+| `Esc`, `q` or `i` | Go back to the runs, or close the window. In the input line, `Esc` goes back to the list |
 
-The inbox loads the records again when a decision record changes in
+The window loads the records again when a decision record changes in
 Beads. A row can show one of these problems:
 
 - `bd` does not know the target.
@@ -303,36 +303,35 @@ When one or more questions wait, the status bar counts them in the number of
 what needs you, for example `i 2 need you`. A deferred question does not count.
 The window of the questions shows it.
 
-## Questions of a voyage
+## Questions of a workflow run
 
-A [voyage](guide.md#control-a-voyage) with a bead asks its questions in the
-inbox. The record has the bead as its target and as its blocked bead, and the
-voyage as its run. The context names the voyage, the navpoint, the attempt and
-the failure. The evidence has the references of the attempt.
+The [run of a workflow](guide.md#control-the-run-of-a-workflow) with a bead asks its
+questions here. The record has the bead as its target and as its blocked bead. The
+context names the run, the step, the attempt and the failure. The evidence has the references of the attempt.
 
 | Answer | Effect |
 | --- | --- |
 | Option `retry`, or a free text | One more attempt. The next attempt gets the text. |
 | Option `take-over`, or take over (`t`) | The operator has the remaining work. |
-| Option `stop`, or a rejection (`x`) | The voyage ends as failed. The work stays. |
+| Option `stop`, or a rejection (`x`) | The run ends as failed. The work stays. |
 
-- Run `bdm course resume <voyage>` after the answer. The voyage does not look
-  for the answer by itself.
+- `bdm run answer <run>` also answers the record. Then run `bdm run resume <run>`: the run does
+  not look for the answer by itself.
 - You can correct the bead before you answer. A change after the answer makes
-  the answer stale, and the voyage asks for a new answer with
-  `bdm course answer`.
-- A record that a person closed with `bd` gives no answer to a voyage, because
+  the answer stale, and the run asks for a new answer with
+  `bdm run answer`.
+- A record that a person closed with `bd` gives no answer to a run, because
   `bdm` does not know who closed it.
 - A takeover or a retry closes the open record.
-- The questions of a simulation are not in the inbox. A question about a bead
-  that the worker closed is only on the voyage: use `bdm course answer`.
+- A question of a simulation, and one about a bead that the worker closed, has no record. It is
+  only on the run: `bdm run answer` answers it, and the run then continues at once.
 
 ## Dialogs of a provider
 
 The CLI of an agent can show a dialog, for example a permission request.
 The session then has the status `Waiting`.
 
-- The inbox and `bdm decisions list` show such a session as a link.
+- The window and `bdm decisions list` show such a session as a link.
   `Enter` selects the session in the TUI. The CLI gives the command
   `bdm attach <session>`.
 - `bdm decisions list` shows the sessions together with the open records:

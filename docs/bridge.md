@@ -296,8 +296,8 @@ stay, and after 60 seconds without new counts they get `last:`.
 
 ## The runs
 
-A run is one execution of work: an agent, an entry of the queue, a workflow (voyage) or a
-delegated run. [The guide](guide.md#runs) explains the groups and the states. For the
+A run is one execution of work: an agent, an entry of the queue, a workflow or a
+coordinated run. [The guide](guide.md#runs) explains the groups and the states. For the
 selected target, the lines below the list show the number of runs in each group and the
 first three runs. Those that need you are first:
 
@@ -318,7 +318,7 @@ agent do not count.
 
 To continue, press `n` to select the target and `Enter` to open its `bdm`. There, press the
 key of the line. `i` shows all that waits for you: the questions, the dialogs, the approvals
-and the delegated runs that need you. `W` shows the workflows, in the list of all runs. `Tab`
+and the coordinated runs that need you. `W` shows the workflows, in the list of all runs. `Tab`
 there changes between one bead and the project. In the shell (`t`), `bdm run status <id>` shows
 all of a run. The overview only reads: it cannot continue, change or publish anything, and
 the host needs no checkout and no credentials of a service.
@@ -326,7 +326,7 @@ the host needs no checkout and no credentials of a service.
 | Text | Meaning |
 | --- | --- |
 | `runs at 14:32:05, perhaps old: …` | The values are not from a current check. They do not count in the title. |
-| `runs, only voyages (update bdm in the guest to see all): …` | The `bdm` of the guest has no command `bdm run`. The line has only its voyages. Other runs can exist. |
+| `runs, only voyages (update bdm in the guest to see all): …` | The `bdm` of the guest has no command `bdm run`. The line has only its runs of workflows, which an older `bdm` calls voyages. Other runs can exist. |
 | `runs not available: update bdm in the guest` | The `bdm` of the guest also has no command `bdm course summary`. The agents and the beads are correct. |
 | `runs not available: …` | Press `t` and run `bdm run summary` in the guest. |
 | `… not readable` | `bdm` in the guest cannot read a record, for example one of a newer `bdm`. `bdm run list` there tells the reason. |

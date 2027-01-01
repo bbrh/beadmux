@@ -497,6 +497,12 @@ impl Run {
         self.group == Group::NeedsAttention
     }
 
+    /// True when the run works on `bead`. A coordinated run works on its epic and
+    /// on each of its beads.
+    pub fn works_on(&self, bead: &str) -> bool {
+        self.scope.epic.as_deref() == Some(bead) || self.scope.beads.iter().any(|b| b.id == bead)
+    }
+
     /// The state for the operator, for example `needs a decision` or
     /// `failed`.
     pub fn label(&self) -> &'static str {
@@ -686,8 +692,8 @@ impl Runs {
         }
     }
 
-    /// The run with the id `target`, else the one run that has the session or
-    /// the bead `target`. A session name gives only the run of the session
+    /// The run with the id `target`, else the one run that has the session, the
+    /// bead or the epic `target`. A session name gives only the run of the session
     /// that has this name now, never an older run.
     pub fn find(&self, target: &str) -> Result<&Run, FindError> {
         if let Some(run) = self.runs.iter().find(|run| run.id == target) {
@@ -704,10 +710,13 @@ impl Runs {
             let mut agents = run.agents.iter();
             agents.any(|agent| agent.is_present && agent.session == target)
         };
-        let has_bead = |run: &&Run| run.scope.beads.iter().any(|bead| bead.id == target);
         let mut found: Vec<&Run> = self.runs.iter().filter(has_session).collect();
         if found.is_empty() {
-            found = self.runs.iter().filter(has_bead).collect();
+            found = self
+                .runs
+                .iter()
+                .filter(|run| run.works_on(target))
+                .collect();
         }
         match found[..] {
             [] => Err(FindError::Unknown(target.to_owned())),

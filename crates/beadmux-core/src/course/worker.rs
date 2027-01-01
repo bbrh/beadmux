@@ -370,7 +370,7 @@ impl Job<'_> {
         if let Some(instructions) = self.instructions() {
             if instructions.len() > FIRST_NOTE_BYTES {
                 return Err(Stop::Hold(format!(
-                    "the instructions of the navpoint have {} bytes, and a first prompt takes at \
+                    "the instructions of the step have {} bytes, and a first prompt takes at \
                      most {FIRST_NOTE_BYTES}",
                     instructions.len()
                 )));
@@ -511,7 +511,7 @@ impl<'a, M: Machine> Worker<'a, M> {
         let bead = voyage.progress.facts.get(&Fact::Bead);
         Ok(Job {
             voyage,
-            bead: BeadId::new(bead.ok_or("the voyage has no bead")?.as_str()),
+            bead: BeadId::new(bead.ok_or("the run has no bead")?.as_str()),
             claimant: &voyage.progress.operator,
             record: self.load(&voyage.start.id).await?,
         })
@@ -631,7 +631,7 @@ impl<'a, M: Machine> Worker<'a, M> {
         let detail = self.show(&bead).await?;
         if detail.status != BeadStatus::InProgress || !job.is_ours(&detail) {
             return Err(Stop::Hold(format!(
-                "the bead {bead} changed in bd after the claim of the voyage"
+                "the bead {bead} changed in bd after the claim of the run"
             )));
         }
         let point = match self.machine.start_point(bead.as_str()).await {
@@ -1057,7 +1057,7 @@ impl<'a, M: Machine> Worker<'a, M> {
                     nothing
                 } else {
                     unknown(format!(
-                        "the claim of the bead {bead} is possibly from this voyage. Make the bead \
+                        "the claim of the bead {bead} is possibly from this run. Make the bead \
                          free in bd, or take over"
                     ))
                 }

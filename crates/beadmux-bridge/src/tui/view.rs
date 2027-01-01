@@ -90,7 +90,7 @@ pub(super) fn render(overview: &Overview, selector: &Selector, frame: &mut Frame
     buf.set_line(
         area.x + 1,
         area.y,
-        &fit(title(overview), title_width),
+        &fit(title(overview, title_width), title_width),
         area.width,
     );
 
@@ -119,12 +119,15 @@ pub(super) fn render(overview: &Overview, selector: &Selector, frame: &mut Frame
 
     // Two rules and the keys are not for the list and the details.
     let free = usize::from(inner.height - 3);
+    // The details also get the lines that the list and its head do not use. The
+    // configuration gives the number of the items, so a refresh moves nothing.
+    let share = (free / 2).max(free.saturating_sub(items(overview).len() + 1));
     let max_details = if selector.failure.is_some() {
         free - 1
     } else {
-        free / 2
+        share
     };
-    let details = details(overview, selector, width, (max_details, free / 2));
+    let details = details(overview, selector, width, (max_details, share));
     let mut y = hints - 1 - height(details.len());
     let list = Rect {
         height: y - 1 - inner.y,
@@ -152,7 +155,9 @@ fn rule(area: Rect, y: u16, buf: &mut Buffer) {
     buf.set_string(area.x, y, line, Style::new().fg(BORDER));
 }
 
-fn title(overview: &Overview) -> Text {
+/// The title. A narrow screen has no number of targets, because what needs the
+/// operator is more important.
+fn title(overview: &Overview, width: usize) -> Text {
     let rows = overview.rows();
     let attention: u64 = rows.iter().map(Row::attention).sum();
     let (mut unresponsive, mut failed) = (0, 0);
@@ -188,6 +193,9 @@ fn title(overview: &Overview) -> Text {
         }
     }
     spans.push(Span::raw(" "));
+    if spans.iter().map(Span::width).sum::<usize>() > width {
+        spans.remove(1);
+    }
     spans
 }
 

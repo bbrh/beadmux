@@ -4,7 +4,7 @@ Settings are in `config.toml` in the `bdm` config directory
 (`~/.config/bdm` on Linux, `~/Library/Application Support/bdm` on macOS).
 [ARCHITECTURE.md](../ARCHITECTURE.md) section 11 lists all settings. The
 settings of the TUI, the tmux server, the worktrees, the model, the effort
-and the delegated runs:
+and the coordinated runs:
 
 ```toml
 [beads]
@@ -43,8 +43,8 @@ enabled = false         # true: `B` and `bdm history` read the past conversation
 providers = ["claude", "codex", "opencode"]  # the providers that bdm reads; only the global file sets it
 
 [delegate]
-enabled = true          # false: no delegated run starts in this project (bdm delegate, the key O); a .bdm.toml can set false, but not true
-max_workers = 2         # the limit of workers of a delegated run at the same time (1 to 8); a .bdm.toml can only make it lower
+enabled = true          # false: no coordinated run starts in this project (bdm delegate, the key O); a .bdm.toml can set false, but not true
+max_workers = 2         # the limit of workers of a coordinated run at the same time (1 to 8); a .bdm.toml can only make it lower
 max_attempts = 2        # the limit of starts and retries of one bead in an implement run, and of fixes of one bead in a deliver run (1 to 5); a .bdm.toml can only make it lower
 
 # The default has no check. Only the global file sets checks.
@@ -142,13 +142,13 @@ worktree_copy = [".env", ".env.local", "certs"]
 - A file that exists in the worktree stays. A missing source gives no
   warning. When a copy fails, `bdm` shows a warning and the agent starts.
 - A worktree that is used again gets no copy, for example after a resume.
-  The worktrees of review agents and of the checks of a delegated run also
+  The worktrees of review agents and of the checks of a coordinated run also
   get none: they can run code of another person, and a check must use only
   the commit.
 - Put the files in a committed `.gitignore`. `bdm` shows a warning for a
   copy that git does not ignore: the worktree then always shows a change,
   the agent can commit the file, `bdm remove` refuses the worktree,
-  `bdm promote` holds the work, and a worker of a delegated run does not
+  `bdm promote` holds the work, and a worker of a coordinated run does not
   complete.
 - `bdm remove` deletes the copies with the worktree, also the changes that
   the agent made in them.
@@ -234,7 +234,7 @@ The text also tells the agent not to do the work of a bead itself:
   unrelated work does not. A new request without an origin gets no link.
 - The two exceptions are the steps of `/bdm:harvest` and your direct request
   to change files in the project root, which needs an unlocked session.
-- The coordinator of a delegated run follows its instructions file for beads
+- The coordinator of a coordinated run follows its instructions file for beads
   and for the start of agents. See [delegation.md](delegation.md).
 
 These rules are instructions to the agent. A custom text replaces the full
@@ -274,7 +274,7 @@ that `bdm` does not know stops `bdm` with an error. `bdm` keeps no index of
 the conversations, so there is nothing to clear after you turn the history
 off. See [history.md](history.md).
 
-The `[delegate]` settings apply only to a delegated run, the opt-in
+The `[delegate]` settings apply only to a coordinated run, the opt-in
 workflow of [delegation.md](delegation.md). Without a run, they change
 nothing. `delegate.max_workers` and `delegate.max_attempts` are the
 highest run limits. For one run, you can make a limit lower, but not
@@ -287,8 +287,8 @@ lower. `bdm` ignores `delegate.enabled = true` and a higher limit in
 `delegate.enabled = false`.
 
 Each `[[delegate.checks]]` is one quality gate for the combined change of a
-[deliver run](delegation.md#the-checks). The navpoint
-[Run tests](guide.md#verify-completeness-and-run-tests) of a course uses the same checks:
+[deliver run](delegation.md#the-checks). The step
+[Run tests](guide.md#verify-completeness-and-run-tests) of a workflow uses the same checks:
 
 ```toml
 [[delegate.checks]]
@@ -345,7 +345,7 @@ stage, or at the feature branch of the bead, and not at the branch of the
 project root. The branch must exist.
 
 A `.bdm.toml` with stages replaces all stages of the global file. See
-[The promotion of a bead](guide.md#the-promotion-of-a-bead).
+[Finish at](guide.md#finish-at).
 
 With `promote.on_finish = true`, the TUI
 [moves the finished work](guide.md#move-the-finished-work) of an agent to the

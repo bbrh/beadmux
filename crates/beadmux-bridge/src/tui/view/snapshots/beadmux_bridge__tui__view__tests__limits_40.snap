@@ -2,7 +2,7 @@
 source: crates/beadmux-bridge/src/tui/view/tests.rs
 expression: "text(&overview, &limits_view(), (40, 20))"
 ---
-"╭ bdm-bridge · 10 targets · 1 at lim…──╮"
+"╭ bdm-bridge · 1 at limit · 1 failed ──╮"
 "│ Claude Code                          │"
 "│   account home: orb cap-a, orb       │"
 "│   old-machine, ssh cap-b             │"

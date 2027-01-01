@@ -1,11 +1,12 @@
-//! Three stories of the operator, from the intake to the handoff, with the
+//! The stories of the operator, from the intake to the handoff, with the
 //! binary, the real `bd` and the real git (ARCHITECTURE 8.46). The Linear
 //! server, GitHub, the agents and the ssh of the remote are fake, and each test
 //! has its own project, its own bead database and its own bare remote. The tests
 //! run only when `BDM_CONTRACT_TESTS=1`.
 //!
 //! A fake `tmux` runs the sessions, so the tests also work in a sandbox without
-//! Unix sockets. With `BDM_STORY_TMUX=1`, they use a private tmux server.
+//! Unix sockets. With `BDM_STORY_TMUX=1`, they use a private tmux server,
+//! without the stories in `runs`, which read the records of the fake one.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -20,6 +21,9 @@ use beadmux_core::course::{
 };
 use beadmux_core::delegate::StepCaller;
 use serde_json::Value;
+
+#[path = "course_stories/runs.rs"]
+mod runs;
 
 const BDM: &str = env!("CARGO_BIN_EXE_bdm");
 /// One `bd` run can take some seconds on a busy machine.
@@ -58,6 +62,15 @@ struct Story {
 impl Story {
     /// A project whose agent does its work as `work` tells (`agent.sh`).
     fn new(work: &str) -> Self {
+        Self::with_tmux(work, std::env::var("BDM_STORY_TMUX").as_deref() == Ok("1"))
+    }
+
+    /// The same, always with the fake tmux: its records show each start.
+    fn with_fake_tmux(work: &str) -> Self {
+        Self::with_tmux(work, false)
+    }
+
+    fn with_tmux(work: &str, is_real: bool) -> Self {
         let dir = tempfile::tempdir().expect("temporary directory");
         let base = std::fs::canonicalize(dir.path()).expect("canonical path");
         for name in [
@@ -84,12 +97,12 @@ impl Story {
         let none = Path::new("");
         script("agent.sh", include_str!("fixtures/course/agent.sh"), none);
         beadmux_testutil::fake_validator(&base);
+        beadmux_testutil::fake_bwrap(&base.join("bin"));
         script("ssh.sh", include_str!("fixtures/course/ssh.sh"), none);
         script("bin/gh", include_str!("fixtures/course/gh.sh"), none);
         let tool = include_str!("fixtures/course/tool.sh");
         script("bin/bd", tool, &program("bd"));
         script("bin/git", tool, &program("git"));
-        let is_real = std::env::var("BDM_STORY_TMUX").as_deref() == Ok("1");
         let socket = is_real.then(|| {
             let n = NEXT_SOCKET.fetch_add(1, Ordering::SeqCst);
             format!("bdm-test-{}-story-{n}", std::process::id())
@@ -482,16 +495,25 @@ fn a_direct_agent_then_one_check_and_an_edited_course_on_a_second_issue() {
     assert_done(&done);
     assert_eq!(steps(&done), ["+implement", "+verify-completeness"]);
 
-    // The history gives the definition, not the values of the first issue.
+    // The history gives the definition, not the values of the first issue. The
+    // second worker forgets the rows, and the same rules send the work back.
+    story.write("work", "omit");
     let reused = story.play(&["--reuse", &done.id, "--bead", &second]);
     assert_done(&reused);
-    assert_eq!(steps(&reused), steps(&done));
+    let corrected = [
+        "+implement",
+        "-verify-completeness",
+        "+implement",
+        "+verify-completeness",
+    ];
+    assert_eq!(steps(&reused), corrected);
     let snapshot = |id: &str| story.store().snapshot(id).expect("snapshot");
     let (old, new) = (snapshot(&done.id), snapshot(&reused.id));
     assert_eq!(old.course, new.course);
     assert_eq!(new.inputs, [(Fact::Bead, second.clone())].into());
-    assert_ne!(commits(&done), commits(&reused));
-    assert_eq!(commits(&reused), [story.head(&format!("bead/{second}"))]);
+    let made = commits(&reused);
+    assert_ne!(commits(&done)[0], made[0]);
+    assert_eq!(made[1], story.head(&format!("bead/{second}")));
     let status = story.status(&reused.id);
     assert!(status["permission"].is_null(), "{status}");
 
@@ -682,7 +704,7 @@ fn a_draft_with_a_failed_ci_job_becomes_the_same_ready_pull_request() {
     let preview = [&["course", "preview"], &args[..args.len() - 1]].concat();
     let preview = story.run(BDM, &[&preview[..], &["--allow-draft"]].concat());
     let scope = format!(
-        "Publishing  YOU PERMIT IT FOR THIS VOYAGE ONLY
+        "Publishing  YOU PERMIT IT FOR THIS RUN ONLY
   actions        mark-ready, open-draft-pr, push-branch
   source branch  bead/{bead}
   remote         origin  {URL}

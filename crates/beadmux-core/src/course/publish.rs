@@ -173,7 +173,7 @@ pub async fn permit<R: Runner>(
     let refused = |reason: String| Err(CourseError::Permission(reason));
     let inputs = start.inputs();
     let Some(target) = inputs.get(&Fact::Target) else {
-        return refused("the course has no target branch".into());
+        return refused("the workflow has no target branch".into());
     };
     if let Some(problem) = target_problem(config, values, target) {
         return refused(problem);
@@ -217,12 +217,12 @@ impl Permission {
     pub(super) fn check(&self, course: &Course, inputs: &StartInputs) -> Result<()> {
         let refused = |reason: &str| Err(CourseError::Permission(reason.into()));
         if !course.publishes() {
-            return refused("the course does not publish, so it takes no permission");
+            return refused("the workflow does not publish, so it takes no permission");
         }
         self.covers(course, inputs)?;
         let has_draft = publishing(course).any(|a| a.kind == ActionKind::OpenDraftPullRequest);
         if self.draft && !has_draft {
-            return refused("the course opens no draft pull request");
+            return refused("the workflow opens no draft pull request");
         }
         Ok(())
     }
@@ -237,7 +237,7 @@ impl Permission {
         let has_draft = publishing(course).any(|a| a.kind == ActionKind::OpenDraftPullRequest);
         if has_draft && !self.draft {
             return refused(
-                "the course opens a draft pull request before the CI result, and this needs a \
+                "the workflow opens a draft pull request before the CI result, and this needs a \
                  permission",
             );
         }
@@ -535,7 +535,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
     ) -> Step<T> {
         let id = voyage.start.id.clone();
         let read = self.store.run(move |store| read(store, &id)).await;
-        read.map_err(|error| Stop::Hold(format!("cannot read the voyage: {error}")))
+        read.map_err(|error| Stop::Hold(format!("cannot read the run: {error}")))
     }
 
     async fn save(&self, voyage: &Voyage, record: &Publication) -> Step<()> {
@@ -572,7 +572,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         let permission = self.load(voyage, |store, id| store.permission(id)).await?;
         let Some(permission) = permission else {
             return hold(
-                "the operator did not permit this voyage to publish, so its work stays local. \
+                "the operator did not permit this run to publish, so its work stays local. \
                  Only a new start can give the permission",
             );
         };
@@ -584,10 +584,10 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         // an old read, and a changed course never makes the permission larger.
         let stored = self.load(voyage, |store, id| store.status(id)).await?;
         if stored.course() != voyage.course() {
-            return hold("the steps of the voyage changed");
+            return hold("the steps of the run changed");
         }
         if !publishing(stored.course()).any(|own| own.id == action.id) {
-            return hold(format!("the voyage has no step {} now", action.id));
+            return hold(format!("the run has no step {} now", action.id));
         }
         let covered = permission.covers(stored.course(), &stored.start.inputs);
         covered.map_err(|error| Stop::Hold(error.to_string()))?;
@@ -614,13 +614,13 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
                 return hold(format!("the pushed commit {pushed} is not {commit}"));
             }
             [Some(commit), _] | [None, Some(commit)] => commit.clone(),
-            [None, None] => return hold("the voyage has no commit"),
+            [None, None] => return hold("the run has no commit"),
         };
         self.check_rules(bead, target).await?;
         let start = worker.and_then(|worker| worker.start_commit);
         if start.is_none() && permission.accepted.as_ref() != Some(&commit) {
             return hold(format!(
-                "no worker of this voyage made {commit}, so bdm does not know the beads of its \
+                "no worker of this run made {commit}, so bdm does not know the beads of its \
                  commits. Only a new start can accept them (--accept-commits)"
             ));
         }
@@ -640,7 +640,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         let is_proof = |fact: &Fact| matches!(fact, Fact::Completeness | Fact::Tests | Fact::Ci);
         let needs: Vec<Fact> = action.needs.iter().copied().filter(is_proof).collect();
         if let Some(fact) = needs.iter().find(|fact| !facts.contains_key(fact)) {
-            return hold(format!("the voyage does not have {fact}"));
+            return hold(format!("the run does not have {fact}"));
         }
         let claim = Claim {
             voyage,
@@ -673,8 +673,8 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         })?;
         if rules.promote.evaluator.enabled {
             return hold(
-                "promote.evaluator is on, and a voyage cannot ask the evaluator. bdm publishes \
-                 nothing. Take the voyage over and use bdm promote, or turn the evaluator off and \
+                "promote.evaluator is on, and a workflow cannot ask the evaluator. bdm publishes \
+                 nothing. Take the run over and use bdm promote, or turn the evaluator off and \
                  retry",
             );
         }
@@ -761,7 +761,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
             let foreign: Vec<&str> = foreign.map(String::as_str).collect();
             if !foreign.is_empty() {
                 return hold(format!(
-                    "{branch} has commits that no worker of this voyage made for sure, and that {target} \
+                    "{branch} has commits that no worker of this run made for sure, and that {target} \
                      does not have: {}",
                     listed(&foreign)
                 ));
@@ -829,7 +829,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         let known = record.pull_request.as_ref();
         if pulls.iter().filter(|pull| record.has_key(pull)).count() > 1 {
             return hold(format!(
-                "more than one pull request of {branch} has the id of this voyage. bdm cannot \
+                "more than one pull request of {branch} has the id of this run. bdm cannot \
                  tell which one is its own"
             ));
         }
@@ -858,7 +858,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
         let is_other = known.is_some_and(|known| *known != pull.pull);
         if is_other || !record.has_key(pull) {
             return hold(format!(
-                "this voyage did not open the pull request {url} of {branch}, or somebody \
+                "this run did not open the pull request {url} of {branch}, or somebody \
                  replaced its text. bdm does not use or change it"
             ));
         }
@@ -954,7 +954,7 @@ impl<'a, R: Runner, B: Backend, E: Evidence, H: HostRules> Publisher<'a, R, B, E
             let known = remote.as_deref().is_some_and(|oid| record.is_pushed(oid));
             if record.pushed.is_some() && !known {
                 return hold(format!(
-                    "the remote branch {branch} is at {}, and this voyage did not push that",
+                    "the remote branch {branch} is at {}, and this run did not push that",
                     remote.as_deref().unwrap_or("no commit")
                 ));
             }
@@ -1281,7 +1281,7 @@ impl<R: Runner, B: Backend, E: Evidence, H: HostRules> Actions for Publisher<'_,
     /// goes to the remote.
     async fn revision(&mut self, voyage: &Voyage) -> std::result::Result<Revision, String> {
         let bead = voyage.progress.facts.get(&Fact::Bead);
-        let bead = bead.ok_or("the voyage has no bead")?;
+        let bead = bead.ok_or("the run has no bead")?;
         let text = |stop: Stop| match stop {
             Stop::Wait(why) | Stop::Hold(why) | Stop::Trouble(why) => clean(&why),
         };

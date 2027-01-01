@@ -261,7 +261,7 @@ fn publishing_text(publishing: &Publishing) -> String {
     };
     let source = permission.source.as_deref();
     let text = format!(
-        "Publishing  YOU PERMIT IT FOR THIS VOYAGE ONLY\n  \
+        "Publishing  YOU PERMIT IT FOR THIS RUN ONLY\n  \
          actions        {}\n  \
          source branch  {}\n  \
          remote         {}  {}\n  \

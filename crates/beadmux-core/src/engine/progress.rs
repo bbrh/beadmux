@@ -514,7 +514,7 @@ impl Progress {
             Choice::Stop => {
                 self.state = State::Failed;
                 self.next = Next::Stop;
-                self.reason = Some("the operator ended the voyage".into());
+                self.reason = Some("the operator ended the run".into());
             }
             Choice::Retry => {
                 let old = self.revision();

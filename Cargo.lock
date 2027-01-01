@@ -156,6 +156,7 @@ dependencies = [
  "anyhow",
  "base64",
  "beadmux-beads",
+ "beadmux-bridge",
  "beadmux-core",
  "beadmux-testutil",
  "beadmux-tmux",

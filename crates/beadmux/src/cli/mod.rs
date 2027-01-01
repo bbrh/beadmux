@@ -494,7 +494,7 @@ enum Command {
         )]
         timeout: u64,
     },
-    /// The decision inbox: the questions that need the judgment of the
+    /// The questions that need the judgment of the
     /// operator. Without a subcommand, bdm lists the records.
     Decisions {
         #[command(subcommand)]

@@ -387,7 +387,7 @@ async fn passing_tests_do_not_satisfy_a_missing_criterion() {
     let (kind, why) = outcome(&failed);
     assert_eq!(kind, FailureKind::Defect);
     assert!(why.contains("criterion 2 missing: part 2. the detail 2"));
-    assert!(port.why().await.contains("the voyage has none"));
+    assert!(port.why().await.contains("the run has none"));
 }
 
 #[tokio::test]
@@ -861,25 +861,25 @@ async fn a_check_uses_the_changed_steps_and_older_evidence_does_not_match_them()
     let changes: [(PlanEdit, &str); 5] = [
         (
             |c| c.navpoints[2].def.settings.agent = Some(claude("other")),
-            "settings of the navpoint verify-completeness",
+            "settings of the step verify-completeness",
         ),
         (
             |c| c.navpoints[2].def.settings.instructions = None,
-            "settings of the navpoint verify-completeness",
+            "settings of the step verify-completeness",
         ),
         (
             |c| c.navpoints[3].def.settings.checks.clear(),
-            "settings of the navpoint run-tests",
+            "settings of the step run-tests",
         ),
         (
             |c| c.navpoints[2].def = NavpointDef::plain("run-tests"),
-            "does not have the navpoint verify-completeness",
+            "does not have the step verify-completeness",
         ),
         (
             |c| {
                 c.navpoints.pop();
             },
-            "does not have the navpoint run-tests",
+            "does not have the step run-tests",
         ),
     ];
     for (change, text) in changes {

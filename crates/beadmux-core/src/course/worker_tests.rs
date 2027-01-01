@@ -75,7 +75,7 @@ struct Deck {
     /// The first read of the bead after the launch fails.
     unreadable: bool,
     blocked: bool,
-    /// Another process claims the bead just before the claim of the voyage.
+    /// Another process claims the bead just before the claim of the run.
     race: bool,
     /// Somebody commits on the branch during the next check.
     foreign: bool,

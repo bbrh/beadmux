@@ -191,7 +191,7 @@ impl<S: IssueSource, R: Readers> Intake<S, R> {
 
     async fn import(&self, voyage: &Voyage) -> Report {
         let Some(key) = voyage.progress.facts.get(&Fact::LinearIssue) else {
-            return trouble("the voyage has no Linear issue");
+            return trouble("the run has no Linear issue");
         };
         match self.find(key).await {
             Ok(Match::None) => {}
@@ -251,7 +251,7 @@ impl<S: IssueSource, R: Readers> Intake<S, R> {
 
     async fn read(&mut self, voyage: &Voyage, slot: Option<StartSlot>) -> Report {
         let Some((id, operation)) = reading_of(voyage) else {
-            return trouble("the voyage has no bead to read");
+            return trouble("the run has no bead to read");
         };
         let prompt = match self.prompt(voyage, &id).await {
             Ok(prompt) => prompt,
@@ -292,7 +292,7 @@ impl<S: IssueSource, R: Readers> Intake<S, R> {
     /// The report for the state of the session of the outstanding operation.
     async fn reading(&mut self, voyage: &Voyage) -> Result<Option<(Reader, Report)>, String> {
         let Some((id, operation)) = reading_of(voyage) else {
-            return Err("the voyage has no bead to read".to_owned());
+            return Err("the run has no bead to read".to_owned());
         };
         let Some(reader) = self.readers.find(operation).await? else {
             return Ok(None);
@@ -429,7 +429,7 @@ impl<S: IssueSource, R: Readers> Actions for Intake<S, R> {
         };
         if action.kind == ActionKind::ImportLinear {
             let Some(key) = voyage.progress.facts.get(&Fact::LinearIssue) else {
-                return unknown("the voyage has no Linear issue".to_owned());
+                return unknown("the run has no Linear issue".to_owned());
             };
             return match self.find(key).await {
                 Ok(Match::None) => nothing,

@@ -129,7 +129,7 @@ another field is active, only the first line of the answer shows.
 
 | Caller | Result |
 | --- | --- |
-| You, a project session, the coordinator of a delegated run | All of it. |
+| You, a project session, the coordinator of a coordinated run | All of it. |
 | A sandboxed agent of a bead or a review | A hold with the code `config_not_readable`. |
 
 The [sandbox](sandbox.md) hides the global configuration, so a sandboxed agent cannot
@@ -137,7 +137,7 @@ know your profiles. The command tells this, and not that there are no profiles. 
 you give the sandbox read access to the configuration, the command works there with the
 stored limits, but the number of agents is not known.
 
-A delegated run uses these rules only when you start it with
+A coordinated run uses these rules only when you start it with
 [a profile for each bead](delegation.md#a-profile-for-each-bead). It then keeps the
 lists and the numbers that you approved at its start. Else `bdm delegate dispatch`
 starts each worker with the agent of the run.
@@ -188,7 +188,7 @@ these fields:
 | `code` | Meaning |
 | --- | --- |
 | `unknown_profile`, `not_allowed`, `invalid_profile` | The global file does not define the profile, the project does not permit it, or its definition is not valid. |
-| `unsupported` | The agent does not have the combination. In a delegated run, `detail` can also be `worker_actor` (the agent has the setting `agents.<id>.actor`) or `cannot_start` (the program of the agent or its sandbox). |
+| `unsupported` | The agent does not have the combination. In a coordinated run, `detail` can also be `worker_actor` (the agent has the setting `agents.<id>.actor`) or `cannot_start` (the program of the agent or its sandbox). |
 | `no_source` | `bdm` reads no limits of this agent, for example of OpenCode or of your own agent definition. |
 | `no_sample`, `provider_problem` | There are no limits, or the last read failed and the values are not `current` or the login failed. |
 | `use_not_allowed`, `limit_reached` | The provider said that nothing more is possible. |

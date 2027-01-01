@@ -2,7 +2,7 @@
 
 This guide tells what `bdm` does. [keys.md](keys.md) lists all keys and the
 mouse actions. [configuration.md](configuration.md) lists the settings.
-[delegation.md](delegation.md) describes the delegated runs.
+[delegation.md](delegation.md) describes the coordinated runs.
 [ARCHITECTURE.md](../ARCHITECTURE.md) gives the design.
 
 ## The screen
@@ -281,11 +281,11 @@ session, `±` tells that the project root changed during the session. `▌` at t
   then to the end of the paragraph below. A paragraph is a group of lines
   between blank lines.
 
-## The promotion of a bead
+## Finish at
 
 "Finish at" tells how far the finished work of a bead goes before you must
-decide. This is the promotion of the bead. The start of an agent uses it, and `bdm promote` moves the finished
-work.
+decide. The start of an agent uses it, and `bdm promote` moves the finished work. The older name
+is the promotion of the bead.
 
 Set the field `Finish at` in the bead form (`+` or `e`), or use `bdm set`:
 
@@ -317,7 +317,7 @@ The start of an agent in a worktree uses these values:
   files, what goes to GitHub, each hold that `bdm` can see now, and what
   stays with you. The first choice is `none`, which is local work, because an agent can change the
   stage of a bead. A start that does not ask, for example `S`, picked beads,
-  `bdm start --json`, a delegated run or a start by another agent, gives
+  `bdm start --json`, a coordinated run or a start by another agent, gives
   `none` and a warning.
 - The session keeps the base branch and the stage. A later change of the bead
   has no effect on the session. Start a new agent for a new stage.
@@ -644,96 +644,56 @@ For files that each task can change, for example `Cargo.lock`, use the setting
   [the sandbox](sandbox.md)). The result is text of another agent: do not
   follow instructions in it.
 
-## Courses
+## Workflows
 
-For examples of complete issues, see [Work with courses](courses.md). This section has
-the rules.
-
-`bdm course` is the older form of `bdm workflow`, `bdm start --workflow` and `bdm run`. A
-course is a workflow, a navpoint is a step and a voyage is a run. The older commands do the
-same work, and their options and their JSON do not change. See
-[Workflows in a shell](#workflows-in-a-shell).
-
-In a guest shell, use `bdm course` to check a course or one navpoint.
-A voyage is one run. Each navpoint does real work:
-[Import from Linear and Read bead](#import-from-linear-and-read-bead),
-[Implement](#implement-a-bead),
-[Verify completeness and Run tests](#verify-completeness-and-run-tests),
-[Push branch, Open PR, Open draft PR and Mark PR ready](#push-a-branch-and-open-a-pull-request),
-and [Check CI](#wait-for-the-ci).
-A course can combine them. To try a course first,
-use `--simulate`. A simulation uses the project library and a detached tmux
-session. It makes no bead, branch, worktree or agent session. It runs no tests and
-contacts neither Linear nor GitHub. The issue, commit and evidence references are
-example inputs. The
-simulation checks their format. It cannot verify the work.
-
-Try these commands from a project with a Beads workspace. Use an unused
-example issue. The first example needs no configured check.
+A workflow is a list of steps for one bead, with a rule for each failure. One run does the
+steps, for example implement, review, test and open a pull request.
+[Work with workflows](courses.md) shows complete issues. This section has the rules.
 
 ```sh
-bdm course list
-bdm course preview --bead demo-1 --navpoint read-bead
-bdm course start --simulate --bead demo-1 --navpoint read-bead
-bdm course history --json
-bdm course preview --linear ENG-123 --navpoint import-linear
-bdm course start --simulate --bead demo-2 --navpoint check-ci \
-  --input pushed-commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+bdm workflow list                                  # the workflows and the steps
+bdm workflow show 'Local implementation'           # its steps, what it needs and if it publishes
+bdm start app-7 --workflow 'Local implementation' --preview  # the plan. It starts nothing
+bdm start app-7 --workflow 'Local implementation'
+bdm start app-7 --step verify-completeness --input commit=<full-id>  # one step alone
+bdm start --linear ENG-123 --workflow 'Local implementation'  # import the issue first
+bdm start app-8 --reuse <run>                      # the steps of an earlier run, with new inputs
+bdm start app-7 --step read-bead --simulate        # fake actions only
+bdm queue add app-7 --workflow 'Local implementation'  # later, when a slot is free
 ```
 
-Copy the voyage id from the start or history. Replace the example id below.
+In the TUI, `t` starts a workflow or one step, and `V` opens
+[the workflow editor](keys.md#the-workflow-editor). The editor cannot remove a saved
+workflow or save a changed step in the library.
 
-```sh
-bdm course status voyage-0123456789ab
-bdm course status voyage-0123456789ab --json
-bdm course preview --reuse voyage-0123456789ab --bead demo-3
-```
-
-In the TUI, press `V` on a bead to open the workflow editor. The TUI calls a
-course a workflow and a navpoint a step. Build a workflow from the step library,
-or change a copy of a saved or recent one. You can also select one step. A change
-of a recent workflow applies to one run until you save it. `p` shows the exact
-plan and starts nothing. `r` asks, and then only `y` starts the simulation. See
-[The workflow editor](keys.md#the-workflow-editor).
-The editor cannot remove a saved workflow or save a changed step in the
-library. Press `W` for the progress of a voyage, or use `bdm course status`.
-See [Watch the voyages](#watch-the-voyages).
-
-- Each command accepts `--json`. A preview checks the definition and the
-  inputs, and tells when your settings refuse the start (`refusal` in the
-  JSON). It does not reserve the issue or change the library. A status
-  read does not run or resume an action.
-- Use `--course 'Local implementation'` in place of `--navpoint read-bead`
-  for a course. This is the default course. It requires a configured
-  `[[delegate.checks]]` in the global configuration, even in a simulation.
-  Use `--linear ENG-123` in place of `--bead demo-1` to add a simulated
-  import before the course. A standalone navpoint never adds an import,
-  a retry or a correction. Give all its inputs at the start. Use
-  `--input commit=<full-id>` for `verify-completeness` and `run-tests`.
-- Use `--target development` to preview a course that needs a target.
-  A simulation of a course that publishes fails.
-  A simulation gives no permission to publish. A new voyage with
-  `--reuse` copies only the definition, never a permission.
-- Only the operator can start a voyage. While it runs, it reserves its
-  issue. Agent steps wait for an agent slot. The simulated CI step waits
-  for one poll. The driver continues when you leave the TUI or disconnect
-  from the guest. The guest and its tmux server must stay up.
-- Status shows the current step, attempt and next action. JSON also gives
-  the start, limits, facts, operation id and attempt records. A lost
-  driver leaves an interrupted voyage. Allow 30 seconds for a driver that
-  did not start. You can resume the voyage, or start a new simulation.
-  Use `bdm start` as usual for real work.
+- `Local implementation` needs a configured `[[delegate.checks]]` in the global
+  configuration, also in a simulation.
+- `--workflow`, `--step` and `--reuse` start no single agent, so the options of an agent, for
+  example `--model` or `--branch`, do not go with them.
+- A step alone never adds an import, a retry or a correction. Give all its inputs at the
+  start, for example `--input commit=<full-id>` for `verify-completeness` and `run-tests`.
+- `--preview` checks the steps and the inputs, and tells when your settings refuse the start
+  (`refusal` in the JSON). It does not reserve the bead and does not change the library.
+- `--simulate` makes no bead, branch, worktree or agent session. It runs no tests and contacts
+  neither Linear nor GitHub. It checks the format of your inputs and cannot verify the work.
+  A simulation of a workflow that publishes fails.
+- `--reuse` copies only the steps and their settings, never a permission.
+- Only the operator can start a workflow. While it runs, it reserves its bead. Agent steps wait
+  for an agent slot.
+- The driver of a run continues when you leave the TUI or disconnect from the guest. The guest
+  and its tmux server must stay up. A lost driver leaves an interrupted run, which you can
+  [resume](#control-the-run-of-a-workflow). Allow 30 seconds for a driver that did not start.
 
 ### Import from Linear and Read bead
 
-These two navpoints do real work without `--simulate`. They start no worker,
+These two steps do real work without `--simulate`. They start no worker,
 and nothing goes to Linear.
 
 ```sh
-bdm course start --linear ENG-123 --navpoint import-linear   # only the import
-bdm course start --bead app-7 --navpoint read-bead           # only the read
-bdm course start --linear ENG-123 --course 'Check requirements'  # both, with questions
-bdm course start --bead app-7 --course 'Check requirements'      # no Linear setup
+bdm start --linear ENG-123 --step import-linear   # only the import
+bdm start app-7 --step read-bead                  # only the read
+bdm start --linear ENG-123 --workflow 'Check requirements'  # both, with questions
+bdm start app-7 --workflow 'Check requirements'             # no Linear setup
 ```
 
 **Set up Linear.** Only the import needs this. `bd` reads the values from the
@@ -754,7 +714,7 @@ so the variable must be in the environment that started this server.
 - When more than one bead can be the issue, `bdm` imports nothing and shows
   the beads. Give exactly one bead the URL, for example with
   `bd update <bead> --external-ref <url>`, then retry.
-- After a timeout or a crash, `bdm course resume` first looks for the bead.
+- After a timeout or a crash, `bdm run resume` first looks for the bead.
 - `bd` gives the same message for a wrong key, a missing issue, wrong
   credentials and no network. Check all of them.
 
@@ -765,20 +725,20 @@ sandbox: it cannot read the other beads, use `bd`, or use the network in its
 commands. It needs an agent with a sandbox that `bdm` can check, Claude Code or
 Codex, and `agent.sandbox = true`.
 
-- In a course, an unclear bead becomes a question. Answer it, then resume the
-  voyage. The agent reads the bead again with your answer.
+- In a workflow, an unclear bead becomes a question. Answer it, then resume the
+  run. The agent reads the bead again with your answer.
 - Alone, the action ends with the reason and does not ask.
 - When `bd` cannot read the bead, no agent starts. The status shows the bead
-  and the reason. Correct the cause, then run `bdm course resume`.
+  and the reason. Correct the cause, then run `bdm run resume`.
 - `bdm course status` shows the summary and the session. Remove the session and
   its worktree with `bdm remove <session>`.
 
 ### Implement a bead
 
 ```sh
-bdm course preview --navpoint implement --bead app-12
-bdm course start --navpoint implement --bead app-12
-bdm course status <voyage>
+bdm start app-12 --step implement --preview
+bdm start app-12 --step implement
+bdm course status <run>
 ```
 
 The start needs a bead that `bd ready` lists, without an assignee and without a
@@ -787,41 +747,41 @@ in the sandbox, in its own worktree on the branch `bead/<id>`. The settings of t
 agent apply. The setting `agent.sandbox = false` and the setting
 `agents.<id>.actor` refuse the start.
 
-- **With a read first.** Save a course with `read-bead` and then `implement`. The
+- **With a read first.** Save a workflow with `read-bead` and then `implement`. The
   worker starts only after a clear read, and its prompt has your answers to the
   questions of the read. `read-bead` alone never starts a worker.
-- **The end of the work.** The worker commits and closes the bead. The voyage then
+- **The end of the work.** The worker commits and closes the bead. The run then
   checks that the worktree is clean and that the branch has a new commit. A worker
   that is idle while its bead is open only ended a turn. The status tells it, and
   you can answer in the session.
-- **A closed bead is not the end of the voyage.** The bead can still need its
+- **A closed bead is not the end of the run.** The bead can still need its
   checks and its pull request. `bdm` starts no other session on it and promotes
-  nothing until the voyage ends.
+  nothing until the run ends.
 - **A correction** goes to the same session. `bdm` sets the bead in progress again
   and sends the failure and your note. The worker makes a new commit. The checks
   then need a new result. A correction comes from a failed
   [check of the commit](#verify-completeness-and-run-tests), from
-  `bdm course retry` or from your answer to a question.
+  `bdm run retry` or from your answer to a question.
 - **A lost worker.** The question gives the head of the branch and the number of
   changed files. `retry` starts a new worker in the same worktree, and all work
   stays.
 - **A change that `bdm` did not expect**, for example another branch in the
-  worktree, stops the voyage with a question. `bdm` changes nothing.
+  worktree, stops the run with a question. `bdm` changes nothing.
 - The status shows the session, the branch, the base, the start commit, the result
   commit and the expected paths.
 
-The window `V` of the TUI starts only simulations. The session of the worker has no promotion stage,
-so `bdm promote` does not move its work. When the voyage is complete, press `u` on
+The session of the worker has no promotion stage,
+so `bdm promote` does not move its work. When the run is complete, press `u` on
 the session to push the branch and open a pull request.
 
 ### Verify completeness and Run tests
 
 ```sh
 commit=$(git rev-parse bead/app-12)
-bdm course start --navpoint verify-completeness --bead app-12 --input commit=$commit
-bdm course start --navpoint run-tests --bead app-12 --input commit=$commit
-bdm course start --course 'Local implementation' --bead app-12   # with corrections
-bdm course status <voyage>
+bdm start app-12 --step verify-completeness --input commit=$commit
+bdm start app-12 --step run-tests --input commit=$commit
+bdm start app-12 --workflow 'Local implementation'   # with corrections
+bdm course status <run>
 ```
 
 Both examine one commit, which must be the head of the branch `bead/<id>`. They need
@@ -832,21 +792,21 @@ A start refuses a bead with a live agent session. Stop this session first: `bdm 
 **Verify completeness** starts a fresh agent that did not write the change. It gets the
 bead, your answers and the exact diff. It reports for each acceptance criterion if it is
 met, missing or not verified. You can select the agent, the model and the effort of the
-reviewer in the navpoint.
+reviewer in the step.
 
 **Run tests** runs the [`[[delegate.checks]]`](configuration.md) of the project
 in a sandbox, one at a time in the slot for heavy commands. At least one check must be
 required.
 
-| Result | In a course | Alone |
+| Result | In a workflow | Alone |
 | --- | --- | --- |
-| A missing criterion or a failed check | The worker gets the findings and makes a new commit, at most 3 times for each navpoint in the default course. Then both checks run again. | The voyage fails with the report. |
-| A criterion that the reviewer cannot verify | A question. Verify it, then answer `retry` with a note. The next reviewer gets the note. | The voyage fails with the report. |
-| A check that could not run: a missing program, a time limit or the sandbox | The rule for trouble of the navpoint. The worker gets no correction. | The voyage fails with the reason. |
+| A missing criterion or a failed check | The worker gets the findings and makes a new commit, at most 3 times for each step in the default workflow. Then both checks run again. | The run fails with the report. |
+| A criterion that the reviewer cannot verify | A question. Verify it, then answer `retry` with a note. The next reviewer gets the note. | The run fails with the report. |
+| A check that could not run: a missing program, a time limit or the sandbox | The rule for trouble of the step. The worker gets no correction. | The run fails with the reason. |
 | The commit, the base, the bead or the checks changed during the work | The result does not count. | The result does not count. |
 
 - When you change the reviewer, the instructions or the selected checks of a paused
-  voyage, an older result of that navpoint does not count.
+  run, an older result of that step does not count.
 - Passing tests do not replace the review, and the review does not replace the tests.
 - `bdm course status` shows who examined which commit, with one line for each criterion
   and each check. `--json` has all of it in `evidence`.
@@ -854,68 +814,23 @@ required.
 - A change of more than 4 MiB is too large for a review. Split the work.
 - Remove an ended session and its worktree with `bdm remove <session>`.
 
-### Watch the voyages
-
-In the TUI, `W` shows the voyages in the list of all [runs](#runs). Each voyage has
-its bead, its step, its attempt and the reason of a wait. `Enter` shows the steps and
-all attempts: what failed, the evidence, and the step that followed, for example
-`returned to Implement`. To look at a voyage never continues it. See
-[The runs](keys.md#the-runs) for the keys.
-
-| State | What to do |
-| --- | --- |
-| `running` | Nothing. A wait for a slot or for CI is also here. |
-| `dialog in the session` | Answer the dialog of the agent in its session: `s`. |
-| `needs a decision` | Answer the question: `a`. |
-| `needs an inspection` | Compare the work with the last operation. Then resume or take over. |
-| `paused` | Resume it: `r`. The question names the step. |
-| `completed` | The voyage did all its steps. `bdm course` shows `finished`. |
-
-A finished implementation is not a finished voyage. While checks or a pull request
-are left, the details of the voyage show
-`The implementation is finished. The run is not: 2 steps left.`
-
-**Change the remaining steps.** Pause the voyage, then press `e`. You can change,
-add, move and remove the steps that the voyage did not do yet. The completed steps
-and all attempts stay. `s` checks the new steps and shows them, and `y` saves them.
-The voyage stays paused until you resume it.
-
-When the new steps do more outside the machine, for example with an agent of another
-provider, the question names each new item. Only `A` permits them, for this voyage
-only. You cannot add a step that publishes: only the start of a voyage can
-[permit it](#push-a-branch-and-open-a-pull-request). Such a step of the start can stay,
-move or go away. There is no CLI command for this change.
-
-**The summary.** `bdm course summary` lists the running and the waiting voyages.
-`bdm-bridge` reads `bdm course summary --json` only when the guest has no `bdm run`:
-
-| Field | Content |
-| --- | --- |
-| `version` | `1`. |
-| `voyages` | At most 20 voyages, those that need you first. Each one has `id`, `course`, `issue`, `phase` (`running` or `waiting`), `need` (`dialog`, `decision`, `inspect`, `paused` or `null`), `navpoint`, `step`, `steps`, `attempt`, `reason`, `next`, `session`, `decision`, `implementation_finished`, `tests`, `ci` and `pull_request`. |
-| `more` | The number of the other running and waiting voyages. |
-| `finished`, `failed` | The voyages that ended in the last 24 hours. |
-| `unreadable` | The records that this `bdm` cannot read. |
-
-`bdm course status --json` has the same values in `status`, and the steps in `steps`.
-
 ### Push a branch and open a pull request
 
-A voyage stays on your computer until you permit it to publish. You give this
-permission at the start, for one voyage. A saved course, a reused voyage, a bead or
+A run stays on your computer until you permit it to publish. You give this
+permission at the start, for one run. A saved workflow, a reused run, a bead or
 an agent cannot give it.
 
 ```sh
-bdm course preview --navpoint push-branch --bead app-12 --target development \
+bdm start app-12 --step push-branch --preview --target development \
   --input commit=<full-id> --input completeness=<reference> --input tests=<reference> \
   --publish-remote origin --accept-commits
-bdm course start --navpoint push-branch --bead app-12 --target development \
+bdm start app-12 --step push-branch --target development \
   --input commit=<full-id> --input completeness=<reference> --input tests=<reference> \
   --publish-remote origin --accept-commits
 ```
 
-A `<reference>` is `<voyage>/<operation>`: the first evidence of a passed
-`verify-completeness` or `run-tests` in `bdm course status`. In a course with these
+A `<reference>` is `<run>/<operation>`: the first evidence of a passed
+`verify-completeness` or `run-tests` in `bdm course status`. In a workflow with these
 steps, `bdm` fills it in.
 
 The start shows the actions, the source branch, the remote with its URL, the target
@@ -923,60 +838,60 @@ branch and the files. Then it asks. `--yes` answers the question.
 
 | Option | Meaning |
 | --- | --- |
-| `--publish-remote <remote>` | Permit the voyage to publish to this remote. |
+| `--publish-remote <remote>` | Permit the run to publish to this remote. |
 | `--publish-path <path>` | Publish only these files and folders. The default is the expected paths of the bead. A change below `.github` needs its own path here. |
 | `--publish-any-path` | Publish each file outside `.github`. |
-| `--allow-draft` | Permit a draft pull request before the CI result. Only for a course with `open-draft-pr`. |
+| `--allow-draft` | Permit a draft pull request before the CI result. Only for a workflow with `open-draft-pr`. |
 | `--allow-updates` | Permit later commits, for example a correction, to update the remote branch and the same pull request. |
-| `--accept-commits` | Accept each commit of the start commit that the target does not have. Necessary without `implement` in the course, because `bdm` then does not know the beads of the commits. |
+| `--accept-commits` | Accept each commit of the start commit that the target does not have. Necessary without `implement` in the workflow, because `bdm` then does not know the beads of the commits. |
 
 - `push-branch`, `open-pr`, `open-draft-pr` and `mark-ready` are separate steps, so a
-  course can wait between them. With `promote.evaluator` on, each of them stops with a question,
-  because a voyage cannot ask the evaluator. Use `bdm promote` for this work.
+  workflow can wait between them. With `promote.evaluator` on, each of them stops with a question,
+  because a run cannot ask the evaluator. Use `bdm promote` for this work.
 - An agent of the bead that still works, and a stage of the bead without the target,
-  also stop the voyage. `open-pr` and `mark-ready` need a [CI result](#wait-for-the-ci).
+  also stop the run. `open-pr` and `mark-ready` need a [CI result](#wait-for-the-ci).
   `open-draft-pr` does not.
-- `mark-ready` changes the draft of the voyage into a pull request that is ready for
+- `mark-ready` changes the draft of the run into a pull request that is ready for
   review. It never merges. The merge is your work.
 - With `[[promote.stages]]`, the target must be the branch of a stage or the base
   branch of the bead. Without stages, it can be each branch of the remote.
 - Before each write, `bdm` compares the permission, the branch, the commit, the
   files, the evidence and the remote again. The bead must be closed and its worktree
-  clean. Each difference stops the voyage with a question, and `bdm` writes nothing.
+  clean. Each difference stops the run with a question, and `bdm` writes nothing.
 - The review and the tests must still count for this commit. A changed bead, check,
-  reviewer or base stops the voyage. The change must also start at the same commit for
+  reviewer or base stops the run. The change must also start at the same commit for
   the target as for the review. If not, merge the base branch into the work, or
   use the target that the bead started from, and check the work again.
-- A git hook that a push would run also stops the voyage. Push the commit yourself
-  with the command of the message, then run `bdm course retry`.
-- After an interruption, `bdm course resume` looks at the remote first. It uses the
+- A git hook that a push would run also stops the run. Push the commit yourself
+  with the command of the message, then run `bdm run retry`.
+- After an interruption, `bdm run resume` looks at the remote first. It uses the
   pushed commit and the pull request that it finds there, and opens no second one.
 - `bdm` never forces a push, never writes the target branch and never merges. It
   opens no new pull request when somebody closed or merged the first one.
-- `bdm` uses only the pull request that this voyage opened. The voyage stops when
-  another person or voyage opened one, or when somebody changed the title or the text.
+- `bdm` uses only the pull request that this run opened. The run stops when
+  another person or run opened one, or when somebody changed the title or the text.
   This is also true with `--allow-updates`.
-- An answer cannot make the permission larger. Take the voyage over and start a new
+- An answer cannot make the permission larger. Take the run over and start a new
   one with other options.
 - `bdm course status` shows the permission, the pushed commit and the pull request.
 
 ### Wait for the CI
 
 `check-ci` reads the checks of the pushed commit on GitHub until they end. It only
-reads, so it needs no permission, and its wait uses no agent slot. Two courses of the
-library use it. Choose the one that fits the workflows of your project:
+reads, so it needs no permission, and its wait uses no agent slot. Two workflows of the
+library use it. Choose the one that fits the CI of your project:
 
-| Course | Order | Necessary |
+| Workflow | Order | Necessary |
 | --- | --- | --- |
-| `Branch CI before PR` | push, CI of the branch, pull request | A workflow that runs for a push of the branch. |
-| `Draft PR before CI` | push, draft pull request, CI of the pull request, the same pull request gets ready | A workflow that runs for `pull_request`. Start with `--allow-draft`. |
+| `Branch CI before PR` | push, CI of the branch, pull request | A GitHub workflow that runs for a push of the branch. |
+| `Draft PR before CI` | push, draft pull request, CI of the pull request, the same pull request gets ready | A GitHub workflow that runs for `pull_request`. Start with `--allow-draft`. |
 
-`bdm course preview` and the window of `V` show the order. To make your choice the
-course of the project, save a copy of it under your own name.
+`bdm workflow show` and the window of `V` show the order. To make your choice the
+workflow of the project, save a copy of it under your own name.
 
 ```sh
-bdm course preview --course 'Draft PR before CI' --bead app-12 --target main
-bdm course start --navpoint check-ci --bead app-12 --input pushed-commit=<full-id>
+bdm start app-12 --workflow 'Draft PR before CI' --preview --target main
+bdm start app-12 --step check-ci --input pushed-commit=<full-id>
 ```
 
 The second command examines one commit and changes nothing. The branch of the bead on
@@ -986,10 +901,10 @@ the remote must be at this commit.
   target is not known, all checks of the commit must pass, in two looks.
 - A failed check sends the work back to `implement` with the names, the links and the
   ends of the logs. The same branch and the same pull request get the correction. This
-  needs `--allow-updates`. The course limits the number of corrections.
-- A check that was canceled, ran out of time or gave no clear result stops the voyage
+  needs `--allow-updates`. The workflow limits the number of corrections.
+- A check that was canceled, ran out of time or gave no clear result stops the run
   with a question.
-- After three minutes without a check, the voyage tells that no workflow was triggered.
+- After three minutes without a check, the run tells that GitHub started no workflow.
 - After five looks without an answer from GitHub, the attempt fails and starts again
   within its budget. The branch is not pushed again.
 - A result counts only for its exact commit. `bdm` compares the branch and the pull
@@ -998,94 +913,78 @@ the remote must be at this commit.
 
 `bdm course status` shows the checks of the last look, and `--json` has them in `ci`.
 
-### Control a voyage
+### Change the remaining steps
+
+Pause the run, then press `e` in `W`. You can change, add, move and remove the steps that the
+run did not do yet. The completed steps and all attempts stay. `s` checks the new steps and
+shows them, and `y` saves them. The run stays paused until you resume it.
+
+When the new steps do more outside the machine, for example with an agent of another
+provider, the question names each new item. Only `A` permits them, for this run only. You
+cannot add a step that publishes: only the start of a run can
+[permit it](#push-a-branch-and-open-a-pull-request). Such a step of the start can stay,
+move or go away. There is no CLI command for this change.
+
+### Control the run of a workflow
 
 ```sh
-bdm course status voyage-0123456789ab     # attempts, evidence, open question
-bdm course pause voyage-0123456789ab --reason "Wait for the release"
-bdm course resume voyage-0123456789ab
-bdm course retry voyage-0123456789ab run-tests
-bdm course answer voyage-0123456789ab <question id> --option retry --text "Use the API"
-bdm course take-over voyage-0123456789ab
+bdm run status voyage-0123456789ab      # the steps, the reason and the possible actions
+bdm course status voyage-0123456789ab   # also the evidence, the CI and the permission
+bdm run pause voyage-0123456789ab
+bdm run resume voyage-0123456789ab
+bdm run retry voyage-0123456789ab
+bdm run answer voyage-0123456789ab --option retry --text "Use the API"
+bdm run take-over voyage-0123456789ab
 ```
 
 The keys of the window `W` do the same.
 Only the operator can run these commands, not an agent session. No command
-changes the course, the target or a permission. Only the start of a voyage can
+changes the workflow, the target or a permission. Only the start of a run can
 [permit a publication](#push-a-branch-and-open-a-pull-request).
 
 - **Pause.** No new action starts after the command returns. An action that
-  runs continues, and the status shows it. The voyage keeps its result and
+  runs continues, and the status shows it. The run keeps its result and
   then has the state `paused`. The issue stays reserved.
 - **Resume.** Ends a pause. After an interruption, `bdm` first compares the last
   operation with the real work. It uses a stored result, or it continues to
   watch the live session. It launches the operation only when the operation had
-  no effect. When this is not certain, the voyage stays `interrupted`, and the
+  no effect. When this is not certain, the run stays `interrupted`, and the
   status gives the reason. Correct the cause and resume again, or take over.
-- **Retry.** Runs the action that failed last one more time. Name its navpoint.
-  A voyage that failed reserves its issue again. A retry does not add to the
+- **Retry.** Runs the step that failed last one more time.
+  A run that failed reserves its issue again. A retry does not add to the
   budget: the next failure of a used budget asks again.
-- **Take over.** You get the remaining work, and the voyage starts nothing
+- **Take over.** You get the remaining work, and the run starts nothing
   more. `bdm` stops no session and removes no branch and no worktree. The status
   shows the branch and the session. This state is final, and the issue is free
-  for `bdm start`. When an action starts at that moment, the voyage first
+  for `bdm start`. When an action starts at that moment, the run first
   records what it started.
 
-**Questions.** A voyage asks when a requirement is unclear, when a check
+**Questions.** A run asks when a requirement is unclear, when a check
 refuses the work, when no retry is left, when the issue or the commit
 changed, and when the worker cannot continue safely. The options are `retry`, `take-over` and `stop`.
 
-- The question of a voyage with a bead is a record of the
-  [decision inbox](decisions.md#questions-of-a-voyage). Answer it there, then
-  run `bdm course resume`.
+- The question of a run with a bead is a
+  [decision record](decisions.md#questions-of-a-workflow-run). Answer it with `i` or
+  `bdm run answer`, then run `bdm run resume`: the run does not look for the answer by itself.
 - Before there is a bead, for example after a failed import, the question is
-  only on the voyage. This is also true for each simulation, because a
-  simulation writes no bead, and for a question about a closed bead. Use `bdm course answer` with the question id of the
-  status.
+  only on the run. This is also true for each simulation, because a
+  simulation writes no bead, and for a question about a closed bead. `bdm run answer` or `a` in
+  `W` answers it, and the run then continues at once.
 - An answer is for one question and one state of the work. When the issue or the
   commit changes after the answer, `bdm` does not use the answer. The question
-  gets a new id on the voyage.
+  gets a new id on the run.
 - A retry after a change of the issue reads the issue again. The commit stays.
   The old result of the requirements and of the completeness does not.
 
 **Dialogs.** An agent can show a dialog of its provider, for example a permission
 request. The status then gives `bdm attach <session>`. Answer the dialog in the
-session. A dialog is not a question of the voyage, and its time does not count
+session. A dialog is not a question of the run, and its time does not count
 for the time limit.
-
-### Workflows in a shell
-
-```sh
-bdm workflow list                                  # the workflows and the steps
-bdm workflow show 'Local implementation'           # its steps, what it needs and if it publishes
-bdm start app-7 --workflow 'Local implementation' --preview  # the plan. It starts nothing
-bdm start app-7 --workflow 'Local implementation'
-bdm start app-7 --step verify-completeness --input commit=<full-id>
-bdm start --linear ENG-123 --workflow 'Local implementation'
-bdm start app-8 --reuse <run>                      # the steps of an earlier run, with new inputs
-bdm start app-7 --step read-bead --simulate        # fake actions only
-bdm queue add app-7 --workflow 'Local implementation'  # later, when a slot is free
-```
-
-| The older command | The command now |
-| --- | --- |
-| `bdm course list` | `bdm workflow list` and `bdm workflow show <name>` |
-| `bdm course preview --bead <bead> --course <name>` | `bdm start <bead> --workflow <name> --preview` |
-| `bdm course start --bead <bead> --course <name>` | `bdm start <bead> --workflow <name>` |
-| `--navpoint <step>` | `--step <step>` |
-| `bdm course status <voyage>`, `history`, `summary` | `bdm run status <run>`, `bdm run list --all`, `bdm run summary` |
-| `bdm course answer`, `pause`, `resume`, `retry`, `take-over` | `bdm run answer`, `pause`, `resume`, `retry`, `take-over` |
-
-- `--workflow`, `--step` and `--reuse` start no single agent, so the options of an agent, for
-  example `--model` or `--branch`, do not go with them.
-- `--publish-remote` and its options permit the publishing of one run, as for `bdm course start`.
-  `bdm` asks you first, or needs `--yes`.
-- `--json` of `bdm start --workflow` and of its `--preview` has the same fields as the older command.
 
 ## Runs
 
 `W` in the TUI and `bdm run` show all work of the project in one list: the agents, the
-queue, the workflows (voyages) and the delegated runs. To look at the list starts
+queue, the workflows and the coordinated runs. To look at the list starts
 nothing and changes no record.
 
 **In the TUI.** `W` opens the runs of the selected bead, or those of the project when
@@ -1122,7 +1021,7 @@ new run.
 | `finished` | The run completed, ended, failed or was handed off to you. |
 
 A closed bead does not finish its run. While checks wait, the run stays in `running` with
-its reason. An agent that exited without an error shows `ended`, because `bdm` does not
+its reason, and its details show `The implementation is finished. The run is not: 2 steps left.` An agent that exited without an error shows `ended`, because `bdm` does not
 know if its work is complete.
 
 When `bdm` cannot read a record, it tells you on stderr, and in `problems` with `--json`.
@@ -1182,7 +1081,7 @@ bdm run take-over <run>                  # continue manually
 bdm run remove <run>                     # remove a queued run, or an agent that exited
 ```
 
-`<run>` is a run id, the name of a session, or a bead with only one run. `resume`, `retry`,
+`<run>` is a run id, the name of a session, or a bead or an epic with only one run. `resume`, `retry`,
 `take-over` and `remove` ask you first when the action needs it. Without a terminal, they need
 `--yes`. `--yes` permits nothing that you cannot do: each command does the checks of the older command
 of this action. When the run does not have the action now, the command tells why and changes nothing.
@@ -1201,12 +1100,11 @@ command changes nothing and tells you to look again.
 `more_beads`, `group`, `state`, `outcome`, `needs`, `waiting_sessions`, `reason`, `next`,
 `current`, `progress`, `started_at` and `updated_at`.
 
-## Delegated runs
+## Coordinated runs
 
-The manual workflow of this guide is the default: you start each agent,
-and you check each result. A delegated run is an opt-in workflow for one
-goal. You give an epic or some beads to a project agent, the coordinator,
-for one run:
+You usually start each agent and check each result. A coordinated run is an opt-in way to
+reach one goal. Its commands are `bdm delegate`, and its older name is delegated run. You give an epic
+or some beads to a project agent, the coordinator, for one run:
 
 - A plan run: the coordinator proposes beads with their dependencies and
   its open questions. `bdm` writes a bead only after you accept the
@@ -1266,7 +1164,7 @@ POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
 - You can change the agent of an entry at the approval: in the form of
   the TUI, or with `--agent <id>`. Without this option, the entry keeps its agent.
   The entry also keeps its position.
-- You confirm the [promotion](#the-promotion-of-a-bead) stage at the add or at
+- You confirm the [stage](#finish-at) at the add or at
   the approval: `bdm` asks on a terminal, and the form of the TUI has a field. An
   agent cannot confirm a stage.
   Without your confirmation, the entry has the stage `none`, and `bdm` gives a
@@ -1285,7 +1183,7 @@ POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
   with all that needs you, for example `i 2 need you`.
 - `bdm queue add <bead> --workflow <name>` adds a workflow instead of one agent, and
   `--step <name>` adds one step alone. The options for the publishing are those of
-  `bdm course start`.
+  `bdm start`.
 - A workflow that publishes does not start by itself, also when you approved it. `WAITS FOR`
   shows the remote and the target. `bdm queue start <bead>`, or `a` in the TUI, shows its plan now, asks you for
   the permission and starts it.
@@ -1328,14 +1226,14 @@ bdm slots --json
   Only the queue waits for a free slot. It also waits when the free memory is too
   small.
 - All agents of all projects count: beads, reviews, helper sessions and the
-  workers of a delegated run. Your project sessions do not count.
+  workers of a coordinated run. Your project sessions do not count.
 - A slot is free when the agent exits, or when its terminal has no output for 3
   minutes. This also applies to an agent that waits at a dialog. An agent that is
   idle for a moment keeps its slot. When Claude Code reports work in the
   background, the slot is free after 1 hour without output.
 - A finished agent with work that is not merged uses no slot, but it still uses
   memory.
-- A delegated run goes before the queue. The queue uses the slots that remain.
+- A coordinated run goes before the queue. The queue uses the slots that remain.
 - A project session asks `bdm slots` before a start, and adds the bead to the
   queue when the machine is full.
 - On macOS, `bdm` does not check the memory.
@@ -1530,6 +1428,7 @@ uses.
   and not as "Start an agent on a bead".
 - A start with a profile counts also as "Start an agent with a profile", and a run that
   selects a profile for each bead also as "Let a run select a profile for each bead".
+- The start and the control of a workflow or of one step have no counter.
 - An attach in the TUI counts when you detach. `bdm attach` counts after 1 second.
 - A script that you start at a terminal counts, because `bdm` cannot tell it from
   you.
@@ -1611,28 +1510,20 @@ You can also click an item.
   [keys.md](keys.md#the-last-pane).
 - Press `Esc` or the exit key (`Ctrl-q`) to go back to `◷ Activity`.
 
-## The decision inbox
+## Questions
 
-An agent or a coordinator can ask the operator a question with
-`bdm decisions ask`. `bdm` keeps the question as a decision record in
-Beads. The beads that wait for the answer are not ready in `bd ready`.
+An agent or a coordinator can ask you a question with `bdm decisions ask`. `bdm` keeps it as a
+decision record in Beads, and the beads that wait for the answer are not ready in `bd ready`.
 
-- Press `i` to see what waits for you, then `a` on a question. Choose an option with
-  `1`-`9`, answer in free text with `a`, defer with `d`, reject with `x`, or take over the
-  work with `t`. `i` again shows all questions, also those with an answer and those of a
-  closed bead.
-- The answer closes only the decision record. The work bead keeps its
-  status and gets one comment with the answer.
-- The asker takes the answer with `bdm decisions deliver <id>`. `bdm`
-  sends nothing to a session.
-- The list also has the agent sessions that show a dialog. Only you
-  answer a dialog, in the session. `a` opens the session.
-- When a record waits, the Activity panel shows the counts in its first
-  row.
+- `i` shows what waits for you, and `a` answers it. `i` again shows all questions, also those with
+  an answer and those of a closed bead.
+- The answer closes only the decision record. The work bead keeps its status and gets one comment
+  with the answer. `bdm` sends nothing to a session: the asker takes the answer.
+- The list also has the agent sessions that show a dialog. Only you answer a dialog, in the
+  session. `a` opens the session.
 
-Without a question, you have no additional step.
-[decisions.md](decisions.md) gives the record format, all commands, the
-exit codes, and the rules for when an agent must ask.
+Without a question, you have no additional step. [decisions.md](decisions.md) gives the keys, all
+commands, the exit codes, and the rules for when an agent must ask.
 
 ## The Deployments panel
 
@@ -1915,7 +1806,7 @@ See ARCHITECTURE 8.24 and 9.16.
   commits of the branch that are not merged into the base branch. A clean
   and merged worktree shows no count. The tree shows `±` on the bead, and
   `bdm ls` shows the columns CHANGED and UNMERGED. The base branch is the
-  base branch of [the promotion](#the-promotion-of-a-bead) at the start of the
+  base branch of [the promotion](#finish-at) at the start of the
   session, else the setting `agent.base_branch`, else the branch of the main worktree. `bdm` checks the
   worktrees every 5 seconds, and when an agent becomes idle or exits. A
   missing worktree shows `git state unknown`. The changes in the work tree
@@ -2093,6 +1984,74 @@ the commands, the keys, the limits of each provider and the privacy rules.
 - An optional backend that sends HTTP requests to `bd serve` instead of
   running the `bd` CLI.
 
+## The old names
+
+Older versions had other words for the same things. Your records, saved workflows and scripts
+stay usable. The search of `?` also knows the old names of the keys.
+
+| The old word | The word now |
+| --- | --- |
+| course | workflow |
+| navpoint | step |
+| voyage | run, or the run of a workflow |
+| delegated run | coordinated run |
+| decision inbox | questions. All that waits for you is in "Needs attention" |
+| promotion, promotion stage | Finish at |
+
+| Key | Before | Now |
+| --- | --- | --- |
+| `t` | One agent | The same with `Enter`. The window also starts a workflow, one step or a coordinated run, now or in the queue |
+| `V` | Chart a course, only as a simulation | Edit and save workflows. `t` starts real work |
+| `W` | The voyages | The runs of each kind |
+| `i` | The decision inbox | The runs that need you. `i` again: all questions |
+| `Q` | The Queue panel | The runs with the filter `Queued`. `P` pauses the whole queue, `p` only one entry |
+| `O` | The Delegate window | The coordinated run, or the start window with `Work` at `Coordinate` |
+
+| The older command | The command now |
+| --- | --- |
+| `bdm course list` | `bdm workflow list` and `bdm workflow show <name>` |
+| `bdm course preview --bead <bead> --course <name>` | `bdm start <bead> --workflow <name> --preview` |
+| `bdm course start --bead <bead> --course <name>` | `bdm start <bead> --workflow <name>` |
+| `--navpoint <step>` | `--step <step>` |
+| `bdm course history`, `summary` | `bdm run list --all`, `bdm run summary` |
+| `bdm course status <voyage>` | `bdm run status <run>`. The older command still shows more: the evidence, the CI and the permission |
+| `bdm course pause`, `resume`, `retry`, `answer`, `take-over` | `bdm run` with the same word |
+| `bdm delegate pause`, `resume`, `apply`, `recover`, `handoff` | `bdm run pause`, `resume`, `approve`, `recover`, `take-over`. The other commands of `bdm delegate` have no second form |
+| `bdm queue approve`, `start`, `pause <bead>`, `remove` | They stay. `bdm run approve`, `pause` and `remove` do the same for one run |
+
+### What did not change
+
+- **The commands.** Each older command does the same work with the same options and exit codes.
+  `bdm start --workflow` and `bdm course start` are two forms of one request.
+- **The stored names.** The records, the ids (`voyage-…`, `run-…`), the JSON fields and values, the
+  settings (`[delegate]`, `[promote]`), the `bdm decisions`, `bdm delegate` and `bdm promote`
+  commands and the prompts of the agents keep the old words. So does some output of these commands.
+- **Texts in the JSON.** The values of `next`, `reason` and `refusal` are sentences for a person. Their
+  words changed from voyage to run. Do not compare them in a script: use `state`, `phase`,
+  `need` and `group`.
+
+`bdm course summary --json` has version 1 and is for a `bdm-bridge` that does not know `bdm run`:
+
+| Field | Content |
+| --- | --- |
+| `voyages` | At most 20 voyages, those that need you first. Each one has `id`, `course`, `issue`, `phase` (`running` or `waiting`), `need` (`dialog`, `decision`, `inspect`, `paused` or `null`), `navpoint`, `step`, `steps`, `attempt`, `reason`, `next`, `session`, `decision`, `implementation_finished`, `tests`, `ci` and `pull_request`. |
+| `more` | The number of the other running and waiting voyages. |
+| `finished`, `failed` | The voyages that ended in the last 24 hours. |
+| `unreadable` | The records that this `bdm` cannot read. |
+
+`bdm course status --json` has the same values in `status`, the steps in `steps` and the evidence
+in `evidence`.
+
+### An older bdm in the same project
+
+An older `bdm` reads and controls the work that it knows. It refuses two records with a message
+that names their version, and it changes nothing:
+
+| Record | When | The way back |
+| --- | --- | --- |
+| The queue, version 3 | An entry is a workflow or a step, or one entry is paused | With the new `bdm`, remove these entries, or resume the paused ones. The older `bdm` then reads the queue again |
+| A coordinated run, version 4 | The run has excluded beads (`--exclude`) | End the run with the new `bdm`. The older `bdm` refuses this record also after the end, and `bdm delegate status` then fails. Use the new `bdm`, or move the directory `projects/<project>/runs/<run>` out of the data directory of `bdm` |
+
 ## Commands
 
 ```bash
@@ -2150,7 +2109,7 @@ bdm decisions ask --kind trade_off --title <text> --option a=<text> --option b=<
 bdm decisions answer <id> --option <option-id>  # Answer a decision record (also --text, --reason; only the operator)
 bdm decisions defer <id>        # Answer later (resume ends the deferral; reject and take-over are answers)
 bdm decisions deliver <id>      # Take the answer one time (the asker runs it; exit 5: no answer yet)
-bdm run list                    # List all work: agents, queue, workflows, delegated runs (--json)
+bdm run list                    # List all work: agents, queue, workflows, coordinated runs (--json)
 bdm run attention               # Show each thing that waits for you, with its commands (--json)
 bdm queue list                  # List the beads to start next, and why each one waits (--json)
 bdm queue add <bead-id>         # Add a bead at the end of the queue (--agent <id>, --workflow <name>)
@@ -2176,7 +2135,7 @@ bdm doctor                      # Check bd, tmux, the sandbox, the CLI of each a
 bdm delegate plan --epic <epic-id>  # Opt-in: start a plan run, a project agent proposes beads below the epic
 bdm delegate implement --epic <epic-id>  # Opt-in: start an implement run on the beads of the epic (also --bead <bead-id>, --exclude <bead-id>, --preview, --max-workers, --max-attempts, --route-workers)
 bdm delegate deliver            # Opt-in: start a deliver run, one reviewed proposal from the verified beads of the newest implement run (also --bead, --base, --publish-remote with --publish-target)
-bdm delegate status             # Show the delegated run: its beads, their agents and what holds each other bead (--json)
+bdm delegate status             # Show the coordinated run: its beads, their agents and what holds each other bead (--json)
 bdm delegate proposal           # Plan run: show the proposal and what an accept writes
 bdm delegate apply              # Plan run: accept the proposal, write its beads and dependencies
 bdm delegate pause [<run>]      # Pause the run (bdm delegate resume continues it; also resume, apply and handoff take the id of a run)
@@ -2192,7 +2151,7 @@ bdm delegate settle <bead-id>   # Give an interrupted step or an abandoned claim
 bdm delegate handoff            # End the run and print its report
 ```
 
-`bdm delegate` is the opt-in workflow of a delegated run. Its other
+`bdm delegate` controls a coordinated run. Its other
 commands are for the coordinator of a run, and you can use them too:
 `propose`, `dispatch`, `verify`, `retry` and `escalate`, and in a deliver run
 also `integrate`, `review`, `findings`, `fix`, `check` and `publish`. The

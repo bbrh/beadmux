@@ -290,6 +290,7 @@ fn a_mixed_workspace_shows_each_execution_one_time() {
     );
     assert_eq!((run.group, run.state), (Group::Running, State::Running));
     assert_eq!(run.scope.epic.as_deref(), Some("t-9"));
+    assert_eq!(runs.find("t-9").unwrap().id, DELEGATED);
     let beads: Vec<&str> = run.scope.beads.iter().map(|b| b.id.as_str()).collect();
     assert_eq!(beads, ["t-3", "t-4"]);
     let progress = Progress {

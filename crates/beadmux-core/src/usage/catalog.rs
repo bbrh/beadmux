@@ -278,7 +278,7 @@ features! {
 
     // The decision inbox.
     /// The inbox opens, or a command lists or shows records.
-    DecisionsOpen("decisions.open", "Open the decision inbox", ALWAYS),
+    DecisionsOpen("decisions.open", "Show the questions", ALWAYS),
     /// The operator answers a record with an option or a text.
     DecisionsAnswer("decisions.answer", "Answer a decision", ALWAYS),
     /// The operator defers a record.

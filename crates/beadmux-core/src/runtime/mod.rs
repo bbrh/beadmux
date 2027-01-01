@@ -2886,7 +2886,7 @@ impl Runtime {
         match (owner, own) {
             (owner, own) if owner == own => Ok(()),
             (Some(owner), _) => Err(CoreError::Voyage(format!("{bead} is in use by {owner}"))),
-            (None, _) => Err(CoreError::Voyage(format!("the voyage does not own {bead}"))),
+            (None, _) => Err(CoreError::Voyage(format!("the run does not own {bead}"))),
         }
     }
 
