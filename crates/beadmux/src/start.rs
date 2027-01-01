@@ -26,7 +26,7 @@ use beadmux_core::start::{
     AgentPreview, AgentRequest, Consent, How, Mode, Preview, Publishing, Request, StartError, Work,
     WorkflowPreview, WorkflowRequest,
 };
-use beadmux_core::{Config, CoreError};
+use beadmux_core::{Config, CoreError, EffortChoice, ModelChoice};
 use beadmux_tmux::NewSession;
 use tokio::sync::Mutex;
 
@@ -140,12 +140,12 @@ impl<'a> Starter<'a> {
             mut options,
             values,
         } = request;
-        self.check_cli(options.agent.as_deref()).await?;
-        runtime.check_bead_start(
+        self.check_agent(
             options.agent.as_deref(),
             options.model.as_ref(),
             options.effort.as_ref(),
-        )?;
+        )
+        .await?;
         let (bead, title, detail) = match title {
             Some(title) => (bead, title, None),
             None => {
@@ -196,6 +196,20 @@ impl<'a> Starter<'a> {
             outlook: &outlook,
         };
         Ok(Finish::of_agent(&self.env.config.promote, &work))
+    }
+
+    /// The checks of a start that need no bead: the CLI of the agent, then
+    /// [`Runtime::check_bead_start`]. [`Starter::preview`] does them first. A
+    /// caller that selects a bead for the request calls it before the selection.
+    pub async fn check_agent(
+        &self,
+        agent: Option<&str>,
+        model: Option<&ModelChoice>,
+        effort: Option<&EffortChoice>,
+    ) -> anyhow::Result<()> {
+        let (runtime, _) = self.host()?;
+        self.check_cli(agent).await?;
+        Ok(runtime.check_bead_start(agent, model, effort)?)
     }
 
     async fn check_cli(&self, agent: Option<&str>) -> anyhow::Result<()> {

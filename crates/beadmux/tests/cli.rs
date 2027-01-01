@@ -748,6 +748,135 @@ fn start_refuses_an_effort_that_the_agent_does_not_have() {
     assert!(!fx.base.join("data/sessions").exists());
 }
 
+/// Writes its arguments to `bd-calls.log`. `ready` gives the file
+/// `ready.json`. All other commands go to the program `bd-real`.
+const READY_BD: &str = r#"#!/bin/sh
+dir="$(dirname "$0")"
+echo "$*" >> "$dir/bd-calls.log"
+if [ "$1" = ready ]; then exec cat "$dir/ready.json"; fi
+exec "$dir/bd-real" "$@"
+"#;
+
+/// A project with ready beads and the `tmux` of
+/// [`beadmux_testutil::fake_tmux`], so the starts also work in a sandbox
+/// without Unix sockets.
+fn ready_fixture() -> Fixture {
+    let fx = Fixture::without_server();
+    beadmux_testutil::fake_tmux(&fx.base.join("bin"));
+    std::fs::rename(fx.base.join("bd"), fx.base.join("bd-real")).expect("rename bd");
+    write_script(&fx.base.join("bd"), READY_BD);
+    let bead = |id: &str, kind: &str, assignee: Option<&str>| {
+        serde_json::json!({
+            "id": id, "title": format!("Title of {id}"), "status": "open", "priority": 2,
+            "issue_type": kind, "assignee": assignee,
+            "created_at": "2026-12-04T11:03:30Z", "updated_at": "2026-12-04T11:03:30Z",
+        })
+    };
+    let ready = serde_json::json!([
+        bead("t-1", "epic", None),
+        bead("t-1.1", "task", Some("alice")),
+        bead("t-1.2", "task", None),
+        bead("t-1.3", "bug", None),
+    ]);
+    std::fs::write(fx.base.join("ready.json"), ready.to_string()).expect("ready file");
+    fx
+}
+
+/// The ready beads exist here, so only the order of the checks gives these
+/// errors.
+#[test]
+fn start_checks_the_agent_before_it_selects_or_claims_a_bead() {
+    let fx = ready_fixture();
+    let refused = |args: &[&str], expected: &str| {
+        for target in ["--next", "t-1.2", "--project"] {
+            refused_start(&fx, &[&[target], args].concat(), expected);
+        }
+    };
+    let model = "is not valid: a model cannot be empty or start with -\n";
+    let effort = "is not valid: the Claude Code agent has the effort levels \
+                  low, medium, high, xhigh, max\n";
+    refused(&["--model=-x"], &format!("bdm: the model \"-x\" {model}"));
+    refused(&["--model", ""], &format!("bdm: the model \"\" {model}"));
+    let huge = format!("bdm: the effort \"huge\" {effort}");
+    refused(&["--effort", "huge"], &huge);
+    refused_start(&fx, &["--next", "--effort", "huge", "--json"], &huge);
+    refused_start(&fx, &["--next", "--effort", "huge", "--preview"], &huge);
+    refused(
+        &["--effort", "high", "--agent", "opencode"],
+        "bdm: the effort \"high\" is not valid: the OpenCode agent has no effort levels\n",
+    );
+    refused(&["--agent", "nope"], "bdm: unknown agent \"nope\"");
+
+    // Without the option, the setting applies.
+    let config_file = fx.base.join("config/config.toml");
+    let config = std::fs::read_to_string(&config_file).expect("config file");
+    let set = |line: &str| {
+        let config = config.replace("[agents.claude]\n", &format!("[agents.claude]\n{line}\n"));
+        std::fs::write(&config_file, config).expect("config file");
+    };
+    set("model = \"-x\"");
+    refused(&[], &format!("bdm: agents.claude.model = \"-x\" {model}"));
+    set("effort = \"big\"");
+    refused(
+        &[],
+        &format!("bdm: agents.claude.effort = \"big\" {effort}"),
+    );
+    // The sandbox needs the permission checks of the agent.
+    set("permission_mode = \"bypassPermissions\"");
+    let sandbox = "bdm: agents.claude.permission_mode = \"bypassPermissions\" turns off or \
+                   widens the sandbox of the agent. ";
+    for target in ["--next", "t-1.2"] {
+        refused_start(&fx, &[target], sandbox);
+    }
+
+    let calls = std::fs::read_to_string(fx.base.join("bd-calls.log")).expect("bd calls");
+    let other: Vec<&str> = calls
+        .lines()
+        .filter(|call| !call.starts_with("where") && !call.starts_with("version"))
+        .collect();
+    assert!(other.is_empty(), "{other:?}");
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert!(!fx.base.join("data/projects").exists());
+    assert!(!fx.base.join("data/sessions").exists());
+    assert!(!fx.base.join("bin/starts").exists());
+}
+
+#[test]
+fn start_next_takes_the_first_free_bead() {
+    let fx = ready_fixture();
+    let valid = ["--model", "opus", "--effort", "high"];
+    let common = ["--no-worktree", "--no-sandbox", "--size", "100x30"];
+    let next =
+        |args: &[&str]| fx.bdm_ok(&[&["start", "--next"], &valid[..], &common, args].concat());
+
+    let shown = next(&["--preview"]);
+    assert!(shown.contains("Bead: t-1.2 Title of t-1.2\n"), "{shown}");
+    assert!(!fx.base.join("bd-updates.log").exists());
+    assert!(!fx.base.join("bin/starts").exists());
+
+    // The second start skips the bead with the live agent.
+    for (id, name) in [("t-1.2", "bdm-t-1_2"), ("t-1.3", "bdm-t-1_3")] {
+        let started = next(&[]);
+        let line = format!("Next ready bead: {id} Title of {id}\n");
+        assert!(started.starts_with(&line), "{started}");
+        let line = format!("Started agent session {name} on bead {id} with claude (100x30).\n");
+        assert!(started.contains(&line), "{started}");
+    }
+    let starts = std::fs::read_to_string(fx.base.join("bin/starts")).expect("starts");
+    assert_eq!(starts, "bdm-t-1_2\nbdm-t-1_3\n");
+    let updates = std::fs::read_to_string(fx.base.join("bd-updates.log")).expect("updates");
+    let claims: Vec<&str> = updates.lines().filter(|l| l.contains("--claim")).collect();
+    assert_eq!(claims.len(), 2, "{updates}");
+    assert!(
+        claims[0].contains("t-1.2") && claims[1].contains("t-1.3"),
+        "{updates}"
+    );
+
+    let refused = "bdm: no ready bead to start: each ready bead is an epic, has an assignee \
+                   or has a live agent session\n";
+    refused_start(&fx, &["--next"], refused);
+}
+
 /// Adds text to the global configuration file of the fixture.
 fn add_config(fx: &Fixture, text: &str) {
     let file = fx.base.join("config/config.toml");

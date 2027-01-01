@@ -187,10 +187,15 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         None => args,
     };
     let beads = ctx.beads.as_ref();
+    let starter = Starter::new(runtime, &ctx.config, beads, step_caller(caller.clone()))
+        .with_checked_cli(&cli.id);
     let (bead, title) = match &args.target {
         StartTarget::Project => return start_project(runtime, args, caller, &ctx.usage).await,
         StartTarget::Bead(bead) => (BeadId::new(bead), None),
         StartTarget::Next => {
+            let (model, effort) = (args.model.as_ref(), args.effort.as_ref());
+            let checked = starter.check_agent(args.agent.as_deref(), model, effort);
+            checked.await?;
             let ready = beads.ready().await.context("cannot read the ready beads")?;
             let owners = runtime.voyage_owners().await?;
             let bead = next_ready(&ready, |id| {
@@ -206,8 +211,6 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
             (bead.id.clone(), Some(bead.title.clone()))
         }
     };
-    let starter = Starter::new(runtime, &ctx.config, beads, step_caller(caller.clone()))
-        .with_checked_cli(&cli.id);
     let size = args.size.unwrap_or_else(PaneSize::of_terminal);
     let request = request(args, size, bead, title, caller);
     let preview = starter.preview(request).await?;
