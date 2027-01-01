@@ -479,7 +479,7 @@ fn a_stage_that_the_operator_did_not_confirm_is_none_with_a_warning() {
 fn only_the_operator_confirms_the_stage_on_a_terminal() {
     let fx = Fixture::new();
     fx.with_stage(&["t-1", "t-2", "t-3"]);
-    let question = "Finish at main";
+    let question = "Permit this plan for";
     // An agent gets no question, also on a terminal.
     let text = fx.on_terminal(Some(ROOT), &["add", "t-1"], "y");
     assert!(!text.contains(question), "{text}");
@@ -644,4 +644,50 @@ fn a_workflow_of_an_agent_waits_for_its_approval_and_starts_nothing() {
     assert_eq!(fx.list()["entries"][0]["run"], entry["run"]);
     assert!(!fx.base.join("updates").exists());
     fx.refused(None, &["add", "t-2", "--workflow", "nope"], "nope");
+}
+
+#[test]
+fn an_action_of_bdm_run_has_the_checks_of_the_queue_command() {
+    let fx = Fixture::new();
+    fx.ok(Some(ROOT), &["add", "t-1"]);
+    let run = fx.list()["entries"][0]["run"]
+        .as_str()
+        .expect("run")
+        .to_owned();
+    // The exit status, the text, and if the queue changed.
+    let act = |caller: Option<&str>, args: &[&str]| {
+        let before = fx.record();
+        let output = fx.bdm(caller, &[&["run"], args].concat()).output();
+        let output = output.expect("run bdm");
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&text).into_owned();
+        (output.status.code(), text, fx.record() != before)
+    };
+    let refused = |caller, args: &[&str], expected: &str| {
+        let (code, text, changed) = act(caller, args);
+        assert_eq!((code, changed), (Some(1), false), "{args:?}: {text}");
+        assert!(text.contains(expected), "{args:?}: {text}");
+    };
+    let done = |args: &[&str]| {
+        let (code, text, changed) = act(None, args);
+        assert_eq!((code, changed), (Some(0), true), "{args:?}: {text}");
+    };
+    let only = "only the operator can";
+    refused(Some(ROOT), &["approve", &run], only);
+    refused(Some(OTHER_ROOT), &["remove", &run, "--yes"], "that added");
+    refused(Some(WORKER), &["remove", &run, "--yes"], "agent session");
+    // No option takes the place of the plan.
+    refused(None, &["approve", &run, "--yes"], "takes no --yes");
+    done(&["approve", &run]);
+    refused(None, &["approve", &run], "nothing of this run waits");
+    refused(Some(ROOT), &["pause", &run], only);
+    done(&["pause", &run]);
+    assert_eq!(fx.list()["entries"][0]["paused"], true);
+    refused(Some(ROOT), &["resume", &run, "--yes"], only);
+    done(&["resume", &run]);
+    refused(None, &["take-over", &run, "--yes"], "the run did not start");
+    refused(None, &["remove", &run], "--yes");
+    refused(None, &["pause", "t-9"], "no run");
+    done(&["remove", &run, "--yes"]);
+    assert!(fx.order().is_empty());
 }

@@ -164,7 +164,7 @@ impl<'a> Starter<'a> {
             }
             None => read_values(runtime, self.env.config, self.beads, &bead, &mut options).await?,
         }
-        let finish = self.finish(runtime, bead.as_str(), &options).await?;
+        let finish = self.finish(bead.as_str(), &options).await?;
         Ok(AgentPreview {
             bead,
             title,
@@ -175,12 +175,9 @@ impl<'a> Starter<'a> {
     }
 
     /// The plan of an agent, with what can hold the stage of the bead.
-    async fn finish(
-        &self,
-        runtime: &Runtime,
-        bead: &str,
-        options: &StartOptions,
-    ) -> anyhow::Result<Finish> {
+    /// It only reads.
+    pub async fn finish(&self, bead: &str, options: &StartOptions) -> anyhow::Result<Finish> {
+        let (runtime, _) = self.host()?;
         let branch = runtime.planned_branch(bead, options).await?;
         // Without a worktree, no promotion applies.
         let promotion = options.promotion.as_ref().filter(|_| branch.is_some());
@@ -445,4 +442,4 @@ fn driver(runtime: &Runtime, voyage: &Voyage) -> anyhow::Result<NewSession> {
 mod coordinated;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

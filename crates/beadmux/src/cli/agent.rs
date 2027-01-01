@@ -12,18 +12,19 @@ use anyhow::{Context as _, bail};
 use beadmux_beads::{Bead, BeadId};
 use beadmux_core::agent::hook::SESSION_ENV;
 use beadmux_core::agent::prompt::{PROMPT_LIMIT, PromptProblem, check_prompt};
-use beadmux_core::decisions::clean_line;
+use beadmux_core::decisions::{clean_line, escape_json};
 use beadmux_core::delegate::one_line;
-use beadmux_core::finish::At;
+use beadmux_core::finish::{At, Finish};
 use beadmux_core::promote::SessionPromotion;
 use beadmux_core::routing::{AgentTraits, NotChecked};
 use beadmux_core::runs::session_mark;
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
-use beadmux_core::start::{AgentPreview, AgentRequest, Preview, Request};
+use beadmux_core::start::{AgentRequest, Preview, Request};
 use beadmux_core::usage::{Feature, Recorder};
 use beadmux_core::worktree::{BranchRule, branch_from_text, is_valid_branch_name};
 use beadmux_core::{CoreError, EffortChoice, LockState, ModelChoice, session_name_for_bead};
 use chrono::Utc;
+use serde_json::json;
 
 use super::course::step_caller;
 use super::ls;
@@ -126,6 +127,8 @@ pub struct StartArgs {
     pub unlock: bool,
     /// Print the new session as one JSON object.
     pub json: bool,
+    /// Show the plan and start nothing.
+    pub preview: bool,
 }
 
 /// Reads the value of `--branch`. A space becomes `-`, as in the start
@@ -183,28 +186,6 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
         }
         None => args,
     };
-    let size = args.size.unwrap_or_else(PaneSize::of_terminal);
-    let options = StartOptions {
-        size: (size.cols, size.rows),
-        worktree: args.worktree,
-        allow_more: args.another,
-        agent: args.agent.clone(),
-        no_wrapper: args.no_wrapper,
-        branch: args.branch.clone(),
-        no_prompt: args.no_prompt,
-        project_prompt: None,
-        model: args.model.clone(),
-        effort: args.effort.clone(),
-        caller: caller.clone(),
-        promotion: None,
-        stage_confirmed: false,
-        paths: None,
-        no_earlier_work: false,
-        unlock: false,
-        slot: None,
-        voyage: None,
-        run: None,
-    };
     let beads = ctx.beads.as_ref();
     let (bead, title) = match &args.target {
         StartTarget::Project => return start_project(runtime, args, caller, &ctx.usage).await,
@@ -225,17 +206,22 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
             (bead.id.clone(), Some(bead.title.clone()))
         }
     };
-    let starter =
-        Starter::new(runtime, &ctx.config, beads, step_caller(caller)).with_checked_cli(&cli.id);
-    let request = Request::Agent(Box::new(AgentRequest {
-        bead,
-        title,
-        options,
-        values: None,
-    }));
+    let starter = Starter::new(runtime, &ctx.config, beads, step_caller(caller.clone()))
+        .with_checked_cli(&cli.id);
+    let size = args.size.unwrap_or_else(PaneSize::of_terminal);
+    let request = request(args, size, bead, title, caller);
     let preview = starter.preview(request).await?;
+    if args.preview {
+        show_plan(ctx, runtime, &preview, args)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let consent = match &preview {
-        Preview::Agent(plan) if confirm_finish(plan, !args.json).await? => Some(preview.accept()),
+        Preview::Agent(plan)
+            if asks_for_stage(&plan.options, !args.json)
+                && ask_finish(&plan.bead, &plan.finish).await? =>
+        {
+            Some(preview.accept())
+        }
         _ => None,
     };
     let finish = preview.finish();
@@ -280,6 +266,44 @@ pub async fn start(ctx: &AppContext, args: &StartArgs) -> anyhow::Result<ExitCod
     println!("Run: {run}");
     println!("Attach with: bdm attach {}", view.session.name);
     Ok(ExitCode::SUCCESS)
+}
+
+/// The request of `bdm start` for one agent on `bead`. `caller` is the agent
+/// session that runs the command.
+pub(super) fn request(
+    args: &StartArgs,
+    size: PaneSize,
+    bead: BeadId,
+    title: Option<String>,
+    caller: Option<String>,
+) -> Request {
+    let options = StartOptions {
+        size: (size.cols, size.rows),
+        worktree: args.worktree,
+        allow_more: args.another,
+        agent: args.agent.clone(),
+        no_wrapper: args.no_wrapper,
+        branch: args.branch.clone(),
+        no_prompt: args.no_prompt,
+        project_prompt: None,
+        model: args.model.clone(),
+        effort: args.effort.clone(),
+        caller,
+        promotion: None,
+        stage_confirmed: false,
+        paths: None,
+        no_earlier_work: false,
+        unlock: false,
+        slot: None,
+        voyage: None,
+        run: None,
+    };
+    Request::Agent(Box::new(AgentRequest {
+        bead,
+        title,
+        options,
+        values: None,
+    }))
 }
 
 /// Counts a start. A start with a profile has a feature more.
@@ -350,61 +374,91 @@ pub(super) async fn with_slot(runtime: &Runtime, mut options: StartOptions) -> S
     options
 }
 
-/// Asks the operator on the terminal for the stage in `options`, before the
-/// claim (ARCHITECTURE 8.25). A start of an agent session, a start without a
-/// terminal, and a start with `may_ask` false (`--json`) ask nothing, so the
-/// session gets the stage `none`.
-pub(super) async fn confirm_stage(
-    id: &BeadId,
-    options: &StartOptions,
-    may_ask: bool,
-) -> anyhow::Result<bool> {
-    let terminal = may_ask && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    let Some(found) = &options.promotion else {
-        return Ok(false);
+/// Shows what `bdm start` does with these options. It starts nothing.
+fn show_plan(
+    ctx: &AppContext,
+    runtime: &Runtime,
+    preview: &Preview,
+    args: &StartArgs,
+) -> anyhow::Result<()> {
+    let Preview::Agent(plan) = preview else {
+        bail!("the preview is not of an agent");
     };
-    if !asks_for_stage(found, options.caller.as_deref(), terminal) {
-        return Ok(false);
+    let bead = plan.bead.as_str();
+    // The start refuses it too.
+    let mut sessions = runtime.bead_sessions(bead).into_iter();
+    if !args.another
+        && let Some(view) = sessions.find(SessionView::is_live)
+    {
+        bail!(CoreError::SessionLive {
+            bead_id: bead.to_owned(),
+            name: view.session.name,
+        });
     }
-    // The expected paths are a limit of the promotion, and an agent can
-    // write them, so the operator sees them with the question.
-    let paths = match &options.paths {
-        Some(paths) => paths.expected.join(", "),
-        None => "not set".to_owned(),
+    let agent = args.agent.as_deref().unwrap_or(&ctx.config.agent.default);
+    let settings = ctx.config.agent_config(agent);
+    let model = match &args.model {
+        Some(ModelChoice::Model(model)) => Some(model.clone()),
+        Some(ModelChoice::NoFlag) => None,
+        None => settings.model,
     };
-    let question = format!(
-        "Expected paths: {paths}.\nFinish at {} ({}) for {id}? No keeps the work on its own branch.",
-        found.to,
-        promotion::route_of(found)
+    let effort = match &args.effort {
+        Some(EffortChoice::Level(level) | EffortChoice::ModelLevel(level)) => Some(level.clone()),
+        Some(EffortChoice::NoFlag) => None,
+        None => settings.effort,
+    };
+    if args.json {
+        let value = json!({
+            "bead_id": bead, "title": plan.title, "agent": agent, "model": model,
+            "effort": effort, "finish": plan.finish,
+        });
+        println!("{}", escape_json(&value.to_string()));
+        return Ok(());
+    }
+    let of_agent = |value: Option<String>| value.unwrap_or_else(|| "its own setting".to_owned());
+    println!("Bead: {bead} {}", clean_line(&plan.title));
+    println!(
+        "Agent: {agent}, model {}, effort {}",
+        clean_line(&of_agent(model)),
+        clean_line(&of_agent(effort))
     );
-    ask(&question, std::io::stderr()).await
+    println!("{}", finish_text(&plan.finish));
+    println!("Nothing started.");
+    Ok(())
 }
 
-/// Shows the plan of a start and asks the operator for it, before the claim
-/// ([`confirm_stage`] has the cases without a question).
-async fn confirm_finish(plan: &AgentPreview, may_ask: bool) -> anyhow::Result<bool> {
+/// True when the operator is asked for the stage in `options` on the terminal,
+/// before the claim (ARCHITECTURE 8.25). A start of an agent session, a start
+/// without a terminal, and a start with `may_ask` false (`--json`) ask nothing,
+/// so the session gets the stage `none`.
+pub(super) fn asks_for_stage(options: &StartOptions, may_ask: bool) -> bool {
     let terminal = may_ask && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    let caller = plan.options.caller.as_deref();
-    let asks = plan.options.promotion.as_ref();
-    if !asks.is_some_and(|found| asks_for_stage(found, caller, terminal)) {
-        return Ok(false);
-    }
-    ask(&finish_question(plan), std::io::stderr()).await
+    let found = options.promotion.as_ref();
+    found.is_some_and(|found| can_ask(found, options.caller.as_deref(), terminal))
 }
 
-fn finish_question(plan: &AgentPreview) -> String {
-    let lines = plan.finish.lines();
-    let lines = lines.iter().map(|line| one_line(line, 600));
+fn can_ask(promotion: &SessionPromotion, caller: Option<&str>, terminal: bool) -> bool {
+    !promotion.is_none() && caller.is_none() && terminal
+}
+
+/// Shows where the work of `bead` stops, and asks the operator for this plan.
+/// The plan has the expected paths: they are a limit of the promotion, and an
+/// agent can write them.
+pub(super) async fn ask_finish(bead: &BeadId, finish: &Finish) -> anyhow::Result<bool> {
+    ask(&finish_question(bead, finish), std::io::stderr()).await
+}
+
+fn finish_question(bead: &BeadId, finish: &Finish) -> String {
     format!(
-        "{}\nPermit this plan for {}? No keeps the work on its own branch.",
-        lines.collect::<Vec<_>>().join("\n"),
-        plan.bead
+        "{}\nPermit this plan for {bead}? No keeps the work on its own branch.",
+        finish_text(finish)
     )
 }
 
-/// True when `bdm start` asks the operator to confirm the stage.
-fn asks_for_stage(promotion: &SessionPromotion, caller: Option<&str>, terminal: bool) -> bool {
-    !promotion.is_none() && caller.is_none() && terminal
+fn finish_text(finish: &Finish) -> String {
+    let lines = finish.lines();
+    let lines = lines.iter().map(|line| one_line(line, 600));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// `bdm start --project`: an agent in the project root, without a bead.
@@ -992,10 +1046,10 @@ mod tests {
             to: "main".to_owned(),
             route: Vec::new(),
         };
-        assert!(asks_for_stage(&promotion, None, true));
-        assert!(!asks_for_stage(&promotion, None, false));
-        assert!(!asks_for_stage(&promotion, Some("bdm-root-x"), true));
-        assert!(!asks_for_stage(&promotion.without_stage(), None, true));
+        assert!(can_ask(&promotion, None, true));
+        assert!(!can_ask(&promotion, None, false));
+        assert!(!can_ask(&promotion, Some("bdm-root-x"), true));
+        assert!(!can_ask(&promotion.without_stage(), None, true));
     }
 
     #[test]

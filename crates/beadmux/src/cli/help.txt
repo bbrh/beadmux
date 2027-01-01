@@ -1,0 +1,46 @@
+bdm runs coding agents on beads, in tmux. Without a command, it opens the TUI.
+
+Usage: bdm [OPTIONS] [COMMAND]
+
+The five words:
+  bead      One piece of work, in bd
+  agent     One coding agent session, for example on a bead
+  workflow  Steps for a bead, for example implement, test, open a pull request
+  run       Started or queued work: an agent, a workflow or a coordinated group
+  step      One action of a workflow. It can also run alone
+
+Commands for each day:
+  start <bead>           Start an agent. With --workflow or --step, run these
+                         steps. With --preview, only show the plan
+  queue add <bead>       Start it later, when the machine has room. It takes
+                         --workflow and --step too
+  workflow list          Show the workflows and the steps that you can start
+  workflow show <name>   Show the steps of one workflow
+  run list               Show all work
+  run attention          Show what waits for you
+  run status <run>       Show one run and its possible actions
+  run <action> <run>     answer, approve, pause, resume, retry, recover,
+                         take-over or remove
+  attach <bead>          Open the session of an agent
+  stop <bead>            Stop an agent
+  promote <bead>         Take finished work one step to its "Finish at"
+  delegate               Give a plan or a group of beads to a coordinator
+
+Advanced commands:
+  Agents         ls, wait, send, result, resume, remove, review, paths
+  Beads          beads, set, decisions
+  Pull requests  pr, prs, pull-root
+  Machine        doctor, slots, capacity, recommend, heavy, resources, usage
+  History        history
+  Older form     course (start, workflow and run replace it)
+
+`bdm help <command>` shows each option and each subcommand of a command, for
+example `bdm help queue` or `bdm help delegate`.
+
+Options:
+  -C, --dir <PATH>     The directory where the workspace discovery starts
+      --socket <NAME>  The tmux socket name
+      --bd <PATH>      The bd program
+      --no-sandbox     Start and resume bead agents without a sandbox
+  -h, --help           Print help
+  -V, --version        Print version

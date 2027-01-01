@@ -16,19 +16,20 @@ use beadmux_core::queue::{
 };
 use beadmux_core::runtime::{Runtime, StartOptions};
 use beadmux_core::slots::Full;
-use beadmux_core::start::{Issue, Mode, Steps, WorkflowRequest};
+use beadmux_core::start::WorkflowRequest;
 use beadmux_core::usage::Feature;
 use chrono::{DateTime, Utc};
-use clap::{Args, Subcommand};
+use clap::Subcommand;
 use serde::Serialize;
 
 use super::agent::{self, caller};
-use super::course::{Publish, consent, inputs};
+
 use super::ls::aligned;
+use super::workflow::{Selection, consent};
 use crate::context::AppContext;
 use crate::delegate::Delegation;
 use crate::queue_ops::{QueueOps, live_session, no_stage_text};
-use crate::start::read_values;
+use crate::start::{Starter, read_values};
 
 /// The commands of `bdm queue`.
 #[derive(Debug, Subcommand)]
@@ -52,7 +53,7 @@ pub enum QueueCommand {
         #[arg(long, value_name = "ID")]
         agent: Option<String>,
         #[command(flatten)]
-        work: Box<WorkflowArgs>,
+        work: Box<Selection>,
     },
     /// Show the plan of a workflow that publishes, ask for your permission and
     /// start it now. Only the operator can do this. bdm starts the other entries
@@ -101,60 +102,6 @@ pub enum QueueCommand {
         /// continues.
         run: Option<String>,
     },
-}
-
-/// The workflow of an entry. Without it, the entry starts one agent.
-#[derive(Debug, Args)]
-pub struct WorkflowArgs {
-    /// The name of a saved or built-in workflow.
-    #[arg(
-        long,
-        value_name = "NAME",
-        group = "workflow_or_step",
-        conflicts_with = "agent"
-    )]
-    workflow: Option<String>,
-    /// One step alone: the id of an action or the name of a saved step.
-    #[arg(
-        long,
-        value_name = "NAME",
-        group = "workflow_or_step",
-        conflicts_with = "agent"
-    )]
-    step: Option<String>,
-    /// Target branch for a workflow that needs it.
-    #[arg(long, requires = "workflow_or_step")]
-    target: Option<String>,
-    /// An additional fact, for example commit=<full-id>. Repeat as needed.
-    #[arg(long, value_name = "FACT=VALUE", requires = "workflow_or_step")]
-    input: Vec<String>,
-    #[command(flatten)]
-    publish: Publish,
-}
-
-impl WorkflowArgs {
-    /// The request for `bead`, and what it asks to publish. `None`: one agent.
-    fn request(self, bead: &str) -> anyhow::Result<Option<(WorkflowRequest, Option<Grant>)>> {
-        let wish = self.publish.grant();
-        let steps = match (self.workflow, self.step) {
-            (Some(name), _) => Steps::Named(name),
-            (None, Some(name)) => Steps::Alone(name),
-            (None, None) => {
-                ensure!(
-                    wish.is_none(),
-                    "use --publish-remote with --workflow or --step"
-                );
-                return Ok(None);
-            }
-        };
-        let request = WorkflowRequest {
-            issue: Issue::Bead(bead.to_owned()),
-            steps,
-            inputs: inputs(self.target, self.input)?,
-            mode: Mode::Real(wish.clone()),
-        };
-        Ok(Some((request, wish)))
-    }
 }
 
 /// Runs the command.
@@ -380,9 +327,15 @@ async fn confirm_stage(
         },
         ..StartOptions::default()
     };
+    let beads = ctx.beads.as_ref();
     let confirmed = async {
-        read_values(runtime, &ctx.config, ctx.beads.as_ref(), id, &mut options).await?;
-        agent::confirm_stage(id, &options, true).await
+        read_values(runtime, &ctx.config, beads, id, &mut options).await?;
+        if !agent::asks_for_stage(&options, true) {
+            return Ok(false);
+        }
+        let starter = Starter::new(runtime, &ctx.config, beads, caller.clone());
+        let finish = starter.finish(id.as_str(), &options).await?;
+        agent::ask_finish(id, &finish).await
     };
     let is_confirmed = match confirmed.await {
         Ok(is_confirmed) => is_confirmed,

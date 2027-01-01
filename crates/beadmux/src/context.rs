@@ -237,6 +237,8 @@ pub struct LoadOptions {
     pub profile: Option<String>,
     /// Sets `agent.sandbox = false` (`--no-sandbox`).
     pub no_sandbox: bool,
+    /// The command changes nothing, so the runtime writes no record.
+    pub only_reads: bool,
     /// Counts the use of a command (ARCHITECTURE 8.34). The TUI has its own
     /// recorder.
     pub usage: Recorder,
@@ -295,6 +297,7 @@ impl AppContext {
                 }
             },
         };
+        let only_reads = options.only_reads;
         let runtime = if tools.tmux.is_ok() {
             let options = RuntimeOptions {
                 tmux_socket: config.tmux.socket.clone(),
@@ -309,7 +312,12 @@ impl AppContext {
                 gh: PathBuf::from("gh"),
                 lock_program: None,
             };
-            match Runtime::open(paths.clone(), config.clone(), agents, options).await {
+            let (paths, config) = (paths.clone(), config.clone());
+            let runtime = match only_reads {
+                true => Runtime::open_to_read(paths, config, agents, options).await,
+                false => Runtime::open(paths, config, agents, options).await,
+            };
+            match runtime {
                 Ok(runtime) => Some(runtime),
                 Err(err) => {
                     tracing::warn!(%err, "cannot open the agent runtime");
@@ -537,6 +545,7 @@ mod tests {
             agent: Some("codex".into()),
             profile: None,
             no_sandbox: false,
+            only_reads: false,
             usage: Recorder::default(),
         };
         let overrides = options.overrides();

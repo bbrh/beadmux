@@ -1,23 +1,28 @@
-//! `bdm run`: all work of the workspace in one list (ARCHITECTURE 8.47). It
-//! only reads: it starts nothing and writes no record, and a run of it is not
-//! in the log.
+//! `bdm run`: all work of the workspace in one list (ARCHITECTURE 8.47), and
+//! the actions on one run. The reads start nothing and write no record, and they
+//! are not in the log. An action runs the command of its
+//! [`Action`] in this process, so that command does all its checks.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use anyhow::{Context as _, bail, ensure};
 use beadmux_beads::BeadsClient as _;
 use beadmux_core::decisions::{clean_line, escape_json};
 use beadmux_core::runs::{
-    Agent, Attention, BeadWork, Run, Runs, Scope, StepState, Summary, Unavailable, Unit, Work,
+    Action, ActionKind, Agent, Attention, BeadWork, Confirm, Run, Runs, Scope, Source, StepState,
+    Summary, Unavailable, Unit, Work,
 };
 use beadmux_core::runtime::{DEFAULT_MONITOR_INTERVAL, Runtime, RuntimeOptions};
 use beadmux_core::{AgentRegistry, Config, Paths};
 use chrono::{DateTime, SecondsFormat, Utc};
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use serde::Serialize;
 
+use super::delegate::{DelegateCommand, confirm};
 use super::ls::aligned;
+use super::{Command, parse, run_as};
 use crate::context::{LoadOptions, discover, project_root_of};
 
 /// The longest reason in the table, in characters.
@@ -55,11 +60,159 @@ pub enum RunCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Answer the open question of a run. Without --option and --text, show the
+    /// question and its options. Only the operator answers.
+    Answer {
+        #[command(flatten)]
+        target: Target,
+        /// The id of the question, when the run has more than one.
+        #[arg(long, value_name = "ID")]
+        question: Option<String>,
+        /// The id of the option that you choose.
+        #[arg(long, value_name = "ID")]
+        option: Option<String>,
+        /// A note with the option, or a free text answer.
+        #[arg(long, value_name = "TEXT")]
+        text: Option<String>,
+    },
+    /// Read the plan of a run that waits for you, and permit it.
+    Approve {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        sure: Sure,
+    },
+    /// Start nothing new in this run. The work that runs continues.
+    Pause {
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Continue a run that is paused, answered or interrupted, or the
+    /// conversation of an agent that exited.
+    Resume {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        seen: Seen,
+        #[command(flatten)]
+        sure: Sure,
+    },
+    /// Run the step that failed last one more time.
+    Retry {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        seen: Seen,
+        #[command(flatten)]
+        sure: Sure,
+    },
+    /// Show what is left of a run after a stop, and how to repair it.
+    Recover {
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Continue manually: the run starts nothing more, and all its work stays.
+    TakeOver {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        sure: Sure,
+    },
+    /// Remove a queued run, or the worktree and the record of an agent that
+    /// exited. The branch stays.
+    Remove {
+        #[command(flatten)]
+        target: Target,
+        #[command(flatten)]
+        seen: Seen,
+        #[command(flatten)]
+        sure: Sure,
+    },
+}
+
+/// The run of an action.
+#[derive(Debug, Args)]
+pub struct Target {
+    /// The id of a run. Also the name of a session, or a bead that has only one
+    /// run.
+    run: String,
+}
+
+/// What the operator saw.
+#[derive(Debug, Args)]
+pub struct Seen {
+    /// The mark of the attempt that you saw (`bdm run status`). Another attempt
+    /// gives an error, and nothing changes.
+    #[arg(long, value_name = "MARK")]
+    attempt: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct Sure {
+    /// Do it without a question. Without a terminal, bdm asks for this option.
+    #[arg(short, long)]
+    yes: bool,
+}
+
+/// What the operator asks from one run.
+struct Order {
+    run: String,
+    kind: ActionKind,
+    attempt: Option<String>,
+    yes: bool,
+}
+
+impl RunCommand {
+    /// True for a command that changes nothing.
+    pub(super) fn only_reads(&self) -> bool {
+        match self {
+            Self::List { .. }
+            | Self::Status { .. }
+            | Self::Attention { .. }
+            | Self::Summary { .. } => true,
+            Self::Answer { option, text, .. } => option.is_none() && text.is_none(),
+            _ => false,
+        }
+    }
 }
 
 /// Runs the command. It does not use [`crate::context::AppContext`], because
 /// that opens the agent runtime, which writes the session records.
 pub async fn run(options: &LoadOptions, command: RunCommand) -> anyhow::Result<ExitCode> {
+    let order = |kind, target: Target, seen: Option<Seen>, yes| Order {
+        run: target.run,
+        kind,
+        attempt: seen.and_then(|seen| seen.attempt),
+        yes,
+    };
+    let order = match command {
+        RunCommand::Answer {
+            target,
+            question,
+            option,
+            text,
+        } => return answer(options, &target.run, question, option, text).await,
+        RunCommand::Approve { target, sure } => order(ActionKind::Approve, target, None, sure.yes),
+        RunCommand::Pause { target } => order(ActionKind::Pause, target, None, false),
+        RunCommand::Resume { target, seen, sure } => {
+            order(ActionKind::Resume, target, Some(seen), sure.yes)
+        }
+        RunCommand::Retry { target, seen, sure } => {
+            order(ActionKind::Retry, target, Some(seen), sure.yes)
+        }
+        RunCommand::Recover { target } => order(ActionKind::Recover, target, None, false),
+        RunCommand::TakeOver { target, sure } => {
+            order(ActionKind::TakeOver, target, None, sure.yes)
+        }
+        RunCommand::Remove { target, seen, sure } => {
+            order(ActionKind::Remove, target, Some(seen), sure.yes)
+        }
+        command => return show(options, command).await,
+    };
+    act(options, order).await
+}
+
+async fn show(options: &LoadOptions, command: RunCommand) -> anyhow::Result<ExitCode> {
     let runs = read(options).await?;
     let is_json = match command {
         RunCommand::List { all, json: true } => print_json(&runs.list(all))?,
@@ -93,6 +246,7 @@ pub async fn run(options: &LoadOptions, command: RunCommand) -> anyhow::Result<E
                 false
             }
         }
+        _ => bail!("this command does not only read"),
     };
     if !is_json {
         for problem in &runs.problems {
@@ -101,6 +255,165 @@ pub async fn run(options: &LoadOptions, command: RunCommand) -> anyhow::Result<E
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Runs the command of an action that the run has now. The question comes here
+/// only when the command does not ask itself.
+async fn act(options: &LoadOptions, order: Order) -> anyhow::Result<ExitCode> {
+    let runs = read(options).await?;
+    let run = runs.find(&order.run)?;
+    let action = run.action(order.kind);
+    let action = action.map_err(|other| anyhow::anyhow!(clean_line(&refusal_text(&other))))?;
+    if let Some(seen) = &order.attempt {
+        ensure!(
+            action.attempt.as_ref() == Some(seen),
+            "{} has another attempt now. Nothing changed. Look at it again with `bdm run status {}`",
+            run.id,
+            run.id
+        );
+    }
+    let mut command = parse(&action.command)?;
+    let asks_itself = match &mut command {
+        Command::Remove { yes, .. }
+        | Command::Delegate {
+            command: DelegateCommand::Apply { yes, .. },
+        } => {
+            *yes = order.yes;
+            true
+        }
+        _ => false,
+    };
+    ensure!(
+        order.kind != ActionKind::Approve || asks_itself || !order.yes,
+        "read the plan of this run on a terminal: its approval takes no --yes"
+    );
+    if action.confirm == Confirm::Question && !asks_itself && !order.yes {
+        let question = format!("{} {}: {}.", action.kind.label(), run.id, action.effect);
+        if !confirm(&format!("{}\nContinue?", clean_line(&question))).await? {
+            println!("Nothing changed.");
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+    run_as(options, command).await
+}
+
+/// Shows an open question of a run, or sends the answer to it.
+async fn answer(
+    options: &LoadOptions,
+    target: &str,
+    question: Option<String>,
+    option: Option<String>,
+    text: Option<String>,
+) -> anyhow::Result<ExitCode> {
+    let runs = read(options).await?;
+    let run = runs.find(target)?;
+    // For a run without a question, the reason.
+    let first = run.action(ActionKind::Answer);
+    let first = first.map_err(|other| anyhow::anyhow!(clean_line(&refusal_text(&other))))?;
+    let all = run.actions.iter();
+    let all: Vec<&Action> = all.filter(|a| a.kind == ActionKind::Answer).collect();
+    let action = match &question {
+        Some(id) => *all
+            .iter()
+            .find(|action| question_id(action) == Some(id.as_str()))
+            .with_context(|| format!("{} has no open question {id}", run.id))?,
+        None => {
+            let ids: Vec<&str> = all
+                .iter()
+                .filter_map(|action| question_id(action))
+                .collect();
+            ensure!(
+                all.len() == 1,
+                "{} has more than one question. Give --question with one of: {}",
+                run.id,
+                ids.join(", ")
+            );
+            first
+        }
+    };
+    if option.is_none() && text.is_none() {
+        let shown = run_as(options, parse(&action.command)?).await?;
+        println!(
+            "Answer with: {} --option <option>",
+            shown_command(&run.id, action)
+        );
+        return Ok(shown);
+    }
+    let argv = answer_command(&run.id, action, option, text)?;
+    let code = run_as(options, parse(&argv)?).await?;
+    let is_recorded = code == ExitCode::SUCCESS && action.decision.is_some();
+    if is_recorded && run.source == Source::Voyage {
+        println!("Continue the run with: bdm run resume {}", run.id);
+    }
+    Ok(code)
+}
+
+fn question_id(action: &Action) -> Option<&str> {
+    action.question.as_deref().or(action.decision.as_deref())
+}
+
+/// The command that sends an answer. The id goes after `--`, and each value is
+/// in the argument of its option, so no value can be an option.
+pub(super) fn answer_command(
+    run: &str,
+    action: &Action,
+    option: Option<String>,
+    text: Option<String>,
+) -> anyhow::Result<Vec<String>> {
+    let mut argv: Vec<String> = vec!["bdm".into()];
+    let ids = match (&action.question, &action.decision) {
+        (Some(question), _) => {
+            let option = option.context("this question needs --option")?;
+            argv.extend([
+                "course".into(),
+                "answer".into(),
+                format!("--option={option}"),
+            ]);
+            argv.extend(text.map(|text| format!("--text={text}")));
+            vec![run.to_owned(), question.clone()]
+        }
+        (None, Some(decision)) => {
+            argv.extend(["decisions".into(), "answer".into()]);
+            let note = if option.is_some() {
+                "--reason"
+            } else {
+                "--text"
+            };
+            argv.extend(option.map(|option| format!("--option={option}")));
+            argv.extend(text.map(|text| format!("{note}={text}")));
+            vec![decision.clone()]
+        }
+        (None, None) => bail!("this action has no question"),
+    };
+    argv.push("--".into());
+    argv.extend(ids);
+    Ok(argv)
+}
+
+/// The command for the operator: `bdm run` for each action on a run. An agent
+/// has its own commands.
+fn shown_command(run: &str, action: &Action) -> String {
+    let verb = match action.kind {
+        ActionKind::Attach | ActionKind::Stop | ActionKind::Inspect => {
+            return action.command.join(" ");
+        }
+        ActionKind::Answer => "answer",
+        ActionKind::Approve => "approve",
+        ActionKind::Pause => "pause",
+        ActionKind::Resume => "resume",
+        ActionKind::Retry => "retry",
+        ActionKind::Recover => "recover",
+        ActionKind::TakeOver => "take-over",
+        ActionKind::Remove => "remove",
+    };
+    let mut text = format!("bdm run {verb} {run}");
+    if let Some(id) = question_id(action) {
+        text.push_str(&format!(" --question {id}"));
+    }
+    if let Some(mark) = &action.attempt {
+        text.push_str(&format!(" --attempt {mark}"));
+    }
+    text
 }
 
 async fn read(options: &LoadOptions) -> anyhow::Result<Runs> {
@@ -288,7 +601,7 @@ fn run_text(run: &Run) -> String {
         line("Ended", time(at));
     }
     for action in &run.actions {
-        let command = clean_line(&action.command.join(" "));
+        let command = clean_line(&shown_command(&run.id, action));
         line("Action", format!("{}: {command}", action.kind.label()));
     }
     for other in &run.unavailable {
@@ -319,7 +632,11 @@ fn attention_text(items: &[Attention]) -> String {
         let (need, text) = (item.need.label(), clean_line(&item.text));
         let _ = writeln!(out, "{need}: {text}\n  {}", place.join(" · "));
         for action in &item.actions {
-            let command = clean_line(&action.command.join(" "));
+            let command = match &item.run {
+                Some(run) => shown_command(run, action),
+                None => action.command.join(" "),
+            };
+            let command = clean_line(&command);
             let _ = writeln!(out, "  {}: {command}", action.kind.label());
         }
         for other in &item.unavailable {
