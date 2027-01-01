@@ -66,6 +66,10 @@ its responses to failures (8.39).
 
 **Voyage**: One run of a course or of one action (8.39).
 
+**Run**: One execution of work, in the one list of all work (8.47). A voyage,
+a delegated run, an independent agent session and a queue entry are each one
+run. The list calls a course a workflow and a navpoint a step.
+
 **Start snapshot**: The course and the values of the start of one voyage. It
 never changes (8.39).
 
@@ -225,6 +229,7 @@ beadmux/
 │   │       ├── delegate/       # the delegated runs: run record, selection, outcome, steps, proposal, prompt, report, and the deliver run in deliver/ (8.21)
 │   │       ├── queue.rs        # the queue of the beads to start next: the record, the callers, the wait reasons, the begin and the end of a start (8.30)
 │   │       ├── flock.rs        # the guard of an `flock` lock: its drop unlocks the file
+│   │       ├── runs/           # the one read-only model of all runs (8.47): the types (mod.rs), the reader of the records (read.rs), the owner of each session (claims.rs), the groups (build.rs), and the mapping of each source (course.rs, delegated.rs, direct.rs)
 │   │       ├── slots.rs        # the agent slots of the machine: the count, the free memory, the reservations (8.33)
 │   │       ├── course/         # the course model (8.39): the actions (catalog.rs), the definition (model.rs), the checks (check.rs), the courses of `bdm` (examples.rs), the library and the start snapshots (store.rs), the driver (runner.rs), the commands of the operator (control.rs), the questions (question.rs), the way to the real adapters (dispatch.rs), the import and the read (intake.rs, 8.40), the worker (worker.rs, 8.41), the review and the tests of a commit (verify.rs, 8.43), the permission and the publishing (publish.rs, 8.44), the CI (ci.rs, 8.45), the change of the remaining steps (plan.rs) and the status for the operator (status.rs, 8.42)
 │   │       ├── routing.rs      # the named profiles: the names of a project, the check, the choices of a start (8.36); the recommendation for a task in routing/recommend.rs (8.37)
@@ -256,7 +261,7 @@ beadmux/
 │   └── beadmux/                # the binary bdm
 │       └── src/
 │           ├── main.rs
-│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, queue, slots, capacity, recommend, heavy, usage, doctor, hook, status-line, agent-exec, run-checks; count.rs has the usage rule of each command, and usage.rs the report (8.34)
+│           ├── cli/            # clap: start, review, ls, attach, wait, result, send, stop, resume, remove, pr, set, paths, promote, prs, decisions, history, run, queue, slots, capacity, recommend, heavy, usage, doctor, hook, status-line, agent-exec, run-checks; count.rs has the usage rule of each command, and usage.rs the report (8.34)
 │           ├── capacity.rs     # the reads and the text of the usage limits for `bdm capacity` and the Capacity window (8.35); the window is in tui/app/capacity.rs and tui/view/capacity.rs
 │           ├── pull_request.rs # the bead text of a pull request and the bead comment (8.15)
 │           ├── promotion.rs    # the promotion and the expected paths of a bead: as text, and for a start (8.25, 8.26)
@@ -9066,6 +9071,111 @@ A test injects a fault with a file. `crash/<word>` stops the driver with `SIGKIL
 effect of a call and before its record. `lose/<word>` drops the reply of GitHub. The fake removes
 the file, and the test makes sure that each fault happened.
 
+### 8.47 The runs
+
+`beadmux-core::runs` gives one list of all work in a workspace. It reads the records that
+exist and keeps no record of its own. `Work::read` reads them, `Work::runs` makes the
+`Runs` without I/O, and `Runs::list`, `Runs::find` and `Runs::summary` give the values of
+`bdm run list`, `bdm run status` and `bdm run summary`. Each consumer uses these values, so
+two consumers cannot tell different things.
+
+**No writes.** The reader makes no file, takes no claim, sends no prompt and starts nothing.
+`Runtime::open` writes the tmux configuration, and its tick writes the session records, for
+example for a session without a record. So `bdm run` uses `Runtime::look`, which gives the
+same views and writes nothing. An agent that ended while no `bdm` was open has no
+time of its end, so `recent` does not count it until the TUI records it. The TUI can give the views of its own runtime. Each call reads
+all records again. A reader that did not see a run start still finds it.
+
+**The mapping.**
+
+| Record | Run | Id | Steps |
+| --- | --- | --- | --- |
+| A voyage (8.39) | `source: voyage` | The id of the voyage, `voyage-…` | The navpoints of the present course |
+| A delegated run (8.20) | `source: delegated` | The id of the run, `run-…` | Plan: Plan, Accept the plan. Implement: one step, and the progress counts verified beads. Deliver: Integrate, Review, Run tests, and Publish when the operator permitted it |
+| An agent session that no run owns | `source: session` | `agent-` and a hash of the session name and `created_at` | One step for its task |
+| A queue entry without a session (8.30) | `source: queue` | `queue-` and a hash of the bead and `added_at` | One step, Implement |
+
+- The ids come from values that a record never changes, so each process gives the same id for
+  the same work. A resume keeps the id. A second session with the same name has a different
+  `created_at`, so it has a different id.
+- When the queue starts an entry, the entry leaves the list and the session is a new run with
+  a new id. The bead connects the two.
+- When a live session lost its record, tmux gives its time of start. Then the id of a direct
+  run changes one time.
+
+**The owner of a session** (`claims.rs`). Each session is in one run only. A name is never
+enough, because a name is free again after a removal:
+
+1. A voyage owns a session with the operation of one of its attempts, a validation session
+   with its name, and the session with the identity in its `worker.json`. An earlier worker
+   has only a name in the attempts. Then the session must have started during the first
+   attempt with this name. During a launch without a recorded session, a live session of the
+   bead of the voyage belongs to it.
+2. A delegated run owns the sessions with the identities in its record, the validation sessions
+   with its id, and the reviews of its proposal. An identity without a time (a record of version
+   1) needs a start during the run. A helper of a coordinator that started during the run
+   belongs to it too.
+3. Each other session is its own run. Two agents on one bead are two runs. `parent` has the
+   run of the project session that started a helper session.
+
+A recorded session that is gone stays in `agents` with `is_present: false`, also when a new
+session has its name.
+
+**The groups.** `group` tells the operator where to look. `state`, `outcome` and `reason` keep
+the cause:
+
+| Group | Rule |
+| --- | --- |
+| `needs-attention` | The run has a request: `dialog`, `decision`, `approval`, `escalation` or `inspect`. The most urgent one is first, and the run counts one time. |
+| `running` | The run is not ended and has no request. An `idle` agent, a `paused` run, an `unknown` status, and a wait for the CI or a slot are here. |
+| `queued` | The queue did not start the bead, and no approval is necessary. |
+| `finished` | The run ended: `completed`, `ended`, `failed` or `handed-off`. |
+
+- Only a voyage gets `completed`, because only its steps have recorded results. A direct agent
+  that exited with 0 has `ended`: no record tells that its work is complete.
+- The status of the bead has no effect on the group. A voyage that waits for its CI stays in
+  `running` when its bead is closed, with the open steps and the reason.
+- A delegated run that ended while a worker still works stays in `running` with the outcome
+  `handed-off`.
+- A simulation has `simulation: true`.
+- A question of the decision inbox belongs to the run in its `run` value, else to the present
+  session that asked it. A session that started after the question did not ask it. A deferred
+  question is not a request.
+- `bdm` does not count the free slots here, because the count needs a lock file. The reason
+  tells that the queue waits for a free slot, and `bdm queue list` shows the slots.
+
+**Data that `bdm` cannot read.** A broken record and a record of a newer `bdm` go to `problems`,
+with the source, the id and the reason. They never become a run with a guessed state, and they
+do not hide other runs. `bdm run status <id>` of such a run fails with its reason. Without the
+record, the agents of this run show as independent runs. Without tmux, a session without an
+end has the status `unknown`. Without `bd`, the beads have no title and no status.
+
+**The selection.** `bdm run status` takes the id of a run, the name of a present session, or a
+bead with exactly one run. A name gives only the run of the session that has the name now. A
+bead with more runs is an error that lists their ids.
+
+**The JSON.** Version 1. `docs/guide.md` has the fields. New fields and new values of an
+enumeration keep the version, so a reader must accept a value that it does not know. A list
+has all runs that are not finished and the newest 20 finished runs, and `more` counts the
+others. `--all` has all. The summary has at most 20 runs that are not finished, with at most
+5 beads and texts of at most 200 characters. The actions have the argv of the present command.
+Each command does its own checks again, so an action in the list is no permission. Text in
+`reason`, `requests` and `next` can come from an agent, so it is untrusted.
+
+**The actions before this model.** This table is the base for a comparison. It gives the concepts
+that the operator must know and the steps in the TUI before the Runs view:
+
+| Work | Steps | Concepts | Where to find it later |
+| --- | --- | --- | --- |
+| Start an agent on a bead | `t` `Enter` | bead, agent | The row of the bead; `bdm ls` |
+| Queue a bead | Select the bead, `Q`, `+`, then confirm the form | queue, slot, promotion stage | `Q`; `bdm queue list` |
+| Run one check | `V`, select the navpoint, `r` (only a simulation). In a shell: `bdm course start --navpoint <id> --bead <bead>` | course, navpoint, voyage | `W`; `bdm course status` |
+| Reuse a workflow | `V`, select the course, `r` (only a simulation). In a shell: `bdm course start --course <name> --bead <bead>` | course, navpoint, voyage, start snapshot | `W`; `bdm course history` |
+| Coordinate an epic | `O`, then the form with mode, goal, agents and limits | delegated run, mode, coordinator, worker, claimant | `O`; `bdm delegate status` |
+| Find what needs the operator | `n`, `i`, `W`, `O` and `Q` | agent status, decision, voyage, delegated run, queue | Five places |
+
+`bdm run list` gives one place for the last column and for the last row.
+
 ## 9. TUI
 
 ### 9.1 State and update loop
@@ -11221,6 +11331,8 @@ escape applies to the system prompt of a project session.
 | Unit | The Queue row and panel (8.30, `tui/app/queue_tests.rs`): snapshots of each state, the row, the focus, the mouse, `Alt-Tab`, the way back after `Q`, the one-panel layout, the bead of `+`, the form, the approvals in the status bar, a change of another process, each key against the record, and the refused changes. | `TestBackend`, and the fake `tmux` script of the starter. No tmux server. |
 | Integration | The caller checks (8.20, `crates/beadmux/tests/caller.rs`): a helper session and a bead agent that remove or change `BDM_SESSION`, an agent of a different project, a tmux that does not work, `BDM_SOCKET` and `BDM_BD`, and the operator in a shell and in a terminal of `bdm`. | The binary with a fake `bd` script and a fake `tmux` script, as for `bdm queue`. No tmux server. |
 | Integration | `bdm set --path` (8.26, `crates/beadmux/tests/set.rs`): the warning for a path that the last commit does not have, a caller and a workspace in a subdirectory, a project without a repository, and the saved value. | The binary with a temporary git repository, a fake `bd` and a fake `tmux`. No tmux server. |
+| Unit | The runs (8.47): a mixed workspace with a voyage, a coordinated run with helpers, two agents on one bead and a queue entry; a reused session name; closed beads with checks that wait; each end and each stop; broken and newer records; the same ids after a second read; the limits of the list and the summary. | Records in the present formats in `runs/fixtures/`, and session views. |
+| Integration | `bdm run` (8.47, `crates/beadmux/tests/runs.rs`): the three commands agree, and no byte in the data directory and no bead changes. | The binary with a fake `bd` script and a fake `tmux` script. No tmux server. |
 | Integration | `bdm queue` (8.30, `crates/beadmux/tests/queue.rs`): each command from the operator, a project session, a bead agent, a helper session and an unknown name, an agent that changes `BDM_SESSION`, session records that `bdm` cannot read, and processes that write at the same time. | The binary with a fake `bd` script and a fake `tmux` script. The script gives a pane with the process id of the test. No tmux server. |
 | Unit | The slot for heavy commands (8.31): the wait, the memory check, the limits in a sandbox, each level of the cgroup, and the wait of a check before its time limit. | A fake memory reader and a file tree in place of `/proc` and `/sys`. No memory pressure. |
 | Integration | `bdm heavy` (8.31, `crates/beadmux/tests/heavy.rs`): two projects, a busy slot, too little memory, a killed owner, signals, exit codes, a nested command and a project file with limits. | The binary with commands that only sleep. The need is larger than the memory of each machine. |

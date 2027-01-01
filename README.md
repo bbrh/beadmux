@@ -153,6 +153,7 @@ bdm paths <bead|session>     # show the changes outside the expected paths of a 
 bdm promote <bead|session>   # check the finished work of an agent and move it one stage
 bdm prs [--json]             # list the open pull requests with their beads and agents
 bdm decisions                # list the questions of agents that wait for your answer
+bdm run list                 # list all work: agents, queue, workflows, delegated runs
 bdm queue list               # list the beads to start next, and why each one waits
 bdm slots                    # show if the machine has room for one more agent
 bdm heavy -- <command>       # run a build or a test in the one slot that all projects share

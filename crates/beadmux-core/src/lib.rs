@@ -5,7 +5,8 @@
 //! session, the request for a pull of the project root, the terminals in the
 //! project root and the worktrees, the pull requests of the session
 //! branches, the list of the open pull requests, the heads of the merged
-//! pull requests, the delegated runs, the course model, the queue of the beads to start next,
+//! pull requests, the delegated runs, the course model, the one read-only
+//! model of all runs, the queue of the beads to start next,
 //! the agent slots of the machine, the named profiles, the slot for heavy commands, the free
 //! memory, the resources of the machine, the usage limits of the agent
 //! providers, the deployment model, the Vercel source of the deployments and
@@ -46,6 +47,7 @@ pub mod resources;
 pub mod root_changes;
 pub mod root_pull;
 pub mod routing;
+pub mod runs;
 pub mod runtime;
 pub mod session;
 pub mod slots;

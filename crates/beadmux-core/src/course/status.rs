@@ -476,14 +476,24 @@ impl Fleet {
 }
 
 impl CourseStore {
+    /// Reads the record of each voyage, with its id. A start that stopped
+    /// before its first record is not a voyage.
+    pub(crate) fn readings(&self) -> Result<Vec<(String, Result<Voyage>)>> {
+        let ids = self.voyage_ids()?.into_iter();
+        let readings = ids.map(|id| {
+            let voyage = self.status(&id);
+            (id, voyage)
+        });
+        let is_voyage = |read: &Result<Voyage>| !matches!(read, Err(CourseError::UnknownVoyage(_)));
+        Ok(readings.filter(|(_, read)| is_voyage(read)).collect())
+    }
+
     /// Reads all voyages. One bad record does not hide the others.
     pub fn fleet(&self) -> Result<Fleet> {
         let mut fleet = Fleet::default();
-        for id in self.voyage_ids()? {
-            match self.status(&id) {
+        for (id, voyage) in self.readings()? {
+            match voyage {
                 Ok(voyage) => fleet.voyages.push(voyage),
-                // A start that stopped before its first record.
-                Err(CourseError::UnknownVoyage(_)) => {}
                 Err(error) => {
                     tracing::debug!(id, %error, "cannot read the voyage");
                     fleet.unreadable += 1;

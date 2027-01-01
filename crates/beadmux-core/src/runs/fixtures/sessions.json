@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "sessions": [
+    {
+      "name": "bdm-t-1",
+      "bead_id": "t-1",
+      "agent": "claude",
+      "workdir": "/work/app",
+      "agent_session_id": "0b0e1e5a-5b0c-4c5e-9d0c-000000000001",
+      "created_at": "2026-12-20T10:05:00.250Z"
+    },
+    {
+      "name": "bdm-t-2",
+      "bead_id": "t-2",
+      "agent": "claude",
+      "workdir": "/work/app",
+      "agent_session_id": "0b0e1e5a-5b0c-4c5e-9d0c-000000000002",
+      "created_at": "2026-12-20T10:20:00Z"
+    },
+    {
+      "name": "bdm-t-2-2",
+      "bead_id": "t-2",
+      "agent": "codex",
+      "workdir": "/work/app",
+      "agent_session_id": null,
+      "created_at": "2026-12-20T10:30:00Z"
+    },
+    {
+      "name": "bdm-root-project",
+      "bead_id": "",
+      "agent": "claude",
+      "workdir": "/work/app",
+      "agent_session_id": "0b0e1e5a-5b0c-4c5e-9d0c-000000000003",
+      "created_at": "2026-12-20T11:00:05Z"
+    },
+    {
+      "name": "bdm-t-3",
+      "bead_id": "t-3",
+      "agent": "claude",
+      "workdir": "/work/app",
+      "agent_session_id": "0b0e1e5a-5b0c-4c5e-9d0c-000000000004",
+      "created_at": "2026-12-20T11:10:05Z",
+      "owner": "bdm-root-project"
+    },
+    {
+      "name": "bdm-review-pr-12",
+      "bead_id": "",
+      "agent": "claude",
+      "workdir": "/work/app",
+      "agent_session_id": "0b0e1e5a-5b0c-4c5e-9d0c-000000000005",
+      "created_at": "2026-12-20T11:20:00Z",
+      "review": { "number": 12, "title": "Change", "url": "https://github.com/o/r/pull/12", "base": "main", "head": "topic", "head_oid": "1111111111111111111111111111111111111111" },
+      "owner": "bdm-root-project"
+    },
+    {
+      "name": "bdm-root-project-2",
+      "bead_id": "",
+      "agent": "claude",
+      "workdir": "/work/app",
+      "agent_session_id": "0b0e1e5a-5b0c-4c5e-9d0c-000000000006",
+      "created_at": "2026-12-20T09:00:00Z"
+    },
+    {
+      "name": "bdm-t-6",
+      "bead_id": "t-6",
+      "agent": "claude",
+      "workdir": "/work/app",
+      "agent_session_id": "0b0e1e5a-5b0c-4c5e-9d0c-000000000007",
+      "created_at": "2026-12-20T09:30:00Z",
+      "owner": "bdm-root-project-2"
+    }
+  ]
+}

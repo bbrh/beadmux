@@ -859,15 +859,15 @@ impl RunStore {
         Ok(record)
     }
 
-    /// Reads the records of all runs, the newest first. A directory without
-    /// a record, for example of a start that stopped, is not a run.
-    pub fn list(&self) -> Result<Vec<RunRecord>> {
+    /// Reads the record of each run, with its id. A directory without a
+    /// record, for example of a start that stopped, is not a run.
+    pub(crate) fn readings(&self) -> Result<Vec<(String, Result<RunRecord>)>> {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
             Err(err) => return Err(io_err("read", &self.dir)(err).into()),
         };
-        let mut runs = Vec::new();
+        let mut readings = Vec::new();
         for entry in entries {
             let entry = entry.map_err(io_err("read", &self.dir))?;
             let name = entry.file_name();
@@ -875,11 +875,18 @@ impl RunStore {
                 continue;
             };
             match self.load(id) {
-                Ok(run) => runs.push(run),
                 Err(DelegateError::UnknownRun(_)) => {}
-                Err(err) => return Err(err),
+                read => readings.push((id.to_owned(), read)),
             }
         }
+        Ok(readings)
+    }
+
+    /// Reads the records of all runs, the newest first. One bad record is an
+    /// error, so that a second run cannot start next to it.
+    pub fn list(&self) -> Result<Vec<RunRecord>> {
+        let readings = self.readings()?.into_iter();
+        let mut runs: Vec<RunRecord> = readings.map(|(_, read)| read).collect::<Result<_>>()?;
         runs.sort_by(|a, b| {
             b.created_at
                 .cmp(&a.created_at)

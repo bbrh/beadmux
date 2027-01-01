@@ -380,7 +380,7 @@ impl Progress {
             .ok_or_else(|| CourseError::InvalidRecord(self.id.clone()))
     }
 
-    pub(super) fn owns_issue(&self) -> bool {
+    pub(crate) fn owns_issue(&self) -> bool {
         match self.state {
             State::Completed | State::Failed | State::HandedOff => false,
             State::Interrupted => !self.simulation,

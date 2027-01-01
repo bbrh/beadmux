@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "paused": false,
+  "entries": [
+    {
+      "bead": "t-5",
+      "agent": "claude",
+      "added_by": "operator",
+      "added_at": "2026-12-20T10:40:00Z",
+      "approved_at": "2026-12-20T10:40:00Z",
+      "confirmed": null,
+      "start": null
+    }
+  ]
+}

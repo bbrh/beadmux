@@ -1,0 +1,57 @@
+{
+  "version": 2,
+  "id": "run-1a2b3c4d",
+  "mode": "implement",
+  "state": "active",
+  "goal": "Finish the epic.",
+  "scope": { "epic": "t-9", "beads": [] },
+  "limits": { "max_workers": 2, "max_attempts": 2 },
+  "coordinator": { "agent": null, "model": null, "effort": null },
+  "coordinator_session": "bdm-root-project",
+  "coordinator_start": {
+    "name": "bdm-root-project",
+    "started_at": "2026-12-20T11:00:05Z",
+    "resume_id": "0b0e1e5a-5b0c-4c5e-9d0c-000000000003"
+  },
+  "coordinator_intent": null,
+  "replaced": [],
+  "worker": { "agent": null, "model": null, "effort": null },
+  "claimant": "Alice",
+  "project_root": "/work/app",
+  "created_at": "2026-12-20T11:00:00Z",
+  "updated_at": "2026-12-20T11:10:06Z",
+  "ended_at": null,
+  "note": null,
+  "beads": {
+    "t-3": {
+      "state": "running",
+      "attempts": 1,
+      "session": "bdm-t-3",
+      "sessions": ["bdm-t-3"],
+      "history": [
+        {
+          "number": 1,
+          "kind": "start",
+          "phase": "launched",
+          "phase_at": "2026-12-20T11:10:06Z",
+          "session": {
+            "name": "bdm-t-3",
+            "started_at": "2026-12-20T11:10:05Z",
+            "resume_id": "0b0e1e5a-5b0c-4c5e-9d0c-000000000004"
+          }
+        }
+      ],
+      "updated_at": "2026-12-20T11:10:06Z"
+    },
+    "t-4": {
+      "state": "verified",
+      "attempts": 1,
+      "session": "bdm-t-4",
+      "sessions": ["bdm-t-4"],
+      "updated_at": "2026-12-20T11:08:00Z"
+    }
+  },
+  "applied": {},
+  "decisions": [],
+  "last_visit": null
+}

@@ -128,6 +128,7 @@ fn rule(command: &Command) -> Rule {
         Command::Recommend { .. } => Success(&[Feature::RoutingRecommend]),
         // A save after a reset would measure the day again.
         Command::Course { .. }
+        | Command::Run { .. }
         | Command::Usage(_)
         | Command::PullRoot { .. }
         | Command::Hook { .. }

@@ -1,0 +1,33 @@
+{
+  "version": 4,
+  "id": "voyage-0123456789ab",
+  "operator": "Alice",
+  "branch": null,
+  "simulation": false,
+  "limits_minutes": {},
+  "state": "running",
+  "current": "implement",
+  "attempt": 1,
+  "next": "poll",
+  "reason": null,
+  "outstanding": "6f1c2a3e-0000-4000-8000-000000000002",
+  "updated_at": "2026-12-20T10:05:01Z",
+  "facts": { "bead": "t-1", "target": "main" },
+  "attempts": [
+    {
+      "navpoint": "implement",
+      "number": 1,
+      "started_at": "2026-12-20T10:05:00Z",
+      "deadline": "2026-12-20T12:05:00Z",
+      "operation": "6f1c2a3e-0000-4000-8000-000000000002",
+      "outcome": null,
+      "evidence": [],
+      "finished_at": null,
+      "session": "bdm-t-1"
+    }
+  ],
+  "issue": null,
+  "question": null,
+  "decisions": [],
+  "plans": []
+}

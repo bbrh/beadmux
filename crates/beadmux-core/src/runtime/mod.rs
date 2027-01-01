@@ -647,6 +647,8 @@ struct Inner {
     merge_commits: MergeCommits,
     /// The home directory, for the read rules of the sandbox.
     home: Option<PathBuf>,
+    /// A tick does not write the session records ([`Runtime::look`]).
+    only_reads: bool,
 }
 
 impl Inner {
@@ -693,6 +695,35 @@ impl Runtime {
         options: RuntimeOptions,
         tmux: Tmux,
     ) -> Result<Runtime> {
+        let runtime = Self::assemble(paths, config, agents, options, tmux, false).await?;
+        runtime.refresh().await?;
+        Ok(runtime)
+    }
+
+    /// The agent sessions now, with the values of [`Runtime::sessions`]. It
+    /// writes nothing: no session record, also not for a session that `bdm`
+    /// finds in tmux without a record, and no tmux configuration. A session
+    /// that ended has no time of its end until a writer records it.
+    pub async fn look(
+        paths: Paths,
+        config: Config,
+        agents: AgentRegistry,
+        options: RuntimeOptions,
+    ) -> Result<Vec<SessionView>> {
+        let tmux = Tmux::new(options.tmux_socket.clone());
+        let runtime = Self::assemble(paths, config, agents, options, tmux, true).await?;
+        runtime.refresh().await?;
+        Ok(runtime.current().to_vec())
+    }
+
+    async fn assemble(
+        paths: Paths,
+        config: Config,
+        agents: AgentRegistry,
+        options: RuntimeOptions,
+        tmux: Tmux,
+        only_reads: bool,
+    ) -> Result<Runtime> {
         let files = {
             let (paths, workspace, root) = (
                 paths.clone(),
@@ -728,7 +759,7 @@ impl Runtime {
         let (terminals, _) = watch::channel(Arc::new(Vec::new()));
         let (root_state, _) = watch::channel(None);
         let gh = SystemRunner::with_gh(options.gh.clone());
-        let runtime = Runtime {
+        Ok(Runtime {
             inner: Arc::new(Inner {
                 paths,
                 config,
@@ -751,10 +782,9 @@ impl Runtime {
                 merged: MergedHeads::default(),
                 merge_commits: MergeCommits::default(),
                 home: home_dir(),
+                only_reads,
             }),
-        };
-        runtime.refresh().await?;
-        Ok(runtime)
+        })
     }
 
     /// The current session list. It changes when a session starts, stops or
