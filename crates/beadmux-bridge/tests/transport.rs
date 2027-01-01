@@ -7,7 +7,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use beadmux_bridge::config::{GuestDirectory, Machine, Target, load};
 use beadmux_bridge::transport::{
-    GuestProgram, LimitsFrom, OpenError, StatusError, StatusLimits, StatusReply, Transport,
+    GuestProgram, LimitsFrom, OpenError, RunsFrom, StatusError, StatusLimits, StatusReply,
+    Transport,
 };
 
 /// Replies to the target `up`. Each other target gives no reply.
@@ -18,13 +19,14 @@ impl Transport for Fake {
     async fn status(
         &self,
         target: &Target,
+        _: RunsFrom,
         limits: StatusLimits,
     ) -> Result<StatusReply, StatusError> {
         if target.name.as_str() == "up" {
             return Ok(StatusReply {
                 agents: b"[]".to_vec(),
                 beads: Err(StatusError::TimedOut),
-                voyages: Err(StatusError::TimedOut),
+                runs: Err(StatusError::TimedOut),
             });
         }
         tokio::time::timeout(limits.timeout, std::future::pending())
@@ -81,7 +83,7 @@ async fn a_hung_target_does_not_delay_a_healthy_one() {
     };
     let mut requests = targets().into_iter().map(|target| {
         let transport = Arc::clone(&transport);
-        tokio::spawn(async move { transport.status(&target, limits).await })
+        tokio::spawn(async move { transport.status(&target, RunsFrom::Any, limits).await })
     });
     let (hung, up) = (requests.next().unwrap(), requests.next().unwrap());
 

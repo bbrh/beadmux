@@ -191,7 +191,7 @@ Start `bdm-bridge` in any directory.
 | `Enter` | Open the `bdm` of the target |
 | `t` | Open a login shell in the directory of the target |
 | `r` | Check all targets now |
-| `n` | Select the next target with an agent or a voyage that waits for you |
+| `n` | Select the next target with an agent or a run that needs you |
 | `%` | Show [the usage limits](#the-usage-limits). There, `%` or `q` goes back, and `↑` `↓` move the text |
 | `q` or `Ctrl-c` | Quit. The agents continue to run |
 
@@ -207,7 +207,7 @@ after a failure, so that you can read the messages.
 
 `bdm-bridge` checks each target 15 seconds after its last check, and after
 each return from a guest. A check runs `bdm ls --json`,
-`bdm beads --json` and `bdm course summary --json` in the guest, in one connection.
+`bdm beads --json` and `bdm run summary --json` in the guest, in one connection.
 The three commands together have
 a limit of 10 seconds and of 1 MiB of output. A slow target does not delay the other targets.
 
@@ -225,14 +225,14 @@ is empty. The states have this order:
 
 | Glyph | State | Meaning |
 | --- | --- | --- |
-| `◆` | waiting | The agent waits for you. The title shows the sum of all targets. |
+| `◆` | waiting | The agent waits for you. |
 | `■` | running | The agent works. |
 | `◧` | starting | The agent starts. |
 | `□` | idle | The agent is idle. |
 | `?` | unknown | `bdm` does not know the state of the agent, or the state is new for this `bdm-bridge`. |
 
 The mark at the left of a target is the first glyph of all its agents. It is also `◆`
-when [a voyage](#the-voyages) needs you. A text
+when [a run](#the-runs) needs you. A text
 can replace the counts:
 
 | Mark | Text | Meaning |
@@ -294,29 +294,46 @@ the reason. For a `bdm` that is too old for the command, the reason is
 `update bdm in the guest`. When only the counts reach the time limit, the old counts
 stay, and after 60 seconds without new counts they get `last:`.
 
-## The voyages
+## The runs
 
-A voyage is one run of a [course](guide.md#courses). For the selected target, the
-lines below the list show the number of its voyages and the first three of them:
-the issue, the state, the step, the attempt and the reason. Those that need you are
-first. A project without a voyage has no such line.
+A run is one execution of work: an agent, an entry of the queue, a workflow (voyage) or a
+delegated run. [The guide](guide.md#runs) explains the groups and the states. For the
+selected target, the lines below the list show the number of runs in each group and the
+first three runs. Those that need you are first:
 
-The title shows `1 voyage needs you` for a question or an inspection. A voyage that
-waits in a dialog of its agent is not in this number, because the agent is already in
-`waiting`. A paused voyage is not in it.
+```
+runs: 2 need you, 1 running, 1 queued · in 24 h: 2 completed, 1 failed
+  app-3 needs a decision · Local implementation · 3/4 Verify completeness · attempt 2 · Page or API? · ⏎, then W · voyage-0123456789ab
+  app-1 dialog in the session · Implement · the session bdm-app-1 shows a dialog · ⏎, then i · agent-8fb3d09307d62fce
+```
 
-To decide, press `n` to select the target and `Enter` to open its `bdm`. There, `W`
-shows the voyages. The overview only reads: it cannot continue, change or publish
-anything, and the host needs no checkout and no credentials of a service.
+A line has the bead, the state, the work, the reason and, when the run needs you, where to
+continue and its id. `+1` after the bead tells that the run has one more bead. A project
+without a run has no such lines. On a small screen, the runs can use the space of the
+machine.
+
+The title shows `3 need you`: the sum of all targets. A run counts one time, also when its
+agent waits in a dialog. A waiting agent without a run counts too. A paused run and an idle
+agent do not count.
+
+To continue, press `n` to select the target and `Enter` to open its `bdm`. There, press the
+key of the line: `W` for the voyages, `O` for a delegated run, `Q` for the queue, and `i` for
+the questions and the dialogs of the agents. In the shell (`t`), `bdm run status <id>` shows
+all of a run. The overview only reads: it cannot continue, change or publish anything, and
+the host needs no checkout and no credentials of a service.
 
 | Text | Meaning |
 | --- | --- |
-| `voyages at 14:32:05, perhaps old: …` | The values are not from a current check. They do not count in the title. |
-| `voyages not available: update bdm in the guest` | The `bdm` of the guest has no command `bdm course summary`. The agents and the beads are correct. |
-| `voyages not available: …` | Press `t` and run `bdm course summary` in the guest. |
-| `… not readable` | A newer `bdm` wrote the record of a voyage. Update `bdm` in the guest. |
+| `runs at 14:32:05, perhaps old: …` | The values are not from a current check. They do not count in the title. |
+| `runs, only voyages (update bdm in the guest to see all): …` | The `bdm` of the guest has no command `bdm run`. The line has only its voyages. Other runs can exist. |
+| `runs not available: update bdm in the guest` | The `bdm` of the guest also has no command `bdm course summary`. The agents and the beads are correct. |
+| `runs not available: …` | Press `t` and run `bdm run summary` in the guest. |
+| `… not readable` | `bdm` in the guest cannot read a record, for example one of a newer `bdm`. `bdm run list` there tells the reason. |
 
-The bridge replaces each character of a voyage that is not ASCII with `?`.
+`bdm-bridge` does not ask an older guest again for a command that it does not know. After an
+update of `bdm` in the guest, press `r`. The return from a guest does the same.
+
+The bridge replaces each character of a run that is not ASCII with `?`.
 
 ## The machines
 
@@ -454,7 +471,7 @@ first directory of the targets that exists.
 | `no bdm on the PATH of the machine …` | Install `bdm` in the guest, or add its directory to `~/.zshenv` or `~/.profile` there. |
 | `the bdm of the machine has no command bdm resources` | Update `bdm` in the guest. |
 | `bead counts not available: update bdm in the guest` | The `bdm` of the guest has no command `bdm beads`. Update it. The agents are correct. |
-| `voyages not available: …` | See [the voyages](#the-voyages). |
+| `runs not available: …` | See [the runs](#the-runs). |
 | `bead counts not available: …` | Press `t` and run `time bdm beads --json` in the guest. |
 | `no values: update bdm in the guest` below `%` | The `bdm` of the guest has no command `bdm capacity`. Update it. All other values are correct. |
 | `the machine … is in the … accounts … and …` | Two tables of `[accounts]` have targets of this machine. Remove one. |
@@ -488,7 +505,7 @@ first directory of the targets that exists.
   worktrees and can call `gh` in the guest. This occurs each 15 seconds while
   the overview is open.
 - Each check of a target also runs `bdm beads --json`, which loads all beads with
-  `bd list`, and `bdm course summary --json`, which reads the record of each voyage.
+  `bd list`, and `bdm run summary --json`, which reads the records of all runs.
   The agents show only after these commands end. If it hangs, the agents
   show after the limit of 10 seconds.
 - The 30 and 60 seconds do not include the time in which the host sleeps, for
@@ -530,6 +547,10 @@ for `ssh` runs the command in a temporary directory with a substitute for
   stay after a failure. No key opens a target from the view. The times of the reads,
   and the questions to Codex: only in the view, one machine for each account, no
   machine that is stopped, and no delay of the other checks.
+- The runs: the counts, the reasons and the ids of the guest for direct, queued,
+  coordinated and workflow runs, one connection with the other commands, a waiting agent
+  that counts one time, older guests, values of a later guest, a failure next to good
+  agents, and old runs.
 - The bead counts: one connection for both commands, an older guest, a bad reply, a
   failure, a time limit and a size limit next to good agents, a project without
   beads, old counts and narrow screens.
@@ -613,7 +634,7 @@ Do checks 12 to 17 two times, for `orb` and for `ssh`:
 | --- | --- | --- | --- | --- |
 | 12 | Press `t`. Run `pwd`, `stty size`, `sleep 60` with `Ctrl-c`, then `exit 3`. | The directory of the target, the size of the window, and `Ctrl-c` stops only `sleep`. `exit 3` returns to the same row without an error. | not run | not run |
 | 13 | Press `Enter`. In `bdm`, press `P`, then type a prompt that makes the agent ask for a permission. Change the size of the window. | The input, the colors and the new size are correct. | not run | not run |
-| 14 | Keep the dialog open. Press `Ctrl-q`, then `q` and `y`. | The overview shows the same row, then `◆1` in `ROOT` and `1 waiting` in the title. No strange text shows, and no key acts by itself. | not run | not run |
+| 14 | Keep the dialog open. Press `Ctrl-q`, then `q` and `y`. | The overview shows the same row, then `◆1` in `ROOT` and `1 needs you` in the title. No strange text shows, and no key acts by itself. | not run | not run |
 | 15 | Press `t` and run `tmux -L bdm list-sessions -F '#{session_name} #{session_created}'`. Leave the shell, press `Enter`, answer the dialog, quit `bdm`, and run the command again. | The two lists are equal. The agent continues after the answer. | not run | not run |
 | 16 | Quit `bdm-bridge` with `q`, then start it again and press `Enter`. | The same agent session is there. | not run | not run |
 | 17 | Set `directory = "~/absent"`, start `bdm-bridge` again and press `Enter`. | `cannot go to the directory ~/absent`. `Enter` returns to the overview. Set the correct directory again. | not run | not run |

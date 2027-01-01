@@ -11660,7 +11660,7 @@ limits and the open live checks.
         host                                   guest
  terminal ── bdm-bridge ──┬── orb run ──┬── bdm ls --json, then
                           │             │   bdm beads --json, then
-                          │             │   bdm course summary --json (a check)
+                          │             │   bdm run summary --json (a check)
                           └── ssh ──────┼── bdm resources --json (a check)
                                         ├── bdm capacity --json  (a check)
                                         ├── bdm ── tmux server (Enter)
@@ -11671,7 +11671,7 @@ limits and the open live checks.
   look for a workspace and does not read a repository. `bdm` and its crates
   know nothing about VMs. The interface is the command `bdm`, the
   fields `status`, `bead_id` and `review` of `bdm ls --json`, version 1 of
-  `bdm beads --json` and of `bdm course summary --json` (docs/guide.md), version 1 of
+  `bdm beads --json` and of `bdm run summary --json` (docs/guide.md), version 1 of
   `bdm resources --json` (8.32) and version 1 of `bdm capacity --json` (8.35). A new status counts as `unknown`. A session with
   `null` in `bead_id` and in `review` is a project session, and each other
   session is a worker, also without one of the fields. Two optional fields
@@ -11691,22 +11691,30 @@ limits and the open live checks.
   OrbStack, `orb status` and `orb list --format json` come before `orb run`,
   because `orb run` can start a stopped machine.
 - **One check has three commands.** The script runs `bdm beads --json` and
-  `bdm course summary --json` after a good `bdm ls --json`, in the same connection and
+  `bdm run summary --json` after a good `bdm ls --json`, in the same connection and
   in the same limits. After the first
   output it writes the byte `RS` (0x1E), which no JSON text contains. After this
-  byte, no failure is a failure of the agents. After the counts, the script writes their
-  exit code between two of these bytes, so a failure of the counts does not hide the
-  voyages. `StatusReply` has the agents, a `Result` for the counts and one for the
-  voyages. This also applies to the time limit and to
+  byte, no failure is a failure of the agents. After the counts and after the runs, the
+  script writes the exit code between two of these bytes, so a failure of the counts does
+  not hide the runs. `StatusReply` has the agents, a `Result` for the counts and one for the
+  runs. This also applies to the time limit and to
   the size limit, because `capture` keeps the output until then. The exit code 2
   tells an older guest. `Row` has a `Record` for the agents, one for the counts
-  and one for the voyages, with the same freshness rules.
-- **A session is one issue.** `Voyages::parse` also reads the names of the sessions that
-  wait. A voyage with such a session is not in the count of the voyages that need the
-  operator, because the count of the agents has it. The texts of a voyage come from the
-  guest, so `guest_text` makes them short and replaces each unsafe character.
-- **The voyages are read-only.** The bridge has no command for a voyage. The operator
-  opens the `bdm` of the guest with `Enter`.
+  and one for the runs, with the same freshness rules.
+- **An older guest gets each unknown command one time.** When `bdm run summary` has the
+  exit code 2, the same connection runs `bdm course summary --json`. `Runs::parse_voyages`
+  makes runs from it, with `is_partial`, because the guest can have other work. `Row` keeps
+  what the guest knows (`RunsFrom`), and the next checks run only that. A refresh and the
+  return from a guest forget it, because the operator can have updated the guest.
+- **The guest decides what needs attention.** `Runs` has the counts of the guest (8.47). To
+  them, `Runs::attention` adds only the agents of `bdm ls` that wait and that are not in
+  `waiting_sessions` of a run with a request. Thus a run and its agent count one time. The
+  enumerations accept unknown values. A test reads the snapshot of the summary in
+  `beadmux-core`, so the two sides cannot become different without a failure.
+- **The runs are read-only.** The bridge has no command for a run. It shows the key for
+  the run in the `bdm` of the guest, and the operator opens this `bdm` with `Enter`. The
+  texts of a run come from the guest, so `guest_text` makes them short and replaces each
+  unsafe character.
 - **The checks belong to the event loop.** `Overview` has no task. Each target
   has at most one check, and at most 8 run at the same time. The next check
   starts 15 seconds after the last one. A failure keeps the last good counts.

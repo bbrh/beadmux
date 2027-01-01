@@ -62,8 +62,31 @@ pub struct StatusReply {
     /// The output of `bdm beads --json`, or the reason why it is absent. An
     /// older `bdm` has no such command: the exit code is then 2.
     pub beads: Result<Vec<u8>, StatusError>,
-    /// The output of `bdm course summary --json`, in the same way.
-    pub voyages: Result<Vec<u8>, StatusError>,
+    /// The runs, or the reason why they are absent.
+    pub runs: Result<RunsReply, StatusError>,
+}
+
+/// What the guest tells about its runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunsReply {
+    /// The output of `bdm run summary --json`.
+    Runs(Vec<u8>),
+    /// The output of `bdm course summary --json` of an older `bdm`.
+    Voyages(Vec<u8>),
+    /// The `bdm` of the guest has none of the two commands.
+    Unsupported,
+}
+
+/// The commands for the runs that a status request can use. The caller keeps
+/// what an older guest does not know, so that no check asks for it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunsFrom {
+    /// `bdm run summary`. Only when the guest does not know it,
+    /// `bdm course summary`.
+    Any,
+    /// Only `bdm course summary`.
+    Voyages,
+    Nothing,
 }
 
 /// The source of the usage limits in the guest.
@@ -99,9 +122,10 @@ pub enum OpenError {
 /// A connection to the guests.
 #[async_trait]
 pub trait Transport: Send + Sync {
-    /// Runs `bdm ls --json` and then `bdm beads --json` in the directory of
-    /// `target`, in one connection. After a good first command, each failure
-    /// is only in [`StatusReply::beads`], also a time limit.
+    /// Runs `bdm ls --json`, `bdm beads --json` and the command of `runs` in
+    /// the directory of `target`, in one connection. After a good first
+    /// command, each failure is only in [`StatusReply::beads`] and
+    /// [`StatusReply::runs`], also a time limit.
     ///
     /// The request has no terminal and no input, and it asks no question. It
     /// obeys `limits`. To cancel it, drop the future: then no child process
@@ -109,6 +133,7 @@ pub trait Transport: Send + Sync {
     async fn status(
         &self,
         target: &Target,
+        runs: RunsFrom,
         limits: StatusLimits,
     ) -> Result<StatusReply, StatusError>;
 

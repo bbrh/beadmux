@@ -875,7 +875,7 @@ only. You cannot add a step that publishes: only the start of a voyage can
 move or go away. There is no CLI command for this change.
 
 **The summary.** `bdm course summary` lists the running and the waiting voyages.
-`bdm-bridge` reads `bdm course summary --json`:
+`bdm-bridge` reads `bdm course summary --json` only when the guest has no `bdm run`:
 
 | Field | Content |
 | --- | --- |
@@ -1106,7 +1106,7 @@ not know.
 | `pull_request` | The address of the pull request of the run, or `null` |
 | `started_at`, `updated_at`, `ended_at` | The times in UTC. A finished run can have `ended_at: null`: no open `bdm` recorded the end yet. |
 
-A short run of the summary has `id`, `source`, `simulation`, `title`, `beads` (at most 5 ids),
+`bdm-bridge` reads `bdm run summary --json`. A short run of the summary has `id`, `source`, `simulation`, `title`, `beads` (at most 5 ids),
 `more_beads`, `group`, `state`, `outcome`, `needs`, `waiting_sessions`, `reason`, `next`,
 `current`, `progress`, `started_at` and `updated_at`.
 

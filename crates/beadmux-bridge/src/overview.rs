@@ -16,10 +16,13 @@ use tokio::time::{Instant, sleep_until};
 use crate::capacity::{self, Account, Capacity, Shared};
 use crate::clock::{Clock, Moment};
 use crate::config::{Accounts, GuestDirectory, Machine, Provider, Target};
+use crate::guest::UNKNOWN_COMMAND;
 use crate::resources::{Disk, NewKills, OomWatch, Resources};
+use crate::runs::Runs;
 use crate::summary::{Agents, BeadCounts, InvalidReply};
-use crate::transport::{LimitsFrom, StatusError, StatusLimits, StatusReply, Transport};
-use crate::voyages::Voyages;
+use crate::transport::{
+    LimitsFrom, RunsFrom, RunsReply, StatusError, StatusLimits, StatusReply, Transport,
+};
 
 /// The time from the end of a check to the next check of the same target or
 /// machine.
@@ -58,9 +61,6 @@ pub const UNRESPONSIVE: Duration = Duration::from_secs(60);
 /// delay a target.
 pub const MAX_CHECKS: usize = 8;
 
-/// The exit code of `bdm` for a command that it does not know.
-const UNKNOWN_COMMAND: i32 = 2;
-
 /// The reason why a check gave no value. The text is safe for the terminal:
 /// it never contains output of the guest.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -74,7 +74,7 @@ pub enum CheckError {
     #[error("update bdm in the guest")]
     NoBeadCounts,
     #[error("update bdm in the guest")]
-    NoVoyages,
+    NoRuns,
     #[error("update bdm in the guest")]
     NoCapacity,
 }
@@ -295,7 +295,9 @@ pub struct Row {
     agents: Source<Agents>,
     /// From the same checks as the agents.
     beads: Record<BeadCounts>,
-    voyages: Record<Voyages>,
+    runs: Record<Runs>,
+    /// What the guest knows, until the operator can have updated it.
+    runs_from: RunsFrom,
 }
 
 impl Row {
@@ -324,17 +326,17 @@ impl Row {
         self.own_error(&self.beads)
     }
 
-    pub fn voyages(&self) -> &CheckState<Voyages> {
-        &self.voyages.state
+    pub fn runs(&self) -> &CheckState<Runs> {
+        &self.runs.state
     }
 
-    pub fn voyages_reading(&self) -> Reading<'_, Voyages> {
-        self.voyages.reading()
+    pub fn runs_reading(&self) -> Reading<'_, Runs> {
+        self.runs.reading()
     }
 
-    /// The reason why the last check gave the agents, but no voyages.
-    pub fn voyages_error(&self) -> Option<&CheckError> {
-        self.own_error(&self.voyages)
+    /// The reason why the last check gave the agents, but no runs.
+    pub fn runs_error(&self) -> Option<&CheckError> {
+        self.own_error(&self.runs)
     }
 
     fn own_error<'a, T>(&self, record: &'a Record<T>) -> Option<&'a CheckError> {
@@ -345,29 +347,44 @@ impl Row {
         }
     }
 
-    /// The voyages that need the operator now and that are not in the count of
-    /// the agents that wait.
-    pub fn voyage_attention(&self) -> usize {
-        let reading = self.voyages.reading();
-        let good = reading.last_good.filter(|_| reading.is_current);
-        good.map_or(0, |good| good.value.attention())
+    /// The number of things that need the operator: each run one time, and
+    /// each waiting agent without a run. Zero when the target does not answer.
+    pub fn attention(&self) -> u64 {
+        let reading = self.reading();
+        let Some(good) = reading.last_good.filter(|_| reading.is_answering()) else {
+            return 0;
+        };
+        let waiting = good.value.all().waiting as u64;
+        match self.current_runs() {
+            Some(runs) if runs.at == good.at => runs.value.attention(),
+            // The runs of an earlier check do not know a new waiting agent.
+            Some(runs) => runs.value.attention().max(waiting),
+            None => waiting,
+        }
     }
 
-    /// An agent or a voyage waits for the operator now.
+    /// An agent or a run needs the operator now.
     pub fn needs_operator(&self) -> bool {
-        let reading = self.reading();
-        let good = reading.last_good.filter(|_| reading.is_current);
-        good.is_some_and(|good| good.value.all().waiting > 0) || self.voyage_attention() > 0
+        let is_current = self.reading().is_current || self.current_runs().is_some();
+        is_current && self.attention() > 0
+    }
+
+    fn current_runs(&self) -> Option<&Good<Runs>> {
+        let reading = self.runs.reading();
+        reading.last_good.filter(|_| reading.is_current)
     }
 
     fn finish(&mut self, result: Result<Counted, CheckError>, now: Moment) {
-        let (agents, beads, voyages) = match result {
-            Ok(counted) => (Ok(counted.agents), counted.beads, counted.voyages),
+        let (agents, beads, runs) = match result {
+            Ok(counted) => {
+                self.runs_from = counted.runs_from.unwrap_or(self.runs_from);
+                (Ok(counted.agents), counted.beads, counted.runs)
+            }
             Err(error) => (Err(error.clone()), Err(error.clone()), Err(error)),
         };
         self.agents.finish(agents, now, CHECK_INTERVAL);
         self.beads.finish(beads, now);
-        self.voyages.finish(voyages, now);
+        self.runs.finish(runs, now);
     }
 
     /// The index of the machine in [`Overview::machines`].
@@ -452,12 +469,14 @@ impl MachineRow {
     }
 }
 
-/// The values of a good check of a target. The bead counts and the voyages can
-/// be absent.
+/// The values of a good check of a target. The bead counts and the runs can be
+/// absent.
 struct Counted {
     agents: Agents,
     beads: Result<BeadCounts, CheckError>,
-    voyages: Result<Voyages, CheckError>,
+    runs: Result<Runs, CheckError>,
+    /// Set when this check found a command that the guest does not know.
+    runs_from: Option<RunsFrom>,
 }
 
 /// The end of a check, with the index of its row or machine.
@@ -516,7 +535,8 @@ impl Overview {
                 directory,
                 agents: Source::new(now),
                 beads: Record::new(now),
-                voyages: Record::new(now),
+                runs: Record::new(now),
+                runs_from: RunsFrom::Any,
             });
         }
         rows.sort_by_key(|row| row.machine);
@@ -626,10 +646,12 @@ impl Overview {
     }
 
     /// Makes each target and each machine due now. A check that runs or waits
-    /// does not get a second one.
+    /// does not get a second one. An older guest gets the question for its runs
+    /// again, because the operator can have updated it.
     pub fn refresh(&mut self) {
         let now = Instant::now();
         for row in &mut self.rows {
+            row.runs_from = RunsFrom::Any;
             row.agents.refresh(now);
         }
         for machine in &mut self.machines {
@@ -650,7 +672,7 @@ impl Overview {
         for row in &mut self.rows {
             row.agents.suspend(now);
             row.beads.suspend();
-            row.voyages.suspend();
+            row.runs.suspend();
         }
         for machine in &mut self.machines {
             machine.resources.suspend(now);
@@ -668,7 +690,8 @@ impl Overview {
         for row in &mut self.rows {
             row.agents.resume(now);
             row.beads.since = now;
-            row.voyages.since = now;
+            row.runs.since = now;
+            row.runs_from = RunsFrom::Any;
         }
         for machine in &mut self.machines {
             machine.resources.resume(now);
@@ -717,10 +740,12 @@ impl Overview {
         let row = &mut self.rows[index];
         row.agents.check = Check::Running;
         let target = row.target.clone();
+        let from = row.runs_from;
         let transport = Arc::clone(&self.transport);
         self.probes.push(Box::pin(async move {
-            let result = match transport.status(&target, StatusLimits::default()).await {
-                Ok(reply) => counted(reply),
+            let reply = transport.status(&target, from, StatusLimits::default());
+            let result = match reply.await {
+                Ok(reply) => counted(reply, from),
                 Err(err) => Err(err.into()),
             };
             Ended::Target(index, Box::new(result))
@@ -820,27 +845,36 @@ impl Overview {
     }
 }
 
-fn counted(reply: StatusReply) -> Result<Counted, CheckError> {
+/// The values of `reply` to a request with `from`.
+fn counted(reply: StatusReply, from: RunsFrom) -> Result<Counted, CheckError> {
     let agents = Agents::parse(&reply.agents)?;
-    let absent = |error, unknown| match error {
-        StatusError::CommandFailed {
-            code: Some(UNKNOWN_COMMAND),
-            ..
-        } => unknown,
-        err => CheckError::from(err),
-    };
     let beads = match reply.beads {
         Ok(beads) => BeadCounts::parse(&beads).map_err(CheckError::from),
-        Err(err) => Err(absent(err, CheckError::NoBeadCounts)),
+        Err(StatusError::CommandFailed {
+            code: Some(UNKNOWN_COMMAND),
+            ..
+        }) => Err(CheckError::NoBeadCounts),
+        Err(err) => Err(err.into()),
     };
-    let voyages = match reply.voyages {
-        Ok(voyages) => Voyages::parse(&voyages, &reply.agents).map_err(CheckError::from),
-        Err(err) => Err(absent(err, CheckError::NoVoyages)),
+    let known = match &reply.runs {
+        Ok(RunsReply::Voyages(_)) => RunsFrom::Voyages,
+        Ok(RunsReply::Unsupported) => RunsFrom::Nothing,
+        Ok(RunsReply::Runs(_)) | Err(_) => from,
+    };
+    let runs = match reply.runs {
+        Ok(RunsReply::Runs(runs)) => Runs::parse(&runs, &reply.agents).map_err(CheckError::from),
+        Ok(RunsReply::Voyages(old)) => {
+            Runs::parse_voyages(&old, &reply.agents).map_err(CheckError::from)
+        }
+        Ok(RunsReply::Unsupported) => Err(CheckError::NoRuns),
+        Err(err) => Err(err.into()),
     };
     Ok(Counted {
         agents,
         beads,
-        voyages,
+        runs,
+        // Without news, a refresh during the check keeps its effect.
+        runs_from: (known != from).then_some(known),
     })
 }
 

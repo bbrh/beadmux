@@ -14,9 +14,9 @@ use ratatui::widgets::{Block, BorderType, Widget};
 
 use super::Selector;
 use crate::overview::{CheckError, CheckState, Condition, MachineRow, Overview, Reading, Row};
+use crate::runs::{Run, Unit};
 use crate::summary::{AgentCounts, Agents, BeadCounts};
 use crate::transport::StatusError;
-use crate::voyages::{Need, Voyage};
 
 const ACCENT: Color = Color::Indexed(172);
 const BORDER: Color = Color::Indexed(239);
@@ -64,8 +64,8 @@ const DISK: usize = 10;
 /// A directory with less space shows only below the list.
 const MIN_DIRECTORY: usize = 8;
 
-/// The most voyages below the list.
-const MAX_VOYAGES: usize = 3;
+/// The most runs below the list.
+const MAX_RUNS: usize = 3;
 /// The longest name and the longest reason from a guest.
 const MAX_NAME: usize = 40;
 const MAX_REASON: usize = 120;
@@ -154,17 +154,13 @@ fn rule(area: Rect, y: u16, buf: &mut Buffer) {
 
 fn title(overview: &Overview) -> Text {
     let rows = overview.rows();
-    let voyages: usize = rows.iter().map(Row::voyage_attention).sum();
-    let (mut waiting, mut unresponsive, mut failed) = (0, 0, 0);
+    let attention: u64 = rows.iter().map(Row::attention).sum();
+    let (mut unresponsive, mut failed) = (0, 0);
     for row in rows {
-        let reading = row.reading();
-        match reading.condition {
-            // These do not tell how many agents wait now.
+        match row.reading().condition {
             Condition::Unresponsive => unresponsive += 1,
             Condition::Failed(_) => failed += 1,
-            Condition::Fresh | Condition::Slow => {
-                waiting += reading.last_good.map_or(0, |good| good.value.all().waiting);
-            }
+            Condition::Fresh | Condition::Slow => {}
         }
     }
     let noun = if rows.len() == 1 { "target" } else { "targets" };
@@ -172,18 +168,9 @@ fn title(overview: &Overview) -> Text {
         Span::styled(" bdm-bridge", Style::new().fg(ACCENT).bold()),
         Span::styled(format!(" · {} {noun}", rows.len()), dim()),
     ];
-    if waiting > 0 {
+    if attention > 0 {
         spans.push(Span::styled(" · ", dim()));
-        spans.push(Span::styled(format!("{waiting} waiting"), waiting_style()));
-    }
-    if voyages > 0 {
-        // The voyages whose session already is in the count before stay out.
-        let text = match voyages {
-            1 => "1 voyage needs you".to_owned(),
-            count => format!("{count} voyages need you"),
-        };
-        spans.push(Span::styled(" · ", dim()));
-        spans.push(Span::styled(text, waiting_style()));
+        spans.push(Span::styled(need_you(attention), waiting_style()));
     }
     let red = Style::new().fg(RED);
     let (killed, low) = machine::warnings(overview.machines());
@@ -202,6 +189,13 @@ fn title(overview: &Overview) -> Text {
     }
     spans.push(Span::raw(" "));
     spans
+}
+
+fn need_you(count: u64) -> String {
+    match count {
+        1 => "1 needs you".to_owned(),
+        count => format!("{count} need you"),
+    }
 }
 
 fn key_hints(hints: &[(&'static str, &'static str)], width: usize) -> Text {
@@ -416,7 +410,7 @@ fn row_line(row: &Row, machine: &MachineRow, selected: bool, columns: &Columns) 
     let reading = row.reading();
     let (mark, style) = match mark(&reading) {
         ('✕', style) => ('✕', style),
-        _ if row.voyage_attention() > 0 => ('◆', waiting_style()),
+        _ if row.attention() > 0 => ('◆', waiting_style()),
         mark => mark,
     };
     let (pointer, name) = if selected {
@@ -635,64 +629,114 @@ fn guest_text(text: &str, max: usize) -> String {
     short
 }
 
-/// The voyages: a line with the counts, then those that are first. A project
-/// without a voyage has no line.
-fn voyage_texts(row: &Row) -> Vec<(String, Style)> {
-    let mut texts = Vec::new();
-    let reading = row.voyages_reading();
+/// The runs: a line with the counts, then those that are first. A current
+/// reply without a run has no line, but an old or a partial one never looks
+/// like no work.
+fn run_texts(row: &Row) -> Vec<(String, Style)> {
+    let reading = row.runs_reading();
     let Some(good) = reading.last_good else {
-        return texts;
+        return Vec::new();
     };
     let all = &good.value;
-    let count = |is_it: &dyn Fn(&Voyage) -> bool| all.voyages.iter().filter(|v| is_it(v)).count();
-    let parts = [
-        (count(&|v| v.needs_operator()) as u64, "need you"),
-        (count(&|v| v.need == Some(Need::Paused)) as u64, "paused"),
-        (count(&|v| v.need.is_none()) as u64, "running"),
-        (all.more, "more"),
-        (all.finished, "finished in 24 h"),
-        (all.failed, "failed in 24 h"),
-        (all.unreadable, "not readable"),
-    ];
-    let parts: Vec<_> = parts
-        .into_iter()
-        .filter(|(count, _)| *count > 0)
-        .map(|(count, what)| format!("{count} {what}"))
-        .collect();
-    if parts.is_empty() {
-        return texts;
+    let (counts, recent) = (&all.counts, &all.recent);
+    let mut parts = counted(&[
+        (counts.running, "running"),
+        (counts.queued, "queued"),
+        (all.problems, "not readable"),
+    ]);
+    let ended = counted(&[
+        (recent.completed, "completed"),
+        (recent.ended, "ended"),
+        (recent.failed, "failed"),
+        (recent.handed_off, "handed off"),
+    ]);
+    if counts.needs_attention > 0 {
+        parts.insert(0, need_you(counts.needs_attention));
     }
-    let old = if reading.is_current {
-        String::new()
-    } else {
-        format!(" at {}, perhaps old", good.at)
-    };
-    texts.push((format!("voyages{old}: {}", parts.join(", ")), dim()));
-    for voyage in all.voyages.iter().take(MAX_VOYAGES) {
-        let issue = guest_text(voyage.issue.as_deref().unwrap_or("?"), MAX_NAME);
-        let mut text = format!(
-            "  {issue} {} · {}/{} {} · attempt {}",
-            voyage.label(),
-            voyage.step,
-            voyage.steps,
-            guest_text(&voyage.navpoint, MAX_NAME),
-            voyage.attempt
-        );
-        if voyage.implementation_finished {
-            text.push_str(" · implementation finished, voyage not");
+    if parts.is_empty() {
+        if reading.is_current && !all.is_partial && ended.is_empty() {
+            return Vec::new();
         }
-        if let Some(reason) = &voyage.reason {
-            text.push_str(&format!(" · {}", guest_text(reason, MAX_REASON)));
-        }
-        let style = if reading.is_current && voyage.needs_operator() {
-            text.push_str(" · ⏎, then W");
+        parts.push("none open".to_owned());
+    }
+    let mut counts = parts.join(", ");
+    if !ended.is_empty() {
+        counts.push_str(&format!(" · in 24 h: {}", ended.join(", ")));
+    }
+    let mut head = "runs".to_owned();
+    if !reading.is_current {
+        head.push_str(&format!(" at {}, perhaps old", good.at));
+    }
+    if all.is_partial {
+        head.push_str(", only voyages (update bdm in the guest to see all)");
+    }
+    let mut texts = vec![(format!("{head}: {counts}"), dim())];
+    texts.extend(all.runs.iter().take(MAX_RUNS).map(|run| {
+        let needs_operator = reading.is_current && run.needs_operator();
+        let style = if needs_operator {
             Style::new().fg(AMBER)
         } else {
             dim()
         };
-        texts.push((text, style));
-    }
+        (run_text(run, needs_operator), style)
+    }));
     texts
+}
+
+/// The counts that are not zero, for example `2 running`.
+fn counted(counts: &[(u64, &str)]) -> Vec<String> {
+    let counts = counts.iter().filter(|(count, _)| *count > 0);
+    counts
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect()
+}
+
+/// One run: its bead and state, the step, the reason and, for the operator,
+/// where to continue.
+fn run_text(run: &Run, needs_operator: bool) -> String {
+    let title = guest_text(&run.title, MAX_NAME);
+    let mut parts = Vec::new();
+    let more = match run.more_beads + (run.beads.len() as u64).saturating_sub(1) {
+        0 => String::new(),
+        more => format!(" +{more}"),
+    };
+    match run.beads.first() {
+        Some(bead) => {
+            let bead = guest_text(bead, MAX_NAME);
+            parts.push(format!("  {bead}{more} {}", run.label()));
+            parts.push(title);
+        }
+        None => parts.push(format!("  {title} {}", run.label())),
+    }
+    if run.simulation {
+        parts.push("simulation".to_owned());
+    }
+    let (progress, total) = (&run.progress, run.progress.total);
+    let total_text = total.map_or("?".to_owned(), |total| total.to_string());
+    if let Some(current) = &run.current {
+        // The name of the one step of a run is its title.
+        if progress.unit == Unit::Steps && total != Some(1) {
+            let name = guest_text(&current.name, MAX_NAME);
+            parts.push(format!("{}/{total_text} {name}", current.number));
+        }
+        if current.attempt > 1 {
+            parts.push(format!("attempt {}", current.attempt));
+        }
+    }
+    if progress.unit == Unit::Beads {
+        parts.push(format!("{}/{total_text} beads verified", progress.done));
+    }
+    if let Some(reason) = run.reason.as_ref().or(run.next.as_ref()) {
+        parts.push(guest_text(reason, MAX_REASON));
+    }
+    if needs_operator {
+        parts.push(match run.key() {
+            Some(key) => format!("⏎, then {key}"),
+            None => "⏎".to_owned(),
+        });
+        parts.push(guest_text(&run.id, MAX_NAME));
+    }
+    parts.join(" · ")
 }
 
 /// A failure in a few words. The details below the list have all of it.
@@ -706,7 +750,7 @@ fn short(error: &CheckError) -> &'static str {
         CheckError::InvalidReply(_) => "bad reply",
         CheckError::NoResources => "resources not available",
         CheckError::NoBeadCounts => "bead counts not available",
-        CheckError::NoVoyages => "voyages not available",
+        CheckError::NoRuns => "runs not available",
         CheckError::NoCapacity => "limits not available",
     }
 }
@@ -740,7 +784,7 @@ fn details(
                 texts.push((format!("Check failed: {reason}"), error));
             }
             texts.push((check_text(row), dim()));
-            texts.extend(voyage_texts(row));
+            texts.extend(run_texts(row));
             machine = machine::details(row, &overview.machines()[row.machine()]);
         }
         None => texts.push(("The configuration has no targets.".to_owned(), dim())),
@@ -793,8 +837,8 @@ fn check_text(row: &Row) -> String {
     };
     let mut texts = vec![format!("Last good check {}", good.at), agents];
     texts.extend(bead_texts(row));
-    if let Some(error) = row.voyages_error() {
-        texts.push(format!("voyages not available: {error}"));
+    if let Some(error) = row.runs_error() {
+        texts.push(format!("runs not available: {error}"));
     }
     texts.join(" · ")
 }

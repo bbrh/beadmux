@@ -2,7 +2,7 @@
 source: crates/beadmux-bridge/src/tui/view/tests.rs
 expression: "text(&overview, &select(0), (100, 20))"
 ---
-"╭ bdm-bridge · 8 targets · 2 waiting · 1 low memory · 2 failed ────────────────────────────────────╮"
+"╭ bdm-bridge · 8 targets · 2 need you · 1 low memory · 2 failed ───────────────────────────────────╮"
 "│     PROJECT  ROOT           WORKERS                BEADS              DISK FREE   DIRECTORY      │"
 "│ ! ssh vm · LOW 400 MiB headroom · RAM 5.8/8.0 GiB · load 3.2/6 CPUs · swap 1.4/4.0 GiB           │"
 "│ › ◆ api      ■2 □1          ◆2 ■8 □3               ○12 ◐5 ⊘3          29.7 GiB    /waiting/proj… │"

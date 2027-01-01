@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use beadmux_bridge::config::{Machine, Target, load};
 use beadmux_bridge::tools::HostTools;
-use beadmux_bridge::transport::{StatusError, StatusLimits, StatusReply, Transport};
+use beadmux_bridge::transport::{RunsFrom, StatusError, StatusLimits, StatusReply, Transport};
 use beadmux_testutil::write_executable;
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
@@ -144,18 +144,30 @@ impl World {
             .map(|reply| String::from_utf8(reply.agents).expect("UTF-8"))
     }
 
-    /// The agents and the bead counts.
+    /// The agents, the bead counts and the runs.
     pub async fn reply_in(
         &self,
         kind: &str,
         directory: &str,
         timeout: Duration,
     ) -> Result<StatusReply, StatusError> {
+        self.reply_from(kind, directory, RunsFrom::Any, timeout)
+            .await
+    }
+
+    pub async fn reply_from(
+        &self,
+        kind: &str,
+        directory: &str,
+        runs: RunsFrom,
+        timeout: Duration,
+    ) -> Result<StatusReply, StatusError> {
         let limits = StatusLimits {
             timeout,
             max_output: 4096,
         };
-        self.tools().status(&target(kind, directory), limits).await
+        let target = target(kind, directory);
+        self.tools().status(&target, runs, limits).await
     }
 }
 
