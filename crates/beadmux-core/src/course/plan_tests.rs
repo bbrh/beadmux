@@ -178,7 +178,10 @@ async fn an_invalid_or_old_change_writes_nothing() {
     let mut course = changed.course().clone();
     course.navpoints[1].timeout_minutes = Some(9);
     let plan = trip.check(&course).unwrap();
-    trip.runner().resume(&OPERATOR, &trip.id).await.unwrap();
+    trip.runner()
+        .resume(&OPERATOR, &trip.id, None)
+        .await
+        .unwrap();
     assert!(trip.revise(plan, vec![]).await.is_err());
     assert_eq!(trip.voyage().course(), changed.course());
     assert_eq!(trip.drive().await.state, State::Completed);
@@ -241,7 +244,10 @@ async fn the_status_tells_a_return_from_the_work_to_do() {
     assert_eq!(failed.evidence.len(), 1);
     // The new attempt shows what it corrects.
     trip.world.set(|f| f.held = true);
-    trip.runner().resume(&OPERATOR, &trip.id).await.unwrap();
+    trip.runner()
+        .resume(&OPERATOR, &trip.id, None)
+        .await
+        .unwrap();
     let task = trip.spawn();
     trip.until(State::Waiting).await;
     let voyage = trip.voyage();

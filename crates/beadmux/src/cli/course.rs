@@ -81,12 +81,22 @@ pub(super) enum CourseCommand {
     },
     /// End a pause, take the answer of the inbox, or reconcile an
     /// interrupted operation.
-    Resume { id: String },
+    Resume {
+        id: String,
+        /// The mark of the attempt that you saw (`bdm run status`). Another
+        /// attempt gives an error, and nothing changes.
+        #[arg(long, value_name = "MARK")]
+        attempt: Option<String>,
+    },
     /// Run the action that failed last one more time.
     Retry {
         id: String,
         /// The navpoint of the failed attempt, for example run-tests.
         navpoint: String,
+        /// The mark of the attempt that you saw (`bdm run status`). Another
+        /// attempt gives an error, and nothing changes.
+        #[arg(long, value_name = "MARK")]
+        attempt: Option<String>,
     },
     /// Answer a question that is on the voyage and not in the inbox.
     Answer {
@@ -236,9 +246,13 @@ pub(crate) enum Control {
     Pause {
         reason: Option<String>,
     },
-    Resume,
+    /// `attempt` is the mark of the attempt that the operator saw.
+    Resume {
+        attempt: Option<String>,
+    },
     Retry {
         navpoint: String,
+        attempt: Option<String>,
     },
     Answer(Decided),
     TakeOver {
@@ -425,8 +439,12 @@ async fn execute(options: &LoadOptions, command: CourseCommand, json: bool) -> a
             (Job::Drive(id), config, agents)
         }
         CourseCommand::Pause { id, reason } => controls(id, Control::Pause { reason })?,
-        CourseCommand::Resume { id } => controls(id, Control::Resume)?,
-        CourseCommand::Retry { id, navpoint } => controls(id, Control::Retry { navpoint })?,
+        CourseCommand::Resume { id, attempt } => controls(id, Control::Resume { attempt })?,
+        CourseCommand::Retry {
+            id,
+            navpoint,
+            attempt,
+        } => controls(id, Control::Retry { navpoint, attempt })?,
         CourseCommand::Answer {
             id,
             question,
@@ -587,10 +605,11 @@ async fn control<B: Backend>(
             let revised = runner.revise(caller, id, *plan, authorized, operator);
             return Ok((revised.await?, None));
         }
-        Control::Resume => runner.resume(caller, id).await?,
-        Control::Retry { navpoint } => {
+        Control::Resume { attempt } => runner.resume(caller, id, attempt.as_deref()).await?,
+        Control::Retry { navpoint, attempt } => {
+            let seen = attempt.as_deref();
             runner
-                .retry(caller, id, &navpoint, operator, actions)
+                .retry(caller, id, &navpoint, seen, operator, actions)
                 .await?
         }
         Control::Answer(decided) => {

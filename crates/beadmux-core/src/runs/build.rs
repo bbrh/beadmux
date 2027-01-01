@@ -7,7 +7,7 @@ use chrono::{DateTime, SubsecRound as _, Utc};
 
 use super::claims::Claims;
 use super::read::Work;
-use super::{Action, ActionKind, Group, Need, Request, Role, Run, Runs, Source, State};
+use super::{Action, Agent, Group, Need, Request, Role, Run, Runs, Source, State};
 use crate::decisions::{self, Record};
 use crate::session::model::AgentStatus;
 
@@ -34,6 +34,12 @@ impl Work {
             ask(run, &questions);
             finish(run);
         }
+        let is_owned = |record: &&Record| {
+            let mut requests = runs.iter().flat_map(|run| &run.requests);
+            requests.any(|request| is_about(request, record))
+        };
+        let unowned = questions.iter().filter(|record| !is_owned(record));
+        let unowned = unowned.map(asked).collect();
         runs.sort_by(|a, b| {
             let position = |run: &Run| run.queue.as_ref().map(|queue| queue.position);
             let key = |run: &Run| (run.group, position(run), Reverse(run.started_at));
@@ -41,6 +47,7 @@ impl Work {
         });
         Runs {
             runs,
+            unowned,
             problems: self.problems.clone(),
         }
     }
@@ -56,6 +63,7 @@ fn ask(run: &mut Run, questions: &[Record]) {
         run.requests.push(Request {
             session: Some(agent.session.clone()),
             bead: agent.bead.clone(),
+            attempt: attempt_of(run, agent),
             ..Request::new(
                 Need::Dialog,
                 format!("the session {} shows a dialog", agent.session),
@@ -63,21 +71,42 @@ fn ask(run: &mut Run, questions: &[Record]) {
         });
     }
     for question in questions {
-        let id = question.id.as_str();
-        let is_known = run
-            .requests
-            .iter()
-            .any(|r| r.decision.as_deref() == Some(id));
+        let is_known = run.requests.iter().any(|r| is_about(r, question));
         if is_known || !is_asker(run, question) {
             continue;
         }
-        run.requests.push(Request {
-            decision: Some(id.to_owned()),
-            bead: question.data.target.as_ref().map(ToString::to_string),
-            ..Request::new(Need::Decision, question.title.clone())
-        });
-        let command = ["decisions", "show", id];
-        run.actions.push(Action::new(ActionKind::Answer, &command));
+        run.requests.push(asked(question));
+        run.actions.push(Action::decide(question.id.as_str()));
+    }
+}
+
+/// True when `request` and the record are one question. A voyage can have its
+/// question before it knows the id of the record.
+fn is_about(request: &Request, record: &Record) -> bool {
+    let has_id = request.decision.as_deref() == Some(record.id.as_str());
+    let key = record.data.key.as_ref();
+    has_id || (request.question.is_some() && request.question.as_ref() == key)
+}
+
+fn asked(record: &Record) -> Request {
+    Request {
+        decision: Some(record.id.to_string()),
+        bead: record.data.target.as_ref().map(ToString::to_string),
+        agent: record.data.session.clone(),
+        ..Request::new(Need::Decision, record.title.clone())
+    }
+}
+
+/// The number of the attempt of `agent`, when the records tell it.
+fn attempt_of(run: &Run, agent: &Agent) -> Option<u32> {
+    let work = run
+        .work
+        .iter()
+        .find(|w| Some(&w.bead) == agent.bead.as_ref());
+    match (work, run.source) {
+        (Some(work), _) => Some(work.attempts.into()),
+        (None, Source::Delegated) => None,
+        (None, _) => run.current.as_ref().map(|current| current.attempt),
     }
 }
 
@@ -97,6 +126,7 @@ fn is_asker(run: &Run, question: &Record) -> bool {
 }
 
 fn finish(run: &mut Run) {
+    run.actions.push(Action::inspect(&run.id));
     run.requests.sort_by_key(|request| request.need);
     let is_active = matches!(run.state, State::Starting | State::Running | State::Idle);
     let has_dialog = run.requests.first().is_some_and(|r| r.need == Need::Dialog);

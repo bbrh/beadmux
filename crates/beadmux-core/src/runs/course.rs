@@ -4,14 +4,18 @@
 use beadmux_beads::Bead;
 
 use super::claims::Claims;
+use super::control::Controls;
 use super::read::Trip;
 use super::{
-    Action, ActionKind, Current, Need, Outcome, Progress, Request, Role, Run, Scope, Source, State,
-    StepState, Unit, scope_beads,
+    Action, ActionKind, Agent, Confirm, Current, Need, Outcome, Progress, Request, Role, Run,
+    Scope, Source, State, StepState, Unit, scope_beads,
 };
+use crate::course::control::control_of;
 use crate::course::runner::{self, Attempt, Voyage};
 use crate::course::status::{Need as VoyageNeed, Status};
 use crate::course::{ActionKind as Kind, Fact};
+use crate::decisions::Record;
+use crate::engine::Control;
 
 pub(super) fn run(trip: &Trip, claims: &Claims<'_>, beads: Option<&[Bead]>) -> Run {
     let voyage = &trip.voyage;
@@ -34,6 +38,11 @@ pub(super) fn run(trip: &Trip, claims: &Claims<'_>, beads: Option<&[Bead]>) -> R
         Some((role_of(voyage, attempt), session, bead.cloned()))
     });
     let agents = claims.agents(id, sessions);
+    let record = record(&status, beads);
+    let Controls {
+        actions,
+        unavailable,
+    } = controls(voyage, &status, record, &agents);
     let done = steps.iter().filter(|s| s.state == StepState::Done).count();
     Run {
         id: id.clone(),
@@ -52,8 +61,13 @@ pub(super) fn run(trip: &Trip, claims: &Claims<'_>, beads: Option<&[Bead]>) -> R
         state,
         outcome,
         reason: waits_for(voyage).or_else(|| status.reason.clone()),
-        next: Some(status.next.clone()),
-        requests: request(&status, bead).into_iter().collect(),
+        next: Some(match record {
+            Answer::Given => "resume the run: its question has an answer".to_owned(),
+            _ => status.next.clone(),
+        }),
+        requests: request(voyage, &status, record, &agents)
+            .into_iter()
+            .collect(),
         queue: None,
         current: steps
             .get(status.step.saturating_sub(1))
@@ -69,7 +83,8 @@ pub(super) fn run(trip: &Trip, claims: &Claims<'_>, beads: Option<&[Bead]>) -> R
             unit: Unit::Steps,
         },
         steps,
-        actions: actions(voyage, &status, &agents),
+        actions,
+        unavailable,
         agents,
         parent: None,
         work: Vec::new(),
@@ -103,7 +118,32 @@ fn waits_for(voyage: &Voyage) -> Option<String> {
     }
 }
 
-fn request(status: &Status, bead: Option<&String>) -> Option<Request> {
+/// What the decision inbox tells about the question of a voyage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Answer {
+    /// The voyage has no question in the inbox.
+    None,
+    Waits,
+    /// The next resume takes the answer.
+    Given,
+    /// `bdm` cannot read the record.
+    Unknown,
+}
+
+fn record(status: &Status, beads: Option<&[Bead]>) -> Answer {
+    let Some(id) = &status.decision else {
+        return Answer::None;
+    };
+    let mut all = beads.unwrap_or_default().iter();
+    let record = all.find(|bead| bead.id.as_str() == id);
+    match record.and_then(Record::from_bead) {
+        Some(record) if record.state().waits_for_answer() => Answer::Waits,
+        Some(_) => Answer::Given,
+        None => Answer::Unknown,
+    }
+}
+
+fn request(voyage: &Voyage, status: &Status, record: Answer, agents: &[Agent]) -> Option<Request> {
     let need = match status.need? {
         VoyageNeed::Dialog => Need::Dialog,
         VoyageNeed::Decision => Need::Decision,
@@ -111,65 +151,126 @@ fn request(status: &Status, bead: Option<&String>) -> Option<Request> {
         // The operator chose it.
         VoyageNeed::Paused => return None,
     };
-    let text = status.reason.clone().unwrap_or_else(|| status.next.clone());
+    let progress = &voyage.progress;
+    let reason = status.reason.clone().unwrap_or_else(|| status.next.clone());
+    let text = match record {
+        Answer::Given => format!("the question has an answer, so resume the run: {reason}"),
+        _ => reason,
+    };
+    let (is_dialog, session) = (need == Need::Dialog, status.session.clone());
+    let is_present = |name: &String| agents.iter().any(|a| a.is_present && a.session == *name);
+    let question = progress
+        .question
+        .as_ref()
+        .filter(|_| need == Need::Decision);
     Some(Request {
-        session: status.session.clone().filter(|_| need == Need::Dialog),
+        session: session.clone().filter(|_| is_dialog),
+        agent: session.filter(|name| !is_dialog && is_present(name)),
         decision: status.decision.clone(),
-        bead: bead.cloned(),
+        bead: progress.facts.get(&Fact::Bead).cloned(),
+        attempt: Some(progress.attempt),
+        question: question.map(|question| question.id.to_string()),
         ..Request::new(need, text)
     })
 }
 
-/// The commands that [`crate::course::control`] accepts in this state.
-fn actions(voyage: &Voyage, status: &Status, agents: &[super::Agent]) -> Vec<Action> {
+/// The commands that [`crate::course::control`] accepts in this state. Both
+/// use the same functions ([`crate::engine::rules`]).
+fn controls(voyage: &Voyage, status: &Status, record: Answer, agents: &[Agent]) -> Controls {
     let progress = &voyage.progress;
+    let control = control_of(voyage.hold.as_ref());
     let id = voyage.start.id.as_str();
-    let mut actions = Vec::new();
+    let mut controls = Controls::default();
     let mut live = agents.iter().filter(|agent| agent.is_live());
     let named = status.session.as_deref();
-    if let Some(agent) = live.find(|agent| Some(agent.session.as_str()) == named) {
-        let command = ["attach", &agent.session];
-        actions.push(Action::new(ActionKind::Attach, &command));
+    let agent = live.find(|agent| Some(agent.session.as_str()) == named);
+    controls
+        .actions
+        .extend(agent.map(|agent| Action::attach(&agent.session)));
+    if progress.state == runner::State::Decision {
+        let answer = match (&status.decision, progress.own_question()) {
+            (Some(id), _) if record != Answer::Given => Some(Action::decide(id)),
+            (None, Some(question)) => Some(Action {
+                question: Some(question.id.to_string()),
+                ..Action::new(
+                    ActionKind::Answer,
+                    Confirm::Choice,
+                    "records the answer, and the run continues with it",
+                    &["course", "status", id],
+                )
+            }),
+            _ => None,
+        };
+        controls.actions.extend(answer);
     }
-    let is_open = match progress.state {
-        runner::State::Completed | runner::State::Failed | runner::State::HandedOff => false,
-        runner::State::Decision => {
-            actions.push(match &status.decision {
-                Some(record) => Action::new(ActionKind::Answer, &["decisions", "show", record]),
-                None => Action::new(ActionKind::Answer, &["course", "status", id]),
-            });
-            true
+    let resume = || {
+        let action = Action::new(
+            ActionKind::Resume,
+            Confirm::Question,
+            "continues the run: it takes an answer, or looks at the last operation again before it \
+             starts something",
+            &["course", "resume", id],
+        );
+        action.at(progress.mark()).with_step(&progress.current)
+    };
+    let can_resume = match (&status.decision, &status.session, status.need) {
+        (Some(record_id), ..) if record == Answer::Waits => {
+            Err(format!("answer the question {record_id} first"))
         }
-        _ => true,
+        (_, Some(session), Some(VoyageNeed::Dialog)) if control == Control::Active => {
+            Err(format!("answer the dialog in the session {session}"))
+        }
+        _ => progress.check_resume(control),
     };
-    let can_resume = match progress.state {
-        runner::State::Paused | runner::State::Interrupted => true,
-        // The answer of the inbox goes to the voyage at the resume.
-        runner::State::Decision => status.decision.is_some(),
-        _ => false,
+    let pause = || {
+        Action::new(
+            ActionKind::Pause,
+            Confirm::None,
+            "starts no new action. The action that runs continues, and no agent stops",
+            &["course", "pause", id],
+        )
     };
-    if can_resume {
-        actions.push(Action::new(ActionKind::Resume, &["course", "resume", id]));
+    let can_pause = match control {
+        Control::Paused => Err("it has a pause already".to_owned()),
+        _ => progress.check_pause(control),
+    };
+    let failed = progress.failed().filter(|_| control != Control::HandedOff);
+    let retry = failed
+        .ok_or_else(|| "only the action that failed last can run again".to_owned())
+        .and_then(|last| {
+            progress.check_retry(&last.navpoint)?;
+            let action = Action::new(
+                ActionKind::Retry,
+                Confirm::Question,
+                "runs the failed action one more time. This uses one attempt",
+                &["course", "retry", id, &last.navpoint],
+            );
+            Ok(action.at(progress.mark()).with_step(&last.navpoint))
+        });
+    let take_over = || {
+        Action::new(
+            ActionKind::TakeOver,
+            Confirm::Question,
+            "ends the automation. The agent session, the worktree, the branch, the evidence and \
+             the pull request stay",
+            &["course", "take-over", id],
+        )
+    };
+    let can_take_over = match control {
+        Control::HandedOff => Err("you took it over already".to_owned()),
+        _ => progress.check_take_over(),
+    };
+    controls.check(ActionKind::Resume, can_resume.map(|()| resume()));
+    controls.check(ActionKind::Pause, can_pause.map(|()| pause()));
+    controls.check(ActionKind::Retry, retry);
+    controls.check(ActionKind::TakeOver, can_take_over.map(|()| take_over()));
+    let effect = "stops only this agent. The run does not end: its step fails or asks you. \
+                  Continue manually to end the automation";
+    let stop = agent.and_then(|agent| Action::stop(agent, effect));
+    controls.actions.extend(stop);
+    if progress.state.is_final() {
+        // The end of the run is the reason.
+        controls.unavailable.clear();
     }
-    let can_pause = progress.is_active() || progress.state == runner::State::Decision;
-    if can_pause && voyage.hold.is_none() {
-        actions.push(Action::new(ActionKind::Pause, &["course", "pause", id]));
-    }
-    let failed = progress.attempts.last().filter(|last| {
-        use runner::Outcome::{Failed, Held, Rejected};
-        matches!(last.outcome, Some(Failed(..) | Rejected(_) | Held(_)))
-    });
-    let is_stopped = matches!(
-        progress.state,
-        runner::State::Failed | runner::State::Decision | runner::State::Interrupted
-    );
-    if let (Some(last), true, None) = (failed, is_stopped, progress.outstanding) {
-        let command = ["course", "retry", id, &last.navpoint];
-        actions.push(Action::new(ActionKind::Retry, &command));
-    }
-    if is_open {
-        let command = ["course", "take-over", id];
-        actions.push(Action::new(ActionKind::TakeOver, &command));
-    }
-    actions
+    controls
 }

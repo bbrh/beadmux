@@ -340,10 +340,18 @@ pub enum DelegateCommand {
     },
     /// Pause the run: it starts no session and sends no retry and no fix.
     /// The sessions that run continue.
-    Pause,
+    Pause {
+        /// The run id, for example run-0123abcd. Without an id: the run that
+        /// is not ended.
+        run: Option<String>,
+    },
     /// Continue the paused run. It starts no session. After a crash or a
     /// reboot, `recover` shows what is gone and how to continue.
-    Resume,
+    Resume {
+        /// The run id, for example run-0123abcd. Without an id: the run that
+        /// is not ended.
+        run: Option<String>,
+    },
     /// Show what is left of the run after a crash, a reboot or a pause:
     /// completed work, active workers, blockers, unresolved checks, pending
     /// questions, the changes since your last visit, and the commands that
@@ -417,6 +425,9 @@ pub enum DelegateCommand {
     /// End the run and print its report. bdm stops no session, removes no
     /// worktree, and makes no push, no pull request and no merge.
     Handoff {
+        /// The run id, for example run-0123abcd. Without an id: the run that
+        /// is not ended.
+        run: Option<String>,
         /// Print one JSON object.
         #[arg(long)]
         json: bool,
@@ -431,6 +442,9 @@ pub enum DelegateCommand {
     /// Accept the proposal of the plan run: write its beads and
     /// dependencies. A second accept writes no bead two times.
     Apply {
+        /// The run id, for example run-0123abcd. Without an id: the run that
+        /// is not ended.
+        run: Option<String>,
         /// Write the beads without a question.
         #[arg(short, long)]
         yes: bool,
@@ -642,8 +656,8 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             let shown = status(&delegation, run.as_deref(), json).await?;
             Ok(count(ctx, Feature::DelegateShow, shown))
         }
-        DelegateCommand::Pause => {
-            let run = delegation.pause().await?;
+        DelegateCommand::Pause { run } => {
+            let run = delegation.pause_run(run.as_deref()).await?;
             let (what, who) = match run.mode {
                 RunMode::Plan | RunMode::Implement => ("worker and sends no retry", "workers"),
                 RunMode::Deliver => ("session and sends no fix", "sessions"),
@@ -655,8 +669,8 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             );
             Ok(ExitCode::SUCCESS)
         }
-        DelegateCommand::Resume => {
-            let run = delegation.resume().await?;
+        DelegateCommand::Resume { run } => {
+            let run = delegation.resume_run(run.as_deref()).await?;
             println!("The delegated run {} is active again.", run.id);
             Ok(ExitCode::SUCCESS)
         }
@@ -709,14 +723,14 @@ pub async fn run(ctx: &AppContext, command: DelegateCommand) -> anyhow::Result<E
             }
             Ok(ExitCode::SUCCESS)
         }
-        DelegateCommand::Handoff { json } => {
-            let run = delegation.handoff().await?;
+        DelegateCommand::Handoff { run, json } => {
+            let run = delegation.handoff_run(run.as_deref()).await?;
             status(&delegation, Some(&run.id), json).await?;
             Ok(ExitCode::SUCCESS)
         }
         DelegateCommand::Proposal { path } => proposal(&delegation, path).await,
-        DelegateCommand::Apply { yes } => {
-            let accepted = accept(&delegation, yes).await?;
+        DelegateCommand::Apply { run, yes } => {
+            let accepted = accept(&delegation, run.as_deref(), yes).await?;
             Ok(count(ctx, Feature::DelegateApply, accepted))
         }
         DelegateCommand::Propose { file } => {
@@ -1480,14 +1494,14 @@ async fn proposal(delegation: &Delegation<'_>, path: bool) -> anyhow::Result<Exi
 /// the proposal file one time, shows what it writes, and then writes this
 /// text, so a later change of the file has no effect. `false`: the operator
 /// cancelled it.
-async fn accept(delegation: &Delegation<'_>, yes: bool) -> anyhow::Result<bool> {
-    let (text, plan) = delegation.proposal_to_accept().await?;
+async fn accept(delegation: &Delegation<'_>, run: Option<&str>, yes: bool) -> anyhow::Result<bool> {
+    let (run, text, plan) = delegation.proposal_of(run).await?;
     print_untrusted(&plan.summary())?;
     if !yes && !confirm("Write these beads and dependencies?").await? {
         println!("Nothing changed.");
         return Ok(false);
     }
-    let report = delegation.accept(&text).await?;
+    let report = delegation.accept_for(Some(&run), &text).await?;
     print_untrusted(&apply_text(&report))?;
     Ok(true)
 }
@@ -1958,10 +1972,13 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        assert!(matches!(parse(&["pause"]).unwrap(), DelegateCommand::Pause));
+        assert!(matches!(
+            parse(&["pause"]).unwrap(),
+            DelegateCommand::Pause { run: None }
+        ));
         assert!(matches!(
             parse(&["resume"]).unwrap(),
-            DelegateCommand::Resume
+            DelegateCommand::Resume { run: None }
         ));
         match parse(&["takeover", "x.1"]).unwrap() {
             DelegateCommand::Takeover { bead } => assert_eq!(bead, "x.1"),
@@ -1969,7 +1986,10 @@ mod tests {
         }
         assert!(matches!(
             parse(&["handoff", "--json"]).unwrap(),
-            DelegateCommand::Handoff { json: true }
+            DelegateCommand::Handoff {
+                run: None,
+                json: true
+            }
         ));
         assert!(matches!(
             parse(&["proposal", "--path"]).unwrap(),
@@ -1977,12 +1997,29 @@ mod tests {
         ));
         assert!(matches!(
             parse(&["apply", "-y"]).unwrap(),
-            DelegateCommand::Apply { yes: true }
+            DelegateCommand::Apply {
+                run: None,
+                yes: true
+            }
         ));
         assert!(matches!(
             parse(&["apply"]).unwrap(),
-            DelegateCommand::Apply { yes: false }
+            DelegateCommand::Apply {
+                run: None,
+                yes: false
+            }
         ));
+        // The commands that the run model gives name their run.
+        let run_of = |name: &str| match parse(&[name, "run-0123abcd"]).unwrap() {
+            DelegateCommand::Pause { run }
+            | DelegateCommand::Resume { run }
+            | DelegateCommand::Handoff { run, .. }
+            | DelegateCommand::Apply { run, .. } => run,
+            other => panic!("{other:?}"),
+        };
+        for name in ["pause", "resume", "handoff", "apply"] {
+            assert_eq!(run_of(name).as_deref(), Some("run-0123abcd"), "{name}");
+        }
         match parse(&["recover", "run-0123abcd", "--json"]).unwrap() {
             DelegateCommand::Recover { run, json } => {
                 assert_eq!(run.as_deref(), Some("run-0123abcd"));
@@ -2019,7 +2056,7 @@ mod tests {
         }
         usage_error(&["takeover"]);
         usage_error(&["release"]);
-        usage_error(&["pause", "run-0123abcd"]);
+        usage_error(&["pause", "run-0123abcd", "run-0123abce"]);
         usage_error(&["nope"]);
         usage_error(&[]);
     }

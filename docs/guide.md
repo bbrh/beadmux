@@ -1068,6 +1068,7 @@ bdm run list --all                  # all runs
 bdm run status voyage-0123456789ab  # steps, agents, reason and possible actions
 bdm run status bdm-app-7            # the run of this session
 bdm run summary                     # the number of runs in each group
+bdm run attention                   # each thing that waits for you, with its commands
 ```
 
 Each execution shows one time. The workers and the reviewers of a run show in that run.
@@ -1096,6 +1097,7 @@ not know.
 | --- | --- |
 | `list` | `counts`, `runs`, `more` (the finished runs that are not in the list), `problems` |
 | `status` | `run`, `problems` |
+| `attention` | `attention` (see below), `problems` |
 | `summary` | `counts`, `runs` (at most 20 short runs that are not finished), `more`, `recent` (the ends of the last 24 hours), `problems` (a number) |
 
 `counts` has `needs_attention`, `running`, `queued` and `finished`. A run has these fields:
@@ -1111,18 +1113,31 @@ not know.
 | `state` | `queued`, `starting`, `running`, `idle`, `waiting`, `paused`, `interrupted`, `finished` or `unknown` |
 | `outcome` | `completed`, `ended`, `failed`, `handed-off` or `null` |
 | `reason`, `next` | Why the run waits or ended, and what comes next. The text is untrusted. |
-| `requests` | What you must do: `need` (`dialog`, `decision`, `approval`, `escalation`, `inspect`), `text`, `session`, `decision`, `bead` |
+| `requests` | What you must do: `need` (`dialog`, `decision`, `approval`, `escalation`, `inspect`), `text`, `session`, `decision`, `bead`, and when known `agent`, `attempt` and `question` |
 | `queue` | `position`, `is_paused` and `waits_for`, or `null` |
 | `steps` | `id`, `name`, `state` (`done`, `current`, `again`, `ahead`), `attempts` |
 | `current` | The present step: `id`, `name`, `number`, `attempt` |
 | `progress` | `done`, `total` (or `null`) and `unit` (`steps` or `beads`) |
 | `agents` | `role`, `session`, `is_present`, `agent`, `bead`, `status`, `started_at`. With `is_present: false`, the session is gone and another one can have its name. |
-| `actions` | `kind` and `command` (argv). The command checks again if it can run. |
+| `actions` | `kind`, `command` (argv), `confirm` (`none`, `question`, `choice` or `preview`) and `effect`. When the action has one: `attempt`, `step`, `session`, `question`, `decision`. The command checks again if it can run. |
+| `unavailable` | Actions that are not possible now: `kind`, `reason` and a safe action in `next`. Not there when empty |
 | `parent` | The run that started this run, or `null` |
 | `work` | Only for an implement run and a deliver run: each bead with `bead`, `state` (`running`, `verified`, `failed`, `escalated`, `manual`, or `null` when the run did not start it), `attempts`, `branch`, `commit` and `reason` |
 | `combined` | Only when a deliver run has a proposal: `run`, `branch`, `base`, `head`, `beads` (on the branch now) and `total`. An implement run shows the one of its newest deliver run. It permits no publish and no merge |
 | `pull_request` | The address of the pull request of the run, or `null` |
 | `started_at`, `updated_at`, `ended_at` | The times in UTC. A finished run can have `ended_at: null`: no open `bdm` recorded the end yet. |
+
+An item of `attention` has `id`, `need`, `text`, `run` (`null`: no run asked), `step`, `session`,
+`attempt`, `decision`, `bead`, `actions` and `unavailable`. Each request is there one time.
+
+**The actions.** Use the command of an action as it is. It names the run, and with `--attempt` also
+the attempt that you saw. When the run has another attempt now, or the agent started again, the
+command changes nothing and tells you to look again.
+
+- `pause` starts nothing new, and the agents continue. `stop` ends one agent, and its run does not end.
+- `take-over` is "Continue manually": the run starts nothing more, and all its work stays.
+- `answer` records your answer. It types nothing into a session. Only you answer a dialog, in its
+  session: `bdm attach`.
 
 `bdm-bridge` reads `bdm run summary --json`. A short run of the summary has `id`, `source`, `simulation`, `title`, `beads` (at most 5 ids),
 `more_beads`, `group`, `state`, `outcome`, `needs`, `waiting_sessions`, `reason`, `next`,
@@ -2072,6 +2087,7 @@ bdm decisions answer <id> --option <option-id>  # Answer a decision record (also
 bdm decisions defer <id>        # Answer later (resume ends the deferral; reject and take-over are answers)
 bdm decisions deliver <id>      # Take the answer one time (the asker runs it; exit 5: no answer yet)
 bdm run list                    # List all work: agents, queue, workflows, delegated runs (--json)
+bdm run attention               # Show each thing that waits for you, with its commands (--json)
 bdm queue list                  # List the beads to start next, and why each one waits (--json)
 bdm queue add <bead-id>         # Add a bead at the end of the queue (--agent <id>, --workflow <name>)
 bdm queue move <bead-id> 1      # Move a bead to a position, 1 is the next one (only the operator)
@@ -2099,7 +2115,7 @@ bdm delegate deliver            # Opt-in: start a deliver run, one reviewed prop
 bdm delegate status             # Show the delegated run: its beads, their agents and what holds each other bead (--json)
 bdm delegate proposal           # Plan run: show the proposal and what an accept writes
 bdm delegate apply              # Plan run: accept the proposal, write its beads and dependencies
-bdm delegate pause              # Pause the run (bdm delegate resume continues it)
+bdm delegate pause [<run>]      # Pause the run (bdm delegate resume continues it; also resume, apply and handoff take the id of a run)
 bdm delegate takeover <bead-id> # Take a bead of the run over
 bdm delegate release <bead-id>  # Do not hold other beads for the work of this manual or verified bead
 bdm delegate summary            # Deliver run: write and print the summary of the proposal

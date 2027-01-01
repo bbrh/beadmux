@@ -150,7 +150,7 @@ impl Port {
 
     async fn resume(&self) -> Result<Progress> {
         let runner = Runner::for_tests(self.harbor.store.clone());
-        runner.resume(&OPERATOR, &self.harbor.id).await?;
+        runner.resume(&OPERATOR, &self.harbor.id, None).await?;
         self.try_drive().await
     }
 }

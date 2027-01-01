@@ -17,6 +17,7 @@ use beadmux_core::delegate::one_line;
 use beadmux_core::finish::At;
 use beadmux_core::promote::SessionPromotion;
 use beadmux_core::routing::{AgentTraits, NotChecked};
+use beadmux_core::runs::session_mark;
 use beadmux_core::runtime::{BranchOutcome, CaptureRequest, Runtime, SessionView, StartOptions};
 use beadmux_core::start::{AgentPreview, AgentRequest, Preview, Request};
 use beadmux_core::usage::{Feature, Recorder};
@@ -638,11 +639,29 @@ pub async fn attach(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> 
     Ok(exit_code(status.code()))
 }
 
+/// Refuses a command that the operator gave for another start of the session
+/// `view`. `None`: the command names no start.
+fn check_attempt(view: &SessionView, seen: Option<&str>) -> anyhow::Result<()> {
+    let name = &view.session.name;
+    match seen {
+        Some(seen) if seen != session_mark(&view.session) => bail!(
+            "the agent session {name} started again after you looked at it. Nothing changed. \
+             Look at it again with `bdm run status {name}`"
+        ),
+        _ => Ok(()),
+    }
+}
+
 /// `bdm stop <bead|session>`.
-pub async fn stop(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> {
+pub async fn stop(
+    ctx: &AppContext,
+    target: &str,
+    attempt: Option<&str>,
+) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
     runtime.check_caller(find_caller(runtime).await?.as_deref())?;
     let view = resolve(runtime, target, Want::Live)?;
+    check_attempt(&view, attempt)?;
     let was_live = view.is_live();
     runtime.stop_agent(&view.session.name).await?;
     if was_live {
@@ -662,11 +681,13 @@ pub async fn stop(ctx: &AppContext, target: &str) -> anyhow::Result<ExitCode> {
 pub async fn resume(
     ctx: &AppContext,
     target: &str,
+    attempt: Option<&str>,
     unlock: bool,
     size: Option<PaneSize>,
 ) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
     let view = resolve(runtime, target, Want::Exited)?;
+    check_attempt(&view, attempt)?;
     let was_live = view.is_live();
     let size = size.unwrap_or_else(PaneSize::of_terminal);
     let (name, size_of_pane) = (&view.session.name, (size.cols, size.rows));
@@ -720,12 +741,14 @@ fn resume_features(unlock: bool, was_live: bool) -> &'static [Feature] {
 pub async fn remove(
     ctx: &AppContext,
     target: &str,
+    attempt: Option<&str>,
     delete_branch: bool,
     yes: bool,
 ) -> anyhow::Result<ExitCode> {
     let runtime = ctx.require_runtime()?;
     runtime.check_caller(find_caller(runtime).await?.as_deref())?;
     let view = resolve(runtime, target, Want::Exited)?;
+    check_attempt(&view, attempt)?;
     let name = view.session.name.clone();
     if view.is_live() {
         bail!("the agent session {name} runs. Stop it with `bdm stop {name}` first");
@@ -942,7 +965,7 @@ fn exit_code(code: Option<i32>) -> ExitCode {
 mod tests {
     use super::*;
     use beadmux_core::{AgentSession, AgentStatus};
-    use chrono::{TimeZone, Utc};
+    use chrono::{TimeDelta, TimeZone, Utc};
 
     #[test]
     fn a_start_and_a_resume_count_as_in_the_tui() {
@@ -1061,6 +1084,22 @@ mod tests {
             names: vec!["bdm-x_1".to_owned(), "bdm-x_1-2".to_owned()],
         };
         assert!(err.to_string().contains("(bdm-x_1, bdm-x_1-2)"), "{err}");
+    }
+
+    #[test]
+    fn a_command_for_an_earlier_start_of_a_session_is_refused() {
+        let first = view("bdm-x_1", AgentStatus::Running, 1);
+        let seen = session_mark(&first.session);
+        assert!(check_attempt(&first, Some(&seen)).is_ok());
+        let mut resumed = first.clone();
+        resumed.session.resumed_at = Some(first.session.created_at + TimeDelta::minutes(5));
+        // A removed session gives its name to a new one.
+        let reused = view("bdm-x_1", AgentStatus::Running, 9);
+        for newer in [resumed, reused] {
+            let error = check_attempt(&newer, Some(&seen)).unwrap_err().to_string();
+            assert!(error.contains("Nothing changed"), "{error}");
+            assert!(check_attempt(&newer, None).is_ok(), "the old form");
+        }
     }
 
     #[test]

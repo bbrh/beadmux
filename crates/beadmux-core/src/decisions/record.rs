@@ -387,6 +387,11 @@ impl State {
             Self::Closed => "closed",
         }
     }
+
+    /// The operator can still answer the record.
+    pub fn waits_for_answer(self) -> bool {
+        matches!(self, Self::Open | Self::Deferred)
+    }
 }
 
 impl fmt::Display for State {

@@ -771,7 +771,10 @@ async fn a_new_driver_takes_the_result_and_starts_no_second_session() {
             Outcome::Passed(_)
         ));
         let runner = Runner::for_tests(port.harbor.store.clone());
-        runner.resume(&OPERATOR, &port.harbor.id).await.unwrap();
+        runner
+            .resume(&OPERATOR, &port.harbor.id, None)
+            .await
+            .unwrap();
         assert_eq!(port.drive().await.state, State::Completed);
         assert_eq!(port.panel.set(|room| room.sittings.len()), 1);
     }
@@ -827,7 +830,7 @@ async fn revised() -> Port {
     let plan = voyage.check_plan(&course, &env).unwrap();
     let revised = runner.revise(&OPERATOR, &id, plan, Vec::new(), "Alice".into());
     revised.await.unwrap();
-    runner.resume(&OPERATOR, &id).await.unwrap();
+    runner.resume(&OPERATOR, &id, None).await.unwrap();
     assert_eq!(port.drive().await.state, State::Completed);
     port
 }

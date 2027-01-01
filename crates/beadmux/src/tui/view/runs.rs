@@ -101,7 +101,8 @@ pub fn render(app: &App, window: &Window, area: Rect, buf: &mut Buffer) -> Optio
     let inner = dialog(area, buf, title, color, WIDTH, &shown);
     mark_hidden(inner, buf, page.top, page.below(area, page.top));
 
-    let name = |id: &str| {
+    let name = |id: Option<&str>| {
+        let id = id.unwrap_or_default();
         let found = app.runs.as_ref();
         let voyage = found.and_then(|found| found.voyage(window.selected.as_deref()?));
         let step = voyage.and_then(|voyage| voyage.step(id));
@@ -112,12 +113,12 @@ pub fn render(app: &App, window: &Window, area: Rect, buf: &mut Buffer) -> Optio
         None
     };
     match window.dialog.as_ref()? {
-        Dialog::Resume(step) => {
-            let line = format!("Resume the voyage at {}? y/n", name(step));
+        Dialog::Resume(action) => {
+            let line = format!("Resume the voyage at {}? y/n", name(action.step.as_deref()));
             ask(" Resume ", &[Line::raw(line)])
         }
-        Dialog::Retry(step) => {
-            let line = format!("Run {} one more time? y/n", name(step));
+        Dialog::Retry(action) => {
+            let line = format!("Run {} one more time? y/n", name(action.step.as_deref()));
             ask(" Retry ", &[Line::raw(line)])
         }
         Dialog::Choose(_, selected) => {

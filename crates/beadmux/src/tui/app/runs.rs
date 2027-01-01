@@ -183,7 +183,7 @@ pub fn done_text(control: &Control, voyage: &beadmux_core::course::runner::Voyag
     let (id, status) = (&voyage.start.id, voyage.status());
     match control {
         Control::Pause { .. } => format!("{id} starts no new action."),
-        Control::Resume => format!("{id} continues at {}.", status.navpoint),
+        Control::Resume { .. } => format!("{id} continues at {}.", status.navpoint),
         Control::Retry { .. } => format!("{id} runs {} again.", status.navpoint),
         Control::Answer(decided) => format!("Answered {id}: {}.", decided.choice.label()),
         Control::TakeOver { .. } => {

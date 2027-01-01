@@ -21,7 +21,7 @@ expression: tui.draw()
 "│  │ Reason    paused by Alice: check the API first                                                       │  │"
 "│  │ Next      resume at Implement                                                                        │  │"
 "│  │ Branch    bead/bdtest-hkd.3                                                                          │  │"
-"│  │ Possible  resume · continue manually                                                                 │  │"
+"│  │ Possible  resume · continue manually · inspect                                                       │  │"
 "│  │ Started   2026-12-04 10:04 UTC                                                                       │  │"
 "│  │                                                                                                      │  │"
 "│  │ Steps                                                                                                │  │"

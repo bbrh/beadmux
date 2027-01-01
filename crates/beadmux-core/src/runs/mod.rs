@@ -10,6 +10,8 @@
 //! - [`Work::runs`] makes the [`Runs`]. It does no I/O.
 //! - [`Runs::list`], [`Runs::find`] and [`Runs::summary`] give the values of
 //!   the three commands `bdm run list`, `status` and `summary`.
+//! - [`control`] has the valid actions of each run and the list Needs
+//!   attention.
 //!
 //! A new field or a new value of an enumeration keeps [`RUNS_VERSION`]. A
 //! reader must accept a value that it does not know. A removal or a new
@@ -17,6 +19,7 @@
 
 mod build;
 mod claims;
+pub mod control;
 mod course;
 mod delegated;
 mod direct;
@@ -37,6 +40,7 @@ use crate::queue::WaitReason;
 use crate::session::model::AgentStatus;
 
 pub use crate::course::status::{Step, StepState};
+pub use control::{Action, ActionKind, Attention, Confirm, Unavailable, session_mark};
 pub(crate) use direct::id;
 pub use direct::session_run;
 pub use read::Work;
@@ -174,6 +178,17 @@ pub enum Need {
 }
 
 impl Need {
+    /// The word in the JSON.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Dialog => "dialog",
+            Self::Decision => "decision",
+            Self::Approval => "approval",
+            Self::Escalation => "escalation",
+            Self::Inspect => "inspect",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Dialog => "dialog in the session",
@@ -197,6 +212,15 @@ pub struct Request {
     pub decision: Option<String>,
     /// The bead of the request, when it is about one bead of the run.
     pub bead: Option<String>,
+    /// The agent session that the request is about, when it shows no dialog.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The number of the attempt on the step or on the bead, from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
+    /// The question of a voyage. A record in the inbox has it as its key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
 }
 
 impl Request {
@@ -207,6 +231,9 @@ impl Request {
             session: None,
             decision: None,
             bead: None,
+            agent: None,
+            attempt: None,
+            question: None,
         }
     }
 }
@@ -286,6 +313,10 @@ pub struct Agent {
     #[serde(serialize_with = "status_word")]
     pub status: Option<AgentStatus>,
     pub started_at: Option<DateTime<Utc>>,
+    /// The identity of its present start ([`session_mark`]). A resume has
+    /// another one.
+    #[serde(skip)]
+    pub mark: Option<String>,
 }
 
 impl Agent {
@@ -405,62 +436,6 @@ pub struct Queued {
     pub waits_for: Vec<WaitReason>,
 }
 
-/// What the operator can do with a run.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ActionKind {
-    Attach,
-    Answer,
-    Approve,
-    Pause,
-    Resume,
-    Retry,
-    /// Examine what is left after a stop.
-    Recover,
-    /// Continue manually: the run starts nothing more.
-    TakeOver,
-    Stop,
-    Remove,
-}
-
-impl ActionKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Attach => "attach",
-            Self::Answer => "answer",
-            Self::Approve => "approve",
-            Self::Pause => "pause",
-            Self::Resume => "resume",
-            Self::Retry => "retry",
-            Self::Recover => "recover",
-            Self::TakeOver => "continue manually",
-            Self::Stop => "stop",
-            Self::Remove => "remove",
-        }
-    }
-}
-
-/// An action that is possible now. The command checks its conditions and its
-/// caller again, so an action in this list is never a permission.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct Action {
-    pub kind: ActionKind,
-    /// The argv of the command that `bdm` has for it today. For
-    /// [`ActionKind::Answer`], the command shows the question and its
-    /// options.
-    pub command: Vec<String>,
-}
-
-impl Action {
-    fn new(kind: ActionKind, arguments: &[&str]) -> Self {
-        let argv = std::iter::once(&"bdm").chain(arguments);
-        Self {
-            kind,
-            command: argv.map(|argument| (*argument).to_owned()).collect(),
-        }
-    }
-}
-
 /// One execution of work.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Run {
@@ -492,7 +467,12 @@ pub struct Run {
     pub current: Option<Current>,
     pub progress: Progress,
     pub agents: Vec<Agent>,
+    /// The valid actions now. See [`Run::action`].
     pub actions: Vec<Action>,
+    /// The actions with a reason against them that the state of the run does
+    /// not tell.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unavailable: Vec<Unavailable>,
     /// The run whose agent started this run, or the implement run of a
     /// deliver run.
     pub parent: Option<String>,
@@ -586,6 +566,9 @@ pub struct Runs {
     /// The groups in the order of [`Group`], the queue in its order, and the
     /// newest first in each other group.
     pub runs: Vec<Run>,
+    /// The open questions that no run of the list asked, for example of an
+    /// agent session that is gone.
+    pub unowned: Vec<Request>,
     pub problems: Vec<Problem>,
 }
 

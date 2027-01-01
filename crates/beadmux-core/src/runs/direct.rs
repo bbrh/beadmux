@@ -8,10 +8,11 @@ use beadmux_beads::BeadStatus;
 use chrono::{DateTime, Utc};
 
 use super::claims::{Claims, agent, own_role};
+use super::control::{Controls, Unavailable, session_mark};
 use super::read::Work;
 use super::{
-    Action, ActionKind, Current, Group, Need, Outcome, Progress, Queued, Request, Role, Run, Scope,
-    Source, State, Step, StepState, Unit, scope_beads,
+    Action, ActionKind, Agent, Confirm, Current, Group, Need, Outcome, Progress, Queued, Request,
+    Role, Run, Scope, Source, State, Step, StepState, Unit, scope_beads,
 };
 use crate::course::Fact;
 use crate::finish::At;
@@ -133,6 +134,11 @@ fn direct(id: String, views: &[&SessionView], claims: &Claims<'_>, work: &Work) 
         }
         _ => reason.map(str::to_owned),
     };
+    let agents: Vec<_> = views.iter().map(|view| agent(role, view)).collect();
+    let Controls {
+        actions,
+        unavailable,
+    } = controls(view, &agents[0]);
     let bead = (!session.bead_id.is_empty()).then_some(session.bead_id.as_str());
     Some(Run {
         id,
@@ -156,8 +162,9 @@ fn direct(id: String, views: &[&SessionView], claims: &Claims<'_>, work: &Work) 
         steps,
         current: Some(current),
         progress: PROGRESS,
-        agents: views.iter().map(|view| agent(role, view)).collect(),
-        actions: actions(view),
+        agents,
+        actions,
+        unavailable,
         parent: parent(session, claims, work),
         work: Vec::new(),
         combined: None,
@@ -205,20 +212,67 @@ fn parent(session: &AgentSession, claims: &Claims<'_>, work: &Work) -> Option<St
     Some(run.unwrap_or_else(|| session_run(&owner.session)))
 }
 
-fn actions(view: &SessionView) -> Vec<Action> {
-    let name = view.session.name.as_str();
+/// The actions of an agent that no run owns. Its stop and its resume are for
+/// the session, and nothing of `bdm` continues the work.
+fn controls(view: &SessionView, own: &Agent) -> Controls {
     let session = &view.session;
+    let name = session.name.as_str();
+    let mut controls = Controls::default();
+    let mut refuse = |kind, reason: &str, next: Option<String>| {
+        controls.unavailable.push(Unavailable {
+            next,
+            ..Unavailable::new(kind, reason)
+        });
+    };
+    let again = format!("bdm start {}", session.bead_id);
+    let again = (!session.bead_id.is_empty()).then_some(again);
+    refuse(
+        ActionKind::Retry,
+        "no run repeats the work of this agent. Start an agent again",
+        again,
+    );
     if view.is_live() {
-        return vec![
-            Action::new(ActionKind::Attach, &["attach", name]),
-            Action::new(ActionKind::Stop, &["stop", name]),
-        ];
+        refuse(
+            ActionKind::Pause,
+            "an agent without a run has no pause: a stop ends the agent, and a resume continues \
+             its conversation",
+            None,
+        );
+        refuse(ActionKind::Resume, "the agent runs", None);
+        refuse(
+            ActionKind::TakeOver,
+            "no automation has this agent, so you continue in its session",
+            Some(format!("bdm attach {name}")),
+        );
+        let effect = "stops this agent. Its worktree, its branch and its record stay, so a resume \
+                      is possible";
+        controls.actions.push(Action::attach(name));
+        controls.actions.extend(Action::stop(own, effect));
+        return controls;
     }
+    let bound = |kind, confirm, effect, command: &str| Action {
+        session: Some(name.to_owned()),
+        ..Action::new(kind, confirm, effect, &[command, name]).at(session_mark(session))
+    };
     let is_evidence = session.is_validation() || session.is_reading();
-    let can_resume = session.agent_session_id.is_some() && !is_evidence;
-    let resume = can_resume.then(|| Action::new(ActionKind::Resume, &["resume", name]));
-    let remove = Action::new(ActionKind::Remove, &["remove", name]);
-    resume.into_iter().chain([remove]).collect()
+    let resume = match &session.agent_session_id {
+        _ if is_evidence => Err("the result of this agent is evidence, so it runs only one time"),
+        None => Err("the record has no conversation that can continue"),
+        Some(_) => Ok(bound(
+            ActionKind::Resume,
+            Confirm::None,
+            "starts the agent again with its conversation",
+            "resume",
+        )),
+    };
+    controls.check(ActionKind::Resume, resume.map_err(str::to_owned));
+    controls.actions.push(bound(
+        ActionKind::Remove,
+        Confirm::Question,
+        "removes the worktree and the record of the agent. The branch stays",
+        "remove",
+    ));
+    controls
 }
 
 /// The entries of the queue that did not start, with their positions. A started
@@ -276,6 +330,7 @@ fn waiting(position: usize, entry: &QueueEntry, work: &Work) -> Run {
         };
         Some(Request {
             bead: Some(bead.to_owned()),
+            attempt: entry.start.as_ref().map(|start| start.attempts.into()),
             ..Request::new(need, reason.to_string())
         })
     });
@@ -309,22 +364,55 @@ fn waiting(position: usize, entry: &QueueEntry, work: &Work) -> Run {
     };
     let run = entry.run();
     let mut actions = Vec::new();
-    let mut push = |kind, command: &str| {
-        actions.push(Action::new(kind, &["queue", command, &run]));
+    let mut push = |kind, confirm, effect, command: &str| {
+        let command = ["queue", command, &run];
+        actions.push(Action::new(kind, confirm, effect, &command));
     };
     let publishes = entry.workflow.as_ref().is_some_and(|w| w.publishes());
     match entry.approved_at {
-        None => push(ActionKind::Approve, "approve"),
+        None => push(
+            ActionKind::Approve,
+            Confirm::Preview,
+            "lets the queue start this entry. It permits no publishing",
+            "approve",
+        ),
         // The operator sees the plan and permits it.
-        Some(_) if publishes && !entry.paused => push(ActionKind::Approve, "start"),
+        Some(_) if publishes && !entry.paused => push(
+            ActionKind::Approve,
+            Confirm::Preview,
+            "permits exactly this workflow with its publishing, and starts it",
+            "start",
+        ),
         Some(_) => {}
     }
     match entry.paused {
-        true => push(ActionKind::Resume, "resume"),
-        false if entry.approved_at.is_some() => push(ActionKind::Pause, "pause"),
+        true => push(
+            ActionKind::Resume,
+            Confirm::None,
+            "lets the queue start this entry again",
+            "resume",
+        ),
+        false if entry.approved_at.is_some() => push(
+            ActionKind::Pause,
+            Confirm::None,
+            "the queue does not start this entry until a resume",
+            "pause",
+        ),
         false => {}
     }
-    push(ActionKind::Remove, "remove");
+    push(
+        ActionKind::Remove,
+        Confirm::Question,
+        "removes the entry from the queue. The bead stays",
+        "remove",
+    );
+    let take_over = Unavailable {
+        next: Some(format!("bdm queue remove {run}")),
+        ..Unavailable::new(
+            ActionKind::TakeOver,
+            "the run did not start. Remove it from the queue and do the work yourself",
+        )
+    };
     // The sessions of the starts that failed.
     let sessions = work.sessions.iter();
     let agents = sessions.filter(|view| view.session.run.as_ref() == Some(&run));
@@ -362,6 +450,7 @@ fn waiting(position: usize, entry: &QueueEntry, work: &Work) -> Run {
         current,
         agents,
         actions,
+        unavailable: vec![take_over],
         parent: None,
         work: Vec::new(),
         combined: None,

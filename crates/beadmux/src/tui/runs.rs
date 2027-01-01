@@ -7,12 +7,13 @@
 
 use beadmux_beads::BeadId;
 use beadmux_core::course::control::Decided;
-use beadmux_core::course::question::{Choice, Place, Question};
-use beadmux_core::course::runner::{Outcome as Ended, State, Voyage};
+use beadmux_core::course::question::Choice;
+use beadmux_core::course::runner::Voyage;
 use beadmux_core::course::status::{Fleet, Need as VoyageNeed, Verdict};
 use beadmux_core::decisions::clean_line;
 use beadmux_core::runs::{
-    self, Agent, Counts, Group, Need, Outcome, Run, Runs, Source, StepState, Unit,
+    self, Action, ActionKind, Agent, Counts, Group, Need, Outcome, Run, Runs, Source, StepState,
+    Unit,
 };
 use chrono::{DateTime, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -26,7 +27,7 @@ use super::pr_details::checks_text;
 use super::text::{self, DocLine};
 use super::{keymap, textarea, theme};
 use crate::cli::course::Control;
-use crate::cli::runs::{progress_cell, work_cell, work_text};
+use crate::cli::runs::{progress_cell, refusal_text, work_cell, work_text};
 
 /// The columns of a label.
 const LABEL: usize = 10;
@@ -88,10 +89,9 @@ pub enum Ask {
 #[derive(Debug, Clone)]
 pub enum Dialog {
     Input(Ask, Input),
-    /// Resume at the navpoint with this id.
-    Resume(String),
-    /// Run this navpoint one more time.
-    Retry(String),
+    /// The action of the run that the operator saw. Its step runs next.
+    Resume(Action),
+    Retry(Action),
     /// The options of a question, and the selected one.
     Choose(Uuid, usize),
 }
@@ -238,10 +238,6 @@ impl Window {
         self.index(&rows).map(|at| rows[at])
     }
 
-    fn voyage<'a>(&self, found: &'a Found) -> Option<&'a Voyage> {
-        found.voyage(self.selected.as_deref()?)
-    }
-
     fn select(&mut self, rows: &[&Run], at: usize) {
         self.selected = rows.get(at).map(|run| run.id.clone());
         self.at = at;
@@ -293,15 +289,20 @@ impl Window {
             None if self.selected.is_none() => self.select(&rows, 0),
             None => {}
         }
-        let is_present = match (&self.dialog, self.voyage(found)) {
+        let run = self.selected.as_deref().and_then(|id| found.run(id));
+        let is_present = match (&self.dialog, run) {
             (None, _) => true,
             (Some(_), None) => false,
-            (Some(Dialog::Resume(step)), Some(v)) => v.progress.current == *step,
-            (Some(Dialog::Retry(step)), Some(v)) => failed_step(v) == Some(step.as_str()),
-            (Some(Dialog::Choose(id, _) | Dialog::Input(Ask::Note(id, _), _)), Some(v)) => {
-                open_question(v).is_some_and(|question| question.id == *id)
+            (Some(Dialog::Resume(action) | Dialog::Retry(action)), Some(run)) => run.offers(action),
+            (Some(Dialog::Choose(id, _) | Dialog::Input(Ask::Note(id, _), _)), Some(run)) => {
+                own_question(run) == Some(*id)
             }
-            (Some(Dialog::Input(..)), Some(v)) => v.progress.is_active() || is_held(v),
+            (Some(Dialog::Input(Ask::PauseReason, _)), Some(run)) => {
+                run.action(ActionKind::Pause).is_ok()
+            }
+            (Some(Dialog::Input(Ask::TakeOverReason, _)), Some(run)) => {
+                run.action(ActionKind::TakeOver).is_ok()
+            }
         };
         (!is_present).then(|| {
             self.dialog = None;
@@ -319,8 +320,8 @@ impl Window {
         page: usize,
     ) -> Option<Effect> {
         if let Some(dialog) = self.dialog.take() {
-            let voyage = found.and_then(|found| self.voyage(found));
-            return self.on_dialog_key(dialog, key, voyage);
+            let run = found.and_then(|found| found.run(self.selected.as_deref()?));
+            return self.on_dialog_key(dialog, key, run);
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let code = match key.code {
@@ -408,11 +409,11 @@ impl Window {
         match code {
             KeyCode::Enter if !self.detail => (self.detail, self.scroll) = (true, 0),
             KeyCode::Char('a') => {
-                if let Some(question) = voyage.and_then(open_question) {
+                if let Some(question) = own_question(run) {
                     if self.busy.is_some() {
                         return say(BUSY);
                     }
-                    self.dialog = Some(Dialog::Choose(question.id, 0));
+                    self.dialog = Some(Dialog::Choose(question, 0));
                     return None;
                 }
                 return answer(run);
@@ -420,7 +421,7 @@ impl Window {
             KeyCode::Char('o') => return controls(run),
             KeyCode::Char('p' | 'r' | 'R' | 'T' | 'e') => {
                 return match (run.source, voyage) {
-                    (Source::Voyage, Some(voyage)) => self.on_control_key(code, voyage),
+                    (Source::Voyage, Some(voyage)) => self.on_control_key(code, run, voyage),
                     (Source::Voyage, None) => say("bdm cannot read the steps of this run now."),
                     _ if run.outcome.is_some() => say(ended(run)),
                     (Source::Queue, _) => say("The queue has the keys for this run: press o."),
@@ -459,47 +460,40 @@ impl Window {
         None
     }
 
-    /// The controls of a voyage. Each one asks before it sends a command.
-    fn on_control_key(&mut self, code: KeyCode, voyage: &Voyage) -> Option<Effect> {
+    /// The controls of a voyage. Each one asks before it sends a command. The
+    /// run tells which of them it has now.
+    fn on_control_key(&mut self, code: KeyCode, run: &Run, voyage: &Voyage) -> Option<Effect> {
         if self.busy.is_some() {
             return say(BUSY);
         }
-        let status = voyage.status();
-        match code {
-            KeyCode::Char('p' | 'T') if !voyage.progress.is_active() && !is_held(voyage) => {
-                return say(format!("{} is {}.", status.id, status.label()));
+        let kind = match code {
+            KeyCode::Char('p') => ActionKind::Pause,
+            KeyCode::Char('T') => ActionKind::TakeOver,
+            KeyCode::Char('r') => ActionKind::Resume,
+            KeyCode::Char('R') => ActionKind::Retry,
+            _ => {
+                return match voyage.plan_problem() {
+                    None => Some(Effect::Edit),
+                    Some(problem) => say(format!("The steps cannot change: {problem}.")),
+                };
             }
-            KeyCode::Char('p') if voyage.hold.is_some() => {
-                return say(format!("{} has a pause already.", status.id));
+        };
+        let action = match run.action(kind) {
+            Ok(action) => action.clone(),
+            Err(other) => {
+                let key = match own_question(run) {
+                    Some(_) if kind == ActionKind::Resume => " Press a to answer it.",
+                    _ => "",
+                };
+                return say(format!("Cannot {}.{key}", refusal_text(&other)));
             }
-            KeyCode::Char('p') => {
-                self.dialog = Some(Dialog::Input(Ask::PauseReason, Input::default()));
-            }
-            KeyCode::Char('T') => {
-                self.dialog = Some(Dialog::Input(Ask::TakeOverReason, Input::default()));
-            }
-            KeyCode::Char('r') if open_question(voyage).is_some() => {
-                return say("It has an open question. Press a to answer it.");
-            }
-            KeyCode::Char('r') if voyage.hold.is_some() || status.need.is_some() => {
-                if status.need == Some(VoyageNeed::Dialog) && voyage.hold.is_none() {
-                    return say(format!("Resume cannot help: {}.", status.next));
-                }
-                self.dialog = Some(Dialog::Resume(voyage.progress.current.clone()));
-            }
-            KeyCode::Char('r') => {
-                return say(format!("{} is {}.", status.id, status.label()));
-            }
-            KeyCode::Char('R') => match failed_step(voyage) {
-                Some(step) => self.dialog = Some(Dialog::Retry(step.to_owned())),
-                None => return say("Only the action that failed last can run again."),
-            },
-            KeyCode::Char('e') => match voyage.plan_problem() {
-                None => return Some(Effect::Edit),
-                Some(problem) => return say(format!("The steps cannot change: {problem}.")),
-            },
-            _ => {}
-        }
+        };
+        self.dialog = Some(match kind {
+            ActionKind::Pause => Dialog::Input(Ask::PauseReason, Input::default()),
+            ActionKind::TakeOver => Dialog::Input(Ask::TakeOverReason, Input::default()),
+            ActionKind::Resume => Dialog::Resume(action),
+            _ => Dialog::Retry(action),
+        });
         None
     }
 
@@ -507,9 +501,9 @@ impl Window {
         &mut self,
         dialog: Dialog,
         key: KeyEvent,
-        voyage: Option<&Voyage>,
+        run: Option<&Run>,
     ) -> Option<Effect> {
-        let voyage = voyage?;
+        let run = run?;
         let yes = matches!(key.code, KeyCode::Char('y' | 'Y'));
         let no = matches!(key.code, KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc);
         match dialog {
@@ -535,13 +529,20 @@ impl Window {
                     None
                 }
             },
-            Dialog::Resume(_) if yes => Some(Effect::Send(Control::Resume)),
-            Dialog::Retry(navpoint) if yes => Some(Effect::Send(Control::Retry { navpoint })),
+            Dialog::Resume(Action { attempt, .. }) if yes => {
+                Some(Effect::Send(Control::Resume { attempt }))
+            }
+            Dialog::Retry(Action { attempt, step, .. }) if yes => {
+                Some(Effect::Send(Control::Retry {
+                    navpoint: step?,
+                    attempt,
+                }))
+            }
             Dialog::Choose(id, at) => {
                 let last = Choice::ALL.len() - 1;
                 self.dialog = match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => None,
-                    KeyCode::Enter => open_question(voyage)
+                    KeyCode::Enter => own_question(run)
                         .map(|_| Dialog::Input(Ask::Note(id, Choice::ALL[at]), Input::default())),
                     KeyCode::Down | KeyCode::Char('j') => {
                         Some(Dialog::Choose(id, (at + 1).min(last)))
@@ -562,35 +563,10 @@ impl Window {
     }
 }
 
-/// The operator can still command a voyage in these states.
-fn is_held(voyage: &Voyage) -> bool {
-    matches!(
-        voyage.progress.state,
-        State::Paused | State::Decision | State::Interrupted
-    )
-}
-
-/// The question that has its answer here and not in the inbox.
-fn open_question(voyage: &Voyage) -> Option<&Question> {
-    let question = voyage.progress.question.as_ref()?;
-    let is_here = matches!(question.place, Place::Voyage | Place::Pending);
-    (voyage.progress.state == State::Decision && is_here && question.answer.is_none())
-        .then_some(question)
-}
-
-/// The navpoint that a retry can run again.
-fn failed_step(voyage: &Voyage) -> Option<&str> {
-    let p = &voyage.progress;
-    let last = p.attempts.last()?;
-    let is_failure = matches!(
-        last.outcome,
-        Some(Ended::Failed(..) | Ended::Rejected(_) | Ended::Held(_))
-    );
-    let is_stopped = matches!(
-        p.state,
-        State::Failed | State::Decision | State::Interrupted
-    );
-    (is_failure && is_stopped && p.outstanding.is_none()).then_some(last.navpoint.as_str())
+/// The question of a voyage that has its answer here and not in the inbox.
+fn own_question(run: &Run) -> Option<Uuid> {
+    let action = run.action(ActionKind::Answer).ok()?;
+    action.question.as_deref()?.parse().ok()
 }
 
 const BUSY: &str = "The last command still runs. Press the key again.";
@@ -917,7 +893,9 @@ pub fn detail(app: &App, run: &Run, voyage: Option<&Voyage>) -> Vec<DocLine> {
         let (text, style) = checks_text(pr.checks);
         out.push(field("Checks", &text, style, None));
     }
-    let actions: Vec<&str> = run.actions.iter().map(|a| a.kind.label()).collect();
+    let mut actions: Vec<&str> = run.actions.iter().map(|a| a.kind.label()).collect();
+    // Each agent has its own stop.
+    actions.dedup();
     if !actions.is_empty() {
         out.push(field("Possible", &actions.join(" · "), theme::dim(), None));
     }

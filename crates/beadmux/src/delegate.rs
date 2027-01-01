@@ -654,15 +654,26 @@ impl<'a> Delegation<'a> {
 
     /// The run of the project that is not ended, with the store.
     pub async fn open_run(&self) -> anyhow::Result<(RunStore, RunRecord)> {
-        let store = self.store();
-        let run = store.resolve_async(None).await?;
-        Ok((store, run))
+        self.run(None).await
     }
 
     /// Pauses the run of the project: it starts no worker and sends no
     /// retry. Only the operator can do this.
     pub async fn pause(&self) -> anyhow::Result<RunRecord> {
-        let (store, run) = self.open_run().await?;
+        self.pause_run(None).await
+    }
+
+    /// The run `id`, else the run that is not ended.
+    async fn run(&self, id: Option<&str>) -> anyhow::Result<(RunStore, RunRecord)> {
+        let store = self.store();
+        let run = store.resolve_async(id).await?;
+        Ok((store, run))
+    }
+
+    /// [`Delegation::pause`] of the run `id`. A run that ended gives an
+    /// error, also when the project has a newer run.
+    pub async fn pause_run(&self, id: Option<&str>) -> anyhow::Result<RunRecord> {
+        let (store, run) = self.run(id).await?;
         self.require_operator(&run, "pause a delegated run").await?;
         Ok(pause(&store, &run.id, Utc::now()).await?)
     }
@@ -670,7 +681,12 @@ impl<'a> Delegation<'a> {
     /// Continues the paused run of the project. Only the operator can do
     /// this.
     pub async fn resume(&self) -> anyhow::Result<RunRecord> {
-        let (store, run) = self.open_run().await?;
+        self.resume_run(None).await
+    }
+
+    /// [`Delegation::resume`] of the run `id`.
+    pub async fn resume_run(&self, id: Option<&str>) -> anyhow::Result<RunRecord> {
+        let (store, run) = self.run(id).await?;
         self.require_operator(&run, "continue a delegated run")
             .await?;
         Ok(resume(&store, &run.id, Utc::now()).await?)
@@ -962,7 +978,12 @@ impl<'a> Delegation<'a> {
     /// run can do this. The function stops no session and writes nothing to
     /// `bd` or git.
     pub async fn handoff(&self) -> anyhow::Result<RunRecord> {
-        let (store, run) = self.open_run().await?;
+        self.handoff_run(None).await
+    }
+
+    /// [`Delegation::handoff`] of the run `id`.
+    pub async fn handoff_run(&self, id: Option<&str>) -> anyhow::Result<RunRecord> {
+        let (store, run) = self.run(id).await?;
         let caller = self.caller_of(Some(&run)).await?;
         Ok(handoff(&store, &caller, &run.id, None, Utc::now()).await?)
     }
@@ -989,9 +1010,20 @@ impl<'a> Delegation<'a> {
     /// The proposal of the plan run of the project for an accept
     /// ([`Delegation::proposal`]). Only the operator can do this.
     pub async fn proposal_to_accept(&self) -> anyhow::Result<(String, ApplyPlan)> {
-        let (store, run) = self.open_run().await?;
+        let (_, text, plan) = self.proposal_of(None).await?;
+        Ok((text, plan))
+    }
+
+    /// [`Delegation::proposal_to_accept`] of the run `id`, with the id of the
+    /// run that has the text.
+    pub async fn proposal_of(
+        &self,
+        id: Option<&str>,
+    ) -> anyhow::Result<(String, String, ApplyPlan)> {
+        let (store, run) = self.run(id).await?;
         self.require_operator(&run, "accept a proposal").await?;
-        self.proposal(&store, &run).await
+        let (text, plan) = self.proposal(&store, &run).await?;
+        Ok((run.id, text, plan))
     }
 
     /// The accept of the operator: writes the beads and the dependencies of
@@ -999,7 +1031,12 @@ impl<'a> Delegation<'a> {
     /// text that the operator read, so a later change of the proposal file
     /// has no effect. Only the operator can do this.
     pub async fn accept(&self, text: &str) -> anyhow::Result<ApplyReport> {
-        let (store, run) = self.open_run().await?;
+        self.accept_for(None, text).await
+    }
+
+    /// [`Delegation::accept`] for the run `id`.
+    pub async fn accept_for(&self, id: Option<&str>, text: &str) -> anyhow::Result<ApplyReport> {
+        let (store, run) = self.run(id).await?;
         self.require_operator(&run, "accept a proposal").await?;
         Ok(apply(&store, self.beads, &run.id, text, Utc::now()).await?)
     }

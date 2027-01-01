@@ -95,8 +95,8 @@ fn rule(command: &Command) -> Rule {
             | DelegateCommand::Apply { .. }
             | DelegateCommand::Reject { .. }
             | DelegateCommand::Fix { .. } => Reported,
-            DelegateCommand::Pause => Success(&[Feature::DelegatePause]),
-            DelegateCommand::Resume => Success(&[Feature::DelegateResume]),
+            DelegateCommand::Pause { .. } => Success(&[Feature::DelegatePause]),
+            DelegateCommand::Resume { .. } => Success(&[Feature::DelegateResume]),
             DelegateCommand::Takeover { .. } => Success(&[Feature::DelegateTakeover]),
             DelegateCommand::Release { .. } => Success(&[Feature::DelegateRelease]),
             DelegateCommand::Handoff { .. } => Success(&[Feature::DelegateHandoff]),

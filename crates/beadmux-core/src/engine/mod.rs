@@ -7,6 +7,7 @@
 //! - [`attempt`]: the attempt limit, and what follows after an interruption.
 //! - [`owner`]: the lock of the one process that drives a run.
 //! - [`progress`]: the record of a run with its steps, and the transitions.
+//! - [`rules`]: which commands of the operator that record accepts now.
 //!
 //! The engine starts nothing and writes no file. The driver
 //! ([`Runner`](crate::course::runner::Runner)) runs the steps of a voyage
@@ -18,6 +19,7 @@ pub mod bead;
 pub mod control;
 pub mod owner;
 pub mod progress;
+pub mod rules;
 
 pub use attempt::{Found, Observed, Recovery, Report, is_full, next_attempt};
 pub use control::{Command, Control, Stop};
