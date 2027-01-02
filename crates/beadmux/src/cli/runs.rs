@@ -75,7 +75,10 @@ pub enum RunCommand {
         #[arg(long, value_name = "TEXT")]
         text: Option<String>,
     },
-    /// Read the plan of a run that waits for you, and permit it.
+    /// Show the plan of a run that waits for you, and permit it. On a terminal,
+    /// bdm asks before it approves a workflow, a publishing or a proposal.
+    /// Without one, it approves an entry of the queue without a question, a
+    /// proposal needs --yes, and a publishing is not possible.
     Approve {
         #[command(flatten)]
         target: Target,

@@ -7617,6 +7617,12 @@ approval: to change its stage or its agent, remove it and add it again.
 `bdm queue approve` takes several beads, with one question for each. An entry that it
 cannot approve does not stop the others.
 
+For a workflow, `accepts_plan` makes a preview of the entry that the operator saw, with
+`QueueOps::preview`, as the TUI does. A preview that cannot start is an error. On a terminal, the
+operator answers for this plan. After the yes, a second preview must be equal
+(`Preview::is_current`), and `approve` compares the entry. Without a terminal, the command prints the
+plan and approves. `bdm run approve` runs the same command.
+
 **The TUI.** The project section has the row `≡ Queue` below `◷ Activity`
 (9.7) at all times, also with an empty queue. The row shows the number of beads
 and the number that wait for the approval, and `paused` or `error`. A narrow

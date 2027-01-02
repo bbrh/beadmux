@@ -16,7 +16,7 @@ use beadmux_core::queue::{
 };
 use beadmux_core::runtime::{Runtime, StartOptions};
 use beadmux_core::slots::Full;
-use beadmux_core::start::WorkflowRequest;
+use beadmux_core::start::{Preview, StartError, WorkflowRequest};
 use beadmux_core::usage::Feature;
 use chrono::{DateTime, Utc};
 use clap::Subcommand;
@@ -25,7 +25,7 @@ use serde::Serialize;
 use super::agent::{self, caller};
 
 use super::ls::aligned;
-use super::workflow::{Selection, consent};
+use super::workflow::{Selection, consent, queued_text};
 use crate::context::AppContext;
 use crate::delegate::Delegation;
 use crate::queue_ops::{QueueOps, live_session, no_stage_text};
@@ -79,7 +79,10 @@ pub enum QueueCommand {
         bead: String,
     },
     /// Approve entries of agent sessions. On a terminal, bdm asks for the
-    /// promotion stage of each bead. Only the operator can do this.
+    /// promotion stage of each bead, and shows the plan of each workflow and
+    /// asks before its approval. Without a terminal, bdm prints the plan of a
+    /// workflow and approves it without a question. An approval permits no
+    /// publishing. Only the operator can do this.
     Approve {
         /// The bead ids or the run ids.
         #[arg(required = true, value_name = "BEAD")]
@@ -245,15 +248,16 @@ async fn approve_all(
     agent: Option<&str>,
 ) -> anyhow::Result<ExitCode> {
     if let [bead] = beads {
-        approve(ctx, bead, agent).await?;
-        ctx.usage.record(Feature::QueueApprove);
+        if approve(ctx, bead, agent).await? {
+            ctx.usage.record(Feature::QueueApprove);
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let mut code = ExitCode::SUCCESS;
     let mut approved = false;
     for bead in beads {
         match approve(ctx, bead, agent).await {
-            Ok(()) => approved = true,
+            Ok(is_approved) => approved |= is_approved,
             Err(error) => {
                 report!("bdm: {error:#}");
                 code = ExitCode::FAILURE;
@@ -268,8 +272,8 @@ async fn approve_all(
 }
 
 /// Approves the entry of `id`. `agent` replaces its agent. `None`: the entry
-/// keeps its agent.
-async fn approve(ctx: &AppContext, id: &str, agent: Option<&str>) -> anyhow::Result<()> {
+/// keeps its agent. Gives false when the operator refused the plan of a workflow.
+async fn approve(ctx: &AppContext, id: &str, agent: Option<&str>) -> anyhow::Result<bool> {
     let ops = ops(ctx)?;
     let caller = ops.check_approve().await?;
     if let Some(agent) = agent {
@@ -289,12 +293,16 @@ async fn approve(ctx: &AppContext, id: &str, agent: Option<&str>) -> anyhow::Res
         );
         println!("{}", workflow_text(&seen.bead, workflow));
         let (publishes, bead) = (workflow.publishes(), seen.bead.clone());
+        if !accepts_plan(&ops, id, &bead, workflow).await? {
+            println!("Nothing changed: {id} still waits for your approval.");
+            return Ok(false);
+        }
         ops.approve(caller, seen, None, None).await?;
         println!("Approved {id}.");
         if publishes {
             println!("This permits no publishing. Start it with: bdm queue start {bead}");
         }
-        return Ok(());
+        return Ok(true);
     }
     let agent = match agent {
         Some(agent) => {
@@ -307,7 +315,40 @@ async fn approve(ctx: &AppContext, id: &str, agent: Option<&str>) -> anyhow::Res
     let confirmed = confirm_stage(ctx, ops.runtime(), &bead, &caller).await;
     ops.approve(caller, seen, agent, confirmed).await?;
     println!("Approved {id}.");
-    Ok(())
+    Ok(true)
+}
+
+/// Shows the present plan of a queued workflow. On a terminal, the operator
+/// answers for exactly this plan. Without one, the command itself is the yes. A
+/// plan that cannot start gives an error.
+async fn accepts_plan(
+    ops: &QueueOps<'_>,
+    id: &str,
+    bead: &str,
+    workflow: &QueuedWorkflow,
+) -> anyhow::Result<bool> {
+    let plan = async || {
+        let plan = ops.preview(workflow.request(bead)).await;
+        let plan = plan.with_context(|| format!("cannot approve {id}"))?;
+        anyhow::Ok(Preview::Workflow(Box::new(plan)))
+    };
+    let seen = plan().await?;
+    let text = queued_text(&seen);
+    if !agent::on_terminal() {
+        print!("{text}");
+        return Ok(true);
+    }
+    let publishing = match workflow.publishes() {
+        true => "This approval permits no publishing. ",
+        false => "",
+    };
+    let question = format!("{text}{publishing}Approve this plan for the queue?");
+    if !agent::ask(&question, std::io::stderr()).await? {
+        return Ok(false);
+    }
+    // The settings can change during the question.
+    ensure!(seen.is_current(&plan().await?), StartError::Changed);
+    Ok(true)
 }
 
 /// Asks the operator for the stage of the bead `id`, as `bdm start` does. An

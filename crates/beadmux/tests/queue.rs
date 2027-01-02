@@ -199,9 +199,16 @@ impl Fixture {
     /// text of the terminal.
     #[cfg(target_os = "linux")]
     fn on_terminal(&self, caller: Option<&str>, args: &[&str], answer: &str) -> String {
+        let (code, text) = Self::answer(&self.command(caller, args), answer);
+        assert_eq!(code, Some(0), "{args:?}: {text}");
+        text
+    }
+
+    /// The exit status and the text of `inner` on a new terminal.
+    #[cfg(target_os = "linux")]
+    fn answer(inner: &Command, answer: &str) -> (Option<i32>, String) {
         use std::io::Write as _;
 
-        let inner = self.command(caller, args);
         let words = std::iter::once(inner.get_program()).chain(inner.get_args());
         let words: Vec<String> = words
             .map(|word| format!("'{}'", word.to_str().expect("utf-8")))
@@ -224,8 +231,7 @@ impl Fixture {
         drop(stdin);
         let output = child.wait_with_output().expect("wait for script");
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        assert!(output.status.success(), "{args:?}: {text}");
-        text
+        (output.status.code(), text)
     }
 
     /// Makes the project a git repository with the branch `main`, and gives
@@ -644,6 +650,61 @@ fn a_workflow_of_an_agent_waits_for_its_approval_and_starts_nothing() {
     assert_eq!(fx.list()["entries"][0]["run"], entry["run"]);
     assert!(!fx.base.join("updates").exists());
     fx.refused(None, &["add", "t-2", "--workflow", "nope"], "nope");
+}
+
+#[test]
+fn the_approval_of_a_workflow_prints_its_plan_and_refuses_one_that_cannot_start() {
+    let fx = Fixture::new();
+    for id in ["t-1", "t-2"] {
+        fx.ok(Some(ROOT), &["add", id, "--step", "implement"]);
+    }
+    let (out, err) = fx.ok(None, &["approve", "t-1"]);
+    for part in ["bead: t-1", "Finish at: local work", "Approved t-1."] {
+        assert!(out.contains(part), "{part}: {out}");
+    }
+    // A script gets no question.
+    assert!(!format!("{out}{err}").contains("[y/N]"), "{out}{err}");
+
+    let file = fx.base.join("config/config.toml");
+    let config = std::fs::read_to_string(&file).expect("config");
+    std::fs::write(&file, format!("{config}[agent]\nsandbox = false\n")).expect("config");
+    fx.refused(None, &["approve", "t-2"], "cannot approve t-2");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_operator_reads_the_plan_of_a_workflow_on_a_terminal_before_the_approval() {
+    let fx = Fixture::new();
+    for id in ["t-1", "t-2"] {
+        fx.ok(Some(ROOT), &["add", id, "--step", "implement"]);
+    }
+    let before = fx.record();
+    let run = before.entries[1].run();
+    let of_run = fx.bdm(None, &["run", "approve", &run]);
+    for (command, input) in [
+        (fx.command(None, &["approve", "t-1"]), "bead: t-1"),
+        (of_run, "bead: t-2"),
+    ] {
+        for answer in ["n", ""] {
+            let (code, text) = Fixture::answer(&command, answer);
+            assert_eq!(code, Some(0), "{text}");
+            for part in [
+                input,
+                "Finish at: local work",
+                "Approve this plan for the queue? [y/N]",
+                "Nothing changed",
+            ] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
+            assert!(!text.contains("Approved"), "{text}");
+        }
+    }
+    assert_eq!(fx.record(), before);
+    fx.on_terminal(None, &["approve", "t-1"], "y");
+    let (code, text) = Fixture::answer(&fx.bdm(None, &["run", "approve", &run]), "y");
+    assert_eq!(code, Some(0), "{text}");
+    let entries = fx.record().entries;
+    assert!(entries.iter().all(|entry| entry.approved_at.is_some()));
 }
 
 #[test]

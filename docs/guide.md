@@ -1083,7 +1083,9 @@ bdm run remove <run>                     # remove a queued run, or an agent that
 
 `<run>` is a run id, the name of a session, or a bead or an epic with only one run. `resume`, `retry`,
 `take-over` and `remove` ask you first when the action needs it. Without a terminal, they need
-`--yes`. `--yes` permits nothing that you cannot do: each command does the checks of the older command
+`--yes`. `approve` shows the plan, and on a terminal it asks before it
+approves a workflow, a publishing or a proposal of beads. Without a terminal, it approves an entry of
+the queue without a question, a proposal needs `--yes`, and a publishing is not possible. `--yes` permits nothing that you cannot do: each command does the checks of the older command
 of this action. When the run does not have the action now, the command tells why and changes nothing.
 To type to one agent or to stop it, use `bdm attach` and `bdm stop`.
 
@@ -1161,6 +1163,10 @@ POS  BEAD  AGENT    ADDED BY        PROMOTE  WAITS FOR                 TITLE
   open blockers.
 - The entry of a project session waits for your approval:
   `bdm queue approve <bead>...`. Your own entry is approved at once.
+- For a workflow, `bdm queue approve` shows its values and its [plan](#finish-at) with the present
+  settings. On a terminal, it asks you, and without your yes the entry still waits. In a script, it
+  prints the plan and approves without a question. A plan that cannot start is never approved.
+  The approval permits no publishing: `bdm queue start <bead>` asks for that.
 - You can change the agent of an entry at the approval: in the form of
   the TUI, or with `--agent <id>`. Without this option, the entry keeps its agent.
   The entry also keeps its position.
