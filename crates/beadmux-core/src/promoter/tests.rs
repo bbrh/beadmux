@@ -390,7 +390,7 @@ struct Broken<'a> {
 }
 
 impl Runner for Broken<'_> {
-    async fn run(&self, call: &Call) -> Result<Finished, PullRequestError> {
+    async fn run(&self, call: &Call) -> Result<Finished> {
         if call.args.iter().any(|arg| arg == self.fails) {
             return Ok(Finished {
                 code: Some(128),
