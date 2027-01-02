@@ -907,9 +907,13 @@ impl StartForm {
     }
 
     /// The branch that the operator typed, without spaces at the ends.
-    /// Empty: the default branch.
+    /// Empty: the default branch. The queue takes no branch, so the text that
+    /// its window hides has no effect there.
     fn typed_branch(&self) -> &str {
-        self.branch.value().trim()
+        match self.queues() {
+            true => "",
+            false => self.branch.value().trim(),
+        }
     }
 
     /// The session name and the worktree directory that the start gives,
