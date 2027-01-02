@@ -384,8 +384,9 @@ impl fmt::Display for Hold {
 /// What [`outlook`] knows before the work exists.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Outlook {
-    /// The project has the remote `origin`.
-    pub has_remote: bool,
+    /// The project has the remote `origin`. `None`: not known, so a promotion
+    /// can push.
+    pub has_remote: Option<bool>,
     /// The holds that [`run`] would find now.
     pub holds: Vec<Hold>,
     /// Why the facts are not known.
@@ -400,25 +401,29 @@ pub async fn outlook<R: Runner>(
     root: &std::path::Path,
     promotion: &SessionPromotion,
 ) -> Outlook {
-    let found = route_holds(&Repo { runner, root }, promotion).await;
-    match found {
-        Ok((has_remote, holds)) => Outlook {
-            has_remote,
-            holds,
-            unread: None,
-        },
-        Err(err) => Outlook {
-            unread: Some(crate::pr_list::clean(&err.to_string())),
-            ..Outlook::default()
-        },
+    let repo = Repo { runner, root };
+    // The remote decides if the work leaves the computer, so an error of a
+    // later read keeps it.
+    let (has_remote, found) = match repo.has_remote().await {
+        Ok(remote) => (Some(remote), route_holds(&repo, promotion, remote).await),
+        Err(err) => (None, Err(err)),
+    };
+    let (holds, unread) = match found {
+        Ok(holds) => (holds, None),
+        Err(err) => (Vec::new(), Some(crate::pr_list::clean(&err.to_string()))),
+    };
+    Outlook {
+        has_remote,
+        holds,
+        unread,
     }
 }
 
 async fn route_holds<R: Runner>(
     repo: &Repo<'_, R>,
     promotion: &SessionPromotion,
-) -> Result<(bool, Vec<Hold>)> {
-    let remote = repo.has_remote().await?;
+    remote: bool,
+) -> Result<Vec<Hold>> {
     let targets = promotion.route.iter().map(|step| step.branch.as_str());
     let heads = repo.heads(&targets.collect::<Vec<_>>(), false).await?;
     let mut holds = Vec::new();
@@ -458,7 +463,7 @@ async fn route_holds<R: Runner>(
     if !hooks.is_empty() {
         holds.push(Hold::Hooks(hooks));
     }
-    Ok((remote, holds))
+    Ok(holds)
 }
 
 /// The holds that the operator saw and releases, for one step and one commit.

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::*;
 use crate::promote::RouteStep;
-use crate::pull_request::SystemRunner;
+use crate::pull_request::{Call, Finished, SystemRunner};
 
 /// A `gh` with files as its state: `checks` has one line `<oid> <state>` for
 /// each commit, and `pulls.json` the pull requests. `pr create` writes its
@@ -358,7 +358,7 @@ async fn the_outlook_gives_the_holds_before_the_work_and_changes_nothing() {
     let before = p.refs();
     let clear = outlook(&p.runner, &p.root, &promotion(to_main())).await;
     let expected = Outlook {
-        has_remote: true,
+        has_remote: Some(true),
         ..Outlook::default()
     };
     assert_eq!(clear, expected);
@@ -373,13 +373,54 @@ async fn the_outlook_gives_the_holds_before_the_work_and_changes_nothing() {
     git(&p.root, &["remote", "remove", "origin"]);
     let alone = outlook(&p.runner, &p.root, &promotion(to_main())).await;
     let kinds: Vec<&str> = alone.holds.iter().map(Hold::kind).collect();
-    assert!(!alone.has_remote);
+    assert_eq!(alone.has_remote, Some(false));
     assert_eq!(kinds, ["checked_out", "no_checks", "no_remote"]);
     assert!(!p.base.join("gh.log").exists(), "no call of GitHub");
     assert!(before.contains("refs/heads/develop"));
 
     let none = outlook(&p.runner, &p.base.join("none"), &promotion(to_main())).await;
     assert!(none.unread.is_some());
+    assert_eq!(none.has_remote, None);
+}
+
+/// Each git command with the argument `fails` fails.
+struct Broken<'a> {
+    inner: &'a SystemRunner,
+    fails: &'a str,
+}
+
+impl Runner for Broken<'_> {
+    async fn run(&self, call: &Call) -> Result<Finished, PullRequestError> {
+        if call.args.iter().any(|arg| arg == self.fails) {
+            return Ok(Finished {
+                code: Some(128),
+                stderr: "broken".to_owned(),
+                ..Finished::default()
+            });
+        }
+        self.inner.run(call).await
+    }
+}
+
+#[tokio::test]
+async fn a_failed_read_after_the_remote_keeps_the_remote() {
+    let p = Project::new();
+    let promotion = SessionPromotion {
+        base: "develop".to_owned(),
+        to: "x".to_owned(),
+        route: to_develop(),
+    };
+    let look = async |fails: &str| {
+        let inner = &p.runner;
+        let found = outlook(&Broken { inner, fails }, &p.root, &promotion).await;
+        assert!(found.unread.unwrap().contains("broken"), "{fails}");
+        found.has_remote
+    };
+    assert_eq!(look("for-each-ref").await, Some(true));
+    assert_eq!(look("config").await, Some(true));
+    assert_eq!(look("remote").await, None);
+    git(&p.root, &["remote", "remove", "origin"]);
+    assert_eq!(look("for-each-ref").await, Some(false));
 }
 
 #[tokio::test]

@@ -47,7 +47,7 @@ fn the_default_stays_local() {
 #[test]
 fn the_plan_gives_each_branch_and_each_step_of_the_operator() {
     let outlook = Outlook {
-        has_remote: true,
+        has_remote: Some(true),
         holds: vec![Hold::NoChecks, Hold::NoRemote],
         unread: None,
     };
@@ -82,13 +82,37 @@ fn the_plan_gives_each_branch_and_each_step_of_the_operator() {
 
 #[test]
 fn a_project_without_a_remote_sends_nothing() {
-    let plan = plan(
-        Some(&stage(&[("develop", Via::Merge)])),
-        &Outlook::default(),
-    );
+    let outlook = Outlook {
+        has_remote: Some(false),
+        ..Outlook::default()
+    };
+    let plan = plan(Some(&stage(&[("develop", Via::Merge)])), &outlook);
     assert_eq!(plan.at, At::Merged("develop".to_owned()));
     assert_eq!(effects(&plan), [Effect::Local, Effect::Local]);
     assert_eq!(plan.remote, None);
+}
+
+#[test]
+fn a_failed_read_never_gives_a_plan_that_looks_local() {
+    let route = stage(&[("develop", Via::Merge)]);
+    for has_remote in [Some(true), None] {
+        let outlook = Outlook {
+            has_remote,
+            unread: Some("git stopped".to_owned()),
+            ..Outlook::default()
+        };
+        let plan = plan(Some(&route), &outlook);
+        assert!(effects(&plan).contains(&Effect::External));
+        assert_eq!(plan.remote.as_ref().unwrap().name, "origin");
+        assert!(plan.updates);
+        let text = plan.lines().join("\n");
+        assert!(text.contains("push bead/x-1 to origin"), "{text}");
+        assert!(text.contains("git stopped"), "{text}");
+        let unknown = ["if the project has origin", "so this plan can push to it"];
+        for part in unknown {
+            assert_eq!(text.contains(part), has_remote.is_none(), "{text}");
+        }
+    }
 }
 
 #[test]
