@@ -705,6 +705,66 @@ async fn the_change_of_another_process_shows_without_a_restart() {
     task.abort();
 }
 
+/// The queue starts each bead on its default branch, so a branch that the
+/// operator typed for a start now has no effect on the add.
+#[test]
+fn a_branch_that_the_window_hides_has_no_effect_on_an_add() {
+    fn start(app: &App) -> &StartForm {
+        match &app.overlay {
+            Some(Overlay::StartForm(form)) => form,
+            other => panic!("no start window: {other:?}"),
+        }
+    }
+    fn go(app: &mut App, field: StartField) {
+        for _ in 0..start(app).fields().len() {
+            if start(app).field == field {
+                return;
+            }
+            update(app, key(KeyCode::Tab));
+        }
+        panic!("no field {field:?}");
+    }
+    let source = |app: &App| start(app).finish().unwrap().source.unwrap();
+    let default = "bead/bdtest-k2m.1";
+    let default_session = Some("bdm-bdtest-k2m_1".to_owned());
+    for (typed, session) in [("bug/abc-1", Some("bdm-bug-abc-1")), ("main", None)] {
+        let mut app = loaded(120, 30);
+        set_record(&mut app, Vec::new(), false);
+        select(&mut app, INVOICE);
+        press(&mut app, 't');
+        go(&mut app, StartField::Advanced);
+        press(&mut app, 'l');
+        go(&mut app, StartField::Branch);
+        for c in typed.chars() {
+            press(&mut app, c);
+        }
+        assert_eq!(source(&app), typed);
+        assert_eq!(start(&app).session_name().as_deref(), session);
+
+        go(&mut app, StartField::When);
+        press(&mut app, ' ');
+        assert!(start(&app).queues());
+        assert!(!start(&app).fields().contains(&StartField::Branch));
+        assert_eq!(source(&app), default);
+        assert_eq!(start(&app).session_name(), default_session);
+        assert!(!draw(&app).contains(typed) || typed == "main");
+
+        // A start now has the typed branch again.
+        press(&mut app, ' ');
+        assert!(!start(&app).queues());
+        assert_eq!(source(&app), typed);
+        assert_eq!(start(&app).session_name().as_deref(), session);
+
+        press(&mut app, ' ');
+        let cmds = update(&mut app, key(KeyCode::Enter));
+        let changes = changes(&cmds);
+        let [Change::Add(adds)] = &changes[..] else {
+            panic!("no add: {cmds:?} {}", flash_text(&app));
+        };
+        assert_eq!(adds[0].bead, INVOICE);
+    }
+}
+
 /// Each key makes the change of its command in the record, for the operator
 /// and not for an agent.
 #[tokio::test]
