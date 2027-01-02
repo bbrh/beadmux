@@ -9462,7 +9462,9 @@ a proposal.
 
 **The holds before the work.** `promoter::outlook` finds the holds of a route that exist already: no
 remote, a target that is absent or checked out, and a git hook. It calls no remote
-service and changes nothing.
+service and changes nothing. `Outlook::has_remote` keeps the remote when a later read fails. `None` is
+a remote that `bdm` could not read: the plan then has each push and a stop that tells it, so a plan
+without a push is always for a project without `origin`.
 
 **The shared operations.** One implementation does each effect for the promotion, a voyage and a
 deliver run:

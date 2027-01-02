@@ -932,7 +932,7 @@ fn start_window_with_a_promotion() {
     press(&mut app, 'l');
     assert!(draw(&app).contains("reading the branches for the plan"));
     let found = Outlook {
-        has_remote: true,
+        has_remote: Some(true),
         holds: vec![Hold::CheckedOut {
             branch: "trunk".to_owned(),
             path: "/app".into(),

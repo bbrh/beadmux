@@ -271,16 +271,22 @@ impl Finish {
         work: &AgentWork<'_>,
         stage: &SessionPromotion,
     ) {
+        // Without a proof that no remote is there, the plan has each push.
         let has_remote = work.outlook.has_remote;
+        let can_push = has_remote != Some(false);
+        let only_if = match has_remote {
+            Some(_) => String::new(),
+            None => format!(", if the project has {REMOTE}"),
+        };
         let mut source = self.source.clone().unwrap_or_default();
         let mut add = |text: String, effect| self.steps.push(Step { text, effect });
         let last = stage.route.len().saturating_sub(1);
         for (at, next) in stage.route.iter().enumerate() {
             let target = &next.branch;
-            if has_remote {
-                let text = format!("push {source} to {REMOTE}, for its checks");
+            if can_push {
+                let text = format!("push {source} to {REMOTE}, for its checks{only_if}");
                 add(text, Effect::External);
-                let text = format!("read the checks of {source} on GitHub");
+                let text = format!("read the checks of {source} on GitHub{only_if}");
                 add(text, Effect::Reads);
             }
             if config.evaluator.enabled {
@@ -308,13 +314,19 @@ impl Finish {
             name: name.to_owned(),
             url: None,
         };
-        self.remote = has_remote.then(|| named(REMOTE));
-        self.updates = has_remote;
+        self.remote = can_push.then(|| named(REMOTE));
+        self.updates = can_push;
         self.permission = Needs::Consent;
         self.stops = work.outlook.holds.iter().map(Stop::from).collect();
         if let Some(error) = &work.outlook.unread {
             let text = format!("bdm cannot read the branches now: {error}");
             self.stops.push(hard(text));
+        }
+        if has_remote.is_none() {
+            self.stops.push(hard(format!(
+                "bdm does not know if the project has the remote {REMOTE}, so this plan can push \
+                 to it"
+            )));
         }
         if work.paths.is_none() {
             self.stops.push(Stop::from(&Hold::PathsNotSet));
