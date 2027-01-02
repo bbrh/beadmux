@@ -435,9 +435,14 @@ fn show_plan(
 /// without a terminal, and a start with `may_ask` false (`--json`) ask nothing,
 /// so the session gets the stage `none`.
 pub(super) fn asks_for_stage(options: &StartOptions, may_ask: bool) -> bool {
-    let terminal = may_ask && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let terminal = may_ask && on_terminal();
     let found = options.promotion.as_ref();
     found.is_some_and(|found| can_ask(found, options.caller.as_deref(), terminal))
+}
+
+/// True when the operator can read a plan on stderr and answer on stdin.
+pub(super) fn on_terminal() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
 fn can_ask(promotion: &SessionPromotion, caller: Option<&str>, terminal: bool) -> bool {

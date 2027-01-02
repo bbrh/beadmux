@@ -241,6 +241,18 @@ impl Publish {
     }
 }
 
+/// The values of the start and the plan of a queued workflow, for its approval.
+pub(super) fn queued_text(preview: &Preview) -> String {
+    let inputs = match preview {
+        Preview::Workflow(plan) => Some(plan.start.inputs()),
+        _ => None,
+    };
+    let inputs = inputs.into_iter().flatten();
+    let inputs = inputs.map(|(fact, value)| one_line(&format!("{fact}: {value}"), 600));
+    let inputs: String = inputs.map(|line| format!("  {line}\n")).collect();
+    inputs + &finish_text(&preview.finish())
+}
+
 /// Where the run stops, and each step before it.
 fn finish_text(finish: &Finish) -> String {
     let lines = finish.lines();
